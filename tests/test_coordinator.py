@@ -329,25 +329,35 @@ def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptio
         follow = section("coordinator.instructions.follow_through")
         topic = section("coordinator.instructions.topic_chat")
         sweep = next(line for line in follow.splitlines() if "for a day or more" in line)
-    with then("the status round checks each task that has gone on for a day, is not done and the user has not seen"):
+        shown = next(line for line in follow.splitlines() if "Show the user only the exceptions" in line)
+    with then("the status round checks each task that is not done and has gone on for a day"):
         assert follow.index("Before each status, list the chats") < follow.index(sweep)
-        assert "time on its board row" in sweep
-        assert "no dialog has shown it" in sweep
+        assert "start time its chat reported" in sweep
+        assert "last change" in sweep
+    with and_("a failed task is checked too, and shows as blocked, so the board keeps its four states"):
+        assert "failed" in sweep and "as blocked" in sweep
+        assert "The state is running, waiting on the user, blocked or done." in follow
     with and_("the checklist covers all ten points, kept to the coordinator itself"):
         for point in ("When it started", "Why it is not finished", "without the user's yes",
                       "What its delay teaches", "When it will be done and usable", "if that date is missed",
-                      "Who watches it", "when it is delivered", "Its definition of done", "which were skipped"):
+                      "Who watches it", "when it is delivered", "Its definition of done",
+                      "which were skipped or not used"):
             assert point in follow, point
-    with and_("the user sees only a stall, a missed date, a run with no output or a missing date or definition of done"):
-        assert "Show the user only the exceptions" in follow
-        assert "Never repeat all the answers" in follow
-        assert "on track gets nothing" in follow
-    with and_("a missing owner, date or definition of done is asked from the owning chat, never guessed"):
-        assert "ask that chat for it, and never guess" in follow
-    with and_("done means checked on real data after the first run, delivered, alarmed and owned"):
-        assert "checked on real data after its first run" in follow
-        assert "reached the user in a form they can use" in follow
-        assert "alarm" in follow and "one owner and a date" in follow
+    with and_("the user sees a problem only once, though the board lists every open task in every status"):
+        assert "the user has not seen it" not in follow
+        assert "has not been told about that problem" in shown
+        assert "has not answered about it" in shown and "no dialog showed it" in shown
+        assert "Never repeat all the answers" in shown
+        assert "on track gets nothing" in shown
+    with and_("a missing owner, date or definition of done is asked once, then shown, never guessed"):
+        assert "ask that chat for it once, and never guess" in follow
+        assert "by the next round" in follow and "Never ask every round" in follow
+    with and_("done means checked, delivered, alarmed and owned, for a task that builds something the user uses"):
+        done = next(line for line in follow.splitlines() if "checked on real data after its first run" in line)
+        assert "builds something the user will use" in done
+        assert "reached the user in a form they can use" in done
+        assert "alarm" in done and "one owner and a date" in done
+        assert "a review, a PR answer or a question" in done
     with and_("each topic chat names the owner, the date and the definition of done when a task starts"):
         assert "owner" in topic and "definition of done" in topic
         assert DASH not in follow and DASH not in topic
