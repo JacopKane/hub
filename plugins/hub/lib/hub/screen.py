@@ -8,8 +8,13 @@
               The beta parts leave their family for a last group, labelled "Beta, untested".
               With --all every row also has its kind, its flag type, the values it takes and
               what it waits for, and each part row says if it is new (offered, not answered yet).
-    band      the status_band flags the band draws from: which zones run, its first digit, and how
-              many minutes a change line and an offer line stay
+    band      the status_band flags the band draws from: which zones run, its first digit, how
+              many minutes a change line and an offer line stay, and after how many minutes
+              the rows below the top row fold away
+    board     the other chats, every chat's task rows (board.band_tasks), the failed checks, and
+              whether this chat is the coordinator
+    away      since when away_guard counts the user away, in seconds, or None. While the user is
+              away the band keeps its rows, and the strip keeps every change since then.
     hidden    how many flags are not relevant here
     command_clash  the names Claude Code refused the mod's command, or None (doctor.py)
     relay     whether permission_relay runs, so the mod asks it for waiting prompts
@@ -22,6 +27,7 @@ status_band.notices.keep_minutes, and an offer after a day, since only the
 strip takes or declines it. An undo still works later through its id.
 """
 import calendar
+import importlib.util
 import os
 import socket
 import time
@@ -32,6 +38,8 @@ from . import sessions, tree as tree_module, tuner
 STRIP_CHANGES = 5
 KEEP_MINUTES = "status_band.notices.keep_minutes"
 KEEP_MINUTES_DEFAULT = 5
+COLLAPSE_MINUTES = "status_band.collapse_minutes"
+COLLAPSE_MINUTES_DEFAULT = 3
 OFFER_KEEP_MINUTES = 24 * 60
 AGENT_KINDS = {"agent", "skill"}
 
@@ -83,9 +91,10 @@ def offered(offer):
     return f"hub offers {offer['id']}, " + does[:1].lower() + does[1:] if does else f"hub offers {offer['id']}"
 
 
-def strip(keep_minutes, now=None):
+def strip(keep_minutes, now=None, away_since=None):
+    """While the user is away, every change made since they left stays too, so they see it when they are back."""
     now = now or resolve.epoch()
-    oldest = now - keep_minutes * 60
+    oldest = now - keep_minutes * 60 if away_since is None else min(now - keep_minutes * 60, away_since)
     oldest_offer = now - OFFER_KEEP_MINUTES * 60
     lines = []
     every = history.lines()
@@ -126,33 +135,63 @@ def strip(keep_minutes, now=None):
     return lines
 
 
+def number_set(flags, flag_id, default):
+    found = flags.get(flag_id, {}).get("set")
+    return found if isinstance(found, (int, float)) and not isinstance(found, bool) else default
+
+
 def band(flags, keep_minutes):
     def runs(flag_id):
         return bool(flags.get(flag_id, {}).get("runs"))
     digit = flags.get("status_band.first_digit", {}).get("value")
-    return {"runs": runs("status_band"), "state": runs("status_band.state"),
+    return {"runs": runs("status_band"),
             "notices": runs("status_band.notices"), "offers": runs("status_band.offers"),
-            "chats": runs("status_band.chats"), "problems": runs("status_band.problems"),
+            "chats": runs("status_band.chats"), "tasks": runs("status_band.tasks"),
+            "problems": runs("status_band.problems"),
             "first_digit": digit if isinstance(digit, int) else 1, "keep_minutes": keep_minutes,
-            "offer_keep_minutes": OFFER_KEEP_MINUTES}
+            "offer_keep_minutes": OFFER_KEEP_MINUTES,
+            "collapse_minutes": number_set(flags, COLLAPSE_MINUTES, COLLAPSE_MINUTES_DEFAULT)}
+
+
+def away_since(flags):
+    """Since when away_guard counts the user away, in seconds. None when away_guard does not run or the user is here.
+
+    It reads away_guard's own state, so the band and the questions agree on who is away. A broken
+    file means not away, as in away_guard.
+    """
+    if not flags.get("away_guard", {}).get("runs"):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "hub_screen_away", os.path.join(files.PARTS_DIR, "away_guard", "away.py"))
+        away = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(away)
+        state = away.current(away.Options.from_values(lambda flag_id: flags.get(flag_id, {}).get("value")))
+    except (OSError, ValueError, ImportError):
+        return None
+    return state["since"] if state else None
 
 
 def board_zones(flags, all_flags=None):
-    """The band's view of the chat board: the other chats, the failed checks, and whether this chat is the
-    coordinator. The coordinator's band rereads the board while the chat is idle."""
+    """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, and
+    whether this chat is the coordinator. The coordinator's band rereads the board while the chat is idle."""
     all_flags = all_flags or {}
-    chats = failed = None
+    chats = failed = tasks = None
     coordinator = False
+    wants_board = flags["runs"] and (flags["chats"] or flags["tasks"])
+    data = board_module.load() if wants_board else None
+    if flags["runs"] and flags["tasks"]:
+        tasks = board_module.band_tasks(data)
     if flags["runs"] and flags["chats"]:
         viewer = board_module.own_session()
-        chats = board_module.band_zone(board_module.load(), viewer)
+        chats = board_module.band_zone(data, viewer)
         name = all_flags.get("coordinator.name", {}).get("value") or "HUB"
         record = sessions.record(viewer) if viewer else None
         coordinator = bool(all_flags.get("coordinator", {}).get("runs")) and isinstance(record, dict) and \
             sessions.same_name(record.get("title"), name)
     if flags["runs"] and flags["problems"]:
         failed = board_module.failed_checks()
-    return {"chats": chats, "failed": failed or 0, "coordinator": coordinator}
+    return {"chats": chats, "tasks": tasks, "failed": failed or 0, "coordinator": coordinator}
 
 
 def row(node, record):
@@ -206,6 +245,7 @@ def model(cwd=None, tool="claude_code", everything=False):
     parts = [part for part in tree.parts if part.family != "core"]
     keep = flags.get(KEEP_MINUTES, {}).get("set")
     keep = keep if isinstance(keep, (int, float)) else KEEP_MINUTES_DEFAULT
+    since_away = away_since(flags)
     families = []
     offered = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})
                .get("offers", [])} if everything else set()
@@ -239,8 +279,9 @@ def model(cwd=None, tool="claude_code", everything=False):
         "header": {"machine": socket.gethostname().split(".")[0], "use": profile.get("use", ""),
                    "parts_on": sum(1 for part in parts if flags[part.id]["runs"]), "parts_total": len(parts),
                    "start_text": apply.cost(tool)["total"]["start_text"]},
-        "strip": strip(keep),
+        "strip": strip(keep, away_since=since_away),
         "band": band(flags, keep),
+        "away": since_away,
         "board": board_zones(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
         "families": families,

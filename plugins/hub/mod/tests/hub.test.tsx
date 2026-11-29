@@ -6,7 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
-import { DAY9, DAY9_NOW, HOUR, MINUTE } from './day9'
+import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
   plugin: 'hub',
@@ -138,11 +138,12 @@ for (const surface of SURFACES) {
   })
 }
 
-test('a change line older than status_band.notices.keep_minutes leaves the band, and an offer stays a day', async ($, on) => {
+test('a change line older than status_band.notices.keep_minutes leaves the band, and an offer stays longer', async ($, on) => {
+  // Here the rows never fold and the offer keeps 10 minutes, so the test moves the clock 10 minutes, not a whole day.
   const clock = mock.clock(on, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'hub' } }))
-  on('process.run', () => ({ value: json(DAY9) }))
+  on('process.run', () => ({ value: json(withBand({ collapse_minutes: 0, offer_keep_minutes: 10 })) }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
 
@@ -157,10 +158,11 @@ test('a change line older than status_band.notices.keep_minutes leaves the band,
     'offer:researcher:no',
   ])
 
-  // An offer stays a day, since only the band and /hub take it.
-  await clock.advance(24 * HOUR)
+  // An offer stays offer_keep_minutes, a day on a real model, since only the band and /hub take it.
+  // Then only the top row is left, with its features button.
+  await clock.advance(10 * MINUTE)
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['features'])
-  expect((await ui.find({ type: 'Text', text: /start text/ }))?.text).toBe('10 on · start text 1.2k')
+  expect(await ui.find({ type: 'Text', text: /start text/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -173,7 +175,7 @@ test('status_band.first_digit moves the band keys', async ($, on) => {
   await ui.unmount()
 })
 
-test('with notices off the band shows the offer, and with offers off too, the state', async ($, on) => {
+test('with notices off the band shows the offer, and with offers off too, only the top row', async ($, on) => {
   let screen = withBand({ notices: false })
   await start($, on, args => {
     if (args[0] === 'off') {
@@ -186,9 +188,10 @@ test('with notices off the band shows the offer, and with offers off too, the st
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Button', key: 'offer:researcher:turn on' }))?.props.hotkey).toBe('2')
 
+  // With no line, no chats and no tasks the top row stays, so the features button is still there.
   await $.command.run({ command: 'hub', args: 'off status_band.offers', origin: TYPED })
-  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['features'])
-  expect((await ui.find({ type: 'Text', text: /start text/ }))?.text).toBe('10 on · start text 1.2k')
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.props.key)).toEqual(['features'])
+  expect(await ui.find({ type: 'Text', text: /start text/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -418,9 +421,8 @@ async function clashSession(
   await $.turn.complete(TURN)
   await clock.settle()
   const clash = (await ui.find({ type: 'Text', text: /✗/ }))?.text ?? null
-  const state = (await ui.find({ type: 'Text', text: /start text/ }))?.text ?? null
   await ui.unmount()
-  return { told, clash, state, reads }
+  return { told, clash, reads }
 }
 
 const drawnMarks = (told: { shown?: boolean }[]) => told.filter(record => record.shown === true).length
@@ -429,7 +431,6 @@ test('the first session that finds a clash shows its line and tells the step the
   const seen = await clashSession($, on, { hub: USERS_HUB }, () => null)
 
   expect(seen.clash).toBe(CLASH_LINE)
-  expect(seen.state).toBeNull()
   expect(seen.told[0]).toEqual({ used: 'hub-flags', refused: { hub: "it is the user's /hub" } })
   expect(drawnMarks(seen.told)).toBe(1)
 })
@@ -456,11 +457,10 @@ test('a later session shows the line when the held clash was never drawn, as aft
   expect(drawnMarks(seen.told)).toBe(1)
 })
 
-test('a later session with a clash the band already drew shows the state line, and /hub-flags doctor still names it', async ($, on) => {
+test('a later session with a clash the band already drew shows no clash line, and /hub-flags doctor still names it', async ($, on) => {
   const seen = await clashSession($, on, { hub: USERS_HUB }, () => HELD_CLASH)
 
   expect(seen.clash).toBeNull()
-  expect(seen.state).toBe('10 on · start text 1.2k')
   // The step still gets the clash, so its record stays and the doctor keeps naming it.
   expect(seen.told).toEqual([{ used: 'hub-flags', refused: { hub: "it is the user's /hub" } }])
   expect((await $.command.run({ command: 'hub-flags', args: 'doctor' })).text).toBe(DOCTOR_CLASH.trimEnd())
@@ -470,7 +470,6 @@ test('a clash that changed since the band drew it shows the line again', async (
   const seen = await clashSession($, on, { hub: '"/hub" refused: it is the project\'s /hub' }, () => HELD_CLASH)
 
   expect(seen.clash).toBe("✗ /hub is taken (it is the project's /hub), so hub uses /hub-flags")
-  expect(seen.state).toBeNull()
 })
 
 test('when the first screen read fails, the band can not tell an old clash from a new one, so it shows the line', async ($, on) => {
@@ -503,7 +502,6 @@ test('when /hub and /hub-flags are both taken, every session shows the clash lin
   expect(seen.clash).toBe(
     "✗ /hub is taken (it is the user's /hub), and so is /hub-flags. Rename the other /hub, then use /hub in Claude Code",
   )
-  expect(seen.state).toBeNull()
 })
 
 // Every origin PromptOrigin names that is not the user at the prompt or through the bridge.
@@ -870,8 +868,8 @@ test('other chats with no question show the zone beside the tuner line', async (
   await ui.unmount()
 })
 
-test('the zone alone still draws when no notice and no state is shown', async ($, on) => {
-  await start($, on, () => json(withBoard({ ...ZONE, question: null }, 0, { notices: false, offers: false, state: false })))
+test('the zone alone still draws when no notice is shown', async ($, on) => {
+  await start($, on, () => json(withBoard({ ...ZONE, question: null }, 0, { notices: false, offers: false })))
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
   expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(71)}[ features ]`)
@@ -909,7 +907,7 @@ for (const { columns, chats, rule, event, notice } of FIVE_AT) {
     let screen = withBoard(FIVE)
     await start($, on, args => {
       if (args[0] === 'off') {
-        screen = withBoard(FIVE, 0, { notices: false, offers: false, state: false })
+        screen = withBoard(FIVE, 0, { notices: false, offers: false })
         return ok(ROW)
       }
       return json(screen)
@@ -922,7 +920,7 @@ for (const { columns, chats, rule, event, notice } of FIVE_AT) {
     expect(await row(ui, 'event')).toBe(event)
     expect(await noticeLayout(ui)).toEqual(notice)
 
-    await $.command.run({ command: 'hub', args: 'off status_band.state', origin: TYPED })
+    await $.command.run({ command: 'hub', args: 'off status_band.notices', origin: TYPED })
     expect(await row(ui, 'top')).toBe(top)
     expect(await row(ui, 'event')).toBeUndefined()
     await ui.unmount()
@@ -1540,7 +1538,7 @@ test('in the coordinator chat the top row shows the waiting count first, then th
 
 test('the waiting count alone still draws when the band has nothing else to show', async ($, on) => {
   const { fake, answer } = relayFake([WEB])
-  fake.screen = { ...withBoard(null, 0, { notices: false, offers: false, state: false }), relay: true }
+  fake.screen = { ...withBoard(null, 0, { notices: false, offers: false }), relay: true }
   await startRelay($, on, answer)
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
@@ -1713,5 +1711,146 @@ test('a session start and turn ends do not wait for the model, which answers at 
 
   await clock.advance(20000)
   expect(calls.map(call => call.args).slice(-1)).toEqual([`tuner give-back --since ${SINCE}`])
+  await ui.unmount()
+})
+
+// The task rows, as board.band_tasks builds them from the chats' task ledgers.
+const BOARD_TASKS: NonNullable<HubScreen['board']['tasks']> = {
+  rows: [
+    { line: '! pick the retry limit · API · waits on you · next: write the retry test', cells: 70, state: 'needs_you' },
+    { line: '● usage · DOCS · running', cells: 24, state: 'working' },
+    { line: '○ write the retry test · API · queued', cells: 37, state: 'queued' },
+    { line: '○ rebase the deck · LOBBY · queued', cells: 34, state: 'queued' },
+  ],
+  more: 2,
+  more_line: '+2 more · /hub board tasks',
+}
+const TASK_LINES = [...BOARD_TASKS.rows.map(task => task.line), BOARD_TASKS.more_line]
+const CALM = { ...ZONE, question: null }
+
+// The board with its task rows and no change or offer line, so only the tasks sit below the top row.
+function withTasks(tasks: HubScreen['board']['tasks'], band: Partial<HubScreen['band']> = {}, away: number | null = null): HubScreen {
+  const board = withBoard(CALM, 0, { notices: false, offers: false, tasks: true, ...band })
+  return { ...board, board: { ...board.board, tasks }, away }
+}
+
+async function taskRows(ui: Awaited<ReturnType<Engine['ui']['mount']>>) {
+  return (await ui.findAll({ type: 'Box' }))
+    .filter(box => String(box.props.key ?? '').startsWith('task:'))
+    .map(drawnText)
+}
+
+test("the band lists every chat's tasks under the top row, folds them after status_band.collapse_minutes, and a task that changes brings them back", async ($, on) => {
+  const fake = { screen: withTasks(BOARD_TASKS) }
+  const { clock } = await startWithTurns($, on, () => json(fake.screen))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${CALM.full}${ruleOf(71)}[ features ]`)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  // The task that waits on the user stands out, and a done task would be dim.
+  expect((await ui.find({ type: 'Text', text: /pick the retry limit/ }))?.props.color).toBe('yellow')
+
+  // collapse_minutes is 3, the default. After 2 minutes the rows are still there.
+  await clock.advance(2 * MINUTE)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  await clock.advance(MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${CALM.full}${ruleOf(71)}[ features ]`)
+
+  // DOCS finishes usage, so at the next turn end the rows read differently and come back.
+  fake.screen = withTasks({ ...BOARD_TASKS, rows: [BOARD_TASKS.rows[0], { line: '✓ usage · DOCS · done', cells: 21, state: 'done' }, ...BOARD_TASKS.rows.slice(2)] })
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect((await taskRows(ui))[1]).toBe('✓ usage · DOCS · done')
+  expect((await ui.find({ type: 'Text', text: /usage · DOCS · done/ }))?.props.dimColor).toBe(true)
+  await clock.advance(3 * MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('while away_guard counts the user away the rows stay, and they fold a few minutes after the user is back', async ($, on) => {
+  const leftAt = DAY9_NOW / 1000 - 600
+  const fake = { screen: withTasks(BOARD_TASKS, {}, leftAt) }
+  const { clock } = await startWithTurns($, on, () => json(fake.screen))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  await clock.advance(30 * MINUTE)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+
+  // The user types again, and the band reads at the end of that turn that they are no longer away.
+  fake.screen = withTasks(BOARD_TASKS)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(2 * MINUTE)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  await clock.advance(MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('a change line that runs out does not bring the rows back, collapse_minutes 0 keeps every row, and a failure line never folds', async ($, on) => {
+  const fake = { screen: withTasks(BOARD_TASKS, { notices: true, collapse_minutes: 4 }), fails: false }
+  const { clock } = await startWithTurns($, on, () =>
+    fake.fails ? { exitCode: 1, stdout: '', stderr: 'the step broke' } : json(fake.screen),
+  )
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await row(ui, 'event')).toBe(`${TUNER_LINE}  [ undo ]`)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  // The tuner line runs out 3 minutes in, at 5 minutes old. A row that goes away is not new, so the
+  // task rows keep their time and fold at 4 minutes.
+  await clock.advance(3 * MINUTE)
+  expect(await row(ui, 'event')).toBeUndefined()
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  await clock.advance(MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(await taskRows(ui)).toEqual([])
+
+  fake.screen = withTasks(BOARD_TASKS, { collapse_minutes: 0 })
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(10 * MINUTE)
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+
+  fake.fails = true
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(10 * MINUTE)
+  expect((await ui.find({ type: 'Text', text: /did not answer/ }))?.text).toBe('✗ hub did not answer: the step broke')
+  await ui.unmount()
+})
+
+test('with an empty task ledger the band shows only its top row, with no empty task area', async ($, on) => {
+  await start($, on, () => json(withTasks(null)))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${CALM.full}${ruleOf(71)}[ features ]`)
+  expect(await row(ui, 'event')).toBeUndefined()
+  expect(await taskRows(ui)).toEqual([])
+  expect(await texts(ui)).not.toContain('+0 more · /hub board tasks')
+  await ui.unmount()
+})
+
+test('with no other chats, an empty task ledger or folded rows still leave the top row with its features button', async ($, on) => {
+  const fake = { screen: withTasks(null, { chats: false }) }
+  const { clock } = await startWithTurns($, on, () => json(fake.screen))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  const top = await row(ui, 'top')
+  expect(top).toMatch(/^1 hub .*\[ features \]$/)
+  expect(await row(ui, 'event')).toBeUndefined()
+  expect(await taskRows(ui)).toEqual([])
+
+  // The tasks come, then fold after 3 minutes. The top row stays the whole time.
+  fake.screen = withTasks(BOARD_TASKS, { chats: false })
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  await clock.advance(3 * MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  expect(await row(ui, 'top')).toBe(top)
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.props.key)).toEqual(['features'])
   await ui.unmount()
 })

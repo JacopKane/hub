@@ -1,9 +1,9 @@
 """The words that describe the status band.
 
-The band draws two rows. The top one holds the other chats and features, and
-the second holds the newest event and its buttons. The layout itself comes in a
-later PR, so these scenarios pin only the words, which can be reviewed on their
-own.
+The band's top row holds the other chats and features. Below it are the newest
+event with its buttons and every chat's tasks, and those rows fold away after a
+few minutes. These scenarios pin the words in the picker, the README and the mod
+fixtures, so the three never drift apart.
 """
 import json
 import os
@@ -11,9 +11,10 @@ import os
 from conftest import DASH, PLUGIN, REPO
 from steps import and_, given, then
 
-DOES = ("Two rows above the prompt. The top row shows your other chats and the features button. "
-        "The second shows the newest change or offer with its buttons, or hub's state when there is none.")
-README_CELL = "Two rows above the prompt with your other chats, hub's state, recent changes and offers"
+DOES = ("Rows above the prompt. The top row shows your other chats and the features button. "
+        "Below it come a question from another chat or the newest change or offer with its buttons, "
+        "then every chat's tasks. Done tasks stay for a day. These rows fold away after a few minutes, unless you are away.")
+README_CELL = "Rows above the prompt with your other chats, every chat's tasks, recent changes and offers"
 FIXTURES = ("day9.ts", "picker-day9.ts")
 
 
@@ -29,10 +30,10 @@ def readme_cells(name):
                 if row.split("|")[1].strip() == name)
 
 
-def test_the_status_band_says_it_takes_two_rows_in_the_picker_the_readme_and_the_mod_fixtures():
+def test_the_status_band_says_what_its_rows_show_in_the_picker_the_readme_and_the_mod_fixtures():
     with given("the status band's part file"):
         part = json.loads(read(os.path.join(PLUGIN, "parts", "status_band", "part.json")))
-    with then("its description says two rows, and what each row shows"):
+    with then("its description says what each row shows, and that the rows fold away"):
         assert part["does"] == DOES
         assert "A line above the prompt" not in part["does"]
     with and_("the README row and both mod fixtures carry the same words, with no em dash"):

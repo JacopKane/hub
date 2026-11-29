@@ -10,9 +10,11 @@ import { refusePick } from './picker-texts'
 import type {
   HubBand,
   HubBandFlags,
+  HubBandTasks,
   HubChatsZone,
   HubCommand,
   HubCommandClash,
+  HubHeldLine,
   HubRelay,
   HubRelayDialog,
   HubRelayNext,
@@ -31,6 +33,8 @@ const clashNew = atom({ plugin: 'hub', key: 'clashNew' } as const, null as boole
 const clashDrawn = atom({ plugin: 'hub', key: 'clashDrawn' } as const, false)
 // The time of the last tuner list the side call took, so each list gets one try in a session.
 const tried = atom({ plugin: 'hub', key: 'tried' } as const, '')
+// The rows below the top row, and since when they show. They fold away after collapse_minutes.
+const held = atom({ plugin: 'hub', key: 'held' } as const, { line: null, since: 0 } as HubHeldLine)
 
 export const COMMAND = 'hub'
 // The name the door takes when Claude Code gives /hub to something else, such as the
@@ -73,6 +77,7 @@ type Shown = {
   textCells: number
   buttons: ShownButton[]
   isClash: boolean
+  tasks: HubBandTasks | null
 }
 
 type Notice = { text: string; cells: number | null; buttons: ShownButton[]; isClash?: boolean }
@@ -210,6 +215,7 @@ async function readScreen($: EngineInterface) {
   }
   await update($, band, () => next)
   await update($, now, () => time)
+  await noteHeld($, time)
   followBoard($, next)
   const waiting = next.screen?.tuner
   if (waiting !== undefined && waiting.side_call && waiting.pending > 0 && waiting.since !== (await read($, tried))) {
@@ -337,6 +343,50 @@ export function refresh($: EngineInterface): Promise<void> {
 async function tick($: EngineInterface) {
   const time = await $.clock.now()
   await update($, now, () => time)
+  await noteHeld($, time)
+}
+
+// A row that was not there at the last note, such as a new or changed task, question or change line.
+// A row that only goes away, like a change line that runs out, does not count as new.
+function hasNewRow(last: string | null, line: string | null) {
+  const before = new Set(last === null ? [] : last.split('\n'))
+  return line !== null && line.split('\n').some(row => !before.has(row))
+}
+
+// A new row starts the time on screen again. While the user is away, the time moves with the clock,
+// so the rows are still there when the user comes back.
+function nextHeld(last: HubHeldLine, line: string | null, away: boolean, time: number): HubHeldLine {
+  if (hasNewRow(last.line, line) || away) {
+    return { line, since: time }
+  }
+  return line === last.line ? last : { line, since: last.since }
+}
+
+function bandTasks(screen: HubScreen) {
+  return screen.band.tasks ? screen.board?.tasks ?? null : null
+}
+
+// The rows below the top row as one text, one line per row.
+function rowsText(line: Notice | null, tasks: HubBandTasks | null) {
+  const texts = [line?.text ?? null, ...(tasks?.rows ?? []).map(row => row.line), tasks?.more_line ?? null]
+  const shownTexts = texts.filter((text): text is string => text !== null)
+  return shownTexts.length === 0 ? null : shownTexts.join('\n')
+}
+
+async function noteHeld($: EngineInterface, time: number) {
+  const { screen } = await read($, band)
+  if (screen === null) {
+    return
+  }
+  const line = notice(screen, time, await read($, command), (await read($, clashNew)) === true)
+  const text = rowsText(line, bandTasks(screen))
+  await update($, held, last => nextHeld(last, text, screen.away !== null, time))
+}
+
+// The rows below the top row fold away after collapse_minutes on screen, unless the user is away. 0 keeps them.
+function folded(last: HubHeldLine, line: string, time: number, screen: HubScreen) {
+  const minutes = screen.band.collapse_minutes
+  return minutes > 0 && screen.away === null && !hasNewRow(last.line, line) && time - last.since >= minutes * MINUTE
 }
 
 // Splits the words after /hub as a shell would for plain quotes: "two words" stays one.
@@ -349,21 +399,19 @@ function words(text: string) {
   return found
 }
 
-function thousands(count: number) {
-  return count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`
-}
-
 // A change line stays keep_minutes. An offer stays longer, since only the band and /hub take it.
-function fresh(line: HubStripLine, time: number, flags: HubBandFlags) {
+// While the user is away, a line from after they left stays too.
+function fresh(line: HubStripLine, time: number, flags: HubBandFlags, away: number | null) {
   const keep = line.kind === 'offer' ? flags.offer_keep_minutes : flags.keep_minutes
-  return time === 0 || Date.parse(line.time) >= time - keep * MINUTE
+  const oldest = away === null ? time - keep * MINUTE : Math.min(time - keep * MINUTE, away * 1000)
+  return time === 0 || Date.parse(line.time) >= oldest
 }
 
 // The band has two rows. The top row is "1 hub ── 2 prompts wait  chats ──── ✗2 [ features ]",
 // and the event row below it is "notice  [ undo ]". Only the coordinator chat shows the count of
 // prompts that wait in other chats. The notice is, in the order surfaces.md gives, the question of
-// a chat that needs the user, the newest change with a button, an offer, or hub's state. With no
-// notice the event row is not drawn, and the top row still shows.
+// a chat that needs the user, the newest change with a button, or an offer. With no notice, or once
+// it folded away, the event row is not drawn, and the top row still shows.
 function clashText(got: HubCommand) {
   const taken = `✗ /${COMMAND} is taken (${got.refused[COMMAND]})`
   return got.used !== null ? `${taken}, so hub uses /${got.used}` : `${taken}, and so is /${FALLBACK}. Rename the other /${COMMAND}, then use /${COMMAND} in Claude Code`
@@ -506,7 +554,7 @@ function notice(screen: HubScreen, time: number, got: HubCommand, clashShows: bo
       ],
     }
   }
-  const lines = screen.strip.filter(line => line.buttons.length > 0 && fresh(line, time, flags))
+  const lines = screen.strip.filter(line => line.buttons.length > 0 && fresh(line, time, flags, screen.away))
   const change =
     (flags.notices && lines.find(line => line.kind === 'change' || line.kind === 'update')) ||
     (flags.offers && lines.find(line => line.kind === 'offer')) ||
@@ -525,10 +573,6 @@ function notice(screen: HubScreen, time: number, got: HubCommand, clashShows: bo
   if (clashShows && got.refused[COMMAND] !== undefined) {
     return { text: clashText(got), cells: null, buttons: [], isClash: true }
   }
-  if (flags.state) {
-    const header = screen.header
-    return { text: `${header.parts_on} on · start text ${thousands(header.start_text)}`, cells: null, buttons: [] }
-  }
   return null
 }
 
@@ -540,11 +584,19 @@ function waitingText(waiting: HubRelay) {
   return waiting.waiting === 1 ? '1 prompt waits' : `${waiting.waiting} prompts wait`
 }
 
-function shown(state: HubBand, time: number, got: HubCommand, clashShows: boolean, columns: number, waiting: HubRelay): Shown | null {
+function shown(
+  state: HubBand,
+  time: number,
+  got: HubCommand,
+  clashShows: boolean,
+  columns: number,
+  waiting: HubRelay,
+  last: HubHeldLine,
+): Shown | null {
   const { screen, failure } = state
   if (failure !== null) {
     const text = `✗ hub did not answer: ${failure}`
-    return { top: topRow(columns, '1 hub', '', null, null), text, textCells: cellWidth(text), buttons: [], isClash: false }
+    return { top: topRow(columns, '1 hub', '', null, null), text, textCells: cellWidth(text), buttons: [], isClash: false, tasks: null }
   }
   if (screen === null || !screen.band.runs) {
     return null
@@ -552,11 +604,13 @@ function shown(state: HubBand, time: number, got: HubCommand, clashShows: boolea
   const flags = screen.band
   const chats = flags.chats ? screen.board?.chats ?? null : null
   const count = flags.problems ? screen.board?.failed ?? 0 : 0
-  const line = notice(screen, time, got, clashShows)
+  const found = notice(screen, time, got, clashShows)
+  const foundTasks = bandTasks(screen)
+  const text = rowsText(found, foundTasks)
+  const isFolded = text !== null && folded(last, text, time, screen)
+  const line = isFolded ? null : found
+  const tasks = isFolded ? null : foundTasks
   const prompts = waitingText(waiting)
-  if (line === null && chats === null && count <= 0 && prompts === '') {
-    return null
-  }
   const label = `${flags.first_digit} hub`
   const failed = count > 0 ? failedText(count) : null
   return {
@@ -565,6 +619,7 @@ function shown(state: HubBand, time: number, got: HubCommand, clashShows: boolea
     textCells: line === null ? 0 : line.cells ?? cellWidth(line.text),
     buttons: line?.buttons ?? [],
     isClash: line?.isClash === true,
+    tasks,
   }
 }
 
@@ -844,6 +899,7 @@ export const register: Register = on => {
       (await read($, clashNew)) === true,
       e.props.bodyColumns,
       await read($, relay),
+      await read($, held),
     )
     if (line === null) {
       return next(e)
@@ -901,8 +957,30 @@ export const register: Register = on => {
         {parts.features && <Button key="features" label={FEATURES_LABEL} hotkey="f" onPress={() => openPicker($)} />}
       </Box>
     )
+    // One todo row per task, cut at the band's width, then a row with the count of the rest.
+    const taskRows = line.tasks === null ? [] : [
+      ...line.tasks.rows.map((row, place) => (
+        <Box key={`task:${place}`} width={columns}>
+          <Text wrap="truncate-end" color={row.state === 'needs_you' ? 'yellow' : undefined} dimColor={row.state === 'done'}>
+            {row.line}
+          </Text>
+        </Box>
+      )),
+      ...(line.tasks.more_line === null ? [] : [
+        <Box key="task:more" width={columns}>
+          <Text dimColor wrap="truncate-end">
+            {line.tasks.more_line}
+          </Text>
+        </Box>,
+      ]),
+    ]
     if (line.text === null) {
-      return <Box flexDirection="column" width={columns}>{top}</Box>
+      return (
+        <Box flexDirection="column" width={columns}>
+          {top}
+          {taskRows}
+        </Box>
+      )
     }
 
     // The event row keeps the text beside its buttons when it fits there or 40 cells are left
@@ -947,6 +1025,7 @@ export const register: Register = on => {
       <Box flexDirection="column" width={columns}>
         {top}
         {event}
+        {taskRows}
       </Box>
     )
   })

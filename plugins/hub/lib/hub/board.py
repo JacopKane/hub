@@ -441,6 +441,43 @@ def band_zone(data, viewer=None):
             "entries": entries, "question": question}
 
 
+# the band's task rows
+
+BAND_TASK_ROWS = 4  # the band shows this many task rows, then "+N more"
+BAND_TASK_ORDER = ("needs_you", "working", "queued", "done")
+MORE_TASKS = "/hub board tasks"
+BAND_WORDS = {"needs_you": "waits on you", "working": "running", "queued": "queued", "done": "done"}
+
+
+def next_task(card):
+    """The chat's first queued task, which comes after the one it works on."""
+    return next((task["text"] for task in card.get("shown_tasks", []) if task.get("state") == "queued"), None)
+
+
+def band_task_line(task, card, table):
+    """One todo line, such as "● fix the login test · SETUP · running · next: run the tests"."""
+    following = next_task(card) if task["state"] in ("working", "needs_you") else None
+    words = [f"{glyph(task['state'], table=table)} {task['text']}", card["name"], BAND_WORDS[task["state"]]]
+    return " · ".join(words + ([f"next: {following}"] if following else []))
+
+
+def band_tasks(data):
+    """The band's task rows from every chat on the board.
+
+    The tasks that wait on the user come first, then the running ones, the queue and the done ones. At
+    most BAND_TASK_ROWS rows, plus the count of the rest. None when no chat has a task.
+    """
+    table = icons()
+    found = [(task, card) for state in BAND_TASK_ORDER for card in data["cards"]
+             for task in card.get("shown_tasks", []) if task.get("state") == state]
+    if not found:
+        return None
+    lines = [(band_task_line(task, card, table), task["state"]) for task, card in found[:BAND_TASK_ROWS]]
+    rows = [{"line": line, "cells": cells(line), "state": state} for line, state in lines]
+    more = len(found) - len(rows)
+    return {"rows": rows, "more": more, "more_line": f"+{more} more · {MORE_TASKS}" if more > 0 else None}
+
+
 # words and glyphs
 
 def glyph(key, plain=False, table=None):
