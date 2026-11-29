@@ -10,9 +10,9 @@ and a copy of the same version build as before. A missing or broken record, a
 copy with no version, and a newer copy that Claude Code took out (its folder is
 gone or marked .orphaned_at) all leave the build as it was before this check.
 So does a record from a copy outside Claude Code's plugin cache, such as a
---plugin-dir checkout or a Cursor copy, and a record whose folder now holds
-another version. When an older copy changes state that a build needs, such as
-taking an offer, it leaves the next build to the newer copy's next run.
+--plugin-dir checkout, and a record whose folder now holds another version.
+When an older copy changes state that a build needs, such as taking an offer,
+it leaves the next build to the newer copy's next run.
 """
 import json
 import os
@@ -267,7 +267,7 @@ def test_without_a_trustworthy_record_an_older_copy_builds_as_before(home):
     with then("it builds as before, since it can not tell which is newer"):
         assert points_into(home, unversioned)
 
-    with when("a newer checkout outside the plugin cache, as --plugin-dir or Cursor runs, builds"):
+    with when("a newer checkout outside the plugin cache, as --plugin-dir runs, builds"):
         set_version(home.plugin, "0.99.0")
         step(home, home.plugin, "apply")
         assert stamp(home) == {"version": "0.99.0", "root": home.plugin}

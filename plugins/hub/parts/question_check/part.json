@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": ["AskUserQuestion"]}},
-  "reason_not_in": {"cursor": "Cursor's docs describe no question tool a hook can check."},
   "does": "Opens a question dialog only when it carries what the user needs to answer it.",
   "children": [
     {

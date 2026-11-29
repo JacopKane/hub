@@ -5,6 +5,6 @@
   "kind": "skill",
   "default": "off",
   "offer_when": "true",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "does": "Hands writing work to the user's own writing skill, or says in one line how to add one."
 }

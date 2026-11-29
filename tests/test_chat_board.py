@@ -401,19 +401,3 @@ def test_the_board_text_fits_the_hub_command_and_points_only_to_hub_commands(hom
     with then("the answer names /hub board, not a terminal command"):
         assert missing.returncode != 0
         assert "/hub board lists the chats" in missing.stderr and "hubctl" not in missing.stderr
-
-
-def test_in_cursor_nothing_is_written_and_the_board_says_cursor_chats_are_not_visible(home, chats):
-    with given("chat_board is on"):
-        board_on(home)
-    with when("Cursor sends its hook input for the same events"):
-        chats.cursor("beforeSubmitPrompt", prompt="Go.")
-        chats.cursor("stop")
-    with then("nothing is written"):
-        assert not os.path.exists(os.path.join(home.state, "board", "chats"))
-    with and_("hub board lists the Claude Code chats with one line that Cursor chats are not visible"):
-        text = home.step("board").stdout
-        assert text.count("Cursor chats are not visible") == 1
-    with and_("hub doctor names chat_board and its reason"):
-        doctor = home.step("doctor", check=False).stdout
-        assert "chat_board" in doctor and "Cursor" in doctor

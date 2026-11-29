@@ -5,8 +5,8 @@
   "kind": "style",
   "default": "off",
   "offer_when": "true",
-  "runs_in": ["claude_code", "cursor"],
-  "does": "An output style with a status block around each step, short plain replies, linked references and big jobs handed to agents. Cursor gets it as start text.",
+  "runs_in": ["claude_code"],
+  "does": "An output style with a status block around each step, short plain replies, linked references and big jobs handed to agents.",
   "children": [
     {"id": "status_block", "kind": "instruction", "default": "on", "cost": "start text",
      "does": "Shows what is done, what is next, what was assumed and what the user must decide, before and after each step."},

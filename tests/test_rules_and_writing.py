@@ -1,5 +1,5 @@
 """Slice 7: the working rules, the path rules, the output style, the writing
-skill and the link check, each a part with its own switches in both tools."""
+skill and the link check, each a part with its own switches."""
 import hashlib
 import json
 import os
@@ -13,7 +13,7 @@ import pytest
 
 from conftest import DASH, FIXTURES, PLUGIN, REPO, load_fixture
 from steps import and_, given, then, when
-from test_start_text_and_links import SLOT_LIMIT, read, session_start, slot_files, text_of, use_cursor_beta
+from test_start_text_and_links import SLOT_LIMIT, read, session_start, slot_files, text_of
 
 STYLE_NAME = "hub-style"
 EVAL = os.path.join(REPO, "evals", "shared_link_changes_nothing")
@@ -51,56 +51,39 @@ def write_claude_settings(home, data, indent=4):
         handle.write(json.dumps(data, indent=indent) + "\n")
 
 
-def file_read(home, tool, path, session):
+def file_read(home, path, session):
     """A PostToolUse for a read of path. Returns the context the hook added."""
-    if tool == "claude_code":
-        data = load_fixture("claude_code", "PostToolUse.Read.json")
-        data.update(cwd=home.work, session_id=session, tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}")
-    else:
-        data = load_fixture("cursor", "postToolUse.Read.json")
-        data.update(cwd=home.work, workspace_roots=[home.work], conversation_id=session,
-                    tool_use_id=f"call_{session}_{os.urandom(3).hex()}")
+    data = load_fixture("claude_code", "PostToolUse.Read.json")
+    data.update(cwd=home.work, session_id=session, tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}")
     data["tool_input"] = {"file_path": path}
-    return hook_context(home, tool, "PostToolUse", data)
+    return hook_context(home, "PostToolUse", data)
 
 
-def file_edit(home, tool, path, session):
-    if tool == "claude_code":
-        data = load_fixture("claude_code", "PostToolUse.Read.json")
-        data.update(cwd=home.work, session_id=session, tool_name="Edit",
-                    tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}")
-    else:
-        data = load_fixture("cursor", "postToolUse.Read.json")
-        data.update(cwd=home.work, workspace_roots=[home.work], conversation_id=session, tool_name="Edit",
-                    tool_use_id=f"call_{session}_{os.urandom(3).hex()}")
+def file_edit(home, path, session):
+    data = load_fixture("claude_code", "PostToolUse.Read.json")
+    data.update(cwd=home.work, session_id=session, tool_name="Edit",
+                tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}")
     data["tool_input"] = {"file_path": path, "old_string": "True", "new_string": "1 == 1"}
-    return hook_context(home, tool, "PostToolUse", data)
+    return hook_context(home, "PostToolUse", data)
 
 
-def hook_output(home, tool, event, data):
+def hook_output(home, event, data):
     lib = os.path.join(home.plugin, "lib", "hub")
-    if tool == "claude_code":
-        args = [sys.executable, "-I", os.path.join(lib, "dispatch.py"), event]
-    else:
-        names = {"PostToolUse": "postToolUse", "Stop": "stop"}
-        args = [sys.executable, "-I", os.path.join(lib, "adapters", "cursor_hooks.py"), names[event]]
+    args = [sys.executable, "-I", os.path.join(lib, "dispatch.py"), event]
     process = home.run(args, cwd=data.get("cwd"), stdin=json.dumps(data))
     assert not home.errors(), home.errors()
     return json.loads(process.stdout) if process.stdout.strip() else {}
 
 
-def hook_context(home, tool, event, data):
-    output = hook_output(home, tool, event, data)
-    if tool == "claude_code":
-        return output.get("hookSpecificOutput", {}).get("additionalContext", "")
-    return output.get("additional_context", "")
+def hook_context(home, event, data):
+    return hook_output(home, event, data).get("hookSpecificOutput", {}).get("additionalContext", "")
 
 
 def reply_ends(home, message, active=False):
     """A Claude Code Stop with the reply's text. Returns the reason it was sent back, or ""."""
     data = load_fixture("claude_code", "Stop.json")
     data.update(cwd=home.work, last_assistant_message=message, stop_hook_active=active)
-    output = hook_output(home, "claude_code", "Stop", data)
+    output = hook_output(home, "Stop", data)
     return output.get("reason", "") if output.get("decision") == "block" else ""
 
 
@@ -110,19 +93,10 @@ def run_keys(home, code):
     return home.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {lib!r}); {code}"])
 
 
-def style_section(home, flag):
-    """The text inside one marked section of the shipped style."""
-    text = read(os.path.join(home.plugin, "parts", "hub_style", "style.md"))
-    match = re.search(rf"<!-- hub:section {re.escape(flag)} -->\n(.*?)\n<!-- hub:end -->", text, re.S)
-    assert match, flag
-    return match.group(1).strip()
-
-
 # scenarios
 
 def test_turning_off_one_rule_removes_only_that_sentence_and_the_slots_keep_whole_rules_in_tree_order(home):
-    with given("working_rules, tier_rule and hub_style are on, and the profile lists Cursor with the Cursor beta on"):
-        use_cursor_beta(home)
+    with given("working_rules, tier_rule and hub_style are on"):
         home.install()
         home.step("on", "working_rules")
         home.step("on", "tier_rule")
@@ -143,15 +117,9 @@ def test_turning_off_one_rule_removes_only_that_sentence_and_the_slots_keep_whol
         assert positions == sorted(positions)
         assert text_of(home, "tier_rule", "delegate_when.md") in after
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
-    with and_("the same rule is gone from Cursor's slot set"):
-        cursor_text, _ = session_start(home, "cursor")
-        assert gone_text not in cursor_text
-        knowledge = [text for flag, text in rules if ".knowledge." in flag and flag != gone_flag]
-        assert all(text in cursor_text for text in knowledge)
-        assert len(read(os.path.join(home.state, "slots", "cursor", "1.md"))) < SLOT_LIMIT
 
 
-def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home, tool):
+def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):
     with given("path_rules is on, in a repo with tests/test_app.py"):
         home.install()
         home.step("on", "path_rules")
@@ -162,21 +130,21 @@ def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home, 
         tests_text = text_of(home, "path_rules", "tests.md")
         other = os.path.join(home.work, "README.md")
     with when("the agent reads tests/test_app.py, and then edits it"):
-        first = file_read(home, tool, path, "s1")
-        second = file_edit(home, tool, path, "s1")
+        first = file_read(home, path, "s1")
+        second = file_edit(home, path, "s1")
     with then("the first PostToolUse adds the tests text, and the second adds nothing"):
         assert tests_text in first
         assert second == ""
     with and_("a file that matches no rule adds nothing"):
-        assert file_read(home, tool, other, "s1") == ""
+        assert file_read(home, other, "s1") == ""
     with when("a new session reads it again"):
-        again = file_read(home, tool, path, "s2")
+        again = file_read(home, path, "s2")
     with then("the text comes once more"):
         assert tests_text in again
     with when("path_rules.tests is off"):
         home.step("off", "path_rules.tests")
     with then("nothing comes"):
-        assert file_read(home, tool, path, "s3") == ""
+        assert file_read(home, path, "s3") == ""
 
 
 def test_an_output_style_the_user_picks_becomes_a_pinned_choice_with_one_line(home):
@@ -335,34 +303,6 @@ def test_link_check_sends_a_reply_back_once_for_a_local_file_the_terminal_can_no
         assert reply_ends(home, "I saved it to ~/notes/plan.md and shot.png.") == ""
         reason = reply_ends(home, "The fix is in #123, see ~/notes/fix.md.")
         assert "#123" in reason and "~/notes/fix.md" not in reason, reason
-
-
-def test_cursor_gets_the_style_as_rule_text(home):
-    with given("a profile that lists Cursor, with the Cursor beta on"):
-        use_cursor_beta(home)
-        home.install()
-    with when("hub_style is on and apply runs"):
-        home.step("on", "hub_style")
-        cursor_text, _ = session_start(home, "cursor")
-        claude_text, _ = session_start(home)
-    with then("Cursor's slot set holds the style's sections that run"):
-        for flag in ("hub_style.status_block", "hub_style.linked_sources", "hub_style.delegation_section"):
-            assert style_section(home, flag) in cursor_text
-        assert "<!-- hub:" not in cursor_text and "keep-coding-instructions" not in cursor_text
-    with and_("nothing is written for Cursor as an output style, and Claude Code gets the style as a style"):
-        for root, folders, names in os.walk(os.path.join(home.root, ".cursor")):
-            assert not [name for name in folders + names if "style" in name], root
-        assert style_section(home, "hub_style.status_block") not in claude_text
-        assert os.path.islink(style_link(home))
-    with when("one section of the style is off"):
-        home.step("off", "hub_style.linked_sources")
-        cursor_text, _ = session_start(home, "cursor")
-    with then("Cursor's text and Claude Code's built copy both leave it out"):
-        assert style_section(home, "hub_style.linked_sources") not in cursor_text
-        assert style_section(home, "hub_style.status_block") in cursor_text
-        built = read(style_link(home))
-        assert style_section(home, "hub_style.linked_sources") not in built
-        assert os.path.realpath(style_link(home)).startswith(os.path.realpath(home.state))
 
 
 REMOTE_PART, REMOTE_KEY = "remote_control", "remoteControlAtStartup"

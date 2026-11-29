@@ -1,7 +1,7 @@
 {
   "name": "hub",
-  "version": "0.20.9",
-  "description": "One settings file for the parts of your Claude Code and Cursor setup, each with its own switch. Cursor support is in beta and untested.",
+  "version": "0.20.10",
+  "description": "One settings file for the parts of your Claude Code setup, each with its own switch.",
   "author": {"name": "JacopKane"},
   "license": "MIT",
   "types": "./mod/types/index.d.ts"

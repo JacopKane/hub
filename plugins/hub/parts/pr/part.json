@@ -4,7 +4,7 @@
   "family": "rules",
   "kind": "skill",
   "default": "on",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "commands": {
     "pr-check": {"script": "check_body.py", "does": "Check a PR body file, or - for stdin, for its shape, mentions, bare references and em dashes, with pr-check <file> [--json]."},
     "pr-night": {"script": "night.py", "does": "Say as JSON whether steps that notify people wait for the morning."}

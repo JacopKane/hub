@@ -3,9 +3,9 @@
 - A local settings file that git tracks. Such a file comes with every clone,
   so hub treats it like a project file, and it can not lower a privacy flag.
 - Start text that needs more than eight slots. It names each instruction that
-  did not fit, in Claude Code, and in Cursor when the Cursor link runs.
-- A user's agent with the same name as one of hub's, in Claude Code or in
-  Cursor. hub keeps the user's file and makes no link or copy of its own.
+  did not fit.
+- A user's agent with the same name as one of hub's. hub keeps the user's
+  file and makes no link of its own.
 - A Claude Code settings file that did not parse at the last apply, so a
   key hub writes there, such as outputStyle, stays as it is.
 - A section marker in a shipped file that names a value its option does not take.
@@ -19,18 +19,13 @@
   `mod-command --json`, which keeps the record in mod-command.json.
 
 report() also names what runs, the start text it costs, and each beta part
-(untested, off by default) with whether it is on, as "beta" in the JSON. When the Cursor
-link runs, it names each flag that runs in Claude Code but not in Cursor, with
-the reason from its manifest. The text puts those flags in a "Runs in Claude
-Code only:" section after the warnings. doctor --json gives the report
-as JSON.
+(untested, off by default) with whether it is on, as "beta" in the JSON.
+doctor --json gives the report as JSON.
 
 part_lines adds what each running part says about itself. A handler that
 has doctor(flags) returns [(level, text)], with level "note" or "warning",
-and each line starts with the part's id. A part that is on but runs only in
-Claude Code gets a note with its reason from cursor_gaps when Cursor is
-linked, and the log the hooks keep for the doctor is named with its newest
-line. report() holds these lines and terminal_lines as "part_lines", and the
+and each line starts with the part's id. The log the hooks keep for the
+doctor is named with its newest line. report() holds these lines and terminal_lines as "part_lines", and the
 text prints each as "level: text" after the warnings.
 
 terminal_lines names the terminal hub sees (tmux, iTerm or plain) while a
@@ -59,24 +54,16 @@ def warnings(cwd=None):
         found.append(f"git tracks {path}, so hub treats it like a project file and ignores any privacy "
                      f"flag it lowers. If the file is only yours, stop tracking it with "
                      f"git rm --cached {path}")
-    resolved = files.read_json(files.state_path("resolved.json"), {}) or {}
-    cursor_runs = resolved.get("tools", {}).get("cursor", {}).get("flags", {}).get("cursor_link", {}).get("runs")
-    for tool, name in (("claude_code", "Claude Code"), ("cursor", "Cursor")):
-        if tool == "cursor" and not cursor_runs:
-            continue
-        left_out = slots.left_out(tool)
-        if left_out:
-            room = (f"more than {slots.COUNT} slots" if slots.count(tool) > 1
-                    else f"more than the {slots.LIMIT:,} characters of one string")
-            found.append(f"the start text in {name} needs {room}, so these "
-                         f"instructions are left out: {', '.join(left_out)}. Switch off some start text "
-                         f"to make room.")
+    left_out = slots.left_out("claude_code")
+    if left_out:
+        found.append(f"the start text in Claude Code needs more than {slots.COUNT} slots, so these "
+                     f"instructions are left out: {', '.join(left_out)}. Switch off some start text "
+                     f"to make room.")
     for clash in links.clashes():
-        if clash.get("kind") == "not_a_file":
-            found.append(f"{clash['path']} is not a plain file, so hub did not write it and leaves it as it is.")
+        if "skipped" not in clash:
+            # hub 0.20.7 wrote such a record for a folder. The next apply replaces it.
             continue
-        name = "Claude Code" if clash["tool"] == "claude_code" else "Cursor"
-        found.append(f"your agent {clash['path']} has the name {clash['part']}, so in {name} hub made no "
+        found.append(f"your agent {clash['path']} has the name {clash['part']}, so in Claude Code hub made no "
                      f"{clash['skipped']} and your agent stays as it is.")
     for key, unread in sorted(keys.unreadable().items()):
         found.append(keys.unreadable_line(key, unread))
@@ -85,25 +72,6 @@ def warnings(cwd=None):
     if made:
         found.append(f"hub made {made.get('made', os.path.join(links.claude_dir(), 'agents'))}, so hub's "
                      f"agents show from the next new session.")
-    return found
-
-
-def cursor_gaps(data=None):
-    """{part, flag, tool, reason} for each flag that runs in Claude Code, not in Cursor, and says why.
-
-    Empty unless the Cursor link runs. data is the resolved state. Without it, the last resolved.json is used.
-    """
-    if data is None:
-        data = files.read_json(files.state_path("resolved.json"), {}) or {}
-    claude = data.get("tools", {}).get("claude_code", {}).get("flags", {})
-    cursor = data.get("tools", {}).get("cursor", {}).get("flags", {})
-    if not cursor.get("cursor_link", {}).get("runs"):
-        return []
-    found = []
-    for flag_id, node in tree_module.load(files.PARTS_DIR).nodes.items():
-        reason = (node.data.get("reason_not_in") or {}).get("cursor")
-        if reason and claude.get(flag_id, {}).get("runs") and not cursor.get(flag_id, {}).get("runs"):
-            found.append({"part": flag_id.split(".")[0], "flag": flag_id, "tool": "cursor", "reason": reason})
     return found
 
 
@@ -213,7 +181,7 @@ def report(cwd=None):
              "start_text": apply.cost("claude_code")["total"]["start_text"],
              "beta": [{"part": part.id, "runs": flags[part.id]["runs"]}
                       for part in tree.parts if part.stage == tree_module.BETA],
-             "cursor_gaps": cursor_gaps(data), "problems": problems(cwd),
+             "problems": problems(cwd),
              "part_lines": [{"level": level, "text": text} for level, text in part_lines(cwd) + terminal_lines(cwd)]}
     # The band's failed checks counter reads this, so the band never runs the checks itself.
     failed = len(found["problems"]) + sum(1 for line in found["part_lines"] if line["level"] == "warning")
@@ -231,9 +199,6 @@ def render(found):
     lines += [f"{line['level']}: {line['text']}" for line in found["part_lines"]]
     if not found["problems"] and all(line["level"] != "warning" for line in found["part_lines"]):
         lines.append("No problems found.")
-    if found["cursor_gaps"]:
-        lines.append("Runs in Claude Code only:")
-        lines += [f"  {gap['flag']}: {gap['reason']}" for gap in found["cursor_gaps"]]
     return "\n".join(lines) + "\n"
 
 
@@ -257,7 +222,6 @@ def part_lines(cwd=None):
     data = resolve.current(cwd)
     section = data["tools"]["claude_code"]
     records = section["flags"]
-    only_in_claude = {gap["flag"]: gap["reason"] for gap in cursor_gaps(data)}
     flags = dispatch.Flags(section, data.get("texts", {}), "claude_code", resolve.load_profile())
     found = []
     for part in tree_module.load(files.PARTS_DIR).parts:
@@ -270,9 +234,6 @@ def part_lines(cwd=None):
             except Exception as error:  # one broken part never hides the others
                 own = [("warning", f"its own check failed ({type(error).__name__}).")]
             found.extend((level, f"{part.id}: {text}") for level, text in own)
-        reason = only_in_claude.get(part.id)
-        if reason:
-            found.append(("note", f"{part.id}: it is on but runs only in Claude Code. {reason}"))
     log = doctor_log_line()
     if log:
         found.append(("note", log))

@@ -7,7 +7,7 @@
 
 A fact the user typed is pinned, and a scan or the tuner never changes it.
 Conditions in part.json read the profile through view(), which also puts
-this machine's facts at the top, such as profile.tools.cursor, and counts
+this machine's facts at the top, such as profile.tools.claude_code, and counts
 the machines.
 """
 import copy

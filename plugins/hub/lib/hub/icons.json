@@ -86,13 +86,6 @@
       "label": "next session"
     },
     {
-      "id": "claude_code_only",
-      "glyph": "CC",
-      "meaning": "Runs only in Claude Code.",
-      "plain": "Claude Code only",
-      "label": "Claude Code only"
-    },
-    {
       "id": "folded",
       "glyph": "▸",
       "meaning": "The row hides its children.",

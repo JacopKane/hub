@@ -11,7 +11,6 @@
     "PostToolUse": {"tools": ["AskUserQuestion"]},
     "UserPromptSubmit": {"tools": []}
   },
-  "reason_not_in": {"cursor": "Cursor's docs describe no question tool a hook can check."},
   "commands": {"away": {"script": "away.py", "does": "Set, clear or show the away state, with away set \"<reason>\" [--hours N], away clear and away status."}},
   "does": "Tells a chat when the user is away, so it keeps working while a question waits. It never holds a question.",
   "children": [

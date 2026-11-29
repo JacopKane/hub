@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": []}},
-  "reason_not_in": {"cursor": "hub reads the context size from Claude Code's transcript files, and Cursor does not write them."},
   "does": "Tells a chat or an agent when its context gets big, because every step reads all of it again, and the main chat when the project's ledger or memory grows past its limits. It never stops a call.",
   "children": [
     {

@@ -1,6 +1,6 @@
 """hub's internal step, which the switch skill and the mod run. lib/hub_switch.py only starts this.
 
-    hub show [--all] [--tool claude_code|cursor]     the screen as text, or the old table with --json
+    hub show [--all] [--tool claude_code]            the screen as text, or the old table with --json
     hub screen --json [--all] [--tool ...] [--band]  the screen model every door draws
     hub on|off <flag>       hub set <flag> <value>...          hub pin <flag>
     hub undo [id]           hub no <part>                      hub history [--json]

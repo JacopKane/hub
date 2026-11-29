@@ -37,13 +37,12 @@ def test_the_end_of_session_check_sees_a_hub_entry_added_to_a_tool_folder(tmp_pa
         (agents / "mine.md").write_text("x")
         (agents / "hub-old.md").write_text("x")
         before = hub_entries(str(tmp_path))
-    with when("a run adds a hub agent, a Cursor agent and the Cursor plugin folder, and the user adds a file"):
+    with when("a run adds a hub agent and a hub skill folder, and the user adds a file and a skill of their own"):
         (agents / "hub-new.md").write_text("x")
         (agents / "other.md").write_text("x")
-        (tmp_path / ".cursor" / "agents").mkdir(parents=True)
-        (tmp_path / ".cursor" / "agents" / "hub-scout.md").write_text("x")
-        (tmp_path / ".cursor" / "plugins" / "local" / "hub").mkdir(parents=True)
-    with then("only the three hub entries are reported"):
+        (tmp_path / ".claude" / "skills" / "hub-pr").mkdir(parents=True)
+        (tmp_path / ".claude" / "skills" / "mine").mkdir(parents=True)
+    with then("only the two hub entries are reported"):
         found = new_hub_entries(before, hub_entries(str(tmp_path)))
         assert sorted(os.path.relpath(path, str(tmp_path)) for path in found) == [
-            ".claude/agents/hub-new.md", ".cursor/agents/hub-scout.md", ".cursor/plugins/local/hub"]
+            ".claude/agents/hub-new.md", ".claude/skills/hub-pr"]

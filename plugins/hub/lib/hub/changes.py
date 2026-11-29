@@ -112,7 +112,7 @@ def on_value(node):
 
 
 # Options that name a model. A release can move their default to a newer model.
-MODEL_CHOICES = ("model", "effort_map")
+MODEL_CHOICES = ("model",)
 
 
 def drops_default(node, by):

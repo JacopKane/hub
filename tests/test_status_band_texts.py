@@ -24,7 +24,7 @@ def read(path):
 
 def readme_cells(name):
     rows = [line for line in read(os.path.join(REPO, "README.md")).split("\n")
-            if line.startswith("| ") and line.count("|") == 6]
+            if line.startswith("| ") and line.count("|") == 5]
     return next([cell.strip() for cell in row.split("|")[1:-1]] for row in rows
                 if row.split("|")[1].strip() == name)
 

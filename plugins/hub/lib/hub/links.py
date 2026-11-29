@@ -3,19 +3,17 @@
     ~/.claude/agents/hub-<id>.md        link to parts/<id>/agent.md or its built copy
     ~/.claude/skills/hub-<id>/          link to parts/<id>/skill/ or its built copy
     ~/.claude/output-styles/hub-style.md  link to parts/<id>/style.md or its built copy
-    ~/.cursor/plugins/local/hub/        hub's own folder, its hooks call this copy
-    ~/.cursor/agents/hub-<id>.md        a copy with Cursor's model name
 
 Every entry goes into ~/.local/state/claude-hub/links.json with the part, the
-kind and the type (link, file or folder). Hub changes or removes only an
+kind and the type (link, file or folder). hub now makes only links. The file
+and folder entries are Cursor copies an earlier hub made, and apply removes
+them like any entry that is no longer wanted. Hub changes or removes only an
 entry it recorded and that is still as hub left it. A path that is in the way
 and is not hub's own stays as it is, and apply names it in one line.
 
 When the user has an agent of the same plain name, such as builder.md, hub
-makes no link, says why in one line, and offers to switch. Cursor reads both
-~/.cursor/agents and ~/.claude/agents, so a user's agent of the same name in
-either keeps hub from writing its Cursor copy. Every clash goes into
-clashes.json, and hub's doctor names it. Taking the offer
+makes no link, says why in one line, and offers to switch. Every clash goes
+into clashes.json, and hub's doctor names it. Taking the offer
 moves the user's file to ~/.local/state/claude-hub/held/agents/, and undo moves
 it back. A hub link the user deleted turns its part off, pinned, as if the
 user had turned it off. An old terminal link from an earlier hub is removed
@@ -31,7 +29,6 @@ planned or had before, inside that target's root. Any other path drops out of
 the record and stays as it is.
 """
 import hashlib
-import importlib.util
 import os
 import shutil
 
@@ -55,10 +52,6 @@ class LinkError(ValueError):
 
 def claude_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(files.home(), ".claude")
-
-
-def cursor_dir():
-    return os.path.join(files.home(), ".cursor")
 
 
 def agent_path(part_id):
@@ -185,12 +178,7 @@ def repair():
 def plan(entry, before):
     """The record line saved before a step makes or changes an entry."""
     record = {key: entry[key] for key in ("path", "part", "kind", "type")}
-    if entry["type"] == "link":
-        record.update(target=entry["target"], root=link_root(entry))
-    elif entry["type"] == "file":
-        record["sha"] = sha(entry["content"])
-    else:
-        record["files"] = {name: sha(text) for name, text in entry["content"].items()}
+    record.update(target=entry["target"], root=link_root(entry))
     record["state"] = "planned"
     if before is not None:
         record["before"] = before
@@ -299,36 +287,11 @@ def user_agents(folder=None):
     return found
 
 
-def load_cursor_handler():
-    path = os.path.join(files.PARTS_DIR, "cursor_link", "handler.py")
-    spec = importlib.util.spec_from_file_location("hub_part_cursor_link", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def model_pairs(effort_map):
-    return dict(item.split("=", 1) for item in effort_map or [] if "=" in item)
-
-
-def cursor_model(values, shipped, effort_map, shipped_map=()):
-    """Cursor's name for the agent's model. A model missing from the user's table gets the id hub ships for it."""
-    models = {**model_pairs(shipped_map), **model_pairs(effort_map)}
-    model = values.get("model") or shipped.get("model")
-    if not model:
-        return None
-    mapped = models.get(model, model)
-    effort = values.get("effort")
-    return f"{mapped}[effort={effort}]" if effort else mapped
-
-
 def wanted(tree, resolved, lines):
     """The entries this apply should leave in place, and the offers. Builds the copies first."""
     claude = resolved["tools"]["claude_code"]["flags"]
-    cursor = resolved["tools"]["cursor"]["flags"]
     entries, offers, listing, found = [], [], {}, []
     clashes = user_agents()
-    cursor_clashes = dict(clashes, **user_agents(os.path.join(cursor_dir(), "agents")))
     for part in tree.parts:
         folder = os.path.join(files.PARTS_DIR, part.id)
         if part.kind == "agent" and os.path.isfile(os.path.join(folder, "agent.md")):
@@ -345,23 +308,6 @@ def wanted(tree, resolved, lines):
                     built, changed = build.build(text, part, claude, shipped)
                     entries.append(copy_entry("agent", part, link, shipped, built, changed))
                     listing[part.id] = listing_cost(built)
-            copies = cursor[part.id]["runs"] and cursor.get("cursor_link.agent_copies", {}).get("runs")
-            path = os.path.join(cursor_dir(), "agents", f"{PREFIX}{part.id}.md")
-            if copies and part.id in cursor_clashes:
-                found.append({"part": part.id, "tool": "cursor", "path": cursor_clashes[part.id], "skipped": path})
-                lines.append(f"hub did not write {path}, because your agent {cursor_clashes[part.id]} has the "
-                             f"name {part.id} too, and Cursor reads it.")
-            elif copies:
-                built, _changed = build.build(text, part, cursor, shipped)
-                lines_, body = build.split(built)
-                head = build.keep_only(lines_, ("name", "description"))
-                model = cursor_model(build.option_values(part, cursor), build.front_matter(text),
-                                     cursor["cursor_link.agent_copies.effort_map"]["value"],
-                                     tree.get("cursor_link.agent_copies.effort_map").data.get("default"))
-                if model:
-                    head.append(f"model: {model}")
-                entries.append({"path": path, "part": part.id, "kind": "cursor_agent", "type": "file",
-                                "content": build.join(head, body)})
         if part.kind == "skill" and claude[part.id]["runs"] and os.path.isdir(os.path.join(folder, "skill")):
             shipped = os.path.join(folder, "skill")
             text = files.read_text(os.path.join(shipped, "SKILL.md")) or ""
@@ -376,10 +322,6 @@ def wanted(tree, resolved, lines):
             shipped = os.path.join(folder, "style.md")
             built, changed = build.build(files.read_text(shipped) or "", part, claude, shipped)
             entries.append(copy_entry("style", part, style_path(), shipped, built, changed))
-    if cursor.get("cursor_link.plugin", {}).get("runs"):
-        rendered = load_cursor_handler().plugin_files(files.PLUGIN_ROOT, files.PLUGIN_ROOT)
-        entries.append({"path": os.path.join(cursor_dir(), "plugins", "local", "hub"), "part": "cursor_link",
-                        "kind": "cursor_plugin", "type": "folder", "content": rendered})
     files.write_json(files.state_path(CLASHES), {"clashes": found})
     return entries, offers, listing
 
@@ -478,50 +420,20 @@ def link_root(entry):
     return files.state_dir() if "built" in entry else files.PLUGIN_ROOT
 
 
-def put(entry, before, lines, blocked):
-    """Make one wanted entry over nothing or over hub's own entry before.
-
-    Returns the record line, and whether a link changed. In a folder, a file
-    that is there and is not hub's stays as it is, with one line, and a link
-    or a folder where a file belongs is added to blocked.
-    """
+def put(entry):
+    """Make one wanted link over nothing or over hub's own entry. Returns the record line, and whether it changed."""
     path, record = entry["path"], {key: entry[key] for key in ("path", "part", "kind", "type")}
-    if entry["type"] == "link":
-        rebuild = "built" in entry and not built_copy_matches(entry)
-        relink = rebuild or not os.path.islink(path) or os.readlink(path) != entry["target"]
-        # Written before the change, so an apply that stops halfway still asks for a reload.
-        if relink and entry["kind"] == "skill":
-            ask_for_skill_reload()
-        if rebuild:
-            write_built(entry)
-        record.update(target=entry["target"], root=link_root(entry))
-        if relink:
-            replace_link(path, entry["target"])
-        return record, relink
-    if entry["type"] == "file":
-        record["sha"] = sha(entry["content"])
-        if files.read_text(path) != entry["content"]:
-            files.write_text(path, entry["content"])
-        return record, False
-    os.makedirs(path, exist_ok=True)
-    known = (before or {}).get("files") or {}
-    record["files"] = {}
-    for name, text in sorted(entry["content"].items()):
-        target = os.path.join(path, name)
-        now = folder_file_sha(path, name)
-        linked = link_on_the_way(path, name) or (os.path.lexists(target) and now is None)
-        if linked or (os.path.lexists(target) and now != known.get(name) and now != sha(text)):
-            lines.append(f"hub left {target} as it is, because it is not a file hub made.")
-            if linked:
-                blocked.append({"part": entry["part"], "tool": "cursor", "path": target, "kind": "not_a_file"})
-            continue
-        if now != sha(text):
-            files.write_text(target, text)
-        record["files"][name] = sha(text)
-    for name, old in sorted(known.items()):
-        if name not in entry["content"] and folder_file_sha(path, name) == old:
-            os.unlink(os.path.join(path, name))
-    return record, False
+    rebuild = "built" in entry and not built_copy_matches(entry)
+    relink = rebuild or not os.path.islink(path) or os.readlink(path) != entry["target"]
+    # Written before the change, so an apply that stops halfway still asks for a reload.
+    if relink and entry["kind"] == "skill":
+        ask_for_skill_reload()
+    if rebuild:
+        write_built(entry)
+    record.update(target=entry["target"], root=link_root(entry))
+    if relink:
+        replace_link(path, entry["target"])
+    return record, relink
 
 
 def clear_stale_built(entries):
@@ -546,7 +458,7 @@ def reconcile(tree, resolved, lines, held=()):
     """
     entries, offers, listing = wanted(tree, resolved, lines)
     old = {entry["path"]: entry for entry in repair()}
-    record, skills_changed, blocked = [], False, []
+    record, skills_changed = [], False
 
     def save(*marked):
         write_record(record + list(old.values()) + list(marked))
@@ -571,7 +483,7 @@ def reconcile(tree, resolved, lines, held=()):
             listing.pop(entry["part"], None)
             continue
         save(plan(entry, before))
-        made, changed = put(entry, before, lines, blocked)
+        made, changed = put(entry)
         record.append(made)
         save()
         skills_changed = skills_changed or (changed and entry["kind"] == "skill")
@@ -593,8 +505,6 @@ def reconcile(tree, resolved, lines, held=()):
         save()
     clear_stale_built(entries)
     write_record(record)
-    if blocked:
-        files.write_json(files.state_path(CLASHES), {"clashes": clashes() + blocked})
     files.write_json(files.state_path(OFFERS), {"offers": offers})
     # Written again at the end, in case a session that started during this apply already took the first mark.
     if skills_changed:

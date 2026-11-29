@@ -6,12 +6,11 @@ Every part of your Claude Code setup gets its own switch.
 
 hub is a plugin for Claude Code. It puts the parts of a Claude Code setup in one settings file and gives each part its own switch. There is no extra command to learn. You tell Claude what to change in plain words, such as "turn off the status band". The parts include agents for different kinds of work, writing rules, a status band above the prompt and a coordinator chat. The coordinator is one chat that passes your request to the chats that own each topic and reports back in one place. That is the main purpose of hub, so the coordinator is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.9. It is early software, so expect changes that break things.
+hub is at version 0.20.10. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
 - Working today are the settings file and its switches, a first-run setup, the status band, agent tiers, writing rules, and the coordinator chat with a chat board.
-- Cursor support is in beta and untested. It works only from a checkout of this repo, not from the plugin install.
 - Still planned is a sandbox command.
 
 ## Install
@@ -53,7 +52,6 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 Known limits:
 
 - `/hub` and the status band are optional extras. They work where Claude Code loads plugin mods. Without the mod, plain words still switch parts and uninstall hub. Lowering a protection, pinning a value and taking or declining an offer need `/hub`.
-- In Cursor, a protection can not be lowered. Lower it with `/hub` in Claude Code instead.
 - Restarting chats from hub works only in iTerm2 or tmux.
 
 ## How hub compares
@@ -130,47 +128,46 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 36 parts, and how they start</summary>
+<summary>Core and all 35 parts, and how they start</summary>
 
-| Part | What it does | Starts | Runs in | To switch it, say |
-|---|---|---|---|---|
-| core | Holds the settings, the dispatcher and the private words list | on | Claude Code, Cursor | Always on |
-| tuner | Sets hub up on the first run, then turns off what you keep ignoring and offers what you need | on | Claude Code, Cursor | "turn off the tuner" |
-| hub_style | An output style with a status block, short replies and linked sources | off | Claude Code, Cursor | "turn on the hub style" |
-| humanize | Hands writing work to your own writing skill, or says how to add one | off | Claude Code, Cursor | "turn on humanize" |
-| pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | Claude Code, Cursor | "turn off pr_gif" |
-| link_check | Sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open | off | Claude Code, Cursor | "turn on the link check" |
-| path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | off | Claude Code, Cursor | "turn on the path rules" |
-| working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | Claude Code, Cursor | "turn on the working rules" |
-| pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | Claude Code, Cursor | "turn off the PR rules" |
-| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | Claude Code, Cursor | "turn on own repos" |
-| scout | A small, cheap agent for one mechanical job (Haiku) | on | Claude Code, Cursor | "turn off scout" |
-| researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | off | Claude Code, Cursor | "turn on researcher" |
-| worker | An agent that carries out an exact plan (Sonnet, medium effort) | off | Claude Code, Cursor | "turn on worker" |
-| builder | An agent for work that needs judgement (Opus, high effort) | off | Claude Code, Cursor | "turn on builder" |
-| reviewer | A read-only agent for code and text review (Opus, high effort) | off | Claude Code, Cursor | "turn on reviewer" |
-| planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | off | Claude Code, Cursor | "turn on planner" |
-| critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | Claude Code, Cursor | "turn on critic" |
-| tier_rule | Start text that says which agent tier fits a job | off | Claude Code, Cursor | "turn on the tier rule" |
-| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | Claude Code | "turn on the context budget" |
-| handback_cap | Keeps an agent's report under a word cap | off | Claude Code | "turn on the hand-back cap" |
-| live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | Claude Code | "turn on live notes" |
-| away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | Claude Code | "turn on the away guard" |
-| knowledge_only | Reminds the chat to explain shared material and change nothing | off | Claude Code | "turn on knowledge only" |
-| question_check | Opens a question dialog only when it carries enough context to answer | off | Claude Code | "turn on the question check" |
-| chrome_lock | Lets one chat at a time drive Chrome | off | Claude Code | "turn on the Chrome lock" |
-| sentry_write_gate | Experimental. Asks before a Sentry tool changes what the team sees | off | Claude Code | "turn on the Sentry gate" |
-| slack_write_gate | Experimental. Lets a chat read Slack but never post | off | Claude Code | "turn on the Slack gate" |
-| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | Claude Code | Turn it off in `/hub` |
-| chat_board | Shows every chat as busy, idle, offline or needs you | off | Claude Code | "turn on the chat board" |
-| chat_names | Sends a message by chat name to the live chat of that name | off | Claude Code | "turn on chat names" |
-| task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | Claude Code | "turn on the task list" |
-| permission_relay | Shows the coordinator the permission prompts waiting in other chats. It approves nothing | off | Claude Code | "turn on the permission relay" |
-| queue | Holds a message to an idle chat for a short time, so two quick messages wake it once | off | Claude Code | "turn on the queue" |
-| restart | Restarts the running chats, each under its own name | off | Claude Code | "turn on restart" |
-| status_band | Two rows above the prompt with your other chats, hub's state, recent changes and offers | on | Claude Code | "turn off the status band" |
-| remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | Claude Code | "turn off remote control" |
-| cursor_link | Beta. Gives Cursor the same parts, hooks and agents | off | Claude Code, Cursor | "turn on the Cursor link" |
+| Part | What it does | Starts | To switch it, say |
+|---|---|---|---|
+| core | Holds the settings, the dispatcher and the private words list | on | Always on |
+| tuner | Sets hub up on the first run, then turns off what you keep ignoring and offers what you need | on | "turn off the tuner" |
+| hub_style | An output style with a status block, short replies and linked sources | off | "turn on the hub style" |
+| humanize | Hands writing work to your own writing skill, or says how to add one | off | "turn on humanize" |
+| pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | "turn off pr_gif" |
+| link_check | Sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open | off | "turn on the link check" |
+| path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | off | "turn on the path rules" |
+| working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | "turn on the working rules" |
+| pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
+| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | "turn on own repos" |
+| scout | A small, cheap agent for one mechanical job (Haiku) | on | "turn off scout" |
+| researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | off | "turn on researcher" |
+| worker | An agent that carries out an exact plan (Sonnet, medium effort) | off | "turn on worker" |
+| builder | An agent for work that needs judgement (Opus, high effort) | off | "turn on builder" |
+| reviewer | A read-only agent for code and text review (Opus, high effort) | off | "turn on reviewer" |
+| planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | off | "turn on planner" |
+| critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | "turn on critic" |
+| tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
+| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
+| handback_cap | Keeps an agent's report under a word cap | off | "turn on the hand-back cap" |
+| live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
+| away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
+| knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
+| question_check | Opens a question dialog only when it carries enough context to answer | off | "turn on the question check" |
+| chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
+| sentry_write_gate | Experimental. Asks before a Sentry tool changes what the team sees | off | "turn on the Sentry gate" |
+| slack_write_gate | Experimental. Lets a chat read Slack but never post | off | "turn on the Slack gate" |
+| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | Turn it off in `/hub` |
+| chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |
+| chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
+| task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
+| permission_relay | Shows the coordinator the permission prompts waiting in other chats. It approves nothing | off | "turn on the permission relay" |
+| queue | Holds a message to an idle chat for a short time, so two quick messages wake it once | off | "turn on the queue" |
+| restart | Restarts the running chats, each under its own name | off | "turn on restart" |
+| status_band | Two rows above the prompt with your other chats, hub's state, recent changes and offers | on | "turn off the status band" |
+| remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |
 
 Each part also has smaller switches inside it, such as an agent's model and effort. They switch the same way.
 

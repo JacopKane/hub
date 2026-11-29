@@ -6,8 +6,7 @@
   "default": "on",
   "privacy": "guard",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "The settings, the dispatcher and the values other parts share.",
   "children": [

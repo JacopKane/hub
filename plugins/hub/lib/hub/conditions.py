@@ -1,7 +1,7 @@
 """A small condition language for `default`, `relevant_if` and `offer_when`.
 
 It is parsed by hand and never passed to eval. It knows dot names into the
-profile (`profile.tools.cursor`), the facts in FACTS, numbers, quoted strings,
+profile (`profile.chats_running`), the facts in FACTS, numbers, quoted strings,
 bare words as strings (`on`, `warn`), the comparisons, `and`, `or`, `not`,
 `in`, parentheses and `x if condition else y`. A name followed by `(` is
 refused, so a manifest can never call a function.

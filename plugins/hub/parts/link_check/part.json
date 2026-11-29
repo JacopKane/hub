@@ -5,7 +5,7 @@
   "kind": "hook",
   "default": "off",
   "offer_when": "true",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "handlers": {"Stop": {"tools": []}},
   "does": "Sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open, so every reference can be opened.",
   "children": [

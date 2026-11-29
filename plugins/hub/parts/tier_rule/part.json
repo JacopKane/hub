@@ -4,7 +4,7 @@
   "family": "tiers",
   "kind": "rule",
   "default": "off",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": ["Agent"], "runs_in": ["claude_code"]}},
   "does": "Start text that tells the main chat which agent tier fits a job.",
   "children": [
@@ -54,7 +54,6 @@
       "runs_in": ["claude_code"],
       "signals": ["untiered", "refused"],
       "cost": "per use",
-      "reason_not_in": {"cursor": "Cursor's Task input is known only from its docs, so hub does not stop agent calls there yet."},
       "does": "Stops an agent call that sets no model and starts no tier agent, and names the tiers that run. While it is off, it only counts such calls.",
       "children": [
         {"id": "allowed", "kind": "option", "type": "list", "default": [],

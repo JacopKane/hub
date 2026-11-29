@@ -47,7 +47,6 @@ OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
 STRIP_LINES = 5
 REMOTE_TASKS = "tasks show only for chats on this machine"
-NOT_CURSOR = "Cursor chats are not visible to hub, so this board shows Claude Code chats only."
 # /hub prints at most 15 body lines (surfaces.md, the /hub zones). A card takes 3.
 BODY_LINES = 15
 CARD_LINES = 3
@@ -484,7 +483,7 @@ def task_row(card, plain=False):
     return "  ".join(f"{glyph(task.get('state'), plain, table)} {task['text']}" for task in tasks)
 
 
-def render(data, plain=False, show_cursor_line=True, every=False):
+def render(data, plain=False, every=False):
     """/hub board as text: header, strip, title line, cards and next line.
 
     The cards fill at most BODY_LINES lines. One more line then counts the rest
@@ -519,8 +518,6 @@ def render(data, plain=False, show_cursor_line=True, every=False):
         lines += [title.rstrip(), "  " + now_text(card), "  " + task_row(card, plain)]
     if len(cards) > shown:
         lines.append(f"{len(cards) - shown} more chats. /hub board --all shows every chat.")
-    if show_cursor_line:
-        lines.append(NOT_CURSOR)
     lines.append(f"next: /hub board tasks{dot}/hub board show <chat>")
     return "\n".join(lines) + "\n"
 

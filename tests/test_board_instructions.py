@@ -3,8 +3,8 @@
 keep_task_line is start text that tells each chat to keep its task line with
 `hub board task`. read_board is a coordinator skill section that needs
 chat_board. The doctor says how old the chat listing is, that Claude Code's
-own task list is not copied, and why the board does not run in Cursor. The
-chats have made-up names and fake processes, as in the other board scenarios.
+own task list is not copied. The chats have made-up names and fake processes,
+as in the other board scenarios.
 """
 import json
 import os
@@ -169,11 +169,10 @@ def test_the_doctor_says_how_old_the_listing_is_on_the_board_clock(home):
             assert "holds no chat listing yet" in doctor(home)
 
 
-def test_the_doctor_names_the_task_list_source_and_the_cursor_reason_once(home):
+def test_the_doctor_names_the_task_list_source(home):
     with given("chat_board is on"):
         home.install()
         home.step("on", "chat_board")
-        reason = json.loads(read(part_file(home, "chat_board", "part.json")))["reason_not_in"]["cursor"]
     with when("the doctor runs"):
         text = doctor(home)
     with then("it says each chat writes its own task list, and Claude Code's own list is not copied"):
@@ -181,8 +180,6 @@ def test_the_doctor_names_the_task_list_source_and_the_cursor_reason_once(home):
                    for line in board_lines(text))
     with and_("no chat_board line names hubctl, because the user's doors are /hub, the pane and the band"):
         assert not any("hubctl" in line for line in board_lines(text))
-    with and_("it gives the reason chat_board does not run in Cursor exactly once"):
-        assert text.count(reason) == 1
     with and_("every chat_board line is a note, so the band's failed checks count does not grow"):
         assert board_lines(text) and all(line.startswith("note: ") for line in board_lines(text))
     with when("chat_board is off"):

@@ -16,21 +16,14 @@ FAMILIES = ["core", "setup", "tiers", "chats", "questions", "gates", "rules", "l
 PART_KINDS = {"core", "hook", "agent", "skill", "rule", "style", "mod", "extra"}
 NODE_KINDS = {"behavior", "instruction", "option", "group"}
 TYPES = {"switch", "mode", "list", "text", "number", "choice"}
-TOOLS = ["claude_code", "cursor"]
+TOOLS = ["claude_code"]
 COSTS = {"none", "listing", "start text", "per use"}
 # guard: a project file may raise it, never lower it, and a guarded list adds up over the scopes.
 # loosens: on makes the checks weaker, so a project file may only set it off. Children take guard.
 PRIVACY = {"guard", "loosens", "none"}
-CURSOR_EVENT_NAMES = {
-    "PreToolUse": "preToolUse", "PostToolUse": "postToolUse", "SessionStart": "sessionStart",
-    "SessionEnd": "sessionEnd",
-    "UserPromptSubmit": "beforeSubmitPrompt", "Stop": "stop", "SubagentStop": "subagentStop",
-    "PreCompact": "preCompact",
-}
-# Events only Claude Code sends. A handler for one of them may not run in Cursor.
-CLAUDE_ONLY_EVENTS = ("PostToolUseFailure", "Notification", "PermissionRequest", "PermissionDenied")
-# Every event a part may handle, in the order the hooks files list them.
-EVENTS = (*CURSOR_EVENT_NAMES, *CLAUDE_ONLY_EVENTS)
+# Every event a part may handle, in the order the hooks file lists them.
+EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "SubagentStop",
+          "PreCompact", "PostToolUseFailure", "Notification", "PermissionRequest", "PermissionDenied")
 SWITCH_VALUES = ["off", "on"]
 # A beta part or flag is untested. It defaults off, is never offered, and every door names its group.
 STAGES = {"beta"}
@@ -38,7 +31,7 @@ BETA, BETA_LABEL = "beta", "Beta, untested"
 BETA_NOTE = "{part} is in beta and untested. Type /hub off {part} to turn it off."
 
 NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "needs", "needs_any",
-               "relevant_if", "signals", "cost", "text", "privacy", "reason_not_in", "range", "check",
+               "relevant_if", "signals", "cost", "text", "privacy", "range", "check",
                "stage", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "offer_when", "never_offered", "handlers", "requires",
                              "keeps_on_uninstall", "commands", "when_switched"}
@@ -181,9 +174,6 @@ def _check_node(node, problems, part_dir):
             runs_in = spec.get("runs_in", TOOLS)
             if not isinstance(runs_in, list) or any(tool not in TOOLS for tool in runs_in):
                 problems.append(f"{where}: {node.id}: handlers.{event}.runs_in names an unknown tool in {runs_in!r}")
-            elif event in CLAUDE_ONLY_EVENTS and "cursor" in node.runs_in and "cursor" in runs_in:
-                problems.append(f"{where}: {node.id}: Cursor has no {event} event, so the handler can not run "
-                                "in Cursor")
         if node.handlers and not os.path.isfile(os.path.join(part_dir, "handler.py")):
             problems.append(f"{where}: {node.id}: handlers are named but handler.py is missing")
     elif node.kind not in NODE_KINDS:
@@ -194,9 +184,6 @@ def _check_node(node, problems, part_dir):
         problems.append(f"{where}: {node.id}: a {node.type} needs a list of values")
     elif node.type == "mode" and "off" not in node.values:
         problems.append(f"{where}: {node.id}: a mode needs off among its values")
-    for tool in data.get("reason_not_in", {}):
-        if tool not in TOOLS:
-            problems.append(f"{where}: {node.id}: reason_not_in names an unknown tool {tool!r}")
     if node.privacy not in PRIVACY:
         problems.append(f"{where}: {node.id}: privacy must be one of {sorted(PRIVACY)}")
     if data.get("cost") is not None and data["cost"] not in COSTS:
@@ -234,10 +221,7 @@ def _check_node(node, problems, part_dir):
 
 
 def _check_stage(node, problems, where):
-    """A beta flag defaults off and a beta part is never offered, so only the user turns one on.
-
-    A flag that runs only in Cursor must be beta, because hub's Cursor support is untested.
-    """
+    """A beta flag defaults off and a beta part is never offered, so only the user turns one on."""
     data = node.data
     if "stage" in data:
         if data["stage"] not in STAGES:
@@ -248,8 +232,6 @@ def _check_stage(node, problems, where):
         problems.append(f"{where}: {node.id}: a beta flag needs a beta part, because the doors mark beta on the part")
     if node.stage == BETA and node.parent is None and "offer_when" in data:
         problems.append(f"{where}: {node.id}: a beta part is never offered, so it can not have offer_when")
-    if node.runs_in == ["cursor"] and node.stage != BETA:
-        problems.append(f"{where}: {node.id}: it runs only in Cursor, so it must be beta (\"stage\": \"beta\")")
 
 
 def _check_commands(node, problems, where, part_dir):

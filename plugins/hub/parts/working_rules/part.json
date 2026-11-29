@@ -6,8 +6,7 @@
   "default": "off",
   "offer_when": "true",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "Start text with working rules for shared links, questions, reading first, writing, published text, delivery and judgement.",
   "children": [

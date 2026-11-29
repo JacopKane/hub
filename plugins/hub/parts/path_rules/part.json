@@ -5,7 +5,7 @@
   "kind": "rule",
   "default": "off",
   "offer_when": "true",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "handlers": {"PostToolUse": {"tools": ["Edit", "Read", "Write"]}},
   "does": "Gives the rules for UI, tests or docs the first time a chat reads or changes a matching file, so they cost nothing until then.",
   "children": [

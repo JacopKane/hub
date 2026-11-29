@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"UserPromptSubmit": {"tools": []}},
-  "reason_not_in": {"cursor": "Cursor's beforeSubmitPrompt can only let a prompt through or block it, so it can not add a reminder."},
   "does": "Reminds the chat to explain shared material, such as a link, a paste or an image, and to change nothing.",
   "children": [
     {

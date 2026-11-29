@@ -7,7 +7,7 @@
   "values": ["off", "warn", "block"],
   "default": "warn",
   "privacy": "guard",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "relevant_if": "repos_with_remote != 0",
   "does": "A made-up guard for the tests, with a mode, children, options and signals. It has no handler, so it checks nothing.",
   "children": [

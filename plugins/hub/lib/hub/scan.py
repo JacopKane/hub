@@ -126,13 +126,9 @@ def run(cwd=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         claude_version = pool.submit(program, ["claude", "--version"])
         auth = pool.submit(program, ["claude", "auth", "status"])
-        cursor_version = pool.submit(program, ["cursor", "--version"])
         git_user = pool.submit(program, ["git", "config", "user.name"])
         repo = pool.submit(repo_facts, cwd)
-        cursor = os.path.isdir(os.path.join(home, ".cursor")) or cursor_version.result() is not None
         tools = {"claude_code": version(claude_version.result())}
-        if cursor:
-            tools["cursor"] = version(cursor_version.result()) or "found"
         repo_path, repo_info = repo.result()
         found = {
             "host": socket.gethostname().split(".")[0],

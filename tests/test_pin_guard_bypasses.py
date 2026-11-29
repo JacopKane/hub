@@ -15,12 +15,9 @@ import subprocess
 import sys
 import time
 
-import pytest
-
 from steps import and_, given, then, when
 
 TOOL_CALL = {"AI_AGENT": "claude-code_2-1-319_agent", "CLAUDECODE": "1"}
-CURSOR_TOOL_CALL = {"CURSOR_AGENT": "1"}
 GATE = "demo_gate"
 SECRETS = "demo_gate.secrets"
 DASHES = "demo_gate.dashes"
@@ -59,12 +56,11 @@ def write_answer(home, answer):
 # Protected flags and the user doors
 
 
-@pytest.mark.parametrize("caller", [TOOL_CALL, CURSOR_TOOL_CALL], ids=["claude_code", "cursor"])
-def test_a_command_the_model_runs_can_not_lower_a_gate_or_a_privacy_check(home, caller):
+def test_a_command_the_model_runs_can_not_lower_a_gate_or_a_privacy_check(home):
     with given("hub is installed and nobody changed the gate"):
         home.install()
     with when("the model runs hub off for the gate and a privacy check, and set for the gate's mode"):
-        as_model(home, caller)
+        as_model(home)
         tries = [home.step("off", GATE, check=False), home.step("off", SECRETS, check=False),
                  home.step("set", GATE, "off", check=False)]
     with then("each is refused, and the refusal says to ask the user"):
@@ -366,7 +362,7 @@ def write_while_the_step_waits_at_the_lock(home, args, change_user_file, from_th
     os.makedirs(home.state, exist_ok=True)
     env, stdin = home.env, None
     if from_the_mod:
-        env = {name: value for name, value in home.env.items() if name not in (*TOOL_CALL, *CURSOR_TOOL_CALL, "HUB_DOOR")}
+        env = {name: value for name, value in home.env.items() if name not in (*TOOL_CALL, "HUB_DOOR")}
         stdin = subprocess.PIPE
     with open(os.path.join(home.state, "settings.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

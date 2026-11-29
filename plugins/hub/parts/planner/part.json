@@ -5,8 +5,7 @@
   "kind": "agent",
   "default": "off",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "An agent for plans, task splits and specs that code will follow. It writes only the plan file.",
   "children": [
@@ -20,7 +19,7 @@
         "opus"
       ],
       "default": "opus",
-      "does": "The model planner runs on. Cursor gets the mapped name."
+      "does": "The model planner runs on."
     },
     {
       "id": "effort",

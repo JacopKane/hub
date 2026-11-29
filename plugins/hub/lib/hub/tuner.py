@@ -40,7 +40,7 @@ AGENT_TUNING = "## Tuning"
 # A check the user went past often enough is turned off.
 WENT_PAST_MIN_WARNINGS = 10
 WENT_PAST_SHARE = 0.8
-TOOLS = ("claude_code", "cursor")
+TOOLS = ("claude_code",)
 
 # Builder runs that edit nothing are read-only work, which the cheaper researcher does.
 BUILDER = "builder"

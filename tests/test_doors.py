@@ -4,7 +4,6 @@ the step and the /hub command print one screen model, built by screen.py and
 printed by textview.py. Every scenario runs the real step in a temporary
 HOME, on the made-up day 9 fixture where it needs one.
 """
-import importlib.util
 import json
 import os
 import re
@@ -14,7 +13,6 @@ import time
 
 from conftest import FIXTURES, PLUGIN
 from steps import and_, given, then, when
-from test_start_text_and_links import use_cursor_beta
 
 DAY9 = os.path.join(FIXTURES, "day9")
 DASHES = "demo_gate.dashes"
@@ -197,11 +195,6 @@ def test_status_band_first_digit_takes_1_to_7(home):
     with then("4 is kept, and 8 is refused with the range"):
         assert home.settings()["flags"]["status_band.first_digit"]["value"] == 4
         assert too_big.returncode == 1 and "1 to 7" in too_big.stderr
-    with and_("the band runs in Claude Code only, and the row carries the CC mark"):
-        flags = home.show("--all", "--tool", "cursor")["flags"]
-        assert flags["status_band"]["runs"] is False
-        rows = {part["id"]: part for family in screen(home)["families"] for part in family["parts"]}
-        assert rows["status_band"]["claude_code_only"] is True
 
 
 def test_an_older_line_keeps_its_undo_only_while_its_flag_holds_the_value_it_set(home):
@@ -458,7 +451,7 @@ def test_the_doctor_names_broken_links_the_cost_an_untested_version_and_disable_
         os.remove(link)
         os.symlink(os.path.join(home.root, "gone.md"), link)
         home.write_json(os.path.join(home.plugin, "tested-versions.json"),
-                        {"claude_code": ["2.1.287"], "cursor": []})
+                        {"claude_code": ["2.1.287"]})
         home.write_json(os.path.join(home.root, ".claude", "settings.json"), {"disableAllHooks": True})
     with when("the user runs hub doctor and hub doctor --json"):
         text = home.step("doctor").stdout
@@ -597,11 +590,9 @@ def test_the_shipped_tested_versions_file_lists_the_recorded_claude_version():
 
 
 # The switch skill. In Claude Code /hub is the mod's command, and a skill named hub would
-# block it (slice 0 fact 14), so the plugin's skill is switch there. Cursor runs no mods,
-# so cursor_link gives Cursor the same skill under the name hub.
+# block it (slice 0 fact 14), so the plugin's skill is switch.
 
 CLAUDE_SKILL = os.path.join(PLUGIN, "skills", "switch", "SKILL.md")
-CURSOR_SKILL = "cursor/skills/hub/SKILL.md"
 COMMAND = re.compile(r"^python3 -I (\S+/lib/hub_switch\.py) <words>$", re.MULTILINE)
 
 
@@ -612,15 +603,6 @@ def skill_parts(text):
     return dict(line.split(": ", 1) for line in head.splitlines()), body
 
 
-def cursor_link_handler():
-    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-    spec = importlib.util.spec_from_file_location(
-        "cursor_link_handler", os.path.join(PLUGIN, "parts", "cursor_link", "handler.py"))
-    handler = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(handler)
-    return handler
-
-
 def run_skill_command(home, text, words):
     """Run the one command a skill's text names, with the user's words, as the model would."""
     found = COMMAND.findall(text)
@@ -628,7 +610,7 @@ def run_skill_command(home, text, words):
     return home.run(["python3", "-I", found[0], *words])
 
 
-def test_the_hub_skill_is_switch_in_claude_code_and_hub_in_cursor():
+def test_the_hub_skill_is_named_switch_so_the_mods_hub_command_can_register():
     with given("the plugin's skills folder"):
         names = sorted(os.listdir(os.path.join(PLUGIN, "skills")))
     with then("no skill there is named hub, so the mod's /hub can register"):
@@ -642,39 +624,21 @@ def test_the_hub_skill_is_switch_in_claude_code_and_hub_in_cursor():
         assert "disable-model-invocation" not in head
         assert COMMAND.findall(body) == ["${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py"]
         assert head["allowed-tools"] == "Bash(python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py *)"
-    with when("cursor_link renders the Cursor plugin for a copy in a folder with a space"):
-        rendered = cursor_link_handler().plugin_files(PLUGIN, "/opt/my tools/hub")
-        manifest = json.loads(rendered[".cursor-plugin/plugin.json"])
-        cursor_head, cursor_body = skill_parts(rendered[CURSOR_SKILL])
-    with then("Cursor gets the skill as hub, from the folder its manifest names"):
-        assert manifest["skills"] == "./cursor/skills/"
-        assert cursor_head["name"] == "hub"
-        assert cursor_head["description"] == head["description"]
-    with and_("without Claude Code's keys, and with the copy's step in place of the plugin root"):
-        assert set(cursor_head) == {"name", "description"}
-        assert "${CLAUDE_" not in cursor_body
-        assert cursor_body == body.replace("python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py",
-                                           "python3 -I '/opt/my tools/hub/lib/hub_switch.py'")
 
 
-def test_the_command_each_hub_skill_names_changes_a_flag_and_prints_the_row(home):
-    with given("hub installed with Cursor in the profile and the Cursor beta on"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
+def test_the_command_the_switch_skill_names_changes_a_flag_and_prints_the_row(home):
+    with given("hub is installed"):
         home.install()
-        cursor_skill = os.path.join(home.root, ".cursor", "plugins", "local", "hub", *CURSOR_SKILL.split("/"))
         with open(CLAUDE_SKILL) as handle:
             claude_text = handle.read().replace("${CLAUDE_PLUGIN_ROOT}", home.plugin)
-        with open(cursor_skill) as handle:
-            cursor_text = handle.read()
     with when('Claude Code runs its skill\'s command with the words "off demo_gate.dashes"'):
         done = run_skill_command(home, claude_text, ["off", DASHES])
     with then("hub.json holds the change, and hub's step printed the changed row"):
         assert home.settings()["flags"][DASHES] == {"by": "user", "value": "off"}
         assert DASHES in done.stdout and "off" in done.stdout.split(DASHES, 1)[1]
-    with when('Cursor runs its copy\'s command with the words "on demo_gate.dashes"'):
-        done = run_skill_command(home, cursor_text, ["on", DASHES])
-    with then("the same hub.json changes back, because both skills start the installed step"):
+    with when('Claude Code runs the same command with the words "on demo_gate.dashes"'):
+        done = run_skill_command(home, claude_text, ["on", DASHES])
+    with then("the same hub.json changes back, because the skill starts the installed step"):
         assert home.settings()["flags"][DASHES]["value"] == "on"
         assert DASHES in done.stdout
     with and_("apply put no skill named hub in ~/.claude/skills"):

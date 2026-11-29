@@ -22,8 +22,8 @@ older hub ran (see old_jobs.py), adds a line to applies.jsonl, and writes
 resolved.json last. So a hook that finds resolved.json fresh also finds the
 files built from it. Then it runs the on and off commands of the parts that
 were switched (see switched.py). It returns the lines the step's apply prints.
-While cursor_link does not run, apply writes no Cursor slots and removes the
-old ones, since Cursor support is beta and off by default.
+It also removes the Cursor start text slots an earlier hub wrote, since hub
+no longer serves Cursor. links.reconcile removes that hub's Cursor copies.
 
 An older hub copy never builds over files that a newer copy built (see
 newest.py). Its run returns one line that says why. It also marks
@@ -68,7 +68,7 @@ REMOTE_PART, REMOTE_KEY = "remote_control", "remoteControlAtStartup"
 SESSION_LINK_KEY = "attribution.sessionUrl"  # false keeps the claude.ai link out of commits and pull requests
 # The Remote Control docs treat both the same, so either one keeps hub from turning it on.
 REMOTE_OPT_OUT = ("DO_NOT_TRACK", "DISABLE_TELEMETRY")
-CURSOR_PART = "cursor_link"
+OLD_SLOT_TOOL = "cursor"  # an earlier hub wrote start text slots for Cursor, which apply removes
 in_setup = False  # True while setup applies the user's replies (see setup_run)
 
 
@@ -103,14 +103,11 @@ def run(tree=None):
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
+    slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:
         flags = data["tools"][tool]["flags"]
-        if tool == "cursor" and not flags[CURSOR_PART]["runs"]:
-            slots.clear(tool)  # Cursor is beta, so while it is off hub writes nothing for it
-            cost[tool] = {"parts": {}, "total": {"start_text": 0}}
-            continue
-        texts, placed, _left_out = slots.write(tool, tree, flags, first=first_units(tool, tree, flags))
+        texts, placed, _left_out = slots.write(tool, tree, flags)
         parts = {}
         for _node_id, part_id, text in placed:
             parts.setdefault(part_id, {"listing": 0, "start_text": 0})["start_text"] += len(text)
@@ -162,14 +159,6 @@ def set_remote_control(data, lines, held=()):
     else:
         keys.release(REMOTE_KEY, lines)
         keys.release(SESSION_LINK_KEY, lines)
-
-
-def first_units(tool, tree, flags):
-    """Units that go before the tree's start text: the style as rule text, for Cursor."""
-    if tool != "cursor" or not flags.get("cursor_link.style_as_rule", {}).get("runs"):
-        return []
-    text = links.load_cursor_handler().style_text(tree, flags)
-    return [("cursor_link.style_as_rule", STYLE_PART, text)] if text else []
 
 
 def mark_group_parts(data):

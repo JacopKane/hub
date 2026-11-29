@@ -76,7 +76,6 @@ export type HubRow = {
   hidden_because: string | null
   cost: string
   next_session: boolean
-  claude_code_only: boolean
   stage: string | null
 }
 
