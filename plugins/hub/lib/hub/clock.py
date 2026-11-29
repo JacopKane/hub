@@ -25,14 +25,6 @@ def stamp(seconds=None):
     return time.strftime(TIME_FORMAT, time.gmtime(epoch() if seconds is None else seconds))
 
 
-def seconds(text):
-    """An ISO UTC time from stamp() as seconds since 1970, or None."""
-    try:
-        return calendar.timegm(time.strptime(str(text), TIME_FORMAT))
-    except ValueError:
-        return None
-
-
 def zone(name):
     """A tzinfo for the name, or None for the system's time zone."""
     if not name:

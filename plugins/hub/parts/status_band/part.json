@@ -19,7 +19,6 @@
       ]
     },
     {"id": "offers", "default": "on", "does": "Shows an offer with Turn on and No."},
-    {"id": "setup_ready", "default": "on", "does": "Says hub setup is ready, before the first run."},
     {"id": "chats", "default": "on", "needs": ["chat_board"],
      "does": "Shows your other chats with their state, and the question of a chat that needs you."},
     {"id": "tasks", "default": "on", "needs": ["chat_board"],

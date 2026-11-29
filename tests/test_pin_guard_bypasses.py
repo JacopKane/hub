@@ -316,14 +316,6 @@ def test_forged_signals_never_make_a_protected_flag_a_tuner_candidate(home):
         still_runs(home, SECRETS, "on")
         still_runs(home, GATE, "warn")
         assert flag(home, "tier_rule.guard")["runs"]
-    and_("the soften_gates flag says the tuner only offers a softer gate")
-    sys.path.insert(0, os.path.join(home.plugin, "lib"))
-    try:
-        from hub import tree
-        does = tree.load(os.path.join(home.plugin, "parts")).get("tuner.tune.soften_gates").does
-    finally:
-        sys.path.pop(0)
-    assert does.startswith("May offer")
 
 
 # Writes that land between the check and the write

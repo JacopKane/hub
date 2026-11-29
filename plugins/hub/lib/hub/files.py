@@ -26,13 +26,22 @@ STATE_NAME = CONFIG_NAME
 OLD_STATE_NAME = "hubctl"
 # Flags hub no longer has, which a settings file may still name: the terminal link, which put an older
 # hub's command on the PATH, the queue's flush job, the band's line time in hours, which is in minutes
-# now, the band's state line, which only counted the parts on, and the Cursor link, since hub no longer
-# serves Cursor. Loading the settings leaves them out, and the next write drops them.
+# now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
+# serves Cursor, and four flags no code ever read (three tuner switches and the band's setup line).
+# Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
                  "cursor_link", "cursor_link.plugin", "cursor_link.text_slots", "cursor_link.agent_copies",
                  "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
-                 "cursor_link.tuner_chat_line")
+                 "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
+                 "tuner.tune.unused_days", "status_band.setup_ready")
+# Parts hub removed. A settings file may still name any flag under them, so those go the same way.
+DROPPED_PARTS = ("pr_test_gate", "public_text_gate", "review_loop", "self_protection")
+
+
+def is_dropped_flag(name):
+    """Whether hub no longer has the flag, either on its own or with the part it belonged to."""
+    return name in DROPPED_FLAGS or str(name).split(".", 1)[0] in DROPPED_PARTS
 
 
 def home():
@@ -82,11 +91,9 @@ def move_old_config(old, new):
     except (OSError, ValueError):
         return  # hub reports a file it can not read when it loads the settings
     flags = data.get("flags") if isinstance(data, dict) else None
-    if not isinstance(flags, dict) or not any(name in flags for name in DROPPED_FLAGS):
+    if not isinstance(flags, dict) or not any(is_dropped_flag(name) for name in flags):
         return
-    for name in DROPPED_FLAGS:
-        flags.pop(name, None)
-    write_json(path, data)
+    write_json(path, dict(data, flags={name: entry for name, entry in flags.items() if not is_dropped_flag(name)}))
 
 
 def step_command():

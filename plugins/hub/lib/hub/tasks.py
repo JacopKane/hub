@@ -71,9 +71,6 @@ TEXTS = {
     "group_held": "HELD",
     "group_done": "DONE TODAY",
 }
-LABELS = ("Owner", "Call", "Model", "Now", "Cost", "Source")
-OUTCOMES = ("ok", "failed", "stopped", "gone")
-KINDS = ("agent", "job", "question", "wait", "timer")
 OPEN_STATES = ("running", "waiting_on_you", "waiting_on_chat", "held")
 SOURCES = {"agent": "agent", "shell": "background shell", "monitor": "monitor", "question": "question",
            "permission": "permission prompt", "message": "message", "timer": "timer"}

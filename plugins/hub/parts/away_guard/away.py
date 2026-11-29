@@ -8,9 +8,8 @@ The user is away while a set away state lasts, during the quiet hours until
 they type, or after idle_minutes with no typed prompt and no dialog answer.
 Idle time counts from the later of the last activity and the end of the last
 away state, so a state that just ended does not turn straight into silence.
-The files live in hub's state folder: away.json, last_active.json and
-away_urgent.jsonl. A broken file means not away, so a broken file never holds
-a question.
+The files live in hub's state folder: away.json and last_active.json. A
+broken file means not away, so a broken file never holds a question.
 """
 import json
 import os
@@ -27,10 +26,8 @@ from hub.clock import local as zoned_time  # noqa: E402
 PART = "away_guard"
 STATE = "away.json"
 ACTIVE = "last_active.json"
-URGENT_LOG = "away_urgent.jsonl"
 DEFAULT_HOURS = 12
 IDLE_MINUTES = 60
-URGENT = re.compile(r"^urgent:\s*(\S.*)", re.S)
 WINDOW = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 USAGE = 'usage: away set "<reason>" [--hours N] | away clear | away status'
 
@@ -167,26 +164,6 @@ def current(options):
     if now - base > options.idle_minutes * 60:
         return {"kind": "idle", "since": base, "until": None, "reason": f"silent since {show(base, options)}"}
     return None
-
-
-def urgent_reason(source):
-    """The why of an "urgent: <why>" mark, or None."""
-    match = URGENT.match(source) if isinstance(source, str) else None
-    return match.group(1).strip() if match else None
-
-
-def log_urgent(reason, session_id, cwd):
-    files.append_line(files.state_path(URGENT_LOG),
-                      {"time": clock.stamp(), "session_id": session_id, "cwd": cwd, "reason": reason})
-
-
-def urgent_count(since):
-    count = 0
-    for line in files.read_lines(files.state_path(URGENT_LOG)):
-        at = clock.seconds(line.get("time")) if isinstance(line, dict) else None
-        if at is not None and at >= since:
-            count += 1
-    return count
 
 
 def describe(state, options):
