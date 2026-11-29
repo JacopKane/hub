@@ -1553,7 +1553,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "id": "status_band",
           "name": "status_band",
           "depth": 0,
-          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat, or the newest change or offer with its buttons, and then the open tasks of every chat. These rows fold away after a few minutes, unless you are away.",
+          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's tasks. Done tasks stay for a day. These rows fold away after a few minutes, unless you are away.",
           "value": "on",
           "effective": "on",
           "runs": true,

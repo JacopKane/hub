@@ -28,8 +28,6 @@ export type HubBandFlags = {
   collapse_minutes: number
 }
 
-// The rows below the top row as the band last noted them, and since when they count as on screen. While
-// the user is away, each note moves since forward, so the rows stay until a few minutes after the user is back.
 // The band's task rows from the chat board. Each row is one task line with its width in cells. There
 // are at most four, the ones that wait on the user first, then a line with the count of the rest.
 export type HubBandTasks = {
@@ -38,6 +36,8 @@ export type HubBandTasks = {
   more_line: string | null
 }
 
+// The rows below the top row as the band last noted them, and when the last new row came. While the user
+// is away, each note moves since forward, so the rows stay until a few minutes after the user is back.
 export type HubHeldLine = { line: string | null; since: number }
 
 // What the mod's last session start found, as the step keeps it for the doctor.

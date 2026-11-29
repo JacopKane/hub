@@ -159,8 +159,9 @@ test('a change line older than status_band.notices.keep_minutes leaves the band,
   ])
 
   // An offer stays offer_keep_minutes, a day on a real model, since only the band and /hub take it.
+  // Then only the top row is left, with its features button.
   await clock.advance(10 * MINUTE)
-  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['features'])
   expect(await ui.find({ type: 'Text', text: /start text/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -174,7 +175,7 @@ test('status_band.first_digit moves the band keys', async ($, on) => {
   await ui.unmount()
 })
 
-test('with notices off the band shows the offer, and with offers off too, nothing', async ($, on) => {
+test('with notices off the band shows the offer, and with offers off too, only the top row', async ($, on) => {
   let screen = withBand({ notices: false })
   await start($, on, args => {
     if (args[0] === 'off') {
@@ -187,9 +188,9 @@ test('with notices off the band shows the offer, and with offers off too, nothin
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Button', key: 'offer:researcher:turn on' }))?.props.hotkey).toBe('2')
 
-  // With no line, no chats and no tasks the band leaves the space to the engine.
+  // With no line, no chats and no tasks the top row stays, so the features button is still there.
   await $.command.run({ command: 'hub', args: 'off status_band.offers', origin: TYPED })
-  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.props.key)).toEqual(['features'])
   expect(await ui.find({ type: 'Text', text: /start text/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -1787,8 +1788,8 @@ test('while away_guard counts the user away the rows stay, and they fold a few m
   await ui.unmount()
 })
 
-test('a change line folds with the tasks, collapse_minutes 0 keeps every row, and a failure line never folds', async ($, on) => {
-  const fake = { screen: withTasks(BOARD_TASKS, { notices: true }), fails: false }
+test('a change line that runs out does not bring the rows back, collapse_minutes 0 keeps every row, and a failure line never folds', async ($, on) => {
+  const fake = { screen: withTasks(BOARD_TASKS, { notices: true, collapse_minutes: 4 }), fails: false }
   const { clock } = await startWithTurns($, on, () =>
     fake.fails ? { exitCode: 1, stdout: '', stderr: 'the step broke' } : json(fake.screen),
   )
@@ -1796,12 +1797,15 @@ test('a change line folds with the tasks, collapse_minutes 0 keeps every row, an
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
   expect(await row(ui, 'event')).toBe(`${TUNER_LINE}  [ undo ]`)
   expect(await taskRows(ui)).toEqual(TASK_LINES)
-  await clock.advance(MINUTE)
-  // The tuner line leaves at 5 minutes old. That changes the rows, so they show for 3 more minutes.
-  await clock.advance(2 * MINUTE)
+  // The tuner line runs out 3 minutes in, at 5 minutes old. A row that goes away is not new, so the
+  // task rows keep their time and fold at 4 minutes.
+  await clock.advance(3 * MINUTE)
   expect(await row(ui, 'event')).toBeUndefined()
   expect(await taskRows(ui)).toEqual(TASK_LINES)
-  await clock.advance(3 * MINUTE)
+  await clock.advance(MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  await $.turn.complete(TURN)
+  await clock.settle()
   expect(await taskRows(ui)).toEqual([])
 
   fake.screen = withTasks(BOARD_TASKS, { collapse_minutes: 0 })
@@ -1826,5 +1830,27 @@ test('with an empty task ledger the band shows only its top row, with no empty t
   expect(await row(ui, 'event')).toBeUndefined()
   expect(await taskRows(ui)).toEqual([])
   expect(await texts(ui)).not.toContain('+0 more · /hub board tasks')
+  await ui.unmount()
+})
+
+test('with no other chats, an empty task ledger or folded rows still leave the top row with its features button', async ($, on) => {
+  const fake = { screen: withTasks(null, { chats: false }) }
+  const { clock } = await startWithTurns($, on, () => json(fake.screen))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  const top = await row(ui, 'top')
+  expect(top).toMatch(/^1 hub .*\[ features \]$/)
+  expect(await row(ui, 'event')).toBeUndefined()
+  expect(await taskRows(ui)).toEqual([])
+
+  // The tasks come, then fold after 3 minutes. The top row stays the whole time.
+  fake.screen = withTasks(BOARD_TASKS, { chats: false })
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(await taskRows(ui)).toEqual(TASK_LINES)
+  await clock.advance(3 * MINUTE)
+  expect(await taskRows(ui)).toEqual([])
+  expect(await row(ui, 'top')).toBe(top)
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.props.key)).toEqual(['features'])
   await ui.unmount()
 })

@@ -346,17 +346,27 @@ async function tick($: EngineInterface) {
   await noteHeld($, time)
 }
 
-// Any change in the rows starts their time on screen again. While the user is away, the time moves
-// with the clock, so the rows are still there when the user comes back.
+// A row that was not there at the last note, such as a new or changed task, question or change line.
+// A row that only goes away, like a change line that runs out, does not count as new.
+function hasNewRow(last: string | null, line: string | null) {
+  const before = new Set(last === null ? [] : last.split('\n'))
+  return line !== null && line.split('\n').some(row => !before.has(row))
+}
+
+// A new row starts the time on screen again. While the user is away, the time moves with the clock,
+// so the rows are still there when the user comes back.
 function nextHeld(last: HubHeldLine, line: string | null, away: boolean, time: number): HubHeldLine {
-  return line !== last.line || away ? { line, since: time } : last
+  if (hasNewRow(last.line, line) || away) {
+    return { line, since: time }
+  }
+  return line === last.line ? last : { line, since: last.since }
 }
 
 function bandTasks(screen: HubScreen) {
   return screen.band.tasks ? screen.board?.tasks ?? null : null
 }
 
-// The rows below the top row as one text, so any change in them counts as new.
+// The rows below the top row as one text, one line per row.
 function rowsText(line: Notice | null, tasks: HubBandTasks | null) {
   const texts = [line?.text ?? null, ...(tasks?.rows ?? []).map(row => row.line), tasks?.more_line ?? null]
   const shownTexts = texts.filter((text): text is string => text !== null)
@@ -376,7 +386,7 @@ async function noteHeld($: EngineInterface, time: number) {
 // The rows below the top row fold away after collapse_minutes on screen, unless the user is away. 0 keeps them.
 function folded(last: HubHeldLine, line: string, time: number, screen: HubScreen) {
   const minutes = screen.band.collapse_minutes
-  return minutes > 0 && screen.away === null && last.line === line && time - last.since >= minutes * MINUTE
+  return minutes > 0 && screen.away === null && !hasNewRow(last.line, line) && time - last.since >= minutes * MINUTE
 }
 
 // Splits the words after /hub as a shell would for plain quotes: "two words" stays one.
@@ -601,9 +611,6 @@ function shown(
   const line = isFolded ? null : found
   const tasks = isFolded ? null : foundTasks
   const prompts = waitingText(waiting)
-  if (line === null && tasks === null && chats === null && count <= 0 && prompts === '') {
-    return null
-  }
   const label = `${flags.first_digit} hub`
   const failed = count > 0 ? failedText(count) : null
   return {
