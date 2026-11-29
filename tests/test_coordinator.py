@@ -316,3 +316,45 @@ def test_the_coordinator_skill_keeps_hubs_purpose_with_every_section_off(home):
         assert "Permission prompts still need you in that chat's own window." in opening
         assert "lowers one of hub's protections" not in opening
         assert DASH not in opening
+
+
+def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptions(home):
+    with given("the coordinator is on, so the follow_through and topic_chat sections run"):
+        coordinator_on(home)
+        link = os.path.join(home.root, ".claude", "skills", "hub-coordinator")
+        with open(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+        def section(flag_id):
+            return shipped.split(f"<!-- hub:section {flag_id} -->\n")[1].split("<!-- hub:end -->")[0].strip()
+        follow = section("coordinator.instructions.follow_through")
+        topic = section("coordinator.instructions.topic_chat")
+        sweep = next(line for line in follow.splitlines() if "for a day or more" in line)
+    with then("the status round checks each task that has gone on for a day, is not done and the user has not seen"):
+        assert follow.index("Before each status, list the chats") < follow.index(sweep)
+        assert "time on its board row" in sweep
+        assert "no dialog has shown it" in sweep
+    with and_("the checklist covers all ten points, kept to the coordinator itself"):
+        for point in ("When it started", "Why it is not finished", "without the user's yes",
+                      "What its delay teaches", "When it will be done and usable", "if that date is missed",
+                      "Who watches it", "when it is delivered", "Its definition of done", "which were skipped"):
+            assert point in follow, point
+    with and_("the user sees only a stall, a missed date, a run with no output or a missing date or definition of done"):
+        assert "Show the user only the exceptions" in follow
+        assert "Never repeat all the answers" in follow
+        assert "on track gets nothing" in follow
+    with and_("a missing owner, date or definition of done is asked from the owning chat, never guessed"):
+        assert "ask that chat for it, and never guess" in follow
+    with and_("done means checked on real data after the first run, delivered, alarmed and owned"):
+        assert "checked on real data after its first run" in follow
+        assert "reached the user in a form they can use" in follow
+        assert "alarm" in follow and "one owner and a date" in follow
+    with and_("each topic chat names the owner, the date and the definition of done when a task starts"):
+        assert "owner" in topic and "definition of done" in topic
+        assert DASH not in follow and DASH not in topic
+    with when("the user turns off coordinator.instructions.follow_through"):
+        home.step("off", "coordinator.instructions.follow_through")
+    with then("the sweep leaves the built skill, and the topic chats are still asked for the owner and date"):
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            copy = handle.read()
+        assert sweep not in copy
+        assert topic in copy
