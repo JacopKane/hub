@@ -47,7 +47,7 @@
     },
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
-     "does": "Each coordinator prompt asks for the task sweep and names the board tasks that are not done and have not changed for a day."},
+     "does": "While board tasks are not done and have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {
