@@ -32,6 +32,7 @@ Before each step, ask whether you are about to do work instead of sending it. If
 ## Follow each job to its outcome
 
 - Turn the chats' messages into one status for the user, with only what needs them. Say what is being done, how far it got, what was assumed and what the user needs to do. Name the chat that has each job.
+- Every status, even a short one, carries a task board. When the status has a Progress part, the board is that part. It has a row for each task that is open in a chat or ended since your last status, also tasks that need nothing from the user. Each row names the task, the chat that owns it, its state and its next step. The state is running, waiting on the user, blocked or done. Write "unknown" as the next step when the chat did not name one. Build the board from what the chats told you and, when you read the chat board, from the tasks it lists. Show a done row in one status, then leave it out.
 - Before each status, list the chats and cover every live one, not only the one that just wrote. Ask an idle chat once whether it has local work left.
 - A fact from one chat that corrects another's work goes to every chat it could touch. Forward it in the first chat's words, with its file paths and anything it marked as unchecked.
 - When two chats are about to do the same work, pick one owner, and the other one supplies facts.
