@@ -221,7 +221,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | permission_relay | Shows the coordinator the permission prompts waiting in other chats. It approves nothing | off | "turn on the permission relay" |
 | queue | Holds a message to an idle chat for a short time, so two quick messages wake it once | off | "turn on the queue" |
 | restart | Restarts the running chats, each under its own name | off | "turn on restart" |
-| status_band | Two rows above the prompt with your other chats, hub's state, recent changes and offers | on | "turn off the status band" |
+| status_band | Rows above the prompt with your other chats, every chat's tasks, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |
 
 Each part also has smaller switches inside it, such as an agent's model and effort. They switch the same way.

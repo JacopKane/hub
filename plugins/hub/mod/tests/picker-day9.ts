@@ -57,17 +57,20 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
   ],
   "band": {
     "runs": true,
-    "state": true,
     "notices": true,
     "offers": true,
     "chats": false,
+    "tasks": false,
     "problems": true,
     "first_digit": 1,
     "keep_minutes": 5,
-    "offer_keep_minutes": 1440
+    "offer_keep_minutes": 1440,
+    "collapse_minutes": 3
   },
+  "away": null,
   "board": {
     "chats": null,
+    "tasks": null,
     "failed": 0,
     "coordinator": false
   },
@@ -1550,7 +1553,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "id": "status_band",
           "name": "status_band",
           "depth": 0,
-          "does": "Two rows above the prompt. The top row shows your other chats and the features button. The second shows the newest change or offer with its buttons, or hub's state when there is none.",
+          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat, or the newest change or offer with its buttons, and then the open tasks of every chat. These rows fold away after a few minutes, unless you are away.",
           "value": "on",
           "effective": "on",
           "runs": true,

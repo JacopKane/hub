@@ -115,6 +115,55 @@ def test_the_band_names_the_chat_that_needs_the_user_and_counts_the_rest(home, c
         assert zone["full"] == "! API  ○ LOBBY  ○ WEB"
 
 
+def test_the_band_lists_every_chats_tasks_with_the_one_that_waits_on_the_user_first(home, chats):
+    with given("four chats, where API needs the user, DOCS works on usage after 2 done tasks, and LOBBY is idle"):
+        board_on(home)
+        running = four_chats(home, chats)
+    with when("API keeps the task it asks about and the one after it, and LOBBY queues one"):
+        in_chat(home, running["API"], "board", "task", "now", "pick the retry limit")
+        in_chat(home, running["API"], "board", "task", "add", "write the retry test")
+        in_chat(home, running["LOBBY"], "board", "task", "add", "rebase the deck")
+        screen = screen_in(home, running["WEB"])
+    with then("WEB's band shows 4 todo rows: what waits on the user, what runs, then the queue"):
+        assert screen["band"]["tasks"] is True
+        tasks = screen["board"]["tasks"]
+        assert [row["line"] for row in tasks["rows"]] == [
+            "! pick the retry limit · API · waits on you · next: write the retry test",
+            "● usage · DOCS · running",
+            "○ write the retry test · API · queued",
+            "○ rebase the deck · LOBBY · queued",
+        ]
+        assert [row["state"] for row in tasks["rows"]] == ["needs_you", "working", "queued", "queued"]
+        assert all(row["cells"] == len(row["line"]) for row in tasks["rows"])
+    with and_("the two done tasks of DOCS wait under one more line that names where the full list is"):
+        assert tasks["more"] == 2
+        assert tasks["more_line"] == "+2 more · /hub board tasks"
+    with and_("the rows come from the same ledger as the board's task columns, so the two never disagree"):
+        columns = json.loads(in_chat(home, running["WEB"], "board", "--json"))["columns"]
+        listed = sorted(task["text"] for column in columns for task in column["tasks"])
+        assert listed == sorted(["pick the retry limit", "usage", "write the retry test", "rebase the deck",
+                                 "intro", "install"])
+    with when("the user turns off status_band.tasks"):
+        home.step("off", "status_band.tasks")
+        screen = screen_in(home, running["WEB"])
+    with then("the band has no task rows, and its chats zone stays"):
+        assert screen["band"]["tasks"] is False
+        assert screen["board"]["tasks"] is None
+        assert screen["board"]["chats"]["full"] == "! API  ● DOCS 2/3  ○ LOBBY"
+
+
+def test_with_an_empty_task_ledger_the_band_has_no_task_rows(home, chats):
+    with given("chat_board is on, and two chats run that keep no task on the board"):
+        board_on(home)
+        running = start(chats, "LOBBY", "WEB")
+        chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+    with then("the band has no task rows to draw, and still shows the other chat"):
+        screen = screen_in(home, running["WEB"])
+        assert screen["band"]["tasks"] is True
+        assert screen["board"]["tasks"] is None
+        assert screen["board"]["chats"]["full"] == "○ LOBBY"
+
+
 def test_the_band_counts_the_failed_checks_of_the_doctors_last_run(home, chats):
     with given("status_band.problems is on, and the doctor has run once"):
         board_on(home)

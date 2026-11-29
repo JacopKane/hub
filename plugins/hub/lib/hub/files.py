@@ -26,10 +26,10 @@ STATE_NAME = CONFIG_NAME
 OLD_STATE_NAME = "hubctl"
 # Flags hub no longer has, which a settings file may still name: the terminal link, which put an older
 # hub's command on the PATH, the queue's flush job, the band's line time in hours, which is in minutes
-# now, and the Cursor link, since hub no longer serves Cursor. Loading the settings leaves them out, and
-# the next write drops them.
+# now, the band's state line, which only counted the parts on, and the Cursor link, since hub no longer
+# serves Cursor. Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
-                 "status_band.notices.keep_hours",
+                 "status_band.notices.keep_hours", "status_band.state",
                  "cursor_link", "cursor_link.plugin", "cursor_link.text_slots", "cursor_link.agent_copies",
                  "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
                  "cursor_link.tuner_chat_line")

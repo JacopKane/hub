@@ -15,8 +15,8 @@ export type HubStripLine = {
 
 export type HubBandFlags = {
   runs: boolean
-  state: boolean
   notices: boolean
+  tasks: boolean
   offers: boolean
   chats: boolean
   problems: boolean
@@ -24,7 +24,21 @@ export type HubBandFlags = {
   // How many minutes a change, undo or update line stays, and how many an offer stays.
   keep_minutes: number
   offer_keep_minutes: number
+  // After how many minutes on screen the rows below the top row fold away, unless the user is away. 0 keeps them.
+  collapse_minutes: number
 }
+
+// The rows below the top row as the band last noted them, and since when they count as on screen. While
+// the user is away, each note moves since forward, so the rows stay until a few minutes after the user is back.
+// The band's task rows from the chat board. Each row is one task line with its width in cells. There
+// are at most four, the ones that wait on the user first, then a line with the count of the rest.
+export type HubBandTasks = {
+  rows: { line: string; cells: number; state: 'needs_you' | 'working' | 'queued' | 'done' }[]
+  more: number
+  more_line: string | null
+}
+
+export type HubHeldLine = { line: string | null; since: number }
 
 // What the mod's last session start found, as the step keeps it for the doctor.
 // shown says the band drew the clash line. A record from before 0.20.7 has no shown.
@@ -47,7 +61,9 @@ export type HubScreen = {
   header: { machine: string; use: string; parts_on: number; parts_total: number; start_text: number }
   strip: HubStripLine[]
   band: HubBandFlags
-  board: { chats: HubChatsZone | null; failed: number; coordinator: boolean }
+  // Since when away_guard counts the user away, in seconds. Null when away_guard does not run or the user is here.
+  away: number | null
+  board: { chats: HubChatsZone | null; tasks: HubBandTasks | null; failed: number; coordinator: boolean }
   hidden: number
   command_clash: HubCommandClash | null
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
@@ -130,6 +146,6 @@ export type HubRelay = { hub: boolean; waiting: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    hub: { band: HubBand; now: number; command: HubCommand; clashNew: boolean | null; clashDrawn: boolean; relay: HubRelay; tried: string; picker: HubPicker }
+    hub: { band: HubBand; now: number; command: HubCommand; clashNew: boolean | null; clashDrawn: boolean; relay: HubRelay; tried: string; picker: HubPicker; held: HubHeldLine }
   }
 }

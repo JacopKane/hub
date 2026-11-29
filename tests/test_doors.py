@@ -4,6 +4,7 @@ the step and the /hub command print one screen model, built by screen.py and
 printed by textview.py. Every scenario runs the real step in a temporary
 HOME, on the made-up day 9 fixture where it needs one.
 """
+import calendar
 import json
 import os
 import re
@@ -240,9 +241,9 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         day9(home)
         model = screen(home)
     with then("the band section holds the status_band flags at their defaults"):
-        assert model["band"] == {"runs": True, "state": True, "notices": True, "offers": True,
-                                 "chats": False, "problems": True, "first_digit": 1, "keep_minutes": 5,
-                                 "offer_keep_minutes": 24 * 60}
+        assert model["band"] == {"runs": True, "notices": True, "offers": True,
+                                 "chats": False, "tasks": False, "problems": True, "first_digit": 1,
+                                 "keep_minutes": 5, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
     with and_("the dash line that turned a flag off is marked -, and the offer +"):
         assert strip_line(model, DASH_LINE)["mark"] == "-"
         assert strip_line(model, "offer:researcher")["mark"] == "+"
@@ -252,9 +253,9 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         home.step("off", "status_band.notices")
         model = screen(home)
     with then("the band section follows, and the setting lines are marked ~ and -"):
-        assert model["band"] == {"runs": True, "state": True, "notices": False, "offers": True,
-                                 "chats": False, "problems": True, "first_digit": 4, "keep_minutes": 60,
-                                 "offer_keep_minutes": 24 * 60}
+        assert model["band"] == {"runs": True, "notices": False, "offers": True,
+                                 "chats": False, "tasks": False, "problems": True, "first_digit": 4,
+                                 "keep_minutes": 60, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
         marks = [line["mark"] for line in model["strip"] if line["kind"] == "change"]
         assert marks[:3] == ["-", "~", "~"]
     with when("the user turns scout off and on again, and undoes the dash line"):
@@ -373,6 +374,60 @@ def test_a_line_time_in_hours_from_an_older_hub_is_dropped_and_the_minutes_defau
         assert flags["status_band.notices.keep_minutes"]["value"] == 10
         assert "status_band.notices.keep_hours" not in flags
         assert screen(home)["band"]["keep_minutes"] == 10
+
+
+def test_an_older_settings_file_that_names_the_state_line_loses_it_on_the_next_write(home):
+    with given("a settings file from an older hub that turned the band's state line off"):
+        home.install()
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {})["status_band.state"] = {"by": "user", "value": "off"}
+        home.write_json(home.user_file, data)
+    with then("no step lists the old flag, and it can not be set any more"):
+        assert "status_band.state" not in home.show("--all")["flags"]
+        assert "state" not in screen(home)["band"]
+        refused = home.step("set", "status_band.state", "on", check=False)
+        assert refused.returncode == 1 and "no flag named" in refused.stderr
+    with when("the user changes any value, so hub writes the settings file"):
+        home.step("set", "status_band.collapse_minutes", "10")
+    with then("the file holds the new minutes and no longer names the state line"):
+        flags = home.settings()["flags"]
+        assert flags["status_band.collapse_minutes"]["value"] == 10
+        assert "status_band.state" not in flags
+        assert screen(home)["band"]["collapse_minutes"] == 10
+
+
+def test_while_away_guard_counts_the_user_away_a_change_stays_in_the_strip_until_they_are_back(home):
+    with given("away_guard is off, and its state file still says the user is on a train"):
+        home.install()
+        home.env["HUB_TEST_NOW"] = "2026-03-02T11:00:00Z"
+        home.write_json(os.path.join(home.state, "away.json"),
+                        {"since": calendar.timegm((2026, 3, 2, 10, 0, 0)), "until": calendar.timegm((2026, 3, 2, 18, 0, 0)),
+                         "reason": "train"})
+    with then("the band reads no away state, since away_guard does not run"):
+        assert screen(home)["away"] is None
+    with given("away_guard is on, change lines keep the default 5 minutes, and the user leaves for lunch"):
+        home.step("on", "away_guard")
+        home.env["HUB_TEST_NOW"] = "2026-03-02T12:00:00Z"
+        home.step("away", "set", "at lunch", "--hours", "2")
+    with when("a chat turns scout off while the user is out"):
+        home.env["HUB_TEST_NOW"] = "2026-03-02T12:10:00Z"
+        home.step("off", "scout")
+        changed = screen(home)
+    with then("the screen says since when the user is away, and the change shows"):
+        assert changed["away"] == calendar.timegm((2026, 3, 2, 12, 0, 0))
+        assert any("scout" in line["text"] for line in changed["strip"])
+    with when("30 minutes pass, which is past the 5 minutes a change line keeps"):
+        home.env["HUB_TEST_NOW"] = "2026-03-02T12:40:00Z"
+        later = screen(home)
+    with then("the change is still there for the user to see when back"):
+        assert later["away"] == changed["away"]
+        assert any("scout" in line["text"] for line in later["strip"])
+    with when("the user is back and a chat clears the away state"):
+        home.step("away", "clear")
+        back = screen(home)
+    with then("the screen counts the user here, and the old change leaves the strip"):
+        assert back["away"] is None
+        assert not any("scout" in line["text"] for line in back["strip"])
 
 
 def mod_fixture():
