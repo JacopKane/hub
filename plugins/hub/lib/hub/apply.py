@@ -61,9 +61,10 @@ EVERY_TOOL_MARKERS = {"PostToolUse": "post_tool_use_every_parts"}
 # resolved.json. Older versions kept one PostToolUse marker for every named tool, which apply removes.
 TOOL_PARTS, POST_TOOL_PARTS, MARKERS_DONE = "tool_parts", "post_tool_parts", "markers_done"
 OLD_MARKERS = ("post_tool_use_parts",)
-# State folders of parts hub removed. The review loop kept its areas there, and the public text gate its
-# seen warnings, each with lock files. Apply deletes them, and one it can not delete stays for the next apply.
-REMOVED_PARTS_STATE = ("review_loop", "gate")
+# State that removed code left behind. The review loop kept its areas there, and the public text gate its
+# seen warnings, each with lock files. away_guard logged urgent questions while it still held them.
+# Apply deletes them, and one it can not delete stays for the next apply.
+REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl")
 # The names pre_check.sh reads from hook input. Any other name starts the dispatcher there.
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 STYLE_PART, STYLE_KEY, STYLE_NAME = "hub_style", "outputStyle", "hub-style"  # the name in style.md

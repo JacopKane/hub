@@ -483,12 +483,15 @@ def test_an_older_install_loses_what_the_removed_parts_left_behind(home):
         for path in leftovers:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             home.write_json(path, {})
+    with and_("the urgent log away_guard kept while it still held questions"):
+        home.write_json(os.path.join(home.state, "away_urgent.jsonl"), {})
     with when("hub applies"):
         applied = home.step("apply", check=False)
-    with then("apply works, and both state folders are gone while the rest of the state stays"):
+    with then("apply works, and both state folders and the urgent log are gone while the rest of the state stays"):
         assert applied.returncode == 0, applied.stderr
         assert not os.path.exists(os.path.join(home.state, "review_loop"))
         assert not os.path.exists(os.path.join(home.state, "gate"))
+        assert not os.path.exists(os.path.join(home.state, "away_urgent.jsonl"))
         assert os.path.exists(os.path.join(home.state, "resolved.json"))
         assert home.errors() == ""
     with when("the user changes any value, so hub writes the settings file"):
@@ -498,6 +501,15 @@ def test_an_older_install_loses_what_the_removed_parts_left_behind(home):
         assert not [name for name in REMOVED_PART_FLAGS if name in flags]
         assert flags["pr_gif"]["value"] == "off"
         assert flags["tuner.tune.every_hours"]["value"] == 48
+    with and_("no shipped part.json names a dropped flag or a removed part, so a new flag can not reuse one"):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        try:
+            from hub import files, tree
+            shipped = tree.load(os.path.join(PLUGIN, "parts")).nodes
+        finally:
+            sys.path.remove(os.path.join(PLUGIN, "lib"))
+        assert "tuner.tune.every_hours" in shipped
+        assert not [name for name in shipped if files.is_dropped_flag(name)]
 
 
 def mod_fixture():
