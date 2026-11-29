@@ -45,6 +45,9 @@
          "does": "The line comes on every this many Read, Grep, Glob, Bash, Edit or Write calls."}
       ]
     },
+    {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
+     "needs": ["coordinator.instructions.follow_through"],
+     "does": "Each coordinator prompt asks for the task sweep and names the board tasks that are not done and have not changed for a day."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {
