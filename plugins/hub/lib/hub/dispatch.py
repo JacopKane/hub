@@ -19,9 +19,8 @@ answer and logs nothing. When the first still holds the call's lock after
 CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
 SessionStart it also does its own work, see session_start. An error goes to
 errors.log in the state folder. When hub can not store an answer, that answer still counts. After any other
-error, a public step is refused, because the gate could not check it. In Claude Code, a Slack call off the Slack gate's read
-list is refused, and a Sentry call off the Sentry gate's read list asks the user first, even when those gates
-are off. Every other call runs, so a broken hub never stops ordinary work.
+error, a public step is refused, because the gate could not check it. Every other call runs, so a broken hub
+never stops ordinary work.
 """
 import contextlib
 import hashlib
@@ -46,17 +45,6 @@ CALL_LOCK_WAIT = 5  # seconds, so a lock that stays held ends in an error well i
 ROUGH_PUBLIC = re.compile(r"\b(?:git|gh)\b")
 BROKEN = ("hub could not read its settings or parts, so it stopped this public step. "
           "Fix the error below, then send the command again.")
-# Each write gate for MCP tools, with the word in its server names and its answer when hub fails before
-# the gate can decide. A call whose server name has that word gets that answer, unless the gate's read
-# list shows it is a read.
-WRITE_GATES = {
-    "slack_write_gate": ("slack", "refusal", "hub could not read its settings or parts, so it could not check "
-                                             "this Slack call and stopped it. Fix the error below, then send the "
-                                             "call again."),
-    "sentry_write_gate": ("sentry", "ask", "hub could not read its settings or parts, so it could not check this "
-                                           "Sentry call. Run it only if the user asked for this exact action in "
-                                           "this chat. The error is below."),
-}
 
 
 class Flags:
@@ -319,40 +307,17 @@ def is_public_step(hook_input, raw):
         return bool(ROUGH_PUBLIC.search(command))
 
 
-def write_gate_failure(hook_input):
-    """(answer key, text) for a call a write gate would have checked, or None."""
-    tool_name = hook_input.get("tool_name") if isinstance(hook_input, dict) else None
-    if not isinstance(tool_name, str):
-        return None
-    server = tool_name.rsplit("__", 1)[0]
-    for part, (word, key, text) in WRITE_GATES.items():
-        if not (server.startswith("mcp__") and word in server.lower()):
-            continue
-        try:
-            if load_handler(part).is_read(hook_input):
-                return None
-        except Exception:  # without its read list, every call to that server counts as a write
-            pass
-        return key, text
-    return None
-
-
-def failure(event, hook_input, raw, error, tool="claude_code"):
+def failure(event, hook_input, raw, error):
     """The neutral answer after an error.
 
-    It refuses a public step. A call a write gate checks gets that gate's answer, and every other call gets
-    nothing.
+    It refuses a public step, and every other call gets nothing.
     """
     detail = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
     if event != "PreToolUse":
         return None
     if is_public_step(hook_input, raw):
         return {"refusal": f"{BROKEN}\n{detail}"}
-    gate = write_gate_failure(hook_input) if tool == "claude_code" else None
-    if gate is None:
-        return None
-    key, text = gate
-    return {key: f"{text}\n{detail}"}
+    return None
 
 
 def log_error():
@@ -373,7 +338,7 @@ def main(argv):
         raw = sys.stdin.read()
         hook_input = json.loads(raw)
         output = claude_output(event, run(event, hook_input))
-    except Exception as error:  # a broken hub stops only public steps and a write gate's calls
+    except Exception as error:  # a broken hub stops only public steps
         log_error()
         output = claude_output(event, failure(event, hook_input, raw, error))
     if output:

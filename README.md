@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.12. It is early software, so expect changes that break things.
+hub is at version 0.20.13. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -183,7 +183,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 35 parts, and how they start</summary>
+<summary>Core and all 33 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -212,8 +212,6 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | question_check | Opens a question dialog only when it carries enough context to answer | off | "turn on the question check" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
-| sentry_write_gate | Experimental. Asks before a Sentry tool changes what the team sees | off | "turn on the Sentry gate" |
-| slack_write_gate | Experimental. Lets a chat read Slack but never post | off | "turn on the Slack gate" |
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | Turn it off in `/hub` |
 | chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |

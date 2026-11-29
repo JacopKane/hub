@@ -7,7 +7,6 @@ a manifest is ever run.
 """
 import json
 import os
-import re
 
 from . import conditions
 
@@ -31,7 +30,7 @@ BETA, BETA_LABEL = "beta", "Beta, untested"
 BETA_NOTE = "{part} is in beta and untested. Type /hub off {part} to turn it off."
 
 NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "needs", "needs_any",
-               "relevant_if", "signals", "cost", "text", "privacy", "range", "check",
+               "relevant_if", "signals", "cost", "text", "privacy", "range",
                "stage", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "offer_when", "never_offered", "handlers", "requires",
                              "keeps_on_uninstall", "commands", "when_switched"}
@@ -39,19 +38,6 @@ WHEN_SWITCHED_FIELDS = {"script", "on", "off"}
 # The step's own verbs. A part command may not take one of these names.
 CORE_VERBS = {"show", "screen", "on", "off", "set", "pin", "no", "undo", "apply", "doctor", "update",
               "offers", "take", "uninstall", "profile", "setup", "tuner", "open", "mail", "mod-command"}
-
-
-def pattern_problem(value):
-    """Why a text with check "pattern" can not be used, or None when it can."""
-    if not isinstance(value, str):
-        return "it is not a text"
-    if not value.strip():
-        return "it is empty"
-    try:
-        re.compile(value)
-    except re.error as error:
-        return f"it is not a valid pattern ({error})"
-    return None
 
 
 class TreeError(Exception):
@@ -199,13 +185,6 @@ def _check_node(node, problems, part_dir):
             problems.append(f"{where}: {node.id}: range must be [lowest, highest] on a number")
         elif isinstance(data.get("default"), int) and not bounds[0] <= data["default"] <= bounds[1]:
             problems.append(f"{where}: {node.id}: default {data['default']} is outside {bounds}")
-    if "check" in data:
-        if data["check"] != "pattern" or node.type != "text":
-            problems.append(f"{where}: {node.id}: check must be \"pattern\" on a text")
-        else:
-            problem = pattern_problem(data.get("default", ""))
-            if problem:
-                problems.append(f"{where}: {node.id}: the default pattern can not be used, because {problem}")
     _check_stage(node, problems, where)
     if node.parent is None:
         _check_commands(node, problems, where, part_dir)

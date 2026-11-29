@@ -9,7 +9,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 7,
-    "parts_total": 31,
+    "parts_total": 29,
     "start_text": 1210
   },
   "strip": [
@@ -1204,7 +1204,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     {
       "family": "gates",
       "parts_on": 1,
-      "parts_total": 4,
+      "parts_total": 2,
       "parts": [
         {
           "id": "chrome_lock",
@@ -1359,56 +1359,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               ]
             }
           ]
-        },
-        {
-          "id": "sentry_write_gate",
-          "name": "sentry_write_gate",
-          "depth": 0,
-          "does": "Experimental. Asks the user before a Sentry tool changes anything the team sees, such as a resolve or an assign.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
-        {
-          "id": "slack_write_gate",
-          "name": "slack_write_gate",
-          "depth": 0,
-          "does": "Experimental. Lets a chat read Slack but never post, react, join or mark anything other people see.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
         }
       ]
     },

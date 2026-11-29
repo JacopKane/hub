@@ -209,12 +209,6 @@
       "maxItems": 2,
       "description": "The lowest and the highest value a number takes."
     },
-    "check": {
-      "enum": [
-        "pattern"
-      ],
-      "description": "A check on the value of a text option. \"pattern\" means a regular expression that is not empty."
-    },
     "commands": {
       "type": "object",
       "description": "Verbs the part adds to hub's step, by name. A name may not be a core verb.",
@@ -390,12 +384,6 @@
           "minItems": 2,
           "maxItems": 2,
           "description": "The lowest and the highest value a number takes."
-        },
-        "check": {
-          "enum": [
-            "pattern"
-          ],
-          "description": "A check on the value of a text option. \"pattern\" means a regular expression that is not empty."
         }
       }
     }
