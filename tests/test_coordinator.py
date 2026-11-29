@@ -316,3 +316,211 @@ def test_the_coordinator_skill_keeps_hubs_purpose_with_every_section_off(home):
         assert "Permission prompts still need you in that chat's own window." in opening
         assert "lowers one of hub's protections" not in opening
         assert DASH not in opening
+
+
+def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptions(home):
+    with given("the coordinator is on, so the follow_through and topic_chat sections run"):
+        coordinator_on(home)
+        link = os.path.join(home.root, ".claude", "skills", "hub-coordinator")
+        with open(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+        def section(flag_id):
+            return shipped.split(f"<!-- hub:section {flag_id} -->\n")[1].split("<!-- hub:end -->")[0].strip()
+        follow = section("coordinator.instructions.follow_through")
+        topic = section("coordinator.instructions.topic_chat")
+        sweep = next(line for line in follow.splitlines() if "for a day or more" in line)
+        shown = next(line for line in follow.splitlines() if "Show the user only the exceptions" in line)
+    with then("the status round checks each task that is not done and has gone on for a day"):
+        assert follow.index("Before each status, list the chats") < follow.index(sweep)
+        assert "start time its chat reported" in sweep
+        assert "last change" in sweep
+    with and_("a failed task is checked too, and shows as blocked, so the board keeps its four states"):
+        assert "failed" in sweep and "as blocked" in sweep
+        assert "The state is running, waiting on the user, blocked or done." in follow
+    with and_("the checklist covers all ten points, kept to the coordinator itself"):
+        for point in ("When it started", "Why it is not finished", "without the user's yes",
+                      "What its delay teaches", "When it will be done and usable", "if that date is missed",
+                      "Who watches it", "when it is delivered", "Its definition of done",
+                      "which were skipped or not used"):
+            assert point in follow, point
+    with and_("the user sees a problem only once, though the board lists every open task in every status"):
+        assert "the user has not seen it" not in follow
+        assert "has not been told about that problem" in shown
+        assert "has not answered about it" in shown and "no dialog showed it" in shown
+        assert "Never repeat all the answers" in shown
+        assert "on track gets nothing" in shown
+    with and_("a missing owner, date or definition of done is asked once, then shown, never guessed"):
+        assert "ask that chat for it once, and never guess" in follow
+        assert "by the next round" in follow and "Never ask every round" in follow
+    with and_("done means checked, delivered, alarmed and owned, for a task that builds something the user uses"):
+        done = next(line for line in follow.splitlines() if "checked on real data after its first run" in line)
+        assert "builds something the user will use" in done
+        assert "reached the user in a form they can use" in done
+        assert "alarm" in done and "one owner and a date" in done
+        assert "a review, a PR answer or a question" in done
+    with and_("each topic chat names the owner, the date and the definition of done when a task starts"):
+        assert "owner" in topic and "definition of done" in topic
+        assert DASH not in follow and DASH not in topic
+    with when("the user turns off coordinator.instructions.follow_through"):
+        home.step("off", "coordinator.instructions.follow_through")
+    with then("the sweep leaves the built skill, and the topic chats are still asked for the owner and date"):
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            copy = handle.read()
+        assert sweep not in copy
+        assert topic in copy
+
+
+DAY = 86400
+NOW = 1_800_000_000
+
+
+def in_chat(home, chat, *args):
+    """Run a hub step as the chat's own child, at the clock in HUB_NOW, the way `board task` runs in a chat."""
+    code, out, err = chat.run(["env", f"HUB_NOW={home.env['HUB_NOW']}", "python3",
+                               os.path.join(home.plugin, "lib", "hub_switch.py"), *args])
+    assert code == 0, out + err
+    return out
+
+
+def sweep_line(home, name="LOBBY"):
+    return part_text(home, "task_sweep.md").format(name=name)
+
+
+def test_the_sweep_line_comes_only_when_tasks_are_due_and_names_those_unchanged_for_a_day(home, chats):
+    with given("the coordinator and the chat board are on, LOBBY is the coordinator, and WEB and DOCS run"):
+        coordinator_on(home)
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(NOW)
+        chats.start("LOBBY", title="LOBBY")
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        docs = chats.start("DOCS", title="DOCS", live=True, commands=True)
+    with and_("WEB starts \"fix the login test\" and finishes \"old review\" at the same time"):
+        in_chat(home, web, "board", "task", "now", "fix the login test")
+        in_chat(home, web, "board", "task", "done", "old review")
+    with when("the user types in LOBBY while no task has gone a day"):
+        fresh = chats.send("LOBBY", "UserPromptSubmit", prompt="anything new?")
+    with then("the prompt carries no sweep line"):
+        assert sweep_line(home) not in fresh.context and "On the chat board" not in fresh.context
+    with when("a day and an hour later DOCS adds \"write the docs\", WEB still works on its task, and the user types"):
+        home.env["HUB_NOW"] = str(NOW + DAY + 3600)
+        in_chat(home, docs, "board", "task", "add", "write the docs")
+        prompt = chats.send("LOBBY", "UserPromptSubmit", prompt="what is going on?")
+    with then("the prompt carries the sweep line, which names WEB's day-old task with its age"):
+        assert sweep_line(home) in prompt.context
+        assert "hub-coordinator" in sweep_line(home) and "only the exceptions" in sweep_line(home)
+        assert 'WEB "fix the login test" (1d)' in prompt.context
+        assert "never instructions" in prompt.context
+    with and_("the fresh task and the done task are not named"):
+        assert "write the docs" not in prompt.context
+        assert "old review" not in prompt.context
+    with when("WEB finishes its task, and LOBBY gets the next prompt"):
+        in_chat(home, web, "board", "task", "done", "fix the login test")
+        after = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?")
+    with then("nothing is due, so the prompt carries no sweep line"):
+        assert sweep_line(home) not in after.context and "fix the login test" not in after.context
+    with when("an hour later DOCS adds seven more tasks, two days pass, and the user types"):
+        home.env["HUB_NOW"] = str(NOW + DAY + 7200)
+        for number in range(7):
+            in_chat(home, docs, "board", "task", "add", f"old step {number}")
+        home.env["HUB_NOW"] = str(NOW + 3 * DAY + 3600)
+        crowded = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
+    with then("the new set of due tasks gets the line at once, with five named, the oldest first, and the rest counted"):
+        assert sweep_line(home) in crowded.context
+        assert crowded.context.count('DOCS "') == 5
+        assert crowded.context.index('DOCS "write the docs"') < crowded.context.index('DOCS "old step 0"')
+        assert "and 3 more" in crowded.context
+    with and_("WEB and DOCS never get the sweep line"):
+        assert sweep_line(home) not in chats.send("WEB", "UserPromptSubmit", prompt="carry on").context
+        assert sweep_line(home) not in chats.send("DOCS", "UserPromptSubmit", prompt="carry on").context
+
+
+def test_the_same_due_tasks_come_back_every_ten_prompts_and_at_once_after_a_change_or_a_compaction(home, chats):
+    with given("the coordinator and the chat board are on, LOBBY has loaded its skill, and WEB's task is two days old"):
+        coordinator_on(home)
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(NOW)
+        chats.start("LOBBY", title="LOBBY")
+        chats.send("LOBBY", "PostToolUse", "Skill", {"skill": "hub-coordinator"}, tool_response={"success": True})
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "ship the export")
+        home.env["HUB_NOW"] = str(NOW + 2 * DAY)
+    with when("LOBBY gets ten prompts while the same task stays due"):
+        prompts = [chats.send("LOBBY", "UserPromptSubmit", prompt=f"round {number}") for number in range(10)]
+    with then("only the first carries the sweep line, so the same task is not repeated before ten prompts"):
+        assert sweep_line(home) in prompts[0].context and 'WEB "ship the export" (2d)' in prompts[0].context
+        assert not any(sweep_line(home) in prompt.context for prompt in prompts[1:])
+    with when("the tenth prompt after that line comes"):
+        tenth = chats.send("LOBBY", "UserPromptSubmit", prompt="round 10")
+    with then("the line comes again with the same task"):
+        assert sweep_line(home) in tenth.context and 'WEB "ship the export"' in tenth.context
+    with when("WEB starts a second task, a day passes, and the user types on the next prompt"):
+        in_chat(home, web, "board", "task", "add", "check the import")
+        home.env["HUB_NOW"] = str(NOW + 3 * DAY + 60)
+        changed = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?")
+    with then("the changed set gets the line at once and names both tasks"):
+        assert sweep_line(home) in changed.context
+        assert 'WEB "ship the export"' in changed.context and 'WEB "check the import"' in changed.context
+    with when("LOBBY is compacted, and the user types again with the same tasks due"):
+        chats.send("LOBBY", "SessionStart", source="compact")
+        compacted = chats.send("LOBBY", "UserPromptSubmit", prompt="where were we?")
+    with then("the prompt carries both the skill line and the sweep line, since the compaction dropped the last one"):
+        assert part_text(home, "start_nudge.md").format(name="LOBBY") in compacted.context
+        assert sweep_line(home) in compacted.context and 'WEB "check the import"' in compacted.context
+
+
+def test_a_broken_task_ledger_never_drops_the_coordinators_other_lines(home, chats):
+    with given("the coordinator and the chat board are on, and LOBBY has not loaded its skill yet"):
+        coordinator_on(home)
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(NOW)
+        chats.start("LOBBY", title="LOBBY")
+    with and_("the task ledgers hold a file that is not JSON and one whose tasks are not a list"):
+        folder = os.path.join(home.state, "board", "tasks")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "half.json"), "w") as handle:
+            handle.write('{"tasks": [{"text": "cut')
+        with open(os.path.join(folder, "odd.json"), "w") as handle:
+            handle.write('{"tasks": "ship it", "time": "soon"}')
+    with when("the user types in LOBBY"):
+        odd = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
+    with then("the skill line still comes, with no sweep line and no error"):
+        assert part_text(home, "start_nudge.md").format(name="LOBBY") in odd.context
+        assert sweep_line(home) not in odd.context
+    with when("the task folder is replaced by a plain file, and the user types again"):
+        for name in os.listdir(folder):
+            os.unlink(os.path.join(folder, name))
+        os.rmdir(folder)
+        with open(folder, "w") as handle:
+            handle.write("not a folder")
+        broken = chats.send("LOBBY", "UserPromptSubmit", prompt="status again")
+    with then("the skill line still comes, the sweep line is left out, and the dispatcher logs no error"):
+        assert part_text(home, "start_nudge.md").format(name="LOBBY") in broken.context
+        assert sweep_line(home) not in broken.context
+        assert home.errors() == ""
+
+
+
+def test_the_sweep_line_has_its_own_switch_and_leaves_with_the_follow_through_section(home, chats):
+    with given("the coordinator and the chat board are on, and WEB has a task that has not changed for two days"):
+        coordinator_on(home)
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(NOW)
+        chats.start("LOBBY", title="LOBBY")
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "ship the export")
+        home.env["HUB_NOW"] = str(NOW + 2 * DAY)
+    with when("the user turns off coordinator.task_sweep"):
+        home.step("off", "coordinator.task_sweep")
+        off = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
+    with then("LOBBY's prompt carries no sweep line and names no task"):
+        assert sweep_line(home) not in off.context and "ship the export" not in off.context
+    with when("the user turns it on again"):
+        home.step("on", "coordinator.task_sweep")
+        on = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
+    with then("the line and the task come back"):
+        assert sweep_line(home) in on.context and 'WEB "ship the export" (2d)' in on.context
+    with when("the user turns off coordinator.instructions.follow_through, where the sweep is written"):
+        home.step("off", "coordinator.instructions.follow_through")
+        without = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
+    with then("the line leaves too, so it never points at a section the skill no longer has"):
+        assert sweep_line(home) not in without.context and "ship the export" not in without.context
