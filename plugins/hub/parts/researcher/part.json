@@ -5,8 +5,7 @@
   "kind": "agent",
   "default": "off",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "A read-only agent for reading and summing up docs, pages and code, with the source of each finding.",
   "children": [
@@ -20,7 +19,7 @@
         "opus"
       ],
       "default": "sonnet",
-      "does": "The model researcher runs on. Cursor gets the mapped name."
+      "does": "The model researcher runs on."
     },
     {
       "id": "effort",

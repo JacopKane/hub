@@ -24,7 +24,6 @@ import time
 import pytest
 
 from chats import FAKES, SESSIONS, Chats
-from conftest import REPO, load_fixture
 from steps import and_, given, then, when
 
 PART = "permission_relay"
@@ -566,15 +565,14 @@ def test_every_relay_verb_refuses_inside_a_tool_call(home, relay):
         relay.start("HUB", "WEB")
         relay.ask("WEB", "Bash", {"command": "make secret-step"})
         record_id = relay.records()[0]["id"]
-    for marker in ({"AI_AGENT": "claude_code_agent"}, {"CURSOR_AGENT": "1"}):
-        with when(f"a model runs each verb in a tool call ({next(iter(marker))})"):
-            runs = [relay.verb(*words, env=marker, check=False) for words in (
-                ("next", "--session", SESSIONS["HUB"], "--json"),
-                ("pick", record_id, LATER, "--session", SESSIONS["HUB"]), ("again", "--session", SESSIONS["HUB"]))]
-        with then("each one is refused, prints nothing on stdout and never shows the command"):
-            for run in runs:
-                assert run.returncode != 0 and run.stdout == "" and "secret-step" not in run.stderr
-                assert "tool call" in run.stderr
+    with when("a model runs each verb in a tool call (AI_AGENT)"):
+        runs = [relay.verb(*words, env={"AI_AGENT": "claude_code_agent"}, check=False) for words in (
+            ("next", "--session", SESSIONS["HUB"], "--json"),
+            ("pick", record_id, LATER, "--session", SESSIONS["HUB"]), ("again", "--session", SESSIONS["HUB"]))]
+    with then("each one is refused, prints nothing on stdout and never shows the command"):
+        for run in runs:
+            assert run.returncode != 0 and run.stdout == "" and "secret-step" not in run.stderr
+            assert "tool call" in run.stderr
     with and_("a hook's own environment still runs the verbs"):
         assert relay.verb("next", "--session", SESSIONS["HUB"], "--json",
                           env={"AI_AGENT": "claude_code_harness"}).returncode == 0
@@ -613,7 +611,7 @@ def test_records_stay_private_in_hubs_state_folder_and_their_number_is_capped(ho
         assert home.errors() == ""
 
 
-def test_the_relay_is_off_by_default_and_cursor_gets_nothing(home, relay):
+def test_the_relay_is_off_by_default(home, relay):
     with given("hub is installed with the coordinator on and the relay as it ships"):
         home.install()
         home.step("on", "coordinator")
@@ -629,27 +627,9 @@ def test_the_relay_is_off_by_default_and_cursor_gets_nothing(home, relay):
         assert off.returncode != 0 and "turn on permission_relay" in off.stderr
     with and_("the screen model says the relay does not run, so the mod starts no relay call"):
         assert json.loads(home.step("screen", "--json").stdout)["relay"] is False
-    with when("the relay is switched on, Cursor is linked, and the user runs the step's doctor"):
+    with when("the relay is switched on"):
         home.step("on", PART)
-        home.step("on", "cursor_link")
-        about_relay = [line for line in home.step("doctor").stdout.splitlines()
-                       if line.split(": ", 2)[1:2] == [PART] and "Cursor" in line]
-    with then("Cursor does not run it and the doctor says why, and Cursor's hooks file has no permission events"):
-        assert len(about_relay) == 1 and "Cursor has no permission events" in about_relay[0], about_relay
+    with then("the resolved settings and the screen model say the relay runs"):
         with open(os.path.join(home.state, "resolved.json")) as handle:
-            resolved = json.load(handle)
-        assert resolved["tools"]["cursor"]["flags"][PART]["runs"] is False
-        assert resolved["tools"]["claude_code"]["flags"][PART]["runs"] is True
-    with and_("the screen model says the relay runs in Claude Code and not in Cursor"):
+            assert json.load(handle)["tools"]["claude_code"]["flags"][PART]["runs"] is True
         assert json.loads(home.step("screen", "--json").stdout)["relay"] is True
-        assert json.loads(home.step("screen", "--json", "--tool", "cursor").stdout)["relay"] is False
-        with open(os.path.join(REPO, "cursor", "hooks.json")) as handle:
-            cursor_events = set(json.load(handle)["hooks"])
-        assert not {"permissionRequest", "permissionDenied"} & cursor_events
-    with and_("a Cursor shell call is answered as before, with nothing about the relay"):
-        data = load_fixture("cursor", "preToolUse.Shell.json")
-        data.update(cwd=home.work, workspace_roots=[home.work],
-                    tool_input={"command": "ls", "working_directory": home.work})
-        result = home.send("cursor", "PreToolUse", data)
-        assert result.ran and "relay" not in result.process.stdout
-        assert relay.records() == []

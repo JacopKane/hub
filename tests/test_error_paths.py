@@ -5,14 +5,13 @@ must never let private text out. These scenarios break hub on purpose and
 check that only those calls are refused.
 """
 import hashlib
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
 
-from conftest import PLUGIN, REPO, commit
+from conftest import PLUGIN, commit
 from steps import and_, given, then, when
 
 CONFLICT = '<<<<<<< HEAD\n{"version": 1, "flags": {}}\n=======\n{"version": 1}\n>>>>>>> other\n'
@@ -24,54 +23,29 @@ def write_text(path, text):
         handle.write(text)
 
 
-def test_settings_that_do_not_parse_stop_public_steps_and_let_other_calls_run(home, tool):
+def test_settings_that_do_not_parse_stop_public_steps_and_let_other_calls_run(home):
     with given("hub is installed and the user settings file holds merge conflict markers"):
         home.install()
         write_text(home.user_file, CONFLICT)
     with when("Claude sends a commit with a clean message"):
-        public = home.hook(tool, "PreToolUse", commit("Fix the save button"), errors_expected=True)
+        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
     with then("the commit is refused, and the reason names the settings file"):
         assert public.refused
         assert "could not read its settings" in public.reason and "hub.json" in public.reason
     with and_("a call that publishes nothing runs, and the error is in errors.log"):
-        assert home.hook(tool, "PreToolUse", "git status --short", errors_expected=True).ran
+        assert home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True).ran
         assert "hub.json" in home.errors()
     with when("the user file is fixed and the repo's committed .hub/hub.json holds conflict markers"):
         os.remove(home.user_file)
         write_text(os.path.join(home.work, ".hub", "hub.json"), CONFLICT)
-        inside = home.hook(tool, "PreToolUse", commit("Fix the save button"), errors_expected=True)
+        inside = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
         outside_folder = os.path.join(home.root, "elsewhere")
         os.makedirs(outside_folder)
-        outside = home.hook(tool, "PreToolUse", commit("Fix the save button"), cwd=outside_folder,
+        outside = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), cwd=outside_folder,
                             errors_expected=True)
     with then("a commit in that repo is refused, and the same commit outside it runs"):
         assert inside.refused and "could not read its settings" in inside.reason
         assert outside.ran and outside.output == {}
-
-
-def cursor_link_handler():
-    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-    spec = importlib.util.spec_from_file_location(
-        "cursor_link_handler", os.path.join(PLUGIN, "parts", "cursor_link", "handler.py"))
-    handler = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(handler)
-    return handler
-
-
-def test_cursor_is_asked_to_fail_closed_when_the_adapter_itself_crashes(home):
-    with given("the Cursor hooks file the plugin ships, and the one hub renders for a plugin copy with the made-up "
-               "demo_refusal gate, which checks shell calls in Cursor"):
-        home.install(demo_refusal=True)
-        with open(os.path.join(REPO, "cursor", "hooks.json")) as handle:
-            shipped = json.load(handle)["hooks"]
-        rendered = json.loads(cursor_link_handler().plugin_files(home.plugin, "./plugins/hub")["cursor/hooks.json"])
-    with then("the shipped file starts hub before no tool call, since no shipped part checks one in Cursor"):
-        assert "preToolUse" not in shipped
-    with and_("the rendered file starts hub before each shell call, and every such entry sets failClosed, so a "
-              "crash refuses the call instead of letting it run"):
-        entries = rendered["hooks"]["preToolUse"]
-        assert [entry["matcher"] for entry in entries] == ["Shell"]
-        assert all(entry.get("failClosed") is True for entry in entries)
 
 
 def plant(home, change, name=os.path.join("parts", "demo_refusal", "handler.py")):
@@ -86,30 +60,30 @@ def plant(home, change, name=os.path.join("parts", "demo_refusal", "handler.py")
     return code
 
 
-def test_a_part_that_crashes_or_will_not_load_stops_only_public_steps(home, tool):
+def test_a_part_that_crashes_or_will_not_load_stops_only_public_steps(home):
     with given("hub is installed with the made-up demo_refusal gate, whose handler raises an error as soon as it runs"):
         home.install(demo_refusal=True)
         plant(home, lambda code: code.replace(
             "def handle(event, hook_input, flags, answer):\n",
             "def handle(event, hook_input, flags, answer):\n    raise RuntimeError('planted failure')\n"))
     with when("Claude sends a clean commit and a plain status call"):
-        public = home.hook(tool, "PreToolUse", commit("Fix the save button"), errors_expected=True)
-        status = home.hook(tool, "PreToolUse", "git status --short", errors_expected=True)
+        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
+        status = home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
     with then("the commit is refused with the error, the status call runs, and errors.log holds the error"):
         assert public.refused and "planted failure" in public.reason
         assert status.ran and status.output == {}
         assert "planted failure" in home.errors()
     with when("hub's shell parser, which tells a public step from the others, no longer loads at all"):
         plant(home, lambda code: code + "\nthis is not python\n", os.path.join("lib", "hub", "command_steps.py"))
-        public = home.hook(tool, "PreToolUse", commit("Fix the save button"), errors_expected=True)
-        listing = home.hook(tool, "PreToolUse", "ls -la", errors_expected=True)
+        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
+        listing = home.hook("claude_code", "PreToolUse", "ls -la", errors_expected=True)
     with then("any git or gh call counts as public and is refused, and other calls run"):
         assert public.refused and "could not read its settings or parts" in public.reason
-        assert home.hook(tool, "PreToolUse", "git status", errors_expected=True).refused
+        assert home.hook("claude_code", "PreToolUse", "git status", errors_expected=True).refused
         assert listing.ran and listing.output == {}
 
 
-def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_commits(home, tool):
+def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_commits(home):
     with given("hub is installed, the repo has a local bare remote and a new commit, the "
                "demo_refusal gate's handler raises as soon as it runs, and a git first on PATH logs each call"):
         home.install(demo_refusal=True)
@@ -128,7 +102,7 @@ def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_com
         os.chmod(os.path.join(logging, "git"), 0o755)
         home.env["PATH"] = logging + os.pathsep + home.env["PATH"]
     with when("Claude pushes main"):
-        push = home.hook(tool, "PreToolUse", "git push origin main", errors_expected=True)
+        push = home.hook("claude_code", "PreToolUse", "git push origin main", errors_expected=True)
     with then("the push is refused with the error, and hub never asked git for the commits it sends, so the "
               "refusal does not spend the hook's time on a second read"):
         assert push.refused and "planted failure" in push.reason
@@ -138,27 +112,24 @@ def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_com
 
 def test_hook_input_that_is_not_json_or_an_unknown_event_never_lets_a_public_step_through(home):
     dispatcher = [sys.executable, "-I", os.path.join(PLUGIN, "lib", "hub", "dispatch.py")]
-    adapter = [sys.executable, "-I", os.path.join(PLUGIN, "lib", "hub", "adapters", "cursor_hooks.py")]
     with given("hub is installed"):
         home.install()
         dispatcher[-1] = os.path.join(home.plugin, "lib", "hub", "dispatch.py")
-        adapter[-1] = os.path.join(home.plugin, "lib", "hub", "adapters", "cursor_hooks.py")
     with when("Claude Code sends hook input that is not JSON, once naming a commit and once not"):
         public = home.run(dispatcher + ["PreToolUse"], stdin='{"tool_input": git commit -m "x"')
         plain = home.run(dispatcher + ["PreToolUse"], stdin="{broken ls -la")
     with then("the one that names a commit is refused in Claude Code's keys, and the other gets no answer"):
         assert json.loads(public.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert plain.stdout == ""
-    with when("Cursor sends broken input that names a push"):
-        cursor = home.run(adapter + ["preToolUse"], stdin="{oops git push origin main")
-    with then("the push is refused in Cursor's keys"):
-        assert json.loads(cursor.stdout)["permission"] == "deny"
-    with when("either hook is started with no event or an event it does not know"):
+    with when("the hook is started with no event"):
         no_event = home.run(dispatcher, stdin="{}", check=False)
-        unknown = home.run(adapter + ["afterLunch"], stdin="{}", check=False)
-    with then("each exits 2 with its usage line and prints no answer"):
+    with then("it exits 2 with its usage line and prints no answer"):
         assert no_event.returncode == 2 and "usage" in no_event.stderr and no_event.stdout == ""
-        assert unknown.returncode == 2 and "usage" in unknown.stderr and unknown.stdout == ""
+    with when("the hook is started with an event no part handles, for a call that names a push"):
+        unknown = home.run(dispatcher + ["AfterLunch"], stdin=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": home.work}))
+    with then("it prints no answer, so it neither allows nor refuses anything"):
+        assert unknown.stdout == ""
 
 
 def test_the_step_explains_each_mistake_and_changes_nothing(home):

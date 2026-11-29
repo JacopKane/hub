@@ -29,9 +29,9 @@ def test_every_glyph_is_one_cell_wide_and_has_a_plain_word(home):
     with given("icons.json"):
         with open(os.path.join(PLUGIN, "lib", "hub", "icons.json"), encoding="utf-8") as handle:
             icons = json.load(handle)["icons"]
-    with then("it holds the 15 glyphs, none is wide or full width, none has an emoji form, "
+    with then("it holds the 14 glyphs, none is wide or full width, none has an emoji form, "
               "and each has a plain word and a label"):
-        assert len(icons) == 15
+        assert len(icons) == 14
         for icon in icons:
             for character in icon["glyph"]:
                 assert unicodedata.east_asian_width(character) not in ("W", "F"), icon

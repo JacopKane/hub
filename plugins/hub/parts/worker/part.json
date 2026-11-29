@@ -5,8 +5,7 @@
   "kind": "agent",
   "default": "off",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "An agent that carries out an exact plan, such as running tests, edits a plan spells out and rebases without conflicts.",
   "children": [
@@ -20,7 +19,7 @@
         "opus"
       ],
       "default": "sonnet",
-      "does": "The model worker runs on. Cursor gets the mapped name."
+      "does": "The model worker runs on."
     },
     {
       "id": "effort",

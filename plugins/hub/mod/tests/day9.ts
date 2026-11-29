@@ -15,7 +15,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 10,
-    "parts_total": 36,
+    "parts_total": 35,
     "start_text": 1210
   },
   "strip": [
@@ -98,7 +98,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "listing",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         }
@@ -123,7 +122,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -141,7 +139,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -159,7 +156,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -177,7 +173,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -195,7 +190,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -213,7 +207,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -231,7 +224,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -249,7 +241,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -267,7 +258,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -285,7 +275,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -303,7 +292,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         }
@@ -328,7 +316,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -346,7 +333,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -364,7 +350,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -382,7 +367,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -400,7 +384,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -418,7 +401,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -436,7 +418,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         }
@@ -461,7 +442,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -479,7 +459,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -497,7 +476,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         }
@@ -522,7 +500,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -540,7 +517,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": [
             {
@@ -557,7 +533,6 @@ export const DAY9: HubScreen = /* json */ {
               "hidden_because": null,
               "cost": "",
               "next_session": false,
-              "claude_code_only": false,
               "stage": null
             }
           ]
@@ -576,7 +551,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         },
@@ -594,7 +568,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         }
@@ -609,7 +582,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "hub_style",
           "name": "hub_style",
           "depth": 0,
-          "does": "An output style with a status block around each step, short plain replies, linked references and big jobs handed to agents. Cursor gets it as start text.",
+          "does": "An output style with a status block around each step, short plain replies, linked references and big jobs handed to agents.",
           "value": "off",
           "effective": "off",
           "runs": false,
@@ -619,7 +592,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -637,7 +609,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -655,7 +626,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -673,7 +643,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -691,7 +660,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -709,7 +677,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         },
@@ -727,7 +694,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": false,
           "stage": null,
           "children": []
         }
@@ -752,7 +718,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         }
@@ -777,37 +742,10 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
-          "claude_code_only": true,
           "stage": null,
           "children": []
         }
       ]
-    },
-    {
-      "family": "beta",
-      "parts_on": 0,
-      "parts_total": 1,
-      "parts": [
-        {
-          "id": "cursor_link",
-          "name": "cursor_link",
-          "depth": 0,
-          "does": "Gives Cursor the same parts, with hub's hooks, the start text and copies of the agents.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "claude_code_only": false,
-          "stage": "beta",
-          "children": []
-        }
-      ],
-      "label": "Beta, untested"
     }
   ],
   "hidden": 0,

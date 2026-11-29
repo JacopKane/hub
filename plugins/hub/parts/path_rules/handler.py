@@ -7,8 +7,7 @@ the chat once per session. The sessions that got a text are kept in
 ~/.local/state/claude-hub/path_rules/<session>.json.
 
 A glob knows `**` (any folders), `*` and `?` (inside one name) and `{a,b}`
-(either word). Cursor's file path key is a guess from its docs, so the
-handler also takes `path` and `target_file`.
+(either word).
 """
 import os
 import re
@@ -19,7 +18,7 @@ from hub import files, settings
 PART = "path_rules"
 BEHAVIORS = ("ui", "tests", "docs")
 FOLDER = "path_rules"
-PATH_KEYS = ("file_path", "path", "target_file")
+PATH_KEYS = ("file_path",)
 RECORD_AGE = 7 * 24 * 3600
 
 

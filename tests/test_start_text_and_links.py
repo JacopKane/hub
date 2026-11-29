@@ -1,8 +1,8 @@
 """Slice 2: start text and links.
 
-Every scenario runs the real step, the dispatcher, the slot hooks and the
-Cursor adapter as processes in a temporary HOME. Links and copies land in
-that HOME's ~/.claude and ~/.cursor folders.
+Every scenario runs the real step, the dispatcher and the slot hooks as
+processes in a temporary HOME. Links and copies land in that HOME's ~/.claude
+folder.
 """
 import json
 import os
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from conftest import PLUGIN, REPO, load_fixture
+from conftest import PLUGIN, load_fixture
 from steps import and_, given, then, when
 
 SLOTS = 8
@@ -22,10 +22,6 @@ MARKER = "<!-- hub:"
 
 def agent_link(home, part):
     return os.path.join(home.root, ".claude", "agents", f"hub-{part}.md")
-
-
-def cursor_agent(home, part):
-    return os.path.join(home.root, ".cursor", "agents", f"hub-{part}.md")
 
 
 def text_of(home, part, name):
@@ -64,14 +60,7 @@ def hooks_in_order(home, session, first_script, *arguments):
 
 
 def session_start(home, tool="claude_code"):
-    """Start every SessionStart hook of one tool at once. Returns (start text, dispatcher output)."""
-    if tool == "cursor":
-        data = load_fixture("cursor", "sessionStart.json")
-        data["workspace_roots"] = [home.work]
-        script = os.path.join(home.plugin, "lib", "hub", "adapters", "cursor_hooks.py")
-        process = home.run([sys.executable, "-I", script, "sessionStart"], stdin=json.dumps(data))
-        output = json.loads(process.stdout) if process.stdout.strip() else {}
-        return output.get("additional_context", ""), output
+    """Start every SessionStart hook at once. Returns (start text, dispatcher output)."""
     data = load_fixture("claude_code", "SessionStart.json")
     data["cwd"] = home.work
     lib = os.path.join(home.plugin, "lib", "hub")
@@ -105,18 +94,6 @@ def add_part(home, part_id, data, files):
         with open(os.path.join(folder, name), "w") as handle:
             handle.write(text)
     home.write_json(os.path.join(folder, "part.json"), dict({"id": part_id}, **data))
-
-
-def write_profile(home, profile):
-    home.write_json(os.path.join(home.config, "profile.json"), profile)
-
-
-def use_cursor_beta(home):
-    """The profile lists Cursor, and the user turned on the Cursor beta (cursor_link), which is off by default."""
-    write_profile(home, {"tools": {"cursor": True}})
-    data = json.loads(read(home.user_file)) if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
-    data.setdefault("flags", {})["cursor_link"] = {"by": "user", "value": "on"}
-    home.write_json(home.user_file, data)
 
 
 # scenarios
@@ -243,16 +220,12 @@ def replace_with_own_link(home, path, name):
     return mine
 
 
-def test_a_users_own_link_or_file_at_a_recorded_path_is_never_replaced_or_deleted(home):
-    cursor_folder = os.path.join(home.root, ".cursor", "plugins", "local", "hub")
-    notes = os.path.join(cursor_folder, "my-notes.md")
-    with given("hub is installed with Cursor and builder on, so the record holds its links and its Cursor folder"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
+def test_a_users_own_link_at_a_recorded_path_is_never_replaced_or_deleted(home):
+    with given("hub is installed with builder on, so the record holds its links"):
         home.switch_on("builder")
         home.install()
         recorded = {entry["path"] for entry in home.state_file("links.json")["links"]}
-        assert {agent_link(home, "builder"), agent_link(home, "scout"), cursor_folder} <= recorded
+        assert {agent_link(home, "builder"), agent_link(home, "scout")} <= recorded
     with when("the user puts a link of their own at ~/.claude/agents/hub-builder.md and builder changes"):
         builder = replace_with_own_link(home, agent_link(home, "builder"), "builder")
         home.step("set", "builder.model", "sonnet")
@@ -263,17 +236,11 @@ def test_a_users_own_link_or_file_at_a_recorded_path_is_never_replaced_or_delete
         home.step("off", "scout")
     with then("the user's link is still there"):
         assert os.readlink(agent_link(home, "scout")) == scout
-    with when("the user adds a file of their own to hub's Cursor folder and uninstalls hub"):
-        with open(notes, "w") as handle:
-            handle.write("my notes\n")
-        result = home.step("uninstall")
-    with then("the user's links and file are unchanged, and hub's own Cursor files are gone"):
+    with when("the user uninstalls hub"):
+        home.step("uninstall")
+    with then("the user's links are unchanged"):
         assert os.readlink(agent_link(home, "builder")) == builder
         assert os.readlink(agent_link(home, "scout")) == scout
-        assert read(notes) == "my notes\n"
-        assert sorted(os.listdir(cursor_folder)) == ["my-notes.md"]
-    with and_("uninstall names the folder it left"):
-        assert len([line for line in result.stdout.splitlines() if cursor_folder in line]) == 1
 
 
 def test_a_users_agent_of_the_same_name_holds_the_hub_link_with_an_offer_to_switch(home):
@@ -357,84 +324,6 @@ def test_text_that_needs_more_than_eight_slots_makes_the_doctor_warn(home):
         assert left_out[0] == f"piece_{12 - len(left_out):02d}"
         for name in pieces:
             assert (f"bulk.{name}" in doctor) == (name in left_out)
-
-
-def test_cursor_gets_the_same_parts_with_mapped_models(home):
-    with given("a profile that lists Cursor, with the Cursor beta, builder and the tier rule on"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
-        home.switch_on("builder", "tier_rule")
-    with when("apply runs"):
-        home.install()
-    with then("~/.cursor/plugins/local/hub is hub's own folder that calls the installed copy"):
-        folder = os.path.join(home.root, ".cursor", "plugins", "local", "hub")
-        assert os.path.isdir(folder) and not os.path.islink(folder)
-        manifest = json.loads(read(os.path.join(folder, ".cursor-plugin", "plugin.json")))
-        hooks = json.loads(read(os.path.join(folder, manifest["hooks"])))
-        commands = [entry["command"] for entries in hooks["hooks"].values() for entry in entries]
-        assert set(hooks["hooks"]) == {"postToolUse", "sessionStart", "stop", "subagentStop"}
-        assert all(os.path.join(home.plugin, "lib", "hub", "adapters", "cursor_hooks.py") in command
-                   for command in commands)
-    with and_("~/.cursor/agents/hub-builder.md names the mapped model"):
-        assert front_matter(cursor_agent(home, "builder"))["model"] == "claude-opus-5-5[effort=high]"
-        assert front_matter(cursor_agent(home, "scout"))["name"] == "scout"
-        assert MARKER not in read(cursor_agent(home, "builder"))
-    with and_("Cursor's sessionStart returns its own slot set, without tier_rule.description_prefix"):
-        text, _ = session_start(home, "cursor")
-        sentences = tier_texts(home)
-        assert sentences["check_claims"] in text
-        assert sentences["description_prefix"] not in text
-        claude_text, _ = session_start(home)
-        assert sentences["description_prefix"] in claude_text
-    with when("the user sets builder.model to sonnet"):
-        home.step("set", "builder.model", "sonnet")
-    with then("the Cursor copy follows"):
-        assert front_matter(cursor_agent(home, "builder"))["model"] == "claude-sonnet-5-5[effort=high]"
-    with and_("every Cursor file is in the link record"):
-        recorded = {entry["path"] for entry in home.state_file("links.json")["links"]}
-        assert {folder, cursor_agent(home, "builder"), cursor_agent(home, "scout")} <= recorded
-
-
-def test_the_repo_cursor_files_match_what_cursor_link_writes():
-    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "cursor_link_handler", os.path.join(PLUGIN, "parts", "cursor_link", "handler.py"))
-    handler = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(handler)
-    with given("the files cursor_link renders, with the repo's relative path"):
-        rendered = handler.plugin_files(PLUGIN, "./plugins/hub")
-        assert {".cursor-plugin/plugin.json", "cursor/hooks.json"} <= set(rendered)
-    with then("each one is in the repo root with the same content"):
-        for path, text in rendered.items():
-            with open(os.path.join(REPO, *path.split("/"))) as handle:
-                shipped = handle.read()
-            if path.endswith(".json"):
-                assert json.loads(text) == json.loads(shipped), path
-            else:
-                assert text == shipped, path
-
-
-def test_the_cursor_manifest_leaves_out_what_only_claude_codes_mod_reads():
-    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "cursor_link_handler", os.path.join(PLUGIN, "parts", "cursor_link", "handler.py"))
-    handler = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(handler)
-    with given("Claude Code's manifest names the mod's types file"):
-        with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")) as handle:
-            claude_manifest = json.load(handle)
-        assert claude_manifest["types"] == "./mod/types/index.d.ts"
-    with when("cursor_link renders the Cursor manifest"):
-        rendered = json.loads(handler.plugin_files(PLUGIN, "./plugins/hub")[".cursor-plugin/plugin.json"])
-    with then("it has no types key, because Cursor runs no mods, and keeps the rest"):
-        assert "types" not in rendered
-        assert {key: value for key, value in claude_manifest.items() if key not in ("types", "description")} == {
-            key: value for key, value in rendered.items() if key not in ("hooks", "skills", "description")}
-    with and_("its description is Claude Code's, which already says Cursor support is beta, once"):
-        assert rendered["description"] == claude_manifest["description"]
-        assert rendered["description"].count("Cursor support is in beta and untested.") == 1
 
 
 def test_after_an_update_every_link_points_at_the_new_copy(home):
@@ -670,27 +559,6 @@ def test_a_slot_stays_under_the_limit_counted_in_utf16_units(home):
         assert len(holding) == 2
 
 
-def test_cursors_single_start_text_stays_under_the_limit(home):
-    pieces = {f"piece_{number:02d}": f"Piece {number:02d}. " + "x" * 3_900 for number in range(5)}
-    with given("a profile that lists Cursor, with the Cursor beta on and a fixture part with 19,500 characters of start text"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
-        shutil.copytree(PLUGIN, home.plugin, ignore=shutil.ignore_patterns("__pycache__"))
-        children = [{"id": name, "kind": "instruction", "cost": "start text", "default": "on",
-                     "text": f"text/{name}.md", "does": "A long fixture text."} for name in pieces]
-        add_part(home, "bulk", {"family": "rules", "kind": "rule", "default": "on", "does": "Fixture.",
-                                "children": children},
-                 {f"text/{name}.md": text for name, text in pieces.items()})
-    with when("apply runs and a Cursor session starts"):
-        home.step("apply")
-        text, _ = session_start(home, "cursor")
-    with then("the one string Cursor gets is under 10,000 UTF-16 units"):
-        assert 0 < utf16(text) < SLOT_LIMIT
-    with and_("the doctor names what Cursor left out, in a sentence about one string"):
-        doctor = home.step("doctor").stdout
-        assert "in Cursor" in doctor and "one string" in doctor
-
-
 def test_show_counts_the_listing_and_the_start_text(home):
     with given("hub is installed, and the user turned builder and the tier rule on"):
         home.switch_on("builder", "tier_rule")
@@ -706,16 +574,13 @@ def test_show_counts_the_listing_and_the_start_text(home):
 def test_uninstall_removes_every_recorded_link_and_keeps_the_users_files(home):
     claude = os.path.join(home.root, ".claude")
     mine = {os.path.join(claude, "agents", "my-agent.md"): "---\nname: my-agent\n---\nMine.\n",
-            os.path.join(claude, "skills", "my-skill", "SKILL.md"): "---\nname: my-skill\n---\nMine.\n",
-            os.path.join(home.root, ".cursor", "agents", "my-cursor.md"): "---\nname: my-cursor\n---\nMine.\n"}
+            os.path.join(claude, "skills", "my-skill", "SKILL.md"): "---\nname: my-skill\n---\nMine.\n"}
     settings_file = os.path.join(claude, "settings.json")
-    with given("hub links, built copies and Cursor copies beside the user's own agent, skill and Cursor agent"):
+    with given("hub links and built copies beside the user's own agent and skill"):
         for path, text in mine.items():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as handle:
                 handle.write(text)
-        os.makedirs(home.config)
-        use_cursor_beta(home)
         home.install()
         home.step("off", "builder.instructions.test_first")
         recorded = [entry["path"] for entry in home.state_file("links.json")["links"]]
@@ -752,20 +617,17 @@ def test_uninstall_removes_every_recorded_link_and_keeps_the_users_files(home):
 
 
 def hub_entries(home):
-    """Every hub- entry in the HOME's Claude Code and Cursor folders."""
+    """Every hub- entry in the HOME's Claude Code folders."""
     found = []
-    for folder in (os.path.join(home.root, ".claude", "agents"), os.path.join(home.root, ".claude", "skills"),
-                   os.path.join(home.root, ".cursor", "agents"), os.path.join(home.root, ".cursor", "plugins", "local")):
+    for folder in (os.path.join(home.root, ".claude", "agents"), os.path.join(home.root, ".claude", "skills")):
         if os.path.isdir(folder):
             found += [os.path.join(folder, name) for name in os.listdir(folder) if name.startswith("hub")]
     return sorted(found)
 
 
 def test_uninstall_stays_until_a_new_install(home):
-    with given("hub is installed with Cursor, and the claude program is on PATH"):
+    with given("hub is installed, and the claude program is on PATH"):
         home.record_claude()
-        os.makedirs(home.config)
-        use_cursor_beta(home)
         home.install()
         assert hub_entries(home)
     with when('the user runs "hub uninstall"'):
@@ -774,15 +636,14 @@ def test_uninstall_stays_until_a_new_install(home):
         assert home.claude_calls() == [["plugin", "uninstall", "hub@hub"]]
         assert "claude plugin uninstall hub@hub" not in result.stdout
         assert "hub@hub" in result.stdout.strip().splitlines()[-1]
-    with when("a tool call, a session start in each tool and hub apply all run after it"):
+    with when("a tool call, a session start and hub apply all run after it"):
         pre_tool = home.hook("claude_code", "PreToolUse", "git status")
         text, dispatcher = session_start(home)
-        cursor_text, _ = session_start(home, "cursor")
         again = home.step("apply")
     with then("nothing comes back, and no hook says anything"):
         assert hub_entries(home) == []
         assert pre_tool.ran and pre_tool.output == {}
-        assert text == "" and dispatcher == {} and cursor_text == ""
+        assert text == "" and dispatcher == {}
         assert sorted(os.listdir(home.state)) == ["uninstalled.json"]
         assert len(again.stdout.strip().splitlines()) == 1 and "uninstalled" in again.stdout
     with when("a new copy of hub is installed"):
@@ -795,33 +656,22 @@ def test_uninstall_stays_until_a_new_install(home):
         assert not os.path.exists(os.path.join(home.state, "uninstalled.json"))
 
 
-def test_a_users_agent_of_the_same_name_keeps_hub_from_writing_its_cursor_copy(home):
-    cursor_mine = os.path.join(home.root, ".cursor", "agents", "builder.md")
-    claude_mine = os.path.join(home.root, ".claude", "agents", "my-scout.md")
-    files = {cursor_mine: "---\nname: builder\ndescription: My Cursor builder\n---\n\nMine.\n",
-             claude_mine: "---\nname: scout\ndescription: My scout\n---\n\nMine too.\n"}
-    with given("a profile that lists Cursor, the user's Cursor agent builder and the user's Claude Code agent scout"):
-        for path, text in files.items():
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as handle:
-                handle.write(text)
-        os.makedirs(home.config)
-        use_cursor_beta(home)
-    with and_("the user turned hub's builder on"):
-        home.switch_on("builder")
-    with when("apply runs"):
+def test_a_users_agent_of_the_same_name_is_named_by_apply_and_by_the_doctor(home):
+    mine = os.path.join(home.root, ".claude", "agents", "my-scout.md")
+    text = "---\nname: scout\ndescription: My scout\n---\n\nMine too.\n"
+    with given("the user's Claude Code agent in my-scout.md has the name scout"):
+        os.makedirs(os.path.dirname(mine))
+        with open(mine, "w") as handle:
+            handle.write(text)
+    with when("hub is installed and apply runs"):
         home.install()
         result = home.step("apply")
-    with then("hub writes no Cursor copy of either agent, and the user's files are unchanged"):
-        assert not os.path.lexists(cursor_agent(home, "builder"))
-        assert not os.path.lexists(cursor_agent(home, "scout"))
-        for path, text in files.items():
-            assert read(path) == text
-        assert os.path.islink(agent_link(home, "builder"))
-    with and_("apply names each clash in one line"):
-        assert len([line for line in result.stdout.splitlines() if cursor_mine in line]) == 1
-    with and_("hub doctor names each clash with the user's file"):
+    with then("hub makes no hub-scout link, and the user's file is unchanged"):
+        assert not os.path.lexists(agent_link(home, "scout"))
+        assert read(mine) == text
+    with and_("apply names the clash in one line"):
+        assert len([line for line in result.stdout.splitlines() if mine in line]) == 1
+    with and_("hub doctor names the clash with the user's file, in Claude Code"):
         doctor = [line for line in home.step("doctor").stdout.splitlines() if line.startswith("warning:")]
-        assert len([line for line in doctor if cursor_mine in line and "builder" in line]) == 1
-        scout_lines = [line for line in doctor if claude_mine in line and "scout" in line]
-        assert scout_lines and all("Cursor" in line or "Claude Code" in line for line in scout_lines)
+        scout_lines = [line for line in doctor if mine in line and "scout" in line]
+        assert len(scout_lines) == 1 and "in Claude Code" in scout_lines[0]

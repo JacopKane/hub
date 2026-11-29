@@ -15,7 +15,7 @@ apply.ensure_fresh). Versions compare as numbers, so 0.20.10 is newer than
 Every copy also builds as before when the record is missing or cannot be
 read, or when either version is not plain numbers. The same goes for a record
 from a folder outside Claude Code's plugin cache, such as a --plugin-dir
-checkout or a Cursor copy, so a copy that is not installed never holds the
+checkout, so a copy that is not installed never holds the
 files for good. A record whose folder now holds another version does not
 count either. Nor does a newer copy that is no longer installed, because its
 folder is gone or Claude Code marked it with .orphaned_at after the user went

@@ -5,7 +5,6 @@
   "kind": "hook",
   "default": "off",
   "runs_in": ["claude_code"],
-  "reason_not_in": {"cursor": "Cursor has no SendMessage to pass a new rule to a running agent, and its hook input may have no transcript folder for the notes."},
   "offer_when": "profile.chats_running >= 2",
   "handlers": {
     "PreToolUse": {"tools": ["Agent"]},

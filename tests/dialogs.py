@@ -85,21 +85,3 @@ def state_lines(home, name):
         return []
     with open(path) as handle:
         return [json.loads(line) for line in handle if line.strip()]
-
-
-def cursor_send(home, cursor_event, fixture, **fields):
-    """Cursor's hook input through Cursor's adapter, as Cursor runs it."""
-    import sys
-
-    from conftest import HookResult
-
-    data = load_fixture("cursor", fixture)
-    for key in ("docs_based", "_source"):
-        data.pop(key, None)
-    data.update(cwd=home.work, workspace_roots=[home.work], **fields)
-    if "tool_name" in data:
-        data["tool_use_id"] = f"call_s11_{next(CALL_IDS):06d}"
-    script = os.path.join(home.plugin, "lib", "hub", "adapters", "cursor_hooks.py")
-    process = home.run([sys.executable, "-I", script, cursor_event], stdin=json.dumps(data))
-    assert not home.errors(), home.errors()
-    return HookResult("cursor", process)

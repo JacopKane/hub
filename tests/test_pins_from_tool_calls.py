@@ -1,31 +1,27 @@
 """A value the user set by hand (a pin) changes only from the user's own doors.
 
 Claude Code starts a tool's command with AI_AGENT ending in "_agent", and a
-hook with AI_AGENT ending in "_harness" (seen in Claude Code 2.1.319). the step
-treats the first, and CURSOR_AGENT=1, as a call the model made.
+hook with AI_AGENT ending in "_harness" (seen in Claude Code 2.1.319). The step
+treats the first as a call the model made.
 """
-
-import pytest
 
 from steps import and_, given, then, when
 
 TOOL_CALL = {"AI_AGENT": "claude-code_2-1-319_agent", "CLAUDECODE": "1"}
 HOOK = {"AI_AGENT": "claude-code_2-1-319_harness", "CLAUDECODE": "1"}
-CURSOR_TOOL_CALL = {"CURSOR_AGENT": "1"}
 
 
 def as_caller(home, extra):
     home.env = dict(home.env, **extra)
 
 
-@pytest.mark.parametrize("caller", [TOOL_CALL, CURSOR_TOOL_CALL], ids=["claude_code", "cursor"])
-def test_a_pinned_flag_does_not_change_from_a_command_the_model_runs(home, caller):
+def test_a_pinned_flag_does_not_change_from_a_command_the_model_runs(home):
     with given("the user pinned demo_gate.dashes off from their own terminal"):
         home.install()
         home.step("off", "demo_gate.dashes")
         before = home.settings()
     with when("the model runs hub on for it inside a tool call"):
-        as_caller(home, caller)
+        as_caller(home, TOOL_CALL)
         done = home.step("on", "demo_gate.dashes", check=False)
     with then("the step refuses and says only the user can change it, with /hub"):
         assert done.returncode == 1
@@ -42,7 +38,7 @@ def test_a_pinned_flag_does_not_change_from_a_command_the_model_runs(home, calle
         assert home.settings() == before
 
 
-def test_a_flag_nobody_pinned_still_changes_from_a_tool_call_so_the_cursor_skill_works(home):
+def test_a_flag_nobody_pinned_still_changes_from_a_tool_call_so_the_switch_skill_works(home):
     with given("hub is installed and demo_gate.dashes holds its default"):
         home.install()
     with when("the model runs hub on for it inside a tool call"):

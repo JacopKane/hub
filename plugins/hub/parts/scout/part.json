@@ -4,11 +4,11 @@
   "family": "tiers",
   "kind": "agent",
   "default": "on",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "does": "A small, cheap agent for one mechanical job that ends in a report.",
   "children": [
     {"id": "model", "kind": "option", "type": "choice", "values": ["haiku", "sonnet", "opus"], "default": "haiku",
-     "does": "The model scout runs on. Cursor gets the mapped name."},
+     "does": "The model scout runs on."},
     {
       "id": "instructions",
       "kind": "group",

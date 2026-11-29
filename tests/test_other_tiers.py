@@ -9,9 +9,9 @@ import os
 import re
 import sys
 
-from conftest import PLUGIN, REPO, load_fixture
+from conftest import PLUGIN, load_fixture
 from steps import and_, given, then, when
-from test_start_text_and_links import agent_link, cursor_agent, front_matter, read, session_start, use_cursor_beta
+from test_start_text_and_links import agent_link, front_matter, read, session_start
 
 NEW_AGENTS = {
     "researcher": ("sonnet", "medium", "Edit, Write, NotebookEdit, Agent"),
@@ -134,24 +134,6 @@ def test_the_new_agent_texts_stay_generic():
                 assert word not in lowered, (name, word)
 
 
-def test_cursor_gets_a_copy_of_each_new_agent_that_runs(home):
-    with given("a profile that lists Cursor, with the Cursor beta, builder and the tier rule on, and reviewer "
-               "switched on"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
-        home.switch_on("builder", "tier_rule")
-        home.install()
-        home.step("on", "reviewer")
-    with then("~/.cursor/agents/hub-reviewer.md names the mapped model and effort"):
-        assert front_matter(cursor_agent(home, "reviewer"))["model"] == "claude-opus-5-5[effort=high]"
-        assert MARKER not in read(cursor_agent(home, "reviewer"))
-    with and_("an agent that is off has no Cursor copy"):
-        assert not os.path.lexists(cursor_agent(home, "critic"))
-    with and_("Cursor's start text has the judgement row with both agents"):
-        text, _ = session_start(home, "cursor")
-        assert "| builder, reviewer | opus | high |" in rows(text)["Judgement"]
-
-
 def test_the_shipped_agent_parts_are_off_by_default_with_no_offer_condition():
     with given("the five part manifests"):
         manifests = {}
@@ -169,19 +151,15 @@ def test_the_shipped_agent_parts_are_off_by_default_with_no_offer_condition():
 CALL_IDS = itertools.count(1)
 
 
-def agent_call(home, tool="claude_code", cwd=None, **tool_input):
-    """Send one Agent call (Task in Cursor) through the real hook. Returns the HookResult."""
+def agent_call(home, cwd=None, **tool_input):
+    """Send one Agent call through the real hook. Returns the HookResult."""
     cwd = cwd or home.work
-    if tool == "claude_code":
-        data = load_fixture("claude_code", "PreToolUse.Agent.json")
-    else:
-        data = load_fixture("cursor", "preToolUse.Task.json")
-        data["workspace_roots"] = [cwd]
+    data = load_fixture("claude_code", "PreToolUse.Agent.json")
     data.update(cwd=cwd, tool_use_id=f"toolu_agent_{next(CALL_IDS):06d}")
     data["tool_input"] = dict({"description": "Do it", "prompt": "Do the job."}, **tool_input)
     if "subagent_type" in tool_input and tool_input["subagent_type"] is None:
         data["tool_input"].pop("subagent_type")
-    return home.send(tool, "PreToolUse", data)
+    return home.send("claude_code", "PreToolUse", data)
 
 
 def guard_signals(home, name):
@@ -251,27 +229,6 @@ def test_the_tier_guard_only_counts_untiered_calls_until_it_is_switched_on_then_
     with and_("it tells the agent not to change that setting, and gives it no command to run"):
         assert "Do not change" in reason and "yourself" in reason
         assert "hubctl" not in reason
-
-
-def test_cursor_never_gets_the_tier_guard(home):
-    with given("a profile that lists Cursor, with the Cursor beta and the tier rule on, and the guard switched on"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
-        home.switch_on("tier_rule")
-        home.install()
-        home.step("on", "tier_rule.guard")
-    with then("Cursor's hooks start hub before no tool call, so never before Task, and the guard does not run there"):
-        folder = os.path.join(home.root, ".cursor", "plugins", "local", "hub")
-        hooks = json.loads(read(os.path.join(folder, "cursor", "hooks.json")))
-        assert "preToolUse" not in hooks["hooks"]
-        assert not home.show("--tool", "cursor")["flags"]["tier_rule.guard"]["runs"]
-        assert home.show("--tool", "cursor")["flags"]["tier_rule"]["runs"]
-    with when("a Cursor Task call for an untiered agent comes through the adapter"):
-        result = agent_call(home, tool="cursor", subagent_type="general-purpose")
-    with then("it runs, and no guard signal is logged"):
-        assert result.ran and not guard_signals(home, "untiered") and not guard_signals(home, "refused")
-    with and_("the same call in Claude Code is refused"):
-        assert agent_call(home, subagent_type="general-purpose").refused
 
 
 def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
@@ -799,81 +756,15 @@ def test_the_size_reminder_stays_quiet_when_all_is_under_the_limits_or_the_files
         assert not home.errors(), home.errors()
 
 
-def test_the_hand_back_cap_and_the_context_budget_run_in_claude_code_only(home):
-    with given("a profile that lists Cursor, with the Cursor beta on and both parts switched on"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
+def test_the_hand_back_cap_and_the_context_budget_run_once_switched_on(home):
+    with given("hub is installed and the user switched both parts on"):
         home.install()
         home.step("on", "handback_cap")
         home.step("on", "context_budget")
-    with then("both run in Claude Code and neither runs in Cursor"):
+    with then("both run"):
         assert home.show()["flags"]["handback_cap"]["runs"] and home.show()["flags"]["context_budget"]["runs"]
-        cursor = home.show("--tool", "cursor")["flags"]
-        assert not cursor["handback_cap"]["runs"] and not cursor["context_budget"]["runs"]
     with and_("both ship off and are offered at any time"):
         for name in ("handback_cap", "context_budget"):
             with open(os.path.join(PLUGIN, "parts", name, "part.json")) as handle:
                 data = json.load(handle)
             assert (data["default"], data["offer_when"], data["family"]) == ("off", "true", "tiers"), name
-
-
-# the doctor's Cursor section
-
-def cursor_section(doctor_output):
-    lines = doctor_output.splitlines()
-    if "Runs in Claude Code only:" not in lines:
-        return None
-    start = lines.index("Runs in Claude Code only:")
-    return [line.strip() for line in lines[start + 1:] if line.startswith("  ")]
-
-
-def reason(part, flag_id):
-    with open(os.path.join(PLUGIN, "parts", part, "part.json")) as handle:
-        data = json.load(handle)
-    nodes = [data]
-    while nodes:
-        node = nodes.pop()
-        if node["id"] == flag_id.split(".")[-1] and "reason_not_in" in node:
-            return node["reason_not_in"]["cursor"]
-        nodes.extend(node.get("children", []))
-    raise AssertionError(flag_id)
-
-
-def test_the_doctor_names_each_part_that_runs_in_claude_code_but_not_in_cursor_and_why(home):
-    with given("hub is installed without Cursor, and the user turned the tier rule and its guard on"):
-        home.switch_on("tier_rule")
-        home.install()
-        home.step("on", "tier_rule.guard")
-    with then("the doctor has no Cursor section"):
-        assert cursor_section(home.step("doctor").stdout) is None
-    with when("the profile lists Cursor with the Cursor beta on, and the guard, the cap, the budget and the band "
-              "run in Claude Code"):
-        os.makedirs(home.config, exist_ok=True)
-        use_cursor_beta(home)
-        home.step("apply")
-        home.step("on", "handback_cap")
-        home.step("on", "context_budget")
-        output = home.step("doctor").stdout
-    with then("the section comes after the warnings and names each one with its reason, in tree order"):
-        section = cursor_section(output)
-        assert section == [f"context_budget: {reason('context_budget', 'context_budget')}",
-                           f"handback_cap: {reason('handback_cap', 'handback_cap')}",
-                           f"tier_rule.guard: {reason('tier_rule', 'tier_rule.guard')}",
-                           f"coordinator: {reason('coordinator', 'coordinator')}",
-                           f"status_band: {reason('status_band', 'status_band')}",
-                           f"remote_control: {reason('remote_control', 'remote_control')}"]
-        lines = output.splitlines()
-        warnings = [index for index, line in enumerate(lines) if line.startswith("warning:")]
-        assert not warnings or max(warnings) < lines.index("Runs in Claude Code only:")
-    with and_("hub doctor --json gives the same flags and reasons as cursor_gaps"):
-        gaps = json.loads(home.step("doctor", "--json").stdout)["cursor_gaps"]
-        assert [f"{gap['flag']}: {gap['reason']}" for gap in gaps] == section
-        assert {(gap["part"], gap["tool"]) for gap in gaps} == {
-            ("context_budget", "cursor"), ("handback_cap", "cursor"), ("tier_rule", "cursor"),
-            ("coordinator", "cursor"), ("status_band", "cursor"), ("remote_control", "cursor")}
-    with when("the user switches the guard off"):
-        home.step_from_mod("off", "tier_rule.guard")
-        section = cursor_section(home.step("doctor").stdout)
-    with then("the doctor no longer names it, because it does not run in Claude Code either"):
-        assert [line.split(":")[0] for line in section] == [
-            "context_budget", "handback_cap", "coordinator", "status_band", "remote_control"]

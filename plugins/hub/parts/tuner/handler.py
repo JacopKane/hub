@@ -3,11 +3,11 @@
 First run: a session starts and hub's settings file, hub.json, is missing. The
 start text then holds the scan of this machine and tells the chat to run hub
 setup before the user's task. The step's `setup` writes hub.json, so this runs
-once per machine and covers both tools.
+once per machine.
 
 After that, each session start first shows the tuner's waiting one-line
-notices, once per tool. When neither a system message nor a chat line shows
-them, the start text holds them. A change then reaches the user even where no
+notices, once. When neither a system message nor the band shows them,
+the start text holds them. A change then reaches the user even where no
 mod runs. In Claude Code the start text leaves out a line the band showed,
 and the band leaves out a line the start text told, so each shows once.
 Then the rule filter runs when it is due. Where the
@@ -24,8 +24,7 @@ TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
 FIRST_RUN = os.path.join(TEXT, "first_run.md")
 TUNE = os.path.join(TEXT, "tune.md")
 NOTICES = os.path.join(TEXT, "notices.md")
-HOW_TO_ASK = {"claude_code": "Ask them in one AskUserQuestion dialog.",
-              "cursor": "Ask them in one plain message."}
+HOW_TO_ASK = {"claude_code": "Ask them in one AskUserQuestion dialog."}
 
 
 def first_run_text(flags, cwd):
@@ -48,9 +47,7 @@ def tune_text(flags, found):
 
 
 def shows_notices(flags):
-    """Where this tool shows the tuner's line. With the band on, Claude Code shows it there, with Undo."""
-    if flags.tool == "cursor":
-        return flags.runs("cursor_link.tuner_chat_line")
+    """Whether a system message shows the tuner's line. With the band on, the band shows it, with Undo."""
     return flags.runs("tuner.notices.system_message") and not flags.runs("status_band.notices")
 
 
@@ -59,11 +56,9 @@ def is_first_run():
 
 
 def handle(event, hook_input, flags, answer):
-    if flags.tool == "cursor" and not flags.runs("cursor_link"):
-        return  # what the tuner does in Cursor is part of the Cursor beta, which is off
     if event == "SubagentStop":
         from hub import tuner
-        # Cursor's subagentStop fields are unverified, so only an input that names the agent type counts.
+        # Only an input that names the agent type counts.
         tuner.builder_run(hook_input.get("cwd") or os.getcwd(), flags.tool, hook_input.get("agent_type"),
                           hook_input.get("agent_transcript_path"))
         return

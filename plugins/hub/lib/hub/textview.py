@@ -66,8 +66,6 @@ def row_line(row):
         line += f", set by {row['by']} ({row['scope']})"
     if row["next_session"]:
         line += ", from the next session"
-    if row["claude_code_only"] and row["depth"] == 0:
-        line += ", Claude Code only"
     if row["stage"] == "beta" and row["depth"] == 0:
         line += ", beta, untested"
     if not row["relevant"]:

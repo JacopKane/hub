@@ -6,7 +6,6 @@
   "default": "on",
   "never_offered": true,
   "runs_in": ["claude_code"],
-  "reason_not_in": {"cursor": "Cursor has no ListAgents, no SendMessage and no question tool a hook can check."},
   "handlers": {
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},

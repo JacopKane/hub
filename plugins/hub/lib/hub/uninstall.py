@@ -146,7 +146,7 @@ def run():
                 shutil.rmtree(path)
             else:
                 os.unlink(path)
-    lines.append("hub is out of Claude Code and Cursor. It kept your files:")
+    lines.append("hub is out of Claude Code. It kept your files:")
     for name in sorted(keep - {HELD, MARK}):
         path = os.path.join(state, name)
         if os.path.exists(path):

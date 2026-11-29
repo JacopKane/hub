@@ -5,8 +5,7 @@
   "kind": "agent",
   "default": "on",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "cost": "listing",
   "does": "Sets hub up on the first run. After that it keeps the set small, turning off what you go past and offering what you need.",

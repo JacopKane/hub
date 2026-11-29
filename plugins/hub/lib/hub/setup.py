@@ -18,9 +18,8 @@ Setup adds one question of its own for remote_control, last, outside
 tuner.setup.questions. On comes first, and a skip counts as On, even over a
 false the user set earlier (see apply.setup_run). When DO_NOT_TRACK or
 DISABLE_TELEMETRY is set, the question says why Remote Control stays off and
-offers no way to turn it on. Setup leaves the question out in Cursor, which
-has no Remote Control. It also leaves it out once the user switched the part
-by hand or picked Off in an earlier setup. The part then stays as they chose
+offers no way to turn it on. Setup leaves the question out once the user
+switched the part by hand or picked Off in an earlier setup. The part then stays as they chose
 until they ask for a change in plain words.
 
 The reply scans this machine into the profile, applies the chosen options
@@ -143,7 +142,7 @@ def check_answer(answer, flags):
 
 def remote_question(tree):
     """Setup's own question for remote_control, or None where it does not apply."""
-    if tree.get(REMOTE_TOPIC) is None or os.environ.get("CURSOR_AGENT") == "1":
+    if tree.get(REMOTE_TOPIC) is None:
         return None
     stored = settings.entry(settings.read(files.user_settings_path()) or settings.empty(), REMOTE_TOPIC)
     if apply.chosen_by_user(REMOTE_TOPIC) or (stored is not None and stored.get("value") == "off"):

@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": []}},
-  "reason_not_in": {"cursor": "It watches Claude Code's tool names for Claude in Chrome."},
   "commands": {"browser-lock": {"script": "lock.py", "does": "Share Chrome between chats with browser-lock take, wait, release, status and clear."}},
   "does": "Lets one chat at a time drive Chrome. The others wait for the lock.",
   "children": [

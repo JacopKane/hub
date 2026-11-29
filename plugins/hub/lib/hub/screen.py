@@ -163,7 +163,7 @@ def row(node, record):
             "by": record["by"], "scope": record["scope"], "relevant": record["relevant"],
             "hidden_because": record["hidden_because"], "cost": node.data.get("cost", ""),
             "next_session": slots.is_start_text(node) or (node.parent is None and part.kind in AGENT_KINDS),
-            "claude_code_only": node.runs_in == ["claude_code"], "stage": node.stage}
+            "stage": node.stage}
 
 
 def waits_for(node, flags):

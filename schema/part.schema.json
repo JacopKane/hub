@@ -61,8 +61,7 @@
       "type": "array",
       "items": {
         "enum": [
-          "claude_code",
-          "cursor"
+          "claude_code"
         ]
       }
     },
@@ -182,20 +181,12 @@
             "type": "array",
             "items": {
               "enum": [
-                "claude_code",
-                "cursor"
+                "claude_code"
               ]
             },
             "description": "The tools the handler runs in, when fewer than the part's. Leave it out to run where the part runs."
           }
         }
-      }
-    },
-    "reason_not_in": {
-      "type": "object",
-      "description": "One line per tool the flag does not run in.",
-      "additionalProperties": {
-        "type": "string"
       }
     },
     "requires": {
@@ -330,8 +321,7 @@
           "type": "array",
           "items": {
             "enum": [
-              "claude_code",
-              "cursor"
+              "claude_code"
             ]
           }
         },
@@ -379,13 +369,6 @@
             "none"
           ],
           "description": "guard: a project file may raise it but never lower it, and a guarded list adds up over the scopes. loosens: on makes the checks weaker, so a project file may only set it off. A child of a guarded node is guarded unless it says otherwise."
-        },
-        "reason_not_in": {
-          "type": "object",
-          "description": "One line per tool the flag does not run in.",
-          "additionalProperties": {
-            "type": "string"
-          }
         },
         "stage": {
           "enum": [

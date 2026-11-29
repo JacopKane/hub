@@ -6,7 +6,7 @@ Please report a security problem in private, with the "Report a vulnerability" b
 
 ## What hub reads, writes and sends
 
-hub runs on your machine, in the hooks that Claude Code and Cursor run for each session and tool call. It sends no telemetry and opens no network connection of its own.
+hub runs on your machine, in the hooks that Claude Code runs for each session and tool call. It sends no telemetry and opens no network connection of its own.
 
 - hub reads its own settings and the hook input for each tool call. At setup it also scans the machine for its name and system, tool versions, the terminal, the sign-in method and the time zone. It also notes which sync apps (iCloud Drive, Dropbox, Syncthing, Google Drive) have a folder in your home, whether git has a user name, whether the current repo has a remote, CI or compose files, and the names of your own rules, agents and MCP servers. It keeps a short hash of the account, never the email.
 - hub writes its settings to `~/.config/claude-hub/` and its state to `~/.local/state/claude-hub/`, or under `XDG_CONFIG_HOME` and `XDG_STATE_HOME` when they are set. Parts you switch on add links under `~/.claude/` and keys in `~/.claude/settings.json`. hub records the old value of each key and puts it back when you uninstall.

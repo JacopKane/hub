@@ -10,7 +10,7 @@ import statistics
 import subprocess
 import sys
 
-from conftest import DASH, PLUGIN, REPO, Home, commit, load_fixture
+from conftest import DASH, PLUGIN, REPO, Home, commit
 from steps import and_, given, then, when
 
 # The made-up guard part from tests/fixtures/demo_gate, which every test home installs. It has a mode, children and
@@ -97,7 +97,7 @@ def test_a_part_that_is_new_in_an_update_arrives_as_an_offer(home):
     with when("a second copy adds a part whose default is on, and a gate behavior whose default is on"):
         home.write_json(os.path.join(home.plugin, "parts", "demo_extra", "part.json"), {
             "id": "demo_extra", "family": "tools", "kind": "extra", "default": "on",
-            "runs_in": ["claude_code", "cursor"], "does": "A part that arrives in an update",
+            "runs_in": ["claude_code"], "does": "A part that arrives in an update",
         })
         home.edit_manifest(GATE, lambda data: data["children"].append(
             {"id": "new_check", "kind": "behavior", "default": "on", "does": "A check that arrives in an update"}))
@@ -378,30 +378,14 @@ def test_a_caller_that_needs_only_the_steps_can_skip_reading_the_pushed_commits(
                 assert [line.split()[0] for line in handle] == ["rev-list", "config", "rev-parse"]
 
 
-def test_cursors_shell_call_gets_the_same_refusal_in_cursors_own_keys(home):
-    with given("the made-up demo_refusal gate, and the recorded Cursor input for a shell call that it refuses"):
-        home.install(demo_refusal=True)
-        data = load_fixture("cursor", "preToolUse.Shell.json")
-        data.update(cwd=home.work, workspace_roots=[home.work])
-        data["tool_input"] = {"command": REFUSED, "working_directory": home.work}
-    with when("the adapter runs it"):
-        cursor = home.send("cursor", "PreToolUse", data)
-    with then("the answer is in Cursor's keys, with the same refusal text as Claude Code's"):
-        assert set(cursor.output) == {"permission", "user_message", "agent_message"}
-        assert cursor.output["permission"] == "deny"
-        claude = home.hook("claude_code", "PreToolUse", REFUSED)
-        assert claude.refused and cursor.reason == claude.reason
-        assert "hookSpecificOutput" not in cursor.output
-
-
-def test_a_second_run_of_the_same_tool_call_returns_the_first_answer(home, tool):
+def test_a_second_run_of_the_same_tool_call_returns_the_first_answer(home):
     with given("hub is installed with the made-up demo_refusal gate, and a tool call that it refuses"):
         home.install(demo_refusal=True)
-        data = home.hook_input(tool, "PreToolUse", REFUSED)
+        data = home.hook_input("claude_code", "PreToolUse", REFUSED)
     with when("the same tool call reaches the dispatcher twice, as when two plugin copies load"):
-        first = home.send(tool, "PreToolUse", data)
+        first = home.send("claude_code", "PreToolUse", data)
         lines = len(home.signals())
-        second = home.send(tool, "PreToolUse", data)
+        second = home.send("claude_code", "PreToolUse", data)
     with then("both get the same refusal, and the second logs nothing"):
         assert first.refused and second.output == first.output
         assert len(home.signals()) == lines
@@ -415,28 +399,25 @@ def test_the_manifests_schemas_and_hooks_files_agree():
         with open(os.path.join(REPO, "schema", name)) as handle:
             return json.load(handle)
 
-    with given("the shipped tree, the two schema files and both hooks files"):
+    with given("the shipped tree, the two schema files and the hooks file"):
         parts = tree.load(os.path.join(PLUGIN, "parts"))
         part_schema, hub_schema = schema("part.schema.json"), schema("hub.schema.json")
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as handle:
             claude_events = set(json.load(handle)["hooks"])
-        with open(os.path.join(REPO, "cursor", "hooks.json")) as handle:
-            cursor_events = set(json.load(handle)["hooks"])
     with then("the schemas list the same fields the code checks"):
         assert set(part_schema["properties"]) == tree.PART_FIELDS
         assert set(part_schema["$defs"]["node"]["properties"]) == tree.NODE_FIELDS
         assert set(hub_schema["properties"]) == settings.TOP_KEYS
         assert set(hub_schema["$defs"]["entry"]["properties"]) == settings.ENTRY_KEYS
         assert set(part_schema["properties"]["handlers"]["propertyNames"]["enum"]) == set(tree.EVENTS)
-    with and_("every event a part handles is in the hooks file of each tool the part and its handler run in"):
+    with and_("every event a part handles is in the hooks file"):
         def handled_in(tool):
             return {event for part in parts.parts if tool in part.runs_in
                     for event, spec in part.handlers.items() if tree.handler_runs_in(spec, tool)}
         assert handled_in("claude_code") and handled_in("claude_code") <= claude_events
-        assert handled_in("cursor") and {tree.CURSOR_EVENT_NAMES[event] for event in handled_in("cursor")} <= cursor_events
     with and_("the marketplace names the one plugin"):
         with open(os.path.join(REPO, ".claude-plugin", "marketplace.json")) as handle:
             market = json.load(handle)
         assert [plugin["name"] for plugin in market["plugins"]] == ["hub"]
         assert os.path.isfile(os.path.join(REPO, "plugins", "hub", ".claude-plugin", "plugin.json"))
-        assert os.path.isfile(os.path.join(REPO, ".cursor-plugin", "plugin.json"))
+        assert not os.path.lexists(os.path.join(REPO, ".cursor-plugin"))

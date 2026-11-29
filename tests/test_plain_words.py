@@ -206,7 +206,7 @@ def test_no_file_under_bin_ships():
 
 
 def user_facing_files():
-    found = [os.path.join(REPO, "README.md"), *glob.glob(os.path.join(REPO, "cursor", "skills", "*", "SKILL.md")),
+    found = [os.path.join(REPO, "README.md"),
              *glob.glob(os.path.join(PLUGIN, "skills", "*", "SKILL.md")),
              *glob.glob(os.path.join(PLUGIN, "parts", "*", "text", "*.md")),
              *glob.glob(os.path.join(PLUGIN, "parts", "*", "skill", "SKILL.md"))]

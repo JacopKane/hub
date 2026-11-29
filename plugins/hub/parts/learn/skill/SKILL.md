@@ -48,9 +48,6 @@ Read `references/batch.md` when several learnings are collected at once, for exa
    - In a rules file, match its voice and headings. Read the whole section first and keep its structure. Write one short imperative line that states the rule, then the user's words in quotes, so a later reader knows where it came from. Leave out ticket ids and the story of the incident.
    - In a memory file, use the front matter the other files in the folder use, then the user's quote, `**Why:**` and `**How to apply:**`. Add one index line to the folder's `MEMORY.md`, in the same format as the lines around it.
    - Never soften or delete one of the user's rules to fit the new one. If two rules conflict, show both and ask which wins.
-<!-- hub:section learn.instructions.editor_copies -->
-   - If the changed file has a Cursor copy, such as a rule in `.cursor/rules/` or an `AGENTS.md` both tools read, change it in the same turn, after the same zone check.
-<!-- hub:end -->
 
 7. **Apply it now.** Redo the thing the user corrected in the same turn (fix the link, run the check again, read the thread again). Tell running agents the new rule if it touches their work.
 

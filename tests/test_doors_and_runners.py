@@ -39,7 +39,7 @@ def test_no_terminal_lowers_a_protected_flag_and_only_a_fresh_mod_ticket_does(ho
         assert typed.returncode == 1 and "/hub" in typed.stderr, typed.stderr
         assert gate_value(home) == "block"
     with when("the step runs with HUB_DOOR=mod, no marker and no terminal"):
-        env = {name: value for name, value in home.env.items() if name not in ("AI_AGENT", "CURSOR_AGENT")}
+        env = {name: value for name, value in home.env.items() if name != "AI_AGENT"}
         claimed = subprocess.run([sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"), "off", GATE], cwd=home.work,
                                  env={**env, "HUB_DOOR": "mod"}, input="", capture_output=True, text=True,
                                  timeout=60)

@@ -4,7 +4,7 @@
   "family": "gates",
   "kind": "hook",
   "default": "on",
-  "runs_in": ["claude_code", "cursor"],
+  "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": ["Bash"]}},
   "signals": ["blocked"],
   "does": "A made-up gate for the tests. It refuses a shell command that holds REFUSE_ME and lets every other call run."

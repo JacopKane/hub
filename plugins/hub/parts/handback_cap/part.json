@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": ["SubagentHandback"]}},
-  "reason_not_in": {"cursor": "Cursor has no hand-back tool for a hook to check."},
   "does": "Keeps an agent's hand-back report under a word cap, so the main chat reads less.",
   "children": [
     {"id": "words", "kind": "option", "type": "number", "default": 200,

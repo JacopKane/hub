@@ -33,7 +33,7 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 OWN_REPOS_ROW = ("| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, "
                  "without asking. A push to the default branch, a release and comments on other people's work still "
-                 "wait for your order | off | Claude Code, Cursor | \"turn on own repos\" |")
+                 "wait for your order | off | \"turn on own repos\" |")
 
 
 def read(path):

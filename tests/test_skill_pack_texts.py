@@ -50,8 +50,7 @@ ONE_LINE = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.
 # The reach texts end the sentence "its folder ...", and the logic adds the full stop.
 REACH = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md"}
 OPTION_LINE = re.compile(r"^- \*\*(.+?)\*\*\. (.+)$")
-LEARN_SECTIONS = ["learn.instructions.hooks", "learn.instructions.ledger_and_memory",
-                  "learn.instructions.editor_copies"]
+LEARN_SECTIONS = ["learn.instructions.hooks", "learn.instructions.ledger_and_memory"]
 # The text no switch may remove, because it keeps the user safe or carries the method.
 LEARN_FIXED = ("Quote the user's exact words", "~/.claude/CLAUDE.md", "Search before writing",
                "{{step}} zone <path> --for sync", "If the first word is `ask`, write nothing",

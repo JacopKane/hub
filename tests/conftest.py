@@ -6,14 +6,13 @@ systemctl, caffeinate and osascript are the recording fakes in
 tests/fakes/os_tools.py, with their calls in $HUB_FAKE_TOOLS, so the cleanup
 of an older hub's jobs never touches a real one, and no test keeps the machine
 awake or drives a terminal.
-Every program runs as a real process. `tool` runs a scenario once with Claude Code's hook input
-and once with Cursor's, through the adapter.
+Every program runs as a real process.
 
 pytest's own process also gets a temporary HOME and XDG folders, for code a
 test imports. At the end of the run, hub's real settings and state folders
 must still be absent if they were absent at the start, and the real Claude
-Code and Cursor folders must hold no hub- entry they did not hold at the
-start, or the run fails.
+Code folders must hold no hub- entry they did not hold at the start, or the
+run fails.
 """
 import hashlib
 import itertools
@@ -43,9 +42,7 @@ GIT_OPTION_VALUES = {"-C": ".", "-c": "color.ui=always", "--config-env": "color.
                      "--work-tree": ".", "--namespace": "main", "--attr-source": "HEAD", "--super-prefix": "sub/",
                      "--shallow-file": "shallow"}
 
-CURSOR_EVENTS = {"PreToolUse": "preToolUse", "PostToolUse": "postToolUse", "SessionStart": "sessionStart",
-                 "UserPromptSubmit": "beforeSubmitPrompt", "Stop": "stop"}
-TOOL_CALL_MARKERS = ("AI_AGENT", "CURSOR_AGENT")
+TOOL_CALL_MARKERS = ("AI_AGENT",)
 XDG_FOLDERS = {"XDG_CONFIG_HOME": ".config", "XDG_STATE_HOME": os.path.join(".local", "state"),
                "XDG_DATA_HOME": os.path.join(".local", "share"), "XDG_CACHE_HOME": ".cache"}
 
@@ -70,18 +67,16 @@ def watched_folders():
     return sorted(folders)
 
 
-TOOL_FOLDERS = [os.path.join(".claude", "skills"), os.path.join(".claude", "agents"),
-                os.path.join(".cursor", "agents"), os.path.join(".cursor", "plugins", "local")]
+TOOL_FOLDERS = [os.path.join(".claude", "skills"), os.path.join(".claude", "agents")]
 
 
 def hub_entries(home):
-    """The hub- entries in the tool folders of a home, and Cursor's plugins/local/hub folder."""
+    """The hub- entries in the tool folders of a home."""
     found = set()
     for folder in TOOL_FOLDERS:
         path = os.path.join(home, folder)
         if os.path.isdir(path):
-            found.update(os.path.join(path, name) for name in os.listdir(path)
-                         if name.startswith("hub-") or (name == "hub" and folder.endswith("local")))
+            found.update(os.path.join(path, name) for name in os.listdir(path) if name.startswith("hub-"))
     return found
 
 
@@ -120,15 +115,10 @@ class HookResult:
         self.tool = tool
         self.process = process
         self.output = json.loads(process.stdout) if process.stdout.strip() else {}
-        if tool == "claude_code":
-            specific = self.output.get("hookSpecificOutput", {})
-            self.refused = specific.get("permissionDecision") == "deny"
-            self.reason = specific.get("permissionDecisionReason", "")
-            self.context = specific.get("additionalContext", "")
-        else:
-            self.refused = self.output.get("permission") == "deny"
-            self.reason = self.output.get("agent_message", "") if self.refused else ""
-            self.context = "" if self.refused else self.output.get("agent_message", "")
+        specific = self.output.get("hookSpecificOutput", {})
+        self.refused = specific.get("permissionDecision") == "deny"
+        self.reason = specific.get("permissionDecisionReason", "")
+        self.context = specific.get("additionalContext", "")
 
     @property
     def ran(self):
@@ -209,8 +199,7 @@ class Home:
         It has no handler, so it never checks or stops a command.
 
         With demo_refusal, it also copies demo_refusal: a made-up gate that refuses a shell command holding
-        REFUSE_ME in both tools. No shipped part refuses a shell call in Cursor, and the scenarios for refusals,
-        call locks and broken handlers need one. It goes in before the first apply, so it starts on and is no offer.
+        REFUSE_ME. The scenarios for refusals, call locks and broken handlers need a refusal they control. It goes in before the first apply, so it starts on and is no offer.
         """
         shutil.copytree(source, self.plugin, ignore=shutil.ignore_patterns("__pycache__"))
         demo_gate = os.path.join(self.plugin, "parts", "demo_gate")
@@ -306,18 +295,11 @@ class Home:
     def hook_input(self, tool, event, command, cwd=None, session=None, tool_use_id=None):
         tool_use_id = tool_use_id or f"call_{next(self._ids):06d}"
         cwd = cwd or self.work
-        if tool == "claude_code":
-            data = load_fixture("claude_code", f"{event}.Bash.json")
-            data.update(cwd=cwd, tool_use_id=tool_use_id)
-            data["tool_input"] = {"command": command, "description": "Run it"}
-            if session:
-                data["session_id"] = session
-        else:
-            data = load_fixture("cursor", f"{CURSOR_EVENTS[event]}.Shell.json")
-            data.update(cwd=cwd, tool_use_id=tool_use_id, workspace_roots=[cwd])
-            data["tool_input"] = {"command": command, "working_directory": cwd}
-            if session:
-                data["conversation_id"] = session
+        data = load_fixture(tool, f"{event}.Bash.json")
+        data.update(cwd=cwd, tool_use_id=tool_use_id)
+        data["tool_input"] = {"command": command, "description": "Run it"}
+        if session:
+            data["session_id"] = session
         return data
 
     def hook(self, tool, event, command, errors_expected=False, **options):
@@ -325,12 +307,8 @@ class Home:
         return self.send(tool, event, data, errors_expected=errors_expected)
 
     def send(self, tool, event, data, errors_expected=False):
-        if tool == "claude_code":
-            script = os.path.join(self.plugin, "lib", "hub", "dispatch.py")
-            args = [sys.executable, "-I", script, event]
-        else:
-            script = os.path.join(self.plugin, "lib", "hub", "adapters", "cursor_hooks.py")
-            args = [sys.executable, "-I", script, CURSOR_EVENTS[event]]
+        script = os.path.join(self.plugin, "lib", "hub", "dispatch.py")
+        args = [sys.executable, "-I", script, event]
         process = self.run(args, cwd=data.get("cwd"), stdin=json.dumps(data))
         errors = os.path.join(self.state, "errors.log")
         if os.path.exists(errors) and not errors_expected:
@@ -419,7 +397,3 @@ def temp_home_for_pytest(tmp_path_factory):
 def home(tmp_path):
     return Home(tmp_path / "home")
 
-
-@pytest.fixture(params=["claude_code", "cursor"])
-def tool(request):
-    return request.param

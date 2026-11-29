@@ -5,7 +5,6 @@
   "kind": "hook",
   "default": "off",
   "runs_in": ["claude_code"],
-  "reason_not_in": {"cursor": "Cursor has no SendMessage between chats."},
   "offer_when": "profile.chats_running >= 2",
   "handlers": {
     "SessionStart": {"tools": []},

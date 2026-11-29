@@ -5,8 +5,7 @@
   "kind": "agent",
   "default": "off",
   "runs_in": [
-    "claude_code",
-    "cursor"
+    "claude_code"
   ],
   "does": "A read-only agent for code review, readiness checks and review of text people read.",
   "children": [
@@ -20,7 +19,7 @@
         "opus"
       ],
       "default": "opus",
-      "does": "The model reviewer runs on. Cursor gets the mapped name."
+      "does": "The model reviewer runs on."
     },
     {
       "id": "effort",

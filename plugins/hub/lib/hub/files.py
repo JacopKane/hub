@@ -25,10 +25,14 @@ OLD_CONFIG_NAME = "hubctl"
 STATE_NAME = CONFIG_NAME
 OLD_STATE_NAME = "hubctl"
 # Flags hub no longer has, which a settings file may still name: the terminal link, which put an older
-# hub's command on the PATH, the queue's flush job, and the band's line time in hours, which is in minutes
-# now. Loading the settings leaves them out, and the next write drops them.
+# hub's command on the PATH, the queue's flush job, the band's line time in hours, which is in minutes
+# now, and the Cursor link, since hub no longer serves Cursor. Loading the settings leaves them out, and
+# the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
-                 "status_band.notices.keep_hours")
+                 "status_band.notices.keep_hours",
+                 "cursor_link", "cursor_link.plugin", "cursor_link.text_slots", "cursor_link.agent_copies",
+                 "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
+                 "cursor_link.tuner_chat_line")
 
 
 def home():
@@ -39,10 +43,10 @@ def in_tool_call():
     """Whether this process is a command the model runs in a tool call.
 
     Claude Code starts a tool's command with AI_AGENT ending in "_agent" and a
-    hook with AI_AGENT ending in "_harness". Cursor's marker is CURSOR_AGENT=1.
+    hook with AI_AGENT ending in "_harness".
     The markers are a hint for hub's checks, not a security boundary.
     """
-    return os.environ.get("AI_AGENT", "").endswith("_agent") or os.environ.get("CURSOR_AGENT") == "1"
+    return os.environ.get("AI_AGENT", "").endswith("_agent")
 
 
 def config_base():

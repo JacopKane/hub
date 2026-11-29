@@ -10,7 +10,7 @@ import time
 import pytest
 
 from chats import Chats
-from conftest import PLUGIN, REPO, HookResult, load_fixture
+from conftest import PLUGIN, HookResult, load_fixture
 from steps import and_, given, then, when
 from test_other_tiers import agent_transcript, agent_transcript_path, main_transcript
 
@@ -19,18 +19,14 @@ POST_TOOL_PARTS = "post_tool_parts"
 EVENT_MARKERS = {"PostToolUse": os.path.join(POST_TOOL_PARTS, "Read"), "Stop": "stop_parts"}
 USER_PROMPT_PARTS = "user_prompt_parts"
 TOOL_PARTS, MARKERS_DONE = "tool_parts", "markers_done"
-def test_the_hooks_files_start_the_dispatcher_only_for_the_tools_parts_handle():
+def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
     from hub import tree
-    from hub.adapters import cursor_hooks
 
-    with given("the shipped parts and both hooks files"):
+    with given("the shipped parts and the hooks file"):
         parts = tree.load(os.path.join(PLUGIN, "parts"))
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as handle:
             claude = json.load(handle)["hooks"]
-        with open(os.path.join(REPO, "cursor", "hooks.json")) as handle:
-            cursor = json.load(handle)["hooks"]
-        cursor_names = {claude_name: cursor_name for cursor_name, claude_name in cursor_hooks.TOOL_NAMES.items()}
 
     def tools_by_event(tool):
         found = {}
@@ -51,11 +47,10 @@ def test_the_hooks_files_start_the_dispatcher_only_for_the_tools_parts_handle():
                         found.add(event)
         return found
 
-    claude_tools, cursor_tools = tools_by_event("claude_code"), tools_by_event("cursor")
+    claude_tools = tools_by_event("claude_code")
     claude_every = every_tool_events("claude_code")
-    with then("each hooks file has an entry only for the events its tool's parts handle"):
+    with then("the hooks file has an entry only for the events the parts handle"):
         assert set(claude) == set(claude_tools)
-        assert set(cursor) == {tree.CURSOR_EVENT_NAMES[event] for event in cursor_tools}
     for event, tools in sorted(claude_tools.items()):
         if event == "PreToolUse":
             named = [name for name in tools if name != "Bash"]
@@ -82,11 +77,6 @@ def test_the_hooks_files_start_the_dispatcher_only_for_the_tools_parts_handle():
         else:
             with then(f"Claude Code's {event} entry matches exactly {', '.join(tools) or 'every call'}"):
                 assert [entry.get("matcher") for entry in claude[event]] == ["|".join(tools)]
-    for event, tools in sorted(cursor_tools.items()):
-        with and_(f"Cursor's {tree.CURSOR_EVENT_NAMES[event]} entry matches the Cursor names of "
-                  f"{', '.join(tools) or 'every call'}, the tools of the handlers that run in Cursor"):
-            assert [entry.get("matcher") for entry in cursor[tree.CURSOR_EVENT_NAMES[event]]] == [
-                "|".join(sorted(cursor_names[tool] for tool in tools))]
 
 
 class EveryToolGroup:

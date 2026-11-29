@@ -1,22 +1,37 @@
 """Slice 2: an apply that stops partway leaves a record that the next apply and uninstall follow.
 
-The stop is real. ~/.cursor/agents is the user's plain file, so the first
-write into it fails after hub made its first Claude Code link.
+The stop is real. ~/.claude/skills is the user's plain file, so the first
+skill link fails after hub made its agent links.
 """
+import hashlib
 import json
 import os
 import shutil
 
 from conftest import PLUGIN
 from steps import and_, given, then, when
-from test_start_text_and_links import agent_link, cursor_agent, hub_entries, read, use_cursor_beta
+from test_start_text_and_links import agent_link, hub_entries, read
 
 USER_TEXT = "my notes, not a folder\n"
+OLD_TEXT = "a file an older hub wrote\n"
 
 
-def install_with_a_blocked_cursor_folder(home):
-    """Install with Cursor on while ~/.cursor/agents is the user's plain file. Returns the failed apply."""
-    blocker = os.path.join(home.root, ".cursor", "agents")
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def skills_folder(home):
+    return os.path.join(home.root, ".claude", "skills")
+
+
+def first_skill(home):
+    """The coordinator skill's link, the first skill in tree order that a new user has on."""
+    return os.path.join(skills_folder(home), "hub-coordinator")
+
+
+def install_with_a_blocked_skills_folder(home):
+    """Install while ~/.claude/skills is the user's plain file. Returns the failed apply."""
+    blocker = skills_folder(home)
     os.makedirs(os.path.dirname(blocker))
     with open(blocker, "w") as handle:
         handle.write(USER_TEXT)
@@ -25,7 +40,6 @@ def install_with_a_blocked_cursor_folder(home):
     # builder is the first link apply makes.
     home.write_json(home.user_file, {"version": 1, "flags": {"tuner": {"value": "off", "by": "user"},
                                                             "builder": {"value": "on", "by": "user"}}})
-    use_cursor_beta(home)
     shutil.copytree(PLUGIN, home.plugin, ignore=shutil.ignore_patterns("__pycache__"))
     return home.step("apply", check=False)
 
@@ -36,14 +50,14 @@ def recorded(home):
 
 
 def test_apply_that_stops_between_two_links_is_finished_by_the_next_apply(home):
-    blocker = os.path.join(home.root, ".cursor", "agents")
-    with given("apply stopped after it made the builder link and before it made the scout link"):
-        failed = install_with_a_blocked_cursor_folder(home)
+    blocker = skills_folder(home)
+    with given("apply stopped after it made the agent links and before it made the first skill link"):
+        failed = install_with_a_blocked_skills_folder(home)
         assert failed.returncode != 0
-        assert os.path.islink(agent_link(home, "builder"))
-        assert not os.path.lexists(agent_link(home, "scout"))
+        assert os.path.islink(agent_link(home, "builder")) and os.path.islink(agent_link(home, "scout"))
+        assert not os.path.lexists(first_skill(home))
     with then("every link apply made is in the record"):
-        assert agent_link(home, "builder") in recorded(home)
+        assert {agent_link(home, "builder"), agent_link(home, "scout")} <= set(recorded(home))
     with when("the user moves the plain file away and apply runs again"):
         moved = os.path.join(home.root, "my-notes.txt")
         os.rename(blocker, moved)
@@ -53,7 +67,8 @@ def test_apply_that_stops_between_two_links_is_finished_by_the_next_apply(home):
         assert "changed since hub made it" not in result.stdout
         for path in (agent_link(home, "builder"), agent_link(home, "scout")):
             assert os.readlink(path).startswith(home.plugin + os.sep)
-        assert os.path.isfile(cursor_agent(home, "builder")) and os.path.isfile(cursor_agent(home, "scout"))
+        # The coordinator skill names hub's step command, so its link points at hub's built copy.
+        assert os.readlink(first_skill(home)) == os.path.join(home.state, "built", "skills", "hub-coordinator")
         assert set(hub_entries(home)) <= set(recorded(home))
     with and_("the record holds no step left half done"):
         assert not [entry for entry in home.state_file("links.json")["links"] if "state" in entry]
@@ -65,9 +80,9 @@ def test_apply_that_stops_between_two_links_is_finished_by_the_next_apply(home):
 
 
 def test_uninstall_right_after_a_stopped_apply_removes_the_link_hub_made(home):
-    blocker = os.path.join(home.root, ".cursor", "agents")
+    blocker = skills_folder(home)
     with given("apply stopped after it made the builder link"):
-        assert install_with_a_blocked_cursor_folder(home).returncode != 0
+        assert install_with_a_blocked_skills_folder(home).returncode != 0
         assert os.path.islink(agent_link(home, "builder"))
     with when('the user runs "hub uninstall"'):
         home.step("uninstall")
@@ -78,15 +93,16 @@ def test_uninstall_right_after_a_stopped_apply_removes_the_link_hub_made(home):
 
 
 def test_a_users_file_or_link_at_a_path_a_stopped_apply_planned_is_never_touched(home):
-    blocker = os.path.join(home.root, ".cursor", "agents")
+    blocker = skills_folder(home)
     mine = os.path.join(home.root, "my-agents", "builder.md")
-    with given("apply stopped after it made the builder link, before it wrote Cursor's builder copy"):
-        assert install_with_a_blocked_cursor_folder(home).returncode != 0
+    their_skill = os.path.join(first_skill(home), "SKILL.md")
+    with given("apply stopped after it made the builder link, before it made the coordinator skill link"):
+        assert install_with_a_blocked_skills_folder(home).returncode != 0
         assert os.path.islink(agent_link(home, "builder"))
-    with and_("the user puts a folder with their own hub-builder.md where Cursor's copy was planned"):
+    with and_("the user puts a skills folder with their own hub-coordinator skill where hub's link was planned"):
         os.unlink(blocker)
-        os.makedirs(blocker)
-        with open(cursor_agent(home, "builder"), "w") as handle:
+        os.makedirs(first_skill(home))
+        with open(their_skill, "w") as handle:
             handle.write(USER_TEXT)
     with and_("the user replaces the builder link hub made with a link of their own"):
         os.makedirs(os.path.dirname(mine))
@@ -98,36 +114,41 @@ def test_a_users_file_or_link_at_a_path_a_stopped_apply_planned_is_never_touched
         result = home.step("apply")
     with then("hub finishes its other links and leaves both of the user's paths, one line for each"):
         assert os.readlink(agent_link(home, "scout")).startswith(home.plugin + os.sep)
-        for path in (agent_link(home, "builder"), cursor_agent(home, "builder")):
+        for path in (agent_link(home, "builder"), first_skill(home)):
             assert len([line for line in result.stdout.splitlines() if path in line]) == 1
             assert path not in recorded(home)
         assert os.readlink(agent_link(home, "builder")) == mine
-        assert read(cursor_agent(home, "builder")) == USER_TEXT
+        assert not os.path.islink(first_skill(home)) and read(their_skill) == USER_TEXT
     with when('the user runs "hub uninstall"'):
         home.step("uninstall")
-    with then("hub's own links are gone, and the user's link and file are unchanged"):
+    with then("hub's own links are gone, and the user's link and skill are unchanged"):
         assert not os.path.lexists(agent_link(home, "scout"))
         assert os.readlink(agent_link(home, "builder")) == mine
-        assert read(cursor_agent(home, "builder")) == USER_TEXT
+        assert read(their_skill) == USER_TEXT
 
 
-def test_a_link_of_the_users_in_hubs_cursor_folder_is_never_written_through_or_removed(home):
-    cursor_folder = os.path.join(home.root, ".cursor", "plugins", "local", "hub")
-    hooks_link = os.path.join(cursor_folder, "cursor", "hooks.json")
-    manifest_link = os.path.join(cursor_folder, ".cursor-plugin")
-    theirs = os.path.join(home.root, "my-cursor", "hooks.json")
-    their_folder = os.path.join(home.root, "my-cursor", "plugin-folder")
-    with given("hub is installed with Cursor"):
-        os.makedirs(home.config)
-        use_cursor_beta(home)
+def test_a_link_of_the_users_in_a_folder_an_older_hub_made_is_never_written_through_or_removed(home):
+    # hub 0.20.7 and older recorded a whole folder it made, the Cursor plugin folder. The next apply removes
+    # only the recorded files that are still hub's, so a link the user put there must stop it.
+    old_folder = os.path.join(home.root, ".cursor", "plugins", "local", "hub")
+    hooks_link = os.path.join(old_folder, "cursor", "hooks.json")
+    manifest_link = os.path.join(old_folder, ".cursor-plugin")
+    theirs = os.path.join(home.root, "my-plugin", "hooks.json")
+    their_folder = os.path.join(home.root, "my-plugin", "plugin-folder")
+    with given("hub is installed, and its record holds a folder an older hub made with two files in it"):
         home.install()
-    with and_("the user replaces hooks.json with a link to their file, and the .cursor-plugin folder with a link to their empty folder"):
+        record = home.state_file("links.json")
+        home.write_json(os.path.join(home.state, "links.json"), dict(record, links=record["links"] + [
+            {"path": old_folder, "part": "cursor_link", "kind": "cursor_plugin", "type": "folder",
+             "files": {os.path.join("cursor", "hooks.json"): sha(OLD_TEXT),
+                       os.path.join(".cursor-plugin", "plugin.json"): sha(OLD_TEXT)}}]))
+    with and_("the user put a link to their file where hooks.json was, and a link to their empty folder where "
+              "the manifest folder was"):
+        os.makedirs(os.path.join(old_folder, "cursor"))
         os.makedirs(their_folder)
         with open(theirs, "w") as handle:
             handle.write(USER_TEXT)
-        os.unlink(hooks_link)
         os.symlink(theirs, hooks_link)
-        shutil.rmtree(manifest_link)
         os.symlink(their_folder, manifest_link)
     with when("apply runs twice"):
         first = home.step("apply")
@@ -137,14 +158,10 @@ def test_a_link_of_the_users_in_hubs_cursor_folder_is_never_written_through_or_r
         assert os.listdir(their_folder) == []
         assert os.readlink(hooks_link) == theirs
         assert os.readlink(manifest_link) == their_folder
-    with and_("each apply names each clash in one line"):
-        for result in (first, second):
-            for path in (hooks_link, manifest_link):
-                assert len([line for line in result.stdout.splitlines() if "hub left" in line and path in line]) == 1
-    with and_("hub doctor names the clash with the user's link"):
-        doctor = [line for line in home.step("doctor").stdout.splitlines() if line.startswith("warning:")]
-        assert len([line for line in doctor if hooks_link in line]) == 1
-        assert len([line for line in doctor if manifest_link in line]) == 1
+    with and_("the first apply names the folder it left in one line, and drops it from the record"):
+        assert len([line for line in first.stdout.splitlines() if "hub left" in line and old_folder in line]) == 1
+        assert old_folder not in recorded(home)
+        assert old_folder not in second.stdout
     with when('the user runs "hub uninstall"'):
         home.step("uninstall")
     with then("the user's links and files are still unchanged"):
@@ -157,13 +174,13 @@ def test_a_link_of_the_users_in_hubs_cursor_folder_is_never_written_through_or_r
 def test_the_record_marks_a_step_before_a_stop_can_leave_it_half_done(home):
     side = os.path.join(home.root, "record-at-the-stop.json")
     crash = os.path.join(home.root, "crash")
-    with given("apply stopped while it wrote Cursor's builder copy"):
-        assert install_with_a_blocked_cursor_folder(home).returncode != 0
-    with then("the record held the planned mark for that copy at the stop"):
+    with given("apply stopped while it made the coordinator skill link"):
+        assert install_with_a_blocked_skills_folder(home).returncode != 0
+    with then("the record held the planned mark for that link at the stop"):
         entries = {entry["path"]: entry for entry in home.state_file("links.json")["links"]}
-        assert entries[cursor_agent(home, "builder")].get("state") == "planned"
+        assert entries[first_skill(home)].get("state") == "planned"
     with given("hub is installed with scout on, in a home where removing scout's link stops"):
-        os.unlink(os.path.join(home.root, ".cursor", "agents"))
+        os.unlink(skills_folder(home))
         home.step("apply")
         assert os.path.islink(agent_link(home, "scout"))
         os.makedirs(crash)

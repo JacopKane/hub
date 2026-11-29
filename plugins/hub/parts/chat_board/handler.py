@@ -212,12 +212,7 @@ def handle(event, hook_input, flags, answer):
 
 def doctor(flags):
     """What the step's doctor says about the board. It reads files only and never runs the chat listing."""
-    from hub import doctor as doctor_module  # only when the doctor runs
     lines = []
-    if not any(gap["part"] == PART for gap in doctor_module.cursor_gaps()):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "part.json"), encoding="utf-8") as handle:
-            reason = json.load(handle)["reason_not_in"]["cursor"]
-        lines.append(("note", f"it runs only in Claude Code. {reason}"))
     kept = [copy for copy in (board.read(files.state_path(board.LISTING)),
                               board.read(files.state_path(sessions.LISTING)))
             if isinstance(copy, dict) and isinstance(copy.get("rows"), list) and board.is_number(copy.get("time"))]

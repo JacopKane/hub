@@ -7,7 +7,6 @@
   "offer_when": "true",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": []}},
-  "reason_not_in": {"cursor": "Cursor's preToolUse does not enforce ask, so the gate's ask would turn into a block."},
   "does": "Experimental. Asks the user before a Sentry tool changes anything the team sees, such as a resolve or an assign.",
   "children": [
     {"id": "server_pattern", "kind": "option", "type": "text", "check": "pattern", "default": "mcp__(?:.*_)?[Ss]entry__.*",

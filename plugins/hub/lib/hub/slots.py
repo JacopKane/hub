@@ -2,9 +2,9 @@
 
 Claude Code takes one string of at most 10,000 characters from each
 SessionStart hook, and every string arrives. So hub ships eight slot hooks,
-and apply writes what each one prints. Cursor gets its start text as one
-string, so its set is one slot. A size is counted in UTF-16 code units, the
-way the limit is counted, so a character outside the basic plane counts two.
+and apply writes what each one prints. A size is counted in UTF-16 code
+units, the way the limit is counted, so a character outside the basic plane
+counts two.
 
     ~/.local/state/claude-hub/slots/<tool>/1.md ... 8.md
     ~/.local/state/claude-hub/slots/<tool>/left_out.json   ids that did not fit
@@ -31,17 +31,12 @@ import shutil
 from . import files
 
 COUNT = 8  # Claude Code's slots
-COUNTS = {"claude_code": COUNT, "cursor": 1}
 LIMIT = 10_000  # UTF-16 code units per slot, from Claude Code's hooks docs
 START_TEXT = "start text"
 JOIN = "\n\n"
 PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
 NEEDS = "needs"  # {{needs}}, {{needs.model}}, {{needs.effort}}: see _needs_value
 NOT_SET = "not set"
-
-
-def count(tool):
-    return COUNTS.get(tool, COUNT)
 
 
 def size(text):
@@ -143,13 +138,9 @@ def pack(found, number=COUNT):
     return [JOIN.join(slot) for slot in slots], placed, left_out
 
 
-def write(tool, tree, flags, first=()):
-    """Write one tool's slot files. Returns (slot texts, placed units, left out ids).
-
-    first holds units that go before the tree's start text, such as the
-    output style that Cursor gets as rule text.
-    """
-    texts, placed, left_out = pack([*first, *units(tree, flags)], count(tool))
+def write(tool, tree, flags):
+    """Write one tool's slot files. Returns (slot texts, placed units, left out ids)."""
+    texts, placed, left_out = pack(units(tree, flags))
     for number, text in enumerate(texts, start=1):
         path = slot_path(tool, number)
         if files.read_text(path) != text:
@@ -159,7 +150,7 @@ def write(tool, tree, flags, first=()):
 
 
 def clear(tool):
-    """Remove one tool's slot files, for a tool hub does not serve."""
+    """Remove one tool's slot files, such as the Cursor slots an earlier hub wrote."""
     path = folder(tool)
     if os.path.islink(path) or os.path.isfile(path):
         os.unlink(path)
@@ -173,7 +164,7 @@ def start_text(texts):
 
 
 def read(tool):
-    return [files.read_text(slot_path(tool, number)) or "" for number in range(1, count(tool) + 1)]
+    return [files.read_text(slot_path(tool, number)) or "" for number in range(1, COUNT + 1)]
 
 
 def left_out(tool):

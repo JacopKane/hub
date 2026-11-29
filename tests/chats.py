@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from conftest import CURSOR_EVENTS, FIXTURES, REPO, load_fixture
+from conftest import FIXTURES, REPO, load_fixture
 
 FAKES = os.path.join(REPO, "tests", "fakes")
 
@@ -99,16 +99,6 @@ class Chats:
 
     def tool(self, name, tool_name, tool_input, **extra):
         return self.send(name, "PreToolUse", tool_name, tool_input, **extra)
-
-    def cursor(self, event, tool_name=None, tool_input=None, **extra):
-        data = load_fixture("cursor", f"{event}.Shell.json" if event == "preToolUse" else f"{event}.json")
-        data.update(cwd=self.home.work, workspace_roots=[self.home.work])
-        if tool_name is not None:
-            self.calls += 1
-            data.update(tool_name=tool_name, tool_input=tool_input or {}, tool_use_id=f"call_{self.calls:024d}")
-        data.update(extra)
-        claude_event = next(claude for claude, cursor in CURSOR_EVENTS.items() if cursor == event)
-        return self.home.send("cursor", claude_event, data)
 
     def start(self, name, title=None, live=False, inbox=False, socket_name=None, commands=False):
         """Start a chat. A live chat is a process that waits; an inbox is a real socket the test listens on.

@@ -134,7 +134,7 @@ class Answer:
         self.signals.append((flag_id, name))
 
     def notify(self, text):
-        """A line for the user, not the model. Claude Code shows it as a system message, Cursor as the first line."""
+        """A line for the user, not the model. Claude Code shows it as a system message."""
         if text:
             self.notices.append(text)
 
