@@ -60,6 +60,9 @@ def warnings(cwd=None):
                      f"instructions are left out: {', '.join(left_out)}. Switch off some start text "
                      f"to make room.")
     for clash in links.clashes():
+        if "skipped" not in clash:
+            # hub 0.20.7 wrote such a record for a folder. The next apply replaces it.
+            continue
         found.append(f"your agent {clash['path']} has the name {clash['part']}, so in Claude Code hub made no "
                      f"{clash['skipped']} and your agent stays as it is.")
     for key, unread in sorted(keys.unreadable().items()):

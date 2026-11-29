@@ -132,3 +132,16 @@ def test_the_first_apply_after_an_update_removes_what_an_older_hub_wrote_for_cur
         for text in (home.step("screen", "--json").stdout, home.step("show", "--all").stdout,
                      home.step("doctor").stdout, json.dumps(home.show("--all"))):
             assert "cursor" not in text.lower()
+
+
+def test_the_doctor_does_not_crash_on_a_clash_record_that_hub_0_20_7_wrote_for_a_folder(home):
+    with given("hub is installed, and hub 0.20.7 left a clash record for a folder that has no skipped link"):
+        home.install()
+        write(os.path.join(home.state, "clashes.json"), json.dumps({"clashes": [
+            {"part": "builder", "tool": "claude_code", "path": os.path.join(home.root, ".claude", "agents"),
+             "not_a_file": True}]}))
+    with when("the doctor runs before the first apply after the update"):
+        doctor = home.step("doctor", check=False)
+    with then("it finishes without a crash and prints no traceback"):
+        assert doctor.returncode == 0, doctor.stderr
+        assert "Traceback" not in doctor.stderr and "KeyError" not in doctor.stderr
