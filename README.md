@@ -12,8 +12,8 @@ hub is at version 0.20.11. It is early software, so expect changes that break th
 
 ## What works today and what is planned
 
-- Working today are the settings file and its switches, a first-run setup, the status band, agent tiers, writing rules, and the coordinator chat with a chat board.
-- Still planned is a sandbox command.
+- Working today are the settings file and its switches, a first-run setup, the status band and /hub, agent tiers, writing and PR rules, gates for shared tools, and the coordinator chat with a chat board.
+- Still planned are a sandbox command, own repos, a learn skill and a PR flow. The PR flow will send a change as a draft pull request and hold every GitHub write until you say yes to the exact lines. The texts of the last three are in, but you can not switch them on yet.
 
 ## What you get
 
@@ -25,21 +25,48 @@ hub comes with seven agents. Each one has its own model and effort, so a job run
 - worker and researcher (Sonnet, medium effort) carry out an exact plan or read docs, pages and code.
 - builder, reviewer, planner and critic (Opus, high effort) handle judgement work, code and text review, plans, and reviews where a miss is expensive.
 
-More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells the main chat which tier fits a job, and to do a quick check itself instead of starting an agent. scout is on from the start, and you turn on the others when you want them.
+More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells the main chat which tier fits a job, and to do a quick check itself instead of starting an agent. Its guard, which starts off, stops an agent call that sets no model and starts no tier agent. scout is on from the start, and you turn on the others when you want them. You can change each agent's model, and the effort of every agent but scout.
+
+If you already have your own agent with the same name, hub keeps yours and makes no link. Say "use hub's reviewer" to set yours aside and use hub's, and "undo that" to bring yours back.
 
 Claude Code's own agent teams, still experimental, run teammates in parallel inside one session. hub does less in parallel. It adds ready model tiers and one coordinator across all the chats you run.
 
 ### One chat you talk to
 
-The coordinator passes your words to the chat that owns each topic. It brings their questions back to you and follows each job to its end. It does no topic work itself, and hub refuses topic edits, test runs and commits in that chat. The status band above the prompt shows your other chats. The chat board, which starts off, shows each chat as busy, idle, offline or needs you.
+The coordinator passes your words to the chat that owns each topic. It brings their questions back to you and follows each job to its end. It does no topic work itself, and hub refuses topic edits, test runs and commits in that chat. After every few tool calls, it gets a line that asks whether to hand the work to another chat or an agent. While it is live, a question dialog from another chat goes to the coordinator, so you answer in one place. When board tasks have not changed for a day, it asks for a sweep of them.
+
+The status band above the prompt shows your other chats, every chat's tasks, and the newest change or offer with its buttons. Its features button opens a list of every part. The rows below the top row fold away after 3 minutes, unless you are away.
+
+These parts help when you run many chats. They all start off.
+
+- The chat board shows each chat as busy, idle, offline or needs you, with its tasks.
+- The task list shows each chat's agents, background jobs, questions, waits on other chats and timers, with their state and cost so far.
+- The permission relay shows the coordinator the permission prompts and auto mode blocks that wait in other chats, with a button that opens that chat's tab. It approves nothing.
+- Chat names sends a message by a chat's name to the live chat of that name, never to a closed one.
+- The queue holds a message to an idle chat for a short time, so two quick messages wake it once.
+- Restart restarts the running chats, each under its own name, and the calling chat last. It asks each chat first, and it does not stop a chat that has something to lose, such as an open question or typed text.
 
 ### Nothing public without your yes
 
 The PR rules are on by default. They tell Claude to hold every step other people can see, such as a push, a new PR, a body edit, a comment or a review, until you order it. Claude gathers these steps into one list, so one answer sends them all and people get one round of notifications. New PRs open as drafts. By default the steps also wait from 22:00 to 07:00, and you can change those hours or turn the hold off. The agents that build, plan and review are told never to do a public step themselves. They send back the exact text or command, and you decide.
 
+The same rules tell Claude to follow each repo's own guide, put new texts in their own PR first, keep one feature per PR and run the tests before each push. Each rule has its own switch, such as "turn off texts first". The PR body keeps one fixed shape, and pr-check checks it for mentions, bare references and em dashes. The pr_gif skill, also on, records the real product for a PR, checks each frame for private data and embeds the file with a caption.
+
+If hub itself fails on a tool call, it refuses a call that would make text public or write to Slack, and asks you before a Sentry write. Every other call runs.
+
+### Gates for shared tools
+
+These gates start off.
+
+- The Chrome lock lets one chat at a time drive Chrome. The other chats wait for the lock, and only you can clear it.
+- The Slack gate, still experimental, lets a chat read Slack but never post, react, join or mark anything other people see.
+- The Sentry gate, still experimental, asks you before a Sentry tool changes what the team sees, such as a resolve or an assign.
+
 ### Adopt one part at a time
 
-Only 8 parts start on. On the first run, hub reads your setup on your own machine. Then a small Haiku agent asks at most three questions in one dialog and turns on a small starting set. After that you switch parts in plain words, and each change shows in one line with an undo. Say "uninstall hub", and hub removes its links and puts back the settings keys it changed.
+Only 7 parts and core start on: the tuner, scout, the PR rules, pr_gif, the coordinator, the status band and Remote Control. On the first run, hub reads your setup on your own machine. Then a small Haiku agent asks at most three questions in one dialog and turns on a small starting set. It also turns off a hub instruction that your own rules already hold. After that, the tuner checks at most once a day. It turns off what you keep ignoring and offers parts you may need. It never turns a part on by itself.
+
+You switch parts in plain words, and each change shows in one line with an undo. After an update, the band names each new switch and whether it is on. Say "check the hub setup" to find problems, and the band shows how many checks failed. Say "uninstall hub", and hub removes its links and most of its working files, puts back the settings keys it changed, and removes the plugin.
 
 ### Cheap context
 
@@ -47,13 +74,26 @@ Each step of a chat reads its whole context again, so a small context saves on e
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file, so they cost nothing until then.
 - The hand-back cap keeps an agent's report under 200 words by default, so the main chat reads less.
-- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
+- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents. Once a day it says when the project's ledger or memory folder has grown past its limits. It never changes a file.
 
 All three start off, and you turn them on when you need them.
 
+### Rules you can add
+
+These parts start off.
+
+- The working rules add start text for shared links, questions, reading first, writing, published text, delivery and judgement. Each topic has its own switch.
+- The hub style is an output style with a status block around each step, short plain replies, linked sources, and big jobs handed to agents.
+- Humanize hands writing work to your own writing skill, or says in one line how to add one. hub ships no writing guide of its own.
+- Live notes gives each agent the chat's live notes file, so a new rule reaches agents the chat would forget. It refuses an agent brief that does not name the file.
+
 ### Clearer questions and replies
 
-The question check opens a question dialog only when it carries what you need to answer it. The link check sends a reply back once when it names a PR, issue or ticket without a link.
+The question check opens a question dialog only when it carries what you need to answer it, such as an example and, for code, the file path. The link check sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open. Knowledge only reminds the chat to explain a link, a paste or an image you shared, and to change nothing. The away guard tells a chat when you are away, so it keeps working while a question waits. It never holds a question. All four start off.
+
+### Follow a chat from your phone
+
+Remote Control is on by default. Every new chat starts with Claude Code's Remote Control, so you can follow and steer it from claude.ai or the Claude app. It also keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. See Help and privacy.
 
 ## Quick start
 
@@ -77,7 +117,7 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-Then start a new chat, because hub's agents and parts show only from the next chat. hub offers its setup there. A small Haiku agent reads your setup, asks a few questions in one dialog, and turns on a small starting set. Ask Claude "what does hub have on?" to see what it turned on. To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings keys it changed. Your settings file stays, so you can install hub again later.
+Then start a new chat, because hub's agents and parts show only from the next chat. hub offers its setup there. A small Haiku agent reads your setup, asks a few questions in one dialog, and turns on a small starting set. Ask Claude "what does hub have on?" to see what it turned on. To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings keys it changed. Your settings file stays, so you can install hub again later. It also removes most of its working files and the plugin.
 
 To update hub, run these two commands and then start a new chat:
 
@@ -100,6 +140,7 @@ Tell Claude what to change in plain words. For example:
 "what did hub change?"        list recent changes with their ids
 "turn off texts first"        switch a smaller rule inside a part
 "check the hub setup"         check the setup
+"update hub"                  update the plugin
 ```
 
 Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Only you can lower a protection, with `/hub`. When Claude tries to lower one, hub refuses and Claude asks you. Claude can raise a protection at any time.
@@ -183,7 +224,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 35 parts, and how they start</summary>
+<summary>Core, 34 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -223,6 +264,8 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | restart | Restarts the running chats, each under its own name | off | "turn on restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |
+
+own_repos is planned. Its row shows the default and the words it will have, but you can not switch it on yet.
 
 Each part also has smaller switches inside it, such as an agent's model and effort. They switch the same way.
 
