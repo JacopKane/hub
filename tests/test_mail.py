@@ -569,3 +569,107 @@ def start_text(home):
             with open(path, encoding="utf-8") as handle:
                 texts.append(handle.read())
     return "\n".join(texts)
+
+
+# the unread counts on the board and the band
+
+def screen_in(home, chat):
+    """The screen model as the band of `chat` reads it."""
+    return json.loads(in_chat(home, chat, "screen", "--json"))
+
+
+def card_title(board_text, name):
+    """The title line of the card for name, whose first word is the state's glyph or word."""
+    return next(line for line in board_text.splitlines() if line.split()[1:2] == [name])
+
+
+def test_the_board_and_the_band_count_unread_notes_for_the_user_and_for_each_chat(home):
+    chats = Chats(home)
+    try:
+        with given("HUB and WEB run with the chat board on, a script left a note for MUSIC, which no chat runs, "
+                   "4 days ago, and today it left two notes for the user, and HUB left one for WEB"):
+            home.install()
+            home.step("on", "chat_board")
+            running = {name: chats.start(name, title=name, live=True, commands=True) for name in ("HUB", "WEB")}
+            chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+            set_clock(home, T - 4 * DAY)
+            sent_id(by_script(home, "mail", "send", "MUSIC", "New tracks", "--body", "x",
+                              "--from", "daily-report").stdout)
+            set_clock(home, T)
+            backup = sent_id(by_script(home, "mail", "send", "user", "Backup done", "--body", "x",
+                                       "--from", "daily-report").stdout)
+            sent_id(by_script(home, "mail", "send", "user", "Disk almost full", "--body", "x",
+                              "--from", "daily-report").stdout)
+            sent_id(in_chat(home, running["HUB"], "mail", "send", "WEB", "Review the login copy", "--body", "x"))
+        with when("HUB opens the board"):
+            board_text = in_chat(home, running["HUB"], "board")
+            board_json = json.loads(in_chat(home, running["HUB"], "board", "--json"))
+        with then("the header shows ✉3, the user's two notes and the stale note no card shows"):
+            assert "✉3" in board_text.splitlines()[0]
+            assert board_json["counters"]["unread"] == 3
+        with and_("WEB's card shows ✉1, and HUB's card shows no ✉"):
+            assert "✉1" in card_title(board_text, "WEB")
+            assert "✉" not in card_title(board_text, "HUB")
+            assert {card["name"]: card["unread"] for card in board_json["cards"]} == {"HUB": 0, "WEB": 1}
+        with and_("the plain board says the same in words"):
+            plain = in_chat(home, running["HUB"], "board", "--plain")
+            assert "unread 3" in plain.splitlines()[0]
+            assert "unread 1" in card_title(plain, "WEB")
+
+        with when("the chat board part is off and each chat's band reads the screen"):
+            home.step("off", "chat_board")
+            hub_screen = screen_in(home, running["HUB"])
+            web_screen = screen_in(home, running["WEB"])
+        with then("HUB, the coordinator chat, counts 3 and WEB counts its own 1"):
+            assert hub_screen["band"]["unread"] is True
+            assert hub_screen["board"]["unread"] == 3
+            assert web_screen["board"]["unread"] == 1
+
+        with when("HUB reads one of the user's notes"):
+            in_chat(home, running["HUB"], "mail", "read", backup)
+        with then("HUB's band counts 2, WEB's still counts 1, and the board header shows ✉2"):
+            assert screen_in(home, running["HUB"])["board"]["unread"] == 2
+            assert screen_in(home, running["WEB"])["board"]["unread"] == 1
+            home.step("on", "chat_board")
+            assert "✉2" in in_chat(home, running["HUB"], "board").splitlines()[0]
+
+        with when("status_band.unread is turned off"):
+            home.step("off", "status_band.unread")
+            hub_screen = screen_in(home, running["HUB"])
+        with then("the band has no count"):
+            assert hub_screen["band"]["unread"] is False
+            assert hub_screen["board"]["unread"] == 0
+
+        with when("status_band.unread is back on and mail is turned off"):
+            home.step("on", "status_band.unread")
+            home.step("off", "mail")
+            board_text = in_chat(home, running["HUB"], "board")
+            hub_screen = screen_in(home, running["HUB"])
+        with then("the board shows no ✉ anywhere, and the band counts nothing"):
+            assert "✉" not in board_text
+            assert hub_screen["band"]["unread"] is False
+            assert hub_screen["board"]["unread"] == 0
+    finally:
+        chats.close()
+
+
+def test_with_no_coordinator_chat_running_every_chat_counts_the_users_notes(home):
+    chats = Chats(home)
+    try:
+        with given("only WEB and DOCS run, so no coordinator chat runs, and one note waits for the user and one "
+                   "for DOCS"):
+            home.install()
+            set_clock(home, T)
+            running = {name: chats.start(name, title=name, live=True, commands=True) for name in ("WEB", "DOCS")}
+            chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+            sent_id(by_script(home, "mail", "send", "user", "Backup done", "--body", "x",
+                              "--from", "daily-report").stdout)
+            sent_id(in_chat(home, running["WEB"], "mail", "send", "DOCS", "Check the intro", "--body", "x"))
+        with when("each chat's band reads the screen"):
+            web = screen_in(home, running["WEB"])["board"]["unread"]
+            docs = screen_in(home, running["DOCS"])["board"]["unread"]
+        with then("WEB counts the user's note, and DOCS counts the user's note and its own"):
+            assert web == 1
+            assert docs == 2
+    finally:
+        chats.close()

@@ -23,7 +23,7 @@ import socket
 import time
 import unicodedata
 
-from . import files, sessions
+from . import files, mail, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
@@ -38,7 +38,7 @@ TASK_STATES = ["needs_you", "working", "queued", "done"]  # the task columns
 ICON_OF = {"needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
            "queued": "waiting", "done": "done", "failed": "failed", "unread": "unread", "time": "time"}
 WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "offline",
-         "working": "working", "queued": "queued", "done": "done"}
+         "working": "working", "queued": "queued", "done": "done", "unread": "unread"}
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",
                   "needs_input": "needs_you", "blocked": "needs_you"}
 DONE_HOURS = 24
@@ -309,9 +309,24 @@ def card_from_file(session, card, here):
             "question": question or None, "cwd": card.get("cwd") if isinstance(card.get("cwd"), str) else None}
 
 
-def load(at=None, notice=True):
-    """The board as data. With notice, a chat that just went offline gets its strip line once."""
+def unread_of(name, counts):
+    """The unread notes for the chat named name, from mail.unread_counts()."""
+    return sum(count for to, count in counts["chats"].items() if sessions.same_name(to, name))
+
+
+def unread_for_user(counts, names):
+    """The user's unread notes, plus the stale notes for a name no card shows, since no chat will read those."""
+    return counts["user"] + sum(count for to, count in counts["stale"].items()
+                                if not any(sessions.same_name(to, name) for name in names))
+
+
+def load(at=None, notice=True, unread=None):
+    """The board as data. With notice, a chat that just went offline gets its strip line once.
+
+    unread is mail.unread_counts(), which load reads itself when it is None. Each card gets its
+    chat's unread notes, and counters["unread"] the user's (unread_for_user)."""
     at = now() if at is None else at
+    unread = mail.unread_counts(at=at) if unread is None else unread
     here = machine()
     rows, listing_time = listing_rows()
     by_session = {clean(row.get("sessionId"), 80): row for row in rows
@@ -350,10 +365,12 @@ def load(at=None, notice=True):
             tasks = [dict(task, state="needs_you") if task.get("state") == "working" else task for task in tasks]
         card["tasks"] = tasks
         card["age"] = None if card.get("since") is None else at - card["since"]
+        card["unread"] = unread_of(card["name"], unread)
     ordered_cards = sorted(cards.values(), key=lambda card: (
         STATES.index(card["state"]), card["age"] if card["age"] is not None else float("inf"), card["name"]))
     counters = {state: sum(1 for card in ordered_cards if card["state"] == state) for state in STATES}
     counters["failed"] = failed_checks()
+    counters["unread"] = unread_for_user(unread, [card["name"] for card in ordered_cards])
     strip = [{"mark": "!", "text": f"{card['name']} asks", "why": now_text(card, words=False), "time": card["age"],
               "buttons": ["open"], "chat": card["name"]} for card in ordered_cards if card["state"] == "needs_you"]
     strip += [dict(line, time=at - line.get("time", at), buttons=[]) for line in reversed(kept_strip(at))]
@@ -487,11 +504,18 @@ def glyph(key, plain=False, table=None):
 
 def counter_line(counters, plain=False):
     table = icons()
-    keys = ["needs_you", "failed", "busy", "idle", "offline"]
+    keys = ["needs_you", "unread", "failed", "busy", "idle", "offline"]
     shown = [(key, counters.get(key, 0)) for key in keys if counters.get(key, 0)]
     if plain:
         return ", ".join(f"{WORDS.get(key, glyph(key, True, table))} {count}" for key, count in shown)
     return " ".join(f"{glyph(key, table=table)}{count_text(count)}" for key, count in shown)
+
+
+def unread_mark(count, plain=False, table=None):
+    """A card's unread notes after its name, such as " ✉1", or nothing at 0."""
+    if not count:
+        return ""
+    return f" {WORDS['unread']} {count}" if plain else f" {glyph('unread', table=table)}{count_text(count)}"
 
 
 def now_text(card, words=True):
@@ -546,7 +570,7 @@ def render(data, plain=False, every=False):
     lefts = []
     for card in cards[:shown]:
         name = card["name"] + (f"{dot}{card['machine']}" if card["machine"] != data["machine"] else "")
-        lefts.append(f"{glyph(card['state'], plain, table)} {name}")
+        lefts.append(f"{glyph(card['state'], plain, table)} {name}{unread_mark(card.get('unread', 0), plain, table)}")
     width = max([cells(left) for left in lefts] + [0]) + 2
     for card, left in zip(cards, lefts):
         title = f"{pad(left, width)}{WORDS[card['state']]:<11}"

@@ -20,6 +20,8 @@ export type HubBandFlags = {
   offers: boolean
   chats: boolean
   problems: boolean
+  // Whether status_band.unread runs, so the top row shows the viewer's unread notes as ✉N.
+  unread: boolean
   first_digit: number
   // How many minutes a change, undo or update line stays, and how many an offer stays.
   keep_minutes: number
@@ -63,7 +65,8 @@ export type HubScreen = {
   band: HubBandFlags
   // Since when away_guard counts the user away, in seconds. Null when away_guard does not run or the user is here.
   away: number | null
-  board: { chats: HubChatsZone | null; tasks: HubBandTasks | null; failed: number; coordinator: boolean }
+  // unread is the viewer's count of unread notes from hub mail: its own, and the user's in the coordinator chat.
+  board: { chats: HubChatsZone | null; tasks: HubBandTasks | null; failed: number; unread: number; coordinator: boolean }
   hidden: number
   command_clash: HubCommandClash | null
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.

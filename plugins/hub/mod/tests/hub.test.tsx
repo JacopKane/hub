@@ -741,8 +741,8 @@ async function noticeLayout(ui: Awaited<ReturnType<Engine['ui']['mount']>>) {
   }
 }
 
-function withBoard(chats: HubScreen['board']['chats'], failed = 0, band: Partial<HubScreen['band']> = {}): HubScreen {
-  return { ...DAY9, band: { ...DAY9.band, chats: chats !== null, ...band }, board: { ...DAY9.board, chats, failed } }
+function withBoard(chats: HubScreen['board']['chats'], failed = 0, band: Partial<HubScreen['band']> = {}, unread = 0): HubScreen {
+  return { ...DAY9, band: { ...DAY9.band, chats: chats !== null, ...band }, board: { ...DAY9.board, chats, failed, unread } }
 }
 
 function wide(columns: number) {
@@ -818,6 +818,53 @@ test('more than 99 failed checks show as ✗99+', async ($, on) => {
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
   expect(await row(ui, 'top')).toBe(`1 hub${ruleOf(96)}✗99+ [ features ]`)
+  await ui.unmount()
+})
+
+test('unread notes show as ✉ and their count just before ✗, and the band drops ✗ first, then ✉, when the row is short', async ($, on) => {
+  let screen = withBoard(ZONE, 2, {}, 2)
+  await start($, on, args => {
+    if (args[0] === 'off') {
+      screen = withBoard(ZONE, 2, {}, 0)
+      return ok(ROW)
+    }
+    return json(screen)
+  })
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(65)}✉2 ✗2 [ features ]`)
+  await ui.unmount()
+
+  const short = await $.ui.mount({ ...wide(23), surface: 'terminal' })
+  expect(await row(short, 'top')).toBe(`1 hub${ruleOf(1)}✉2 [ features ]`)
+  await short.unmount()
+
+  const shorter = await $.ui.mount({ ...wide(20), surface: 'terminal' })
+  expect(await row(shorter, 'top')).toBe(`1 hub${ruleOf(1)}[ features ]`)
+  await shorter.unmount()
+
+  const read = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  await $.command.run({ command: 'hub', args: 'off demo_gate.dashes', origin: TYPED })
+  expect((await texts(read)).some(text => text.includes('✉'))).toBe(false)
+  expect(await row(read, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(68)}✗2 [ features ]`)
+  await read.unmount()
+})
+
+test('with status_band.unread off the band shows no ✉, and more than 99 unread notes show as ✉99+', async ($, on) => {
+  let screen = withBoard(null, 0, { unread: false }, 2)
+  await start($, on, args => {
+    if (args[0] === 'on') {
+      screen = withBoard(null, 0, { unread: true }, 120)
+      return ok(ROW)
+    }
+    return json(screen)
+  })
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect((await texts(ui)).some(text => text.includes('✉'))).toBe(false)
+
+  await $.command.run({ command: 'hub', args: 'on status_band.unread', origin: TYPED })
+  expect(await row(ui, 'top')).toBe(`1 hub${ruleOf(96)}✉99+ [ features ]`)
   await ui.unmount()
 })
 

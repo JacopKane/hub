@@ -24,6 +24,8 @@
     {"id": "tasks", "default": "on", "needs": ["chat_board"],
      "does": "Shows the tasks each chat keeps on the chat board, one row per task, with its chat, its state and the next step."},
     {"id": "problems", "default": "on", "does": "Shows ✗ and the number of failed checks from hub's last setup check."},
+    {"id": "unread", "default": "on", "needs": ["mail"],
+     "does": "Shows ✉ and the number of unread notes for this chat. The coordinator chat also counts your notes, and so does every chat while no coordinator chat runs."},
     {"id": "first_digit", "kind": "option", "type": "number", "default": 1, "range": [1, 7],
      "does": "The first of the band's three digit keys. Move it when another mod takes 1, 2 or 3."}
   ]

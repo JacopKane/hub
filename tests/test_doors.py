@@ -244,7 +244,7 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         model = screen(home)
     with then("the band section holds the status_band flags at their defaults"):
         assert model["band"] == {"runs": True, "notices": True, "offers": True,
-                                 "chats": False, "tasks": False, "problems": True, "first_digit": 1,
+                                 "chats": False, "tasks": False, "problems": True, "unread": True, "first_digit": 1,
                                  "keep_minutes": 5, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
     with and_("the dash line that turned a flag off is marked -, and the offer +"):
         assert strip_line(model, DASH_LINE)["mark"] == "-"
@@ -256,7 +256,7 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         model = screen(home)
     with then("the band section follows, and the setting lines are marked ~ and -"):
         assert model["band"] == {"runs": True, "notices": False, "offers": True,
-                                 "chats": False, "tasks": False, "problems": True, "first_digit": 4,
+                                 "chats": False, "tasks": False, "problems": True, "unread": True, "first_digit": 4,
                                  "keep_minutes": 60, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
         marks = [line["mark"] for line in model["strip"] if line["kind"] == "change"]
         assert marks[:3] == ["-", "~", "~"]
