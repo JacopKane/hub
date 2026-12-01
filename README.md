@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.20. It is early software, so expect changes that break things.
+hub is at version 0.20.21. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -66,7 +66,7 @@ All three start off, and you turn them on when you need them.
 
 ## Install
 
-You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On other versions, hub's setup check shows a warning, and the message queue sends each message at once instead of holding it.
+You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On other versions, hub's setup check shows a warning.
 
 ```
 claude plugin marketplace add JacopKane/hub
@@ -179,7 +179,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 31 parts, and how they start</summary>
+<summary>Core and all 30 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -211,7 +211,6 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
 | task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
 | permission_relay | Shows the coordinator the permission prompts waiting in other chats. It approves nothing | off | "turn on the permission relay" |
-| queue | Holds a message to an idle chat for a short time, so two quick messages wake it once | off | "turn on the queue" |
 | restart | Restarts the running chats, each under its own name | off | "turn on restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |

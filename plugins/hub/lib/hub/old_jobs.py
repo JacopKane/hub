@@ -1,31 +1,36 @@
-"""Takes away the background jobs that older versions of hub ran.
+"""Takes away what older versions of hub left behind: background jobs and held messages.
 
 hub used to run the queue's flush as a job: a launchd agent on macOS, a
 systemd user timer on Linux, or a plain loop process. Each job called a shim
 in hub's state folder, and a record in the state folder listed the jobs. hub
 no longer runs anything outside Claude Code's own hooks, so apply and
-uninstall call remove() to take all of that away. remove() costs one
-lexists call per old file when nothing is left.
+uninstall call remove() to take all of that away. When nothing is left,
+remove() costs one glob and one lexists call per old file.
 
-For each recorded job it unloads the job, deletes its files, and runs the
-job's recorded stop command through this plugin copy, since the shim is
-going. The queue's flush job is also found by its own plist or systemd
-units when no record names it, so it goes even when the state folder does
-not hold its record. A caller may pass restart, which gets the ids of the
-parts whose stop started, so it can start them again. restart runs before
-the record goes, so a crash in between leaves the record for the next run.
+For each recorded job it unloads the job and deletes its files. The queue's
+flush job is also found by its own plist or systemd units when no record
+names it, so it goes even when the state folder does not hold its record.
 Then remove() deletes the shim, an empty bin folder, the record, the job
 logs and the job lock. The names below are the ones older versions wrote.
+
+hub also had a message queue, which held a message to an idle chat for a few
+minutes in its own state folder. remove() gives each message still held back
+to the chat that sent it, through hub's chat notices, with the whole text to
+send again. A message it can not give back, and the copies the queue saved
+of messages it gave up on, go to hub's held folder, which uninstall keeps.
+At uninstall every held message goes there, since the chat notices go with
+hub's state. Apply then deletes the queue's folder (apply.REMOVED_PARTS_STATE).
 """
 import contextlib
+import glob
+import json
 import os
 import re
 import shutil
 import signal
 import subprocess
-import sys
 
-from . import files, sessions
+from . import chat_notices, files, sessions
 
 RECORD = "jobs.json"
 BIN = "bin"
@@ -38,38 +43,98 @@ JOB_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 LAUNCHD_LABEL = "hubctl.{name}"
 LAUNCH_AGENTS = os.path.join("Library", "LaunchAgents")
 SYSTEMD_UNIT = "hubctl-{name}.{suffix}"
-# Files the queue's flush job wrote for itself. The held messages next to them stay.
-QUEUE_JOB_FILES = (os.path.join("queue", "heartbeat"), os.path.join("queue", "config.json"))
 TOOL_TIMEOUT = 10
-STOP_TIMEOUT = 120  # the queue's stop posts what waits, so it gets more time than a tool call
+QUEUE_HELD = os.path.join("queue", "held")  # one file of messages for each chat they waited for
+QUEUE_SAVED = os.path.join("queue", "undelivered.jsonl")  # copies of the messages the queue gave up on
+QUEUE_KEPT = os.path.join("held", "queue-undelivered.jsonl")
+# What the sender of a held message reads at its next start or turn. Like the other texts in lib, it lives
+# here, beside the one step that sends it.
+HANDED_BACK = ("Your message to {name} waited in hub's message queue, which hub no longer has, so it was not "
+               "delivered. Send it again. The text:\n\n{body}")
 
 
 def left_behind():
     """The old files that still exist in the state folder."""
-    names = (RECORD, SHIM, LOCK, LOGS, *QUEUE_JOB_FILES)
+    names = (RECORD, SHIM, LOCK, LOGS)
     return [files.state_path(name) for name in names if os.path.lexists(files.state_path(name))]
 
 
-def remove(restart=None):
-    """Returns (lines to print, the ids of the parts whose old stop command finished).
-    restart, when given, gets the ids of the parts whose stop started and returns the lines it printed."""
+def remove(give_back=True):
+    """Returns the lines to print. With give_back false, as at uninstall, each held message is kept, not sent."""
+    lines = held_messages(give_back)
     if not left_behind() and not found_jobs([]):
-        return [], set()
+        return lines
     recorded = recorded_jobs()
     entries = recorded + found_jobs(recorded)
     for name, entry in entries:
         unload(name, entry)
-    stops = [(entry.get("part"), run_stop(entry.get("stop"))) for _name, entry in entries]
-    started = {part for part, result in stops if result is not None}
-    finished = {part for part, result in stops if result is not None and result[0]}
-    restarted = restart(started) if restart and started else []
     for path in left_behind():
         delete(path)
     with contextlib.suppress(OSError):
         os.rmdir(files.state_path(BIN))  # only when empty, so a user's own file there stays
-    lines = [f"hub removed the background job {name} that an older version ran" for name, _entry in entries]
-    printed = [line for _part, result in stops if result for line in result[1]]
-    return lines + printed + restarted, finished
+    return [f"hub removed the background job {name} that an older version ran" for name, _entry in entries] + lines
+
+
+def held_messages(give_back):
+    """Give each message the removed queue still holds back to its sender, or keep it. Returns the lines to print."""
+    paths = sorted(glob.glob(files.state_path(os.path.join(QUEUE_HELD, "*.jsonl"))))
+    items = [item for path in paths for item in queue_lines(path)]
+    left = [item for item in items if not (give_back and handed_back(item))]
+    saved = queue_lines(files.state_path(QUEUE_SAVED))
+    for item in saved + left:
+        files.append_line(files.state_path(QUEUE_KEPT), item)
+    for path in [*paths, files.state_path(QUEUE_SAVED)]:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    return went_back_line(len(items) - len(left)) + kept_line(len(left))
+
+
+def went_back_line(number):
+    if not number:
+        return []
+    senders = "the chat that sent it" if number == 1 else "the chats that sent them"
+    return [f"{count(number)} the removed message queue held went back to {senders}"]
+
+
+def kept_line(number):
+    if not number:
+        return []
+    them = "it" if number == 1 else "them"
+    return [f"{count(number)} the removed message queue held could not go back to a chat. "
+            f"hub kept {them} in {files.state_path(QUEUE_KEPT)}"]
+
+
+def queue_lines(path):
+    """Each line of one of the queue's files, read back as the queue wrote it, or kept as text when it can not be."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            texts = [line.rstrip("\n") for line in handle if line.strip()]
+    except FileNotFoundError:
+        return []
+    return [read_queue_line(text) for text in texts]
+
+
+def read_queue_line(text):
+    try:
+        item = json.loads(text)
+    except ValueError:
+        return {"unreadable_line": text}
+    return item if isinstance(item, dict) else {"unreadable_line": text}
+
+
+def handed_back(item):
+    """Leave the sender a notice with the whole message. Returns whether it was left."""
+    body, name = item.get("body"), item.get("receiver_name") or "another chat"
+    if not isinstance(body, str):
+        return False
+    try:
+        return chat_notices.leave(item.get("sender_session"), HANDED_BACK.format(name=name, body=body))
+    except OSError:
+        return False  # kept for the user instead
+
+
+def count(number):
+    return "1 message" if number == 1 else f"{number} messages"
 
 
 def found_jobs(recorded):
@@ -126,26 +191,6 @@ def stop_loop(pid, start):
     if isinstance(pid, int) and sessions.alive(pid, start):
         with contextlib.suppress(OSError):
             os.killpg(pid, signal.SIGTERM)
-
-
-def run_stop(command):
-    """Run a recorded stop command [shim, "--script", script, *args] with this plugin copy's script.
-    Returns (True when it exited with 0, the lines it printed), (False, []) when it ran out of time,
-    or None when there is no such script or it could not start."""
-    if not isinstance(command, list) or len(command) < 3 or command[1] != "--script" \
-            or not all(isinstance(word, str) for word in command):
-        return None
-    script = os.path.normpath(os.path.join(files.PLUGIN_ROOT, command[2]))
-    if not script.startswith(os.path.join(files.PLUGIN_ROOT, "parts") + os.sep) or not os.path.isfile(script):
-        return None
-    try:
-        done = subprocess.run([sys.executable, "-I", script, *command[3:]], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=STOP_TIMEOUT)
-    except OSError:
-        return None
-    except subprocess.TimeoutExpired:
-        return False, []
-    return done.returncode == 0, [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
 def run_tool(args):

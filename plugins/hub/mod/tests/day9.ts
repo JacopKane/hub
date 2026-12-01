@@ -15,7 +15,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 10,
-    "parts_total": 31,
+    "parts_total": 30,
     "start_text": 1210
   },
   "strip": [
@@ -303,7 +303,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "chats",
       "parts_on": 1,
-      "parts_total": 7,
+      "parts_total": 6,
       "parts": [
         {
           "id": "chat_board",
@@ -361,23 +361,6 @@ export const DAY9: HubScreen = /* json */ {
           "name": "permission_relay",
           "depth": 0,
           "does": "Shows the coordinator the permission prompts and auto mode blocks that wait in other chats, with a button that opens that chat's tab. It approves nothing.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "children": []
-        },
-        {
-          "id": "queue",
-          "name": "queue",
-          "depth": 0,
-          "does": "A message to another idle main chat waits a short time, so two quick messages wake it once.",
           "value": "off",
           "effective": "off",
           "runs": false,

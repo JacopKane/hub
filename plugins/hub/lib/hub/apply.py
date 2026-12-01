@@ -18,8 +18,9 @@ to true and attribution.sessionUrl to false, so commits and pull requests
 carry no claude.ai session link (see keys.py). It writes the slot
 files and cost.json, marks the parts of the hook groups that start Python
 only when one may run (see pre_check.sh), takes away the background jobs an
-older hub ran (see old_jobs.py), adds a line to applies.jsonl, and writes
-resolved.json last. So a hook that finds resolved.json fresh also finds the
+older hub ran and gives back the messages its queue held (see old_jobs.py),
+deletes the state folders of removed parts, adds a line to applies.jsonl,
+and writes resolved.json last. So a hook that finds resolved.json fresh also finds the
 files built from it. Then it runs the on and off commands of the parts that
 were switched (see switched.py). It returns the lines the step's apply prints.
 It also removes the Cursor start text slots an earlier hub wrote, since hub
@@ -62,9 +63,11 @@ EVERY_TOOL_MARKERS = {"PostToolUse": "post_tool_use_every_parts"}
 TOOL_PARTS, POST_TOOL_PARTS, MARKERS_DONE = "tool_parts", "post_tool_parts", "markers_done"
 OLD_MARKERS = ("post_tool_use_parts",)
 # State that removed code left behind. The review loop kept its areas there, and the public text gate its
-# seen warnings, each with lock files. away_guard logged urgent questions while it still held them.
-# Apply deletes them, and one it can not delete stays for the next apply.
-REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl")
+# seen warnings, each with lock files. away_guard logged urgent questions while it still held them. The
+# message queue kept held messages there, with its lock, switch and log, and restart marked each chat it
+# stopped, for the queue only. Apply deletes them after old_jobs.remove gave back what was held, and one it
+# can not delete stays for the next apply.
+REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl", "queue", os.path.join("sessions", "restarting"))
 # The names pre_check.sh reads from hook input. Any other name starts the dispatcher there.
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 STYLE_PART, STYLE_KEY, STYLE_NAME = "hub_style", "outputStyle", "hub-style"  # the name in style.md
@@ -122,10 +125,7 @@ def run(tree=None):
     files.write_json(files.state_path(COST), cost)
     remove(files.state_path(MARKERS_DONE))
     running = switched.running_parts(data)
-    # A part that an old job's stop just stopped starts again before the old record goes. A part that did
-    # not run before gets its "on" below anyway, and one that no longer runs gets its "off".
-    old_lines, _finished = old_jobs.remove(restart=lambda parts: switched.restart(tree, parts & ran_before & running))
-    lines += old_lines
+    lines += old_jobs.remove()
     for name in REMOVED_PARTS_STATE:
         with contextlib.suppress(OSError):
             remove(files.state_path(name))
