@@ -50,7 +50,7 @@ def test_the_full_model_gives_each_row_its_kind_type_values_and_what_it_waits_fo
     with then("the children of an off part are listed, and each one that is on waits for that part"):
         assert found["coordinator"]["runs"] is False and found["coordinator"]["waits_for"] == []
         assert found["coordinator.start_nudge"]["waits_for"] == ["coordinator"]
-        assert found["coordinator.work_guard.allowed"]["waits_for"] == ["coordinator"]
+        assert found["coordinator.delegate_nudge.allowed"]["waits_for"] == ["coordinator"]
     with then("only the offered part is new"):
         assert found["researcher"]["new"] is True
         assert [row_id for row_id, row in found.items() if row.get("new")] == ["researcher"]

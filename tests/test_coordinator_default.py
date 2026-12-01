@@ -122,19 +122,16 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
         with when("HUB edits a file and runs the tests"):
             edit = groups.tool("HUB", "Edit", topic_work(home)[3][1])
             test_run = groups.tool("HUB", "Bash", {"command": "python3 -m pytest -q"})
-        with then("both are refused, and the reason says how to send the step on, rename the chat or turn "
-                  "the part off"):
-            assert edit.refused and test_run.refused
-            assert edit.reason == part_text(home, "work_guard.md").format(name="HUB")
-            assert "/rename" in edit.reason and "turn the coordinator off in /hub" in edit.reason
+        with then("both run, since hub refuses no topic work in the coordinator"):
+            assert edit.ran and test_run.ran
         with and_("HUB may still read"):
             assert groups.tool("HUB", "Read", topic_work(home)[0][1]).ran
         with when("WEB's chat record is damaged, and WEB asks the user a question"):
             with open(record_path(home, "WEB"), "w") as handle:
                 handle.write("{not json")
             asked = groups.tool("WEB", "AskUserQuestion", QUESTION)
-        with then("the record reads as missing, so the question is refused, and the reason gives HUB's address"):
-            assert asked.refused and "uds:" + hub.address in asked.reason
+        with then("the question opens, since hub sends no dialog to the coordinator"):
+            assert asked.ran
         with and_("WEB still edits its own files, and its next prompt writes the record again"):
             assert groups.tool("WEB", "Edit", topic_work(home)[3][1]).ran
             assert groups.type("WEB", "carry on").ran
@@ -160,13 +157,10 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
 
         with when("the user says \"turn off the coordinator\", and Claude runs the switch step from a tool call"):
             said = step_from_tool_call(home, "off", "coordinator", check=False)
-        with then("the step refuses and names /hub, and the coordinator still runs"):
-            assert said.returncode == 1 and "/hub" in said.stderr, said.stderr
-            assert home.show()["flags"]["coordinator"]["runs"]
-
-        with when("the user turns the coordinator off in /hub, the one place that may turn its guard off"):
-            home.step_from_mod("off", "coordinator")
-        with then("the skill link and the coordinator's hook markers are gone"):
+        with then("the step turns it off, since no guard sits under the coordinator any more"):
+            assert said.returncode == 0, said.stderr
+            assert not home.show()["flags"]["coordinator"]["runs"]
+        with and_("the skill link and the coordinator's hook markers are gone"):
             assert not os.path.lexists(os.path.join(home.root, ".claude", "skills", "hub-coordinator"))
             for marker in ("tool_parts/Read", "tool_parts/Edit", "tool_parts/Bash", "tool_parts/AskUserQuestion",
                            "post_tool_parts/Skill", "user_prompt_parts"):

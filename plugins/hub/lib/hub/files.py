@@ -27,23 +27,39 @@ OLD_STATE_NAME = "hubctl"
 # Flags hub no longer has, which a settings file may still name: the terminal link, which put an older
 # hub's command on the PATH, the queue's flush job, the band's line time in hours, which is in minutes
 # now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
-# serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), and the
-# permission relay's guard, which refused calls that named the relay's folder.
+# serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), the
+# permission relay's guard, which refused calls that named the relay's folder, and the coordinator's work
+# guard and question guard, which only refused calls.
 # Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
                  "cursor_link", "cursor_link.plugin", "cursor_link.text_slots", "cursor_link.agent_copies",
                  "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
-                 "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard")
+                 "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
+                 "coordinator.work_guard", "coordinator.work_guard.allowed", "coordinator.question_guard")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
                  "sentry_write_gate", "slack_write_gate")
+# Flags that moved to a new id. Loading the settings gives the value to the new id, unless the settings
+# already set it, before the old id is dropped: the work guard's paths now belong to the delegate nudge.
+MOVED_FLAGS = {"coordinator.work_guard.allowed": "coordinator.delegate_nudge.allowed"}
 
 
 def is_dropped_flag(name):
     """Whether hub no longer has the flag, either on its own or with the part it belonged to."""
     return name in DROPPED_FLAGS or str(name).split(".", 1)[0] in DROPPED_PARTS
+
+
+def without_dropped_flags(flags):
+    """The flags without the ones hub no longer has, with each moved value under its new id."""
+    if not isinstance(flags, dict) or not any(is_dropped_flag(name) for name in flags):
+        return flags
+    kept = {name: entry for name, entry in flags.items() if not is_dropped_flag(name)}
+    for old, new in MOVED_FLAGS.items():
+        if old in flags and new not in kept:
+            kept[new] = flags[old]
+    return kept
 
 
 def home():
@@ -95,7 +111,8 @@ def move_old_config(old, new):
     flags = data.get("flags") if isinstance(data, dict) else None
     if not isinstance(flags, dict) or not any(is_dropped_flag(name) for name in flags):
         return
-    write_json(path, dict(data, flags={name: entry for name, entry in flags.items() if not is_dropped_flag(name)}))
+    data["flags"] = without_dropped_flags(flags)
+    write_json(path, data)
 
 
 def step_command():
