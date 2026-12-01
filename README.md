@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.19. It is early software, so expect changes that break things.
+hub is at version 0.20.20. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -50,10 +50,6 @@ Each step of a chat reads its whole context again, so a small context saves on e
 - The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
 
 All three start off, and you turn them on when you need them.
-
-### Clearer questions and replies
-
-The question check opens a question dialog only when it carries what you need to answer it.
 
 ## Quick start
 
@@ -183,7 +179,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 32 parts, and how they start</summary>
+<summary>Core and all 31 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -209,7 +205,6 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
-| question_check | Opens a question dialog only when it carries enough context to answer | off | "turn on the question check" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | Turn it off in `/hub` |
 | chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |

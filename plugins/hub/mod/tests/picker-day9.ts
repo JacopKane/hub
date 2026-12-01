@@ -1122,7 +1122,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     {
       "family": "questions",
       "parts_on": 0,
-      "parts_total": 3,
+      "parts_total": 2,
       "parts": [
         {
           "id": "away_guard",
@@ -1154,31 +1154,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "knowledge_only",
           "depth": 0,
           "does": "Reminds the chat to explain shared material, such as a link, a paste or an image, and to change nothing.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
-        {
-          "id": "question_check",
-          "name": "question_check",
-          "depth": 0,
-          "does": "Opens a question dialog only when it carries what the user needs to answer it.",
           "value": "off",
           "effective": "off",
           "runs": false,

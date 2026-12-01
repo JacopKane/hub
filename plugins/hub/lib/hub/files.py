@@ -40,7 +40,7 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "coordinator.work_guard", "coordinator.work_guard.allowed", "coordinator.question_guard")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
-                 "sentry_write_gate", "slack_write_gate")
+                 "sentry_write_gate", "slack_write_gate", "question_check")
 # Flags that moved to a new id. Loading the settings gives the value to the new id, unless the settings
 # already set it, before the old id is dropped: the work guard's paths now belong to the delegate nudge.
 MOVED_FLAGS = {"coordinator.work_guard.allowed": "coordinator.delegate_nudge.allowed"}

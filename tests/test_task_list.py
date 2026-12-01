@@ -557,16 +557,6 @@ def test_a_question_dialog_without_a_question_list_is_named_by_its_call(tasks_on
         assert by_key(home)["toolu_lab0002"]["title"] == "toolu_lab0002"
 
 
-def test_a_question_another_part_refuses_opens_nothing(tasks_on):
-    home = tasks_on
-    with given("question_check is on"):
-        home.step("on", "question_check")
-    with when("a chat opens a short question dialog that gives no context"):
-        result = send(home, payload(home, "PreToolUse.AskUserQuestion.json"))
-    with then("question_check refuses it and the task list has no question"):
-        assert result.refused and "question_check" in result.reason and listed(home) == []
-
-
 def test_a_permission_prompt_needs_you_until_the_call_runs(tasks_on):
     home = tasks_on
     with when("Claude Code asks to run a shell command"):
@@ -770,17 +760,16 @@ def test_the_view_and_brief_put_what_needs_you_first(tasks_on):
 
 
 @pytest.mark.parametrize("record", ["{not json", "[1, 2]"])
-def test_a_bad_chat_record_still_lets_later_parts_refuse_a_question(tasks_on, record):
+def test_a_bad_chat_record_still_lets_a_question_run(tasks_on, record):
     home = tasks_on
-    with given("question_check is on, and hub's record of the asking chat is damaged"):
-        home.step("on", "question_check")
+    with given("hub's record of the asking chat is damaged"):
         folder = os.path.join(home.state, "sessions")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, f"{SENDER}.json"), "w") as handle:
             handle.write(record)
     with when("that chat opens a question dialog with no title in the hook input"):
         result = send(home, payload(home, "PreToolUse.AskUserQuestion.json"))
-    with then("question_check still refuses it and the task list has no question"):
-        assert result.refused and "question_check" in result.reason and listed(home) == []
+    with then("the dialog runs"):
+        assert result.ran
     with and_("the same chat's next prompt runs through every part without an error"):
         prompt(home, "Go on.", session=SENDER)
