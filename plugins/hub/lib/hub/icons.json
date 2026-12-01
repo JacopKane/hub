@@ -44,13 +44,6 @@
       "label": "failed"
     },
     {
-      "id": "unread",
-      "glyph": "✉",
-      "meaning": "Unread notes from the user's other machines.",
-      "plain": "unread",
-      "label": "unread notes"
-    },
-    {
       "id": "time",
       "glyph": "◷",
       "meaning": "Time since, in front of every time.",

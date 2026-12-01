@@ -5,6 +5,7 @@ and a label. Plain mode prints no glyph from the table.
 """
 import json
 import os
+import sys
 import unicodedata
 
 from conftest import PLUGIN
@@ -29,14 +30,24 @@ def test_every_glyph_is_one_cell_wide_and_has_a_plain_word(home):
     with given("icons.json"):
         with open(os.path.join(PLUGIN, "lib", "hub", "icons.json"), encoding="utf-8") as handle:
             icons = json.load(handle)["icons"]
-    with then("it holds the 14 glyphs, none is wide or full width, none has an emoji form, "
+    with then("it holds the 13 glyphs, none is wide or full width, none has an emoji form, "
               "and each has a plain word and a label"):
-        assert len(icons) == 14
+        assert len(icons) == 13
         for icon in icons:
             for character in icon["glyph"]:
                 assert unicodedata.east_asian_width(character) not in ("W", "F"), icon
                 assert not is_emoji_default(character) and character != "️", icon
             assert icon["plain"].strip() and icon["label"].strip() and icon["meaning"].strip(), icon
+    with and_("every board state points at an icon in the table, and nothing is left of the unread notes icon"):
+        lib = os.path.join(PLUGIN, "lib")
+        sys.path.insert(0, lib)
+        try:
+            from hub import board
+        finally:
+            sys.path.remove(lib)
+        ids = {icon["id"] for icon in icons}
+        assert set(board.ICON_OF.values()) <= ids
+        assert "unread" not in ids and "unread" not in board.ICON_OF
     with and_("hub board --plain prints no glyph from the table"):
         home.install()
         home.step("on", "chat_board")

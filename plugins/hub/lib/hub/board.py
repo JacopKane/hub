@@ -36,7 +36,7 @@ ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
 STATES = ["needs_you", "busy", "idle", "offline"]  # the card order, which is the counter order
 TASK_STATES = ["needs_you", "working", "queued", "done"]  # the task columns
 ICON_OF = {"needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
-           "queued": "waiting", "done": "done", "failed": "failed", "unread": "unread", "time": "time"}
+           "queued": "waiting", "done": "done", "failed": "failed", "time": "time"}
 WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "offline",
          "working": "working", "queued": "queued", "done": "done"}
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",

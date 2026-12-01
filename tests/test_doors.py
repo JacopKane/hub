@@ -498,6 +498,32 @@ def test_a_part_command_named_in_part_json_runs_through_the_step(home):
         assert clash.returncode == 1 and "undo" in clash.stderr and "core" in clash.stderr
 
 
+def test_a_part_may_name_its_command_mail_because_hubs_step_has_no_mail_verb(home):
+    with given("a fixture part whose part.json names the command mail"):
+        home.install()
+        hello_part(home)
+        home.edit_manifest("hello", lambda data: data.update(
+            commands={"mail": {"script": "hello.py", "does": "Prints hello and its words."}}))
+    with when("hub applies the tree and the user turns the part on"):
+        applied = home.step("apply", check=False)
+        home.step("on", "hello")
+    with then("the tree takes the name, with no clash"):
+        assert applied.returncode == 0, applied.stderr
+        assert "core" not in applied.stderr
+    with when("the user runs hub mail and hub --help"):
+        result = home.step("mail", "there")
+        listed = home.step("--help").stdout
+    with then("the part's script runs, and help lists mail as the part's command"):
+        assert result.stdout.strip() == "hello there"
+        assert "mail" in listed and "Prints hello" in listed
+    with when("the part names a command that is still a core verb"):
+        home.edit_manifest("hello", lambda data: data["commands"].update(
+            {"open": {"script": "hello.py", "does": "Clashes."}}))
+        clash = home.step("show", check=False)
+    with then("the tree still fails and names that clash"):
+        assert clash.returncode == 1 and "open" in clash.stderr and "core" in clash.stderr
+
+
 def test_the_doctor_names_broken_links_the_cost_an_untested_version_and_disable_all_hooks(home):
     with given("a broken hub link, a claude --version missing from the tested list, and disableAllHooks"):
         home.install()
