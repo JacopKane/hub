@@ -1,0 +1,1 @@
+{sender} left a note for the user, "{title}" ({id}). No coordinator chat is running, so every running chat gets this notice. When your current step is done, run `{{step}} mail read {id}`. If it says another chat already showed the note, do nothing more. If not, show it to the user in your next reply.

@@ -46,7 +46,7 @@
     {
       "id": "unread",
       "glyph": "✉",
-      "meaning": "Unread notes from the user's other machines.",
+      "meaning": "Unread notes for the user or for a chat.",
       "plain": "unread",
       "label": "unread notes"
     },
