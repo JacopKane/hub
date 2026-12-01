@@ -46,7 +46,7 @@
       "default": "on",
       "text": "text/stay_line.md",
       "cost": "per use",
-      "does": "A brief that starts background work without saying to stay until it ends gets that line added.",
+      "does": "A brief that starts background work without saying to stay until it ends gets that line added. Not in auto mode, where the brief runs as written.",
       "children": [
         {"id": "tell_sender", "kind": "behavior", "default": "on", "text": "text/stay_line_told.md", "cost": "per use",
          "does": "Tells the chat that the stay line was added to its brief."}

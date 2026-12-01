@@ -16,7 +16,7 @@
   "does": "Messages sent by a chat's name reach the live chat of that name, never a dead row.",
   "children": [
     {"id": "resolve", "kind": "behavior", "default": "on", "cost": "listing",
-     "does": "A plain chat name becomes the inbox address of the one live chat of that name on this machine."},
+     "does": "A plain chat name becomes the inbox address of the one live chat of that name on this machine. Not in auto mode, where the send goes the usual way."},
     {
       "id": "offline_note",
       "kind": "behavior",
