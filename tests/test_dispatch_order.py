@@ -219,7 +219,7 @@ def test_the_group_for_every_other_tool_starts_python_only_when_a_part_that_hand
 
 
 def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_parts_may_run(home):
-    with given("hub is installed as it ships, with path_rules and link_check off"):
+    with given("hub is installed as it ships, with path_rules and chat_board off"):
         home.install()
         groups = {event: EveryToolGroup(home, event, 0) for event in EVENT_MARKERS}
         read_input = load_fixture("claude_code", "PostToolUse.Read.json")
@@ -235,21 +235,21 @@ def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_p
         assert [result.output for result in results.values()] == [{}, {}]
         assert [group.python_starts() for group in groups.values()] == [0, 0]
 
-    with when("the user switches path_rules and link_check on"):
+    with when("the user switches path_rules and chat_board on"):
         home.step("on", "path_rules")
-        home.step("on", "link_check")
+        home.step("on", "chat_board")
         stopped, _seconds = groups["Stop"].send(inputs["Stop"])
         groups["PostToolUse"].send(inputs["PostToolUse"])
     with then("apply marks each part for its group, each group starts the dispatcher, "
-              "and link_check sends the bare PR number back"):
+              "and chat_board lets the reply end"):
         assert marker(home, EVENT_MARKERS["PostToolUse"]) == ["path_rules"]
-        assert marker(home, EVENT_MARKERS["Stop"]) == ["link_check"]
+        assert marker(home, EVENT_MARKERS["Stop"]) == ["chat_board"]
         assert [group.python_starts() for group in groups.values()] == [1, 1]
-        assert stopped.output.get("decision") == "block"
+        assert stopped.output.get("decision") is None
 
     with when("the user switches both off again"):
         home.step("off", "path_rules")
-        home.step("off", "link_check")
+        home.step("off", "chat_board")
         results = {event: group.send(inputs[event])[0] for event, group in groups.items()}
     with then("both markers are gone, and Python does not start again"):
         assert [marker(home, name) for name in EVENT_MARKERS.values()] == [None, None]

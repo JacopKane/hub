@@ -3,7 +3,6 @@
 Every scenario installs hub in a temporary HOME and runs the real step. A PR
 body is a file the check reads, and the clock is fixed with HUB_TEST_NOW.
 """
-import importlib.util
 import json
 import os
 import re
@@ -455,31 +454,32 @@ REFERENCE_LINES = [
     "Fixes #12.", "See PR 7 and issue 9.", "acme/app#3 is related.", "APP-42 asks for it.",
     "UTF-8 and SHA-256 are not tickets.", "colour: #123456 stays.", "[#5](https://github.com/acme/app/pull/5)",
     "https://github.com/acme/app/pull/6", "`#8` in code", "a&#9;b", "Plain words only.", "issue #10 and #11",
+    "The fix is in #5395.", "The notes are in `~/notes/fix.md` and ./run.sh.", "See shot.png and Desktop/a.pdf.",
 ]
+# The lines above that name a bare PR, issue or ticket, or a path that starts with ~/ or ./.
+FLAGGED_LINES = {0, 1, 2, 3, 11, 12, 13}
 
 
-def test_the_check_finds_bare_references_exactly_where_link_check_does(home):
-    with given("hub is installed, with link_check's own function loaded from the copy"):
+def test_the_check_finds_bare_references_with_its_own_patterns(home):
+    with given("hub is installed, and the copy holds no part that reads replies for references"):
         home.install()
-        spec = importlib.util.spec_from_file_location(
-            "copy_link_check", os.path.join(home.plugin, "parts", "link_check", "handler.py"))
-        link_check = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(link_check)
-        skip = ["UTF", "SHA", "ISO", "AES", "RSA", "TLS", "SSL", "HTTP", "IPV", "MP", "ES"]
-
-        class AllOn:
-            def runs(self, _flag_id):
-                return True
-
-            def value(self, flag_id):
-                return skip if flag_id.endswith(".skip") else []
+        assert not os.path.exists(os.path.join(home.plugin, "parts", "link_check"))
     with when("a body holds one sample per line and the check runs"):
         result = findings(home, good_body("\n".join(REFERENCE_LINES) + "\n"))
         first = good_body().count("\n") + 1
-    with then("the lines it flags are the lines link_check flags"):
+    with then("it flags each bare PR, issue, ticket and home path, and passes colours, code, links and common words"):
         flagged = {finding["line"] - first for finding in result["findings"] if finding["kind"] == "bare_reference"}
-        expected = {index for index, line in enumerate(REFERENCE_LINES) if link_check.bare_references(line, AllOn())}
-        assert flagged == expected and len(expected) >= 5
+        assert flagged == FLAGGED_LINES, sorted(flagged)
+    with when("an older settings file still holds the link check's ticket prefixes and its own folders"):
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {}).update({
+            "link_check.tickets.prefixes": {"by": "user", "value": ["OPS"]},
+            "link_check.local_paths.folders": {"by": "user", "value": ["Desktop"]}})
+        home.write_json(home.user_file, data)
+        again = findings(home, good_body("\n".join(REFERENCE_LINES) + "\n"))
+    with then("the check reads the same lines, because those flags went with the part"):
+        assert {finding["line"] - first for finding in again["findings"]
+                if finding["kind"] == "bare_reference"} == FLAGGED_LINES
 
 
 def test_the_step_refuses_wrong_words_and_a_switched_off_part(home):

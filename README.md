@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.14. It is early software, so expect changes that break things.
+hub is at version 0.20.15. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -53,7 +53,7 @@ All three start off, and you turn them on when you need them.
 
 ### Clearer questions and replies
 
-The question check opens a question dialog only when it carries what you need to answer it. The link check sends a reply back once when it names a PR, issue or ticket without a link.
+The question check opens a question dialog only when it carries what you need to answer it.
 
 ## Quick start
 
@@ -183,7 +183,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 33 parts, and how they start</summary>
+<summary>Core and all 32 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -192,7 +192,6 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | hub_style | An output style with a status block, short replies and linked sources | off | "turn on the hub style" |
 | humanize | Hands writing work to your own writing skill, or says how to add one | off | "turn on humanize" |
 | pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | "turn off pr_gif" |
-| link_check | Sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open | off | "turn on the link check" |
 | path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | off | "turn on the path rules" |
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | "turn on the working rules" |
 | pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
