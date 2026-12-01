@@ -320,6 +320,14 @@
           "does": "Does local steps instead of handing over commands."
         },
         {
+          "id": "never_defer_ordered_jobs",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_never_defer_ordered_jobs.md",
+          "cost": "start text",
+          "does": "Does an ordered job now, and puts off a job of a day or more only on the user's answer."
+        },
+        {
           "id": "review_your_diff",
           "kind": "instruction",
           "default": "on",

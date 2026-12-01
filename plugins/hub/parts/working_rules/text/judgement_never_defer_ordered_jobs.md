@@ -1,0 +1,1 @@
+- An ordered job is done now. Never put it off or add it as a later task by your own choice, even when a deadline is near or other work is busy. A job of a day or more goes to the user as a question, and it is put off only on their answer, quoted.
