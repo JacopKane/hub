@@ -5,6 +5,9 @@ is down, or while a post to it can not be trusted. The dispatcher adds it as
 context at the chat's next SessionStart or UserPromptSubmit, once. It does
 this whichever parts run then, so a notice from a part that was turned off
 still arrives. The files are <state>/chat_notices/<session id>.jsonl.
+
+A notice left with a mark may also go out when the chat's reply ends: the
+dispatcher takes the marked ones at Stop (take_marked) and leaves the rest.
 """
 import json
 import os
@@ -15,6 +18,7 @@ from . import files
 
 FOLDER = "chat_notices"
 EVENTS = ("SessionStart", "UserPromptSubmit")
+AT_STOP = "at_stop"  # the mark of a notice that may also go out when the chat's reply ends
 SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -23,39 +27,64 @@ def path_for(session):
     return files.state_path(os.path.join(FOLDER, session + ".jsonl")) if session else None
 
 
-def leave(session, text):
-    """Keep text for the chat. Returns whether it was kept."""
+def leave(session, text, mark=None):
+    """Keep text for the chat, with an optional mark. Returns whether it was kept."""
     path = path_for(session)
     if path is None or not text:
         return False
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(descriptor, (json.dumps({"at": time.time(), "text": text}) + "\n").encode())
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    entry = dict({"at": time.time(), "text": text}, **({"mark": mark} if mark else {}))
+    append(path, [json.dumps(entry) + "\n"])
     return True
 
 
-def take(session):
-    """Every notice kept for the chat, oldest first, joined; and none of them is handed over twice."""
+def append(path, lines):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(descriptor, "".join(lines).encode())
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def take_entries(session):
+    """[(entry, its line)] of every notice kept for the chat, oldest first, taken from the file at once."""
     path = path_for(session)
     if path is None:
-        return ""
+        return []
     taken = f"{path}.{os.getpid()}.taken"
     try:
         os.rename(path, taken)  # one hook takes them, even when two run at once
     except OSError:
-        return ""
-    texts = []
+        return []
+    found = []
     try:
         with open(taken, encoding="utf-8") as handle:
             for line in handle:
                 try:
-                    texts.append(json.loads(line)["text"])
-                except (ValueError, KeyError, TypeError):
+                    entry = json.loads(line)
+                except ValueError:
                     continue
+                if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"]:
+                    found.append((entry, line if line.endswith("\n") else line + "\n"))
     finally:
         os.unlink(taken)
-    return "\n\n".join(text for text in texts if isinstance(text, str) and text)
+    return found
+
+
+def joined(entries):
+    return "\n\n".join(entry["text"] for entry, _ in entries)
+
+
+def take(session):
+    """Every notice kept for the chat, oldest first, joined; and none of them is handed over twice."""
+    return joined(take_entries(session))
+
+
+def take_marked(session, mark):
+    """The chat's notices that carry mark, joined. The others are kept for its next start or prompt."""
+    entries = take_entries(session)
+    rest = [line for entry, line in entries if entry.get("mark") != mark]
+    if rest:
+        append(path_for(session), rest)
+    return joined([(entry, line) for entry, line in entries if entry.get("mark") == mark])

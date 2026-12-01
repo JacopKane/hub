@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "mail",
+  "family": "chats",
+  "kind": "hook",
+  "default": "on",
+  "never_offered": true,
+  "runs_in": ["claude_code"],
+  "handlers": {
+    "SessionStart": {"tools": []},
+    "SessionEnd": {"tools": []}
+  },
+  "commands": {
+    "mail": {"script": "mail_cli.py", "does": "notes for a chat or the user: send, list and read them"}
+  },
+  "does": "Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts.",
+  "children": [
+    {"id": "deliver", "kind": "behavior", "default": "on", "cost": "listing",
+     "does": "Gives a running receiver a notice at its next turn, and a reminder each day a note stays unread."},
+    {"id": "at_stop", "kind": "behavior", "default": "on", "cost": "per use", "needs": ["mail.deliver"],
+     "does": "Also gives the notice when a busy receiver's reply ends, so it goes on to the note in one more turn."},
+    {"id": "at_start", "kind": "behavior", "default": "on", "cost": "per use",
+     "does": "Counts a chat's unread notes when it starts or is compacted, and deletes read notes past their time."},
+    {
+      "id": "instructions",
+      "kind": "group",
+      "does": "What mail tells each chat.",
+      "children": [
+        {"id": "how_to_mail", "kind": "instruction", "default": "on", "text": "text/how_to_mail.md",
+         "cost": "start text", "does": "How to leave, list and read notes, and that a note is never the user's yes."}
+      ]
+    },
+    {"id": "keep_days", "kind": "option", "type": "number", "default": 7,
+     "does": "How many days a read note stays before it is deleted. Unread notes stay."},
+    {"id": "stale_days", "kind": "option", "type": "number", "default": 3,
+     "does": "After this many days unread, the doctor warns about a note."}
+  ]
+}

@@ -1,6 +1,7 @@
 // The day 9 screen model, as `hub screen --json` prints it on the made-up fixture in
 // tests/fixtures/day9. tests/test_doors.py checks that it still is, with the machine name,
 // the times and the doors folder left out. The times are minutes before DAY9_NOW, as in that fixture.
+// The start text counts each use of the step as {{step}}, since the step's path differs on each machine.
 import type { HubScreen } from '../types'
 
 export const DAY9_NOW = Date.parse('2026-11-09T12:00:00Z')
@@ -14,9 +15,9 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 10,
-    "parts_total": 29,
-    "start_text": 1210
+    "parts_on": 11,
+    "parts_total": 30,
+    "start_text": 1572
   },
   "strip": [
     {
@@ -285,8 +286,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "chats",
-      "parts_on": 1,
-      "parts_total": 6,
+      "parts_on": 2,
+      "parts_total": 7,
       "parts": [
         {
           "id": "chat_board",
@@ -336,6 +337,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "mail",
+          "name": "mail",
+          "depth": 0,
+          "does": "Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
           "stage": null,
           "children": []
         },

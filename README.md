@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.26. It is early software, so expect changes that break things.
+hub is at version 0.20.27. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -39,7 +39,7 @@ The PR rules are on by default. They tell Claude to hold every step other people
 
 ### Adopt one part at a time
 
-Only 8 parts start on. On the first run, hub reads your setup on your own machine. Then a small Haiku agent asks at most three questions in one dialog and turns on a small starting set. After that you switch parts in plain words, and each change shows in one line with an undo. Say "uninstall hub", and hub removes its links and puts back the settings keys it changed.
+Only 9 parts start on. On the first run, hub reads your setup on your own machine. Then a small Haiku agent asks at most three questions in one dialog and turns on a small starting set. After that you switch parts in plain words, and each change shows in one line with an undo. Say "uninstall hub", and hub removes its links and puts back the settings keys it changed.
 
 ### Cheap context
 
@@ -178,7 +178,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 29 parts, and how they start</summary>
+<summary>Core and all 30 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|

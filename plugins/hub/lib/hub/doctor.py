@@ -29,7 +29,8 @@ doctor is named with its newest line. report() holds these lines and terminal_li
 text prints each as "level: text" after the warnings.
 
 terminal_lines names the terminal hub sees (tmux, iTerm or plain) while a
-chat part runs.
+chat part runs that reaches chats through the terminal. Mail leaves its
+notices through hooks, so it alone does not name the terminal.
 """
 import json
 import os
@@ -240,13 +241,16 @@ def part_lines(cwd=None):
     return found
 
 
+NO_TERMINAL = {"mail"}  # chat parts that never reach a chat through its terminal
+
+
 def terminal_lines(cwd=None):
-    """[(level, text)] that name the terminal while a chat part runs."""
+    """[(level, text)] that name the terminal while a chat part runs that uses it."""
     found = []
     data = resolve.current(cwd)
     flags = data["tools"]["claude_code"]["flags"]
     chats = [part for part in tree_module.load(files.PARTS_DIR).parts
-             if part.family == "chats" and flags.get(part.id, {}).get("runs")]
+             if part.family == "chats" and part.id not in NO_TERMINAL and flags.get(part.id, {}).get("runs")]
     if chats:
         found.append(("note", f"terminal: {terminal.detect()}"))
     return found

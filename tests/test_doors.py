@@ -14,6 +14,7 @@ import time
 
 from conftest import FIXTURES, PLUGIN
 from dialogs import ask, question
+from test_board_instructions import start_text, step_words
 from steps import and_, given, then, when
 
 DAY9 = os.path.join(FIXTURES, "day9")
@@ -524,7 +525,9 @@ def test_the_mod_tests_draw_the_band_from_the_real_day_9_model(home):
         day9(home)
     with when("hub screen --json runs, and the mod tests' copy of the model is read"):
         real, copy = screen(home), mod_fixture()
-    with then("they are the same, but for the machine name and the times"):
+    with then("they are the same, but for the machine name, the times and the length of the step's path"):
+        step = step_words(home)
+        real["header"]["start_text"] -= start_text(home).count(step) * (len(step) - len("{{step}}"))
         for model in (real, copy):
             model["header"]["machine"] = "laptop"
             for line in model["strip"]:
