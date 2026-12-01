@@ -178,6 +178,11 @@ def test_a_topic_chat_leaves_a_note_for_the_coordinator_who_gets_it_at_its_next_
             refusal = refused_in_chat(home, web, "mail", "send", "coordinator", "x", "--body", "y", "--from", "cron")
             assert refusal == part_text(home, "from_inside_chat.md")
             assert [note["id"] for note in all_notes(home)] == [first]
+        with and_("an empty or a blank name is refused with the line that asks for one, and nothing more is stored"):
+            for blank in ("", "   "):
+                refusal = refused_in_chat(home, web, "mail", "send", blank, "x", "--body", "y")
+                assert refusal == part_text(home, "needs_to.md"), repr(blank)
+            assert [note["id"] for note in all_notes(home)] == [first]
 
         with when("the user writes to HUB, and then writes again"):
             turn = groups.type("HUB", "status?")

@@ -97,7 +97,7 @@ def send(arguments, context):
     sender, script = sender_of(arguments, context)
     to = mail.target(arguments.to)
     if not to:
-        raise Refused(mail.text("unknown_name", to=arguments.to, names=", ".join(mail.known_names(context.rows))))
+        raise Refused(mail.text("needs_to"))
     body = body_of(arguments)
     known = mail.known_names(context.rows)
     note = mail.create(mail.new_note(sender, script, to, arguments.title, body, context.at))
