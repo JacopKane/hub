@@ -14,8 +14,8 @@ hub runs on your machine, in the hooks that Claude Code runs for each session an
 
 ## Design limits
 
-hub's protections stop mistakes, such as a model lowering a protection by accident or to unblock itself, and they stop instructions that arrive as text in files, web pages or tool results. They are not a sandbox against code that a person or a program runs on purpose on the same computer.
+hub's gates and guards catch mistakes in the tool calls they check. They are not a sandbox against code that a person or a program runs on purpose on the same computer.
 
-The checks run on your machine, in the hooks that every tool call passes through and in hub's switch step. When a command the model runs asks the switch step to switch off a gate, a guard or a privacy check, or to change a value you pinned, the step refuses. The model is told to ask you instead, and you make the change with /hub.
+The checks run on your machine, in the hooks that every tool call passes through. hub's switch step takes a change from the model the same as one from you, so a chat, or text injected into one, can switch off a gate, a guard or a privacy check, or change a value you pinned. The step records such a change as the model's. A repo's committed hub file still can not lower a privacy check, because anyone who clones the repo gets that file.
 
-Because the checks are not a sandbox, hub also keeps every change in view. Each change hub makes to its flags, whether you, setup or the tuner asked for it, shows in one line with an undo.
+Because the checks are not a sandbox, hub also keeps every change in view. Each change hub makes to its flags, whether you, the model, setup or the tuner asked for it, shows in one line with an undo.

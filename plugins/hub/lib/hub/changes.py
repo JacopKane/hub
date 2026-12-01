@@ -6,9 +6,9 @@ never from what the caller says: a change inside a tool call is set by the
 model, and it is never a pin. A value from setup, the tuner or the model that
 equals the default is dropped.
 
-Only a user door may weaken a protected flag (see protect.py): setup and the
-tuner leave it, and a command the model runs is refused and told to ask the
-user.
+Setup and the tuner leave a protected flag (see protect.py) and a value the
+user set by hand alone. The user and a command the model runs may change any
+flag, except that a file a clone brings can not lower a privacy flag.
 """
 import copy
 import json
@@ -23,18 +23,6 @@ class ChangeError(ValueError):
 
 # set_flag's expected value when any value may be overwritten.
 ANY = object()
-
-PINNED_BY_USER = ("The user set {flag} by hand, so only the user can change it, such as with /hub where Claude Code loads "
-                  "plugin mods.")
-CHANGED_WHILE_RUNNING = ("Nothing changed, because {flag} changed while hub ran and this change would now "
-                         "weaken it. Run it again to check against the new value.")
-USER_ONLY_VERB = "Only the user can {verb}, with /hub where Claude Code loads plugin mods. A command the model runs can not."
-
-
-def refuse_in_tool_call(verb):
-    if files.in_tool_call():
-        raise ChangeError(USER_ONLY_VERB.format(verb=verb))
-
 
 def settings_path(scope, repo):
     return files.user_settings_path() if scope == "user" else settings.scope_path(scope, repo=repo)
@@ -149,9 +137,8 @@ def weakened(tree, node, value, by, scope, path, place):
     can also be another flag that runs now and would stop, such as a gate
     part's check when the part is turned off while the check runs. That
     other flag counts when it is protected, or when the user set it by hand
-    and someone else makes the change. The user may stop their own value. A
-    privacy option that loosens a check does not count, because stopping it
-    makes the check stricter.
+    and setup or the tuner makes the change. A privacy option that loosens a
+    check does not count, because stopping it makes the check stricter.
     """
     data = settings.read(path) or settings.empty()
     protected = protect.is_protected(node)
@@ -190,15 +177,15 @@ def pinned_elsewhere(flag_id, scope, place):
 
 
 GO, SKIP = "go", "skip"
+# The setters that leave a protected flag and a value the user set by hand alone.
+AUTOMATIC = ("setup", "tuner")
 
 
-def check_change(tree, node, value, by, scope, path, place, user_door, resolved_tools):
-    """Whether a change may be written. Returns (verdict, weakened flag or None). The verdict is GO, or SKIP
-    when setup or the tuner leaves the flag alone. Raises ChangeError for a refusal.
+def check_change(tree, node, value, by, scope, path, place, resolved_tools):
+    """Whether a change may be written. Returns GO, or SKIP when setup or the tuner leaves the flag alone.
+    Raises ChangeError for a refusal.
 
-    user_door is None, or a function that answers the user's door. It is called only when a change by the
-    user weakens a protected flag, since finding the door reads stdin. resolved_tools gives what each tool
-    runs with now. It is called only for a privacy flag in a shared file.
+    resolved_tools gives what each tool runs with now. It is called only for a privacy flag in a shared file.
     """
     flag_id = node.id
     if node.privacy != "none" and settings.shared(scope, path):
@@ -210,24 +197,14 @@ def check_change(tree, node, value, by, scope, path, place, user_door, resolved_
             raise ChangeError(f"{flag_id} is a privacy flag, and git tracks {path}. A tracked file is shared "
                               "like a project file, so it can not lower that flag. Use --scope user, or stop "
                               "tracking the file with git rm --cached.")
-    weakened_flag = weakened(tree, node, value, by, scope, path, place)
-    if weakened_flag is not None:
-        if by in ("setup", "tuner"):
-            return SKIP, weakened_flag
-        if by == "model":
-            message = protect.ASK_THE_USER if weakened_flag == flag_id else protect.STOPS_ASK_THE_USER
-            raise ChangeError(message.format(flag=flag_id, stopped=weakened_flag))
-        if user_door is None or user_door() is None:
-            message = protect.NO_DOOR if weakened_flag == flag_id else protect.STOPS_NO_DOOR
-            raise ChangeError(message.format(flag=flag_id, stopped=weakened_flag))
-    if by != "user" and pinned_elsewhere(flag_id, scope, place):
-        if by == "model":
-            raise ChangeError(PINNED_BY_USER.format(flag=flag_id))
-        return SKIP, weakened_flag
-    return GO, weakened_flag
+    if by not in AUTOMATIC:
+        return GO
+    if weakened(tree, node, value, by, scope, path, place) is not None or pinned_elsewhere(flag_id, scope, place):
+        return SKIP
+    return GO
 
 
-def set_flag(flag_id, value, by="user", scope="user", door=protect.STEP_DOOR, cwd=None, reason="", undoes=None,
+def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cwd=None, reason="", undoes=None,
              repo=None, notes=None, expected=ANY):
     """Write one value and apply. Returns the history line, or None when nothing changed.
 
@@ -243,44 +220,20 @@ def set_flag(flag_id, value, by="user", scope="user", door=protect.STEP_DOOR, cw
     value = check_value(node, value)
     if by == "user" and files.in_tool_call():
         by = "model"
-    if node.stage == tree_module.BETA and by != "user" and resolve.is_on(node, value):
-        raise ChangeError(f"{flag_id} is in beta, so only the user turns it on")
     cwd = cwd or os.getcwd()
     repo = repo_for(scope, cwd, repo)
     path = settings_path(scope, repo)
     place = repo or cwd
-    # The door is found at most once, and only when the change needs it, since finding it reads stdin.
-    found = {}
-
-    def user_door():
-        if "door" not in found:
-            found["door"] = protect.door()
-        return found["door"]
-
-    def door_found_before():
-        if "door" not in found:
-            raise ChangeError(CHANGED_WHILE_RUNNING.format(flag=flag_id))
-        return found["door"]
-
-    verdict, _weakened = check_change(tree, node, value, by, scope, path, place, user_door,
-                                      lambda: resolve.current(repo)["tools"])
-    if verdict == SKIP:
+    if check_change(tree, node, value, by, scope, path, place, lambda: resolve.current(repo)["tools"]) == SKIP:
         return None
-    if found.get("door") == protect.MOD_DOOR and door == protect.STEP_DOOR:
-        door = protect.MOD_DOOR
     with files.locked():
-        # The same checks again under the lock, so a file written after the first checks is seen. A change
-        # that weakens a flag only now needed a door it did not show, so it is refused.
+        # The same checks again under the lock, so a file written after the first checks is seen.
         # resolve.current takes this lock to apply, so the files are resolved here directly.
-        verdict, _weakened = check_change(tree, node, value, by, scope, path, place, door_found_before,
-                                          lambda: resolved_files(tree, place))
-        if verdict == SKIP:
+        if check_change(tree, node, value, by, scope, path, place, lambda: resolved_files(tree, place)) == SKIP:
             return None
         data = settings.read(path) or settings.empty()
         stored = settings.entry(data, flag_id)
-        if stored is not None and stored.get("by", "user") == "user" and by == "model":
-            raise ChangeError(PINNED_BY_USER.format(flag=flag_id))
-        if stored is not None and stored.get("by", "user") == "user" and by != "user":
+        if stored is not None and stored.get("by", "user") == "user" and by in AUTOMATIC:
             return None
         profile = resolve.load_profile()
         default = resolve.default_value(node, profile, resolve.facts_for("claude_code", profile))
@@ -312,9 +265,8 @@ def acted_on(flag_id):
         files.write_json(summary_path, {"changes": [change for change in summary["changes"] if change["id"] != flag_id]})
 
 
-def decline_offer(part_id, door=protect.STEP_DOOR):
+def decline_offer(part_id, door=history.STEP_DOOR):
     """Say no to an offered part. It stays off, and undo brings the offer back."""
-    refuse_in_tool_call("say no to an offer")
     with files.locked():
         offers_path = files.state_path("offers.json")
         offers = files.read_json(offers_path, {"offers": []})
@@ -334,9 +286,8 @@ def decline_offer(part_id, door=protect.STEP_DOOR):
     return found[0]
 
 
-def pin(flag_id, scope="user", door=protect.STEP_DOOR, cwd=None, notes=None):
+def pin(flag_id, scope="user", door=history.STEP_DOOR, cwd=None, notes=None):
     """Write a flag's current value as set by the user, so setup and the tuner leave it."""
-    refuse_in_tool_call("pin a flag")
     cwd = cwd or os.getcwd()
     record = resolve.current(repo_for(scope, cwd) or cwd)["tools"]["claude_code"]["flags"].get(flag_id)
     if record is None:
@@ -344,9 +295,8 @@ def pin(flag_id, scope="user", door=protect.STEP_DOOR, cwd=None, notes=None):
     return set_flag(flag_id, record["set"], by="user", scope=scope, door=door, cwd=cwd, notes=notes)
 
 
-def take_offer(part_id, door=protect.STEP_DOOR, notes=None):
+def take_offer(part_id, door=history.STEP_DOOR, notes=None):
     """Hold the user's agent of the same name and make hub's link. Undo moves it back."""
-    refuse_in_tool_call("swap their agent for hub's")
     with files.locked():
         try:
             line = links.take(part_id, door)
@@ -358,7 +308,7 @@ def take_offer(part_id, door=protect.STEP_DOOR, notes=None):
     return line
 
 
-def undo(door=protect.STEP_DOOR, cwd=None, line_id=None):
+def undo(door=history.STEP_DOOR, cwd=None, line_id=None):
     """Restore the old value of a change, pinned, in the repo it changed.
 
     With no id it undoes the newest change. When the change took an offer to
@@ -371,8 +321,6 @@ def undo(door=protect.STEP_DOOR, cwd=None, line_id=None):
             raise ChangeError("there is nothing to undo")
     else:
         line = history.undoable(line_id)
-    if line.get("action") in ("decline_offer", "take_offer"):
-        refuse_in_tool_call("undo a choice about an offer")
     if line.get("action") == "decline_offer":
         with files.locked():
             offers_path = files.state_path("offers.json")

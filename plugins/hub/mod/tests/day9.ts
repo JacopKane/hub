@@ -656,6 +656,5 @@ export const DAY9: HubScreen = /* json */ {
     "pending": 0,
     "since": "",
     "side_call": true
-  },
-  "doors": "/home/sam/.local/state/claude-hub/doors"
+  }
 }

@@ -70,8 +70,6 @@ export type HubScreen = {
   relay: boolean
   // How many tuner candidates wait, since when, and whether the mod's side call decides them.
   tuner: { pending: number; since: string; side_call: boolean }
-  // The folder the mod writes each door ticket's hash to, before a change the user typed or clicked.
-  doors: string
 }
 
 // A flag's value as the screen model prints it, such as a mode word, a number, a text or a list.

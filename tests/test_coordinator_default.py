@@ -156,11 +156,18 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
             assert marks(home) == []
 
         with when("the user says \"turn off the coordinator\", and Claude runs the switch step from a tool call"):
-            said = step_from_tool_call(home, "off", "coordinator", check=False)
-        with then("the step turns it off, since no guard sits under the coordinator any more"):
-            assert said.returncode == 0, said.stderr
+            said = step_from_tool_call(home, "off", "coordinator")
+        with then("the coordinator is off, set by the model, with an undo line"):
+            assert 'Say "undo that" to take it back.' in said.stdout
             assert not home.show()["flags"]["coordinator"]["runs"]
-        with and_("the skill link and the coordinator's hook markers are gone"):
+            assert home.history()[-1]["by"] == "model"
+        with and_("Claude's undo turns it on again"):
+            step_from_tool_call(home, "undo")
+            assert home.show()["flags"]["coordinator"]["runs"]
+
+        with when("the user turns the coordinator off in /hub"):
+            home.step_from_mod("off", "coordinator")
+        with then("the skill link and the coordinator's hook markers are gone"):
             assert not os.path.lexists(os.path.join(home.root, ".claude", "skills", "hub-coordinator"))
             for marker in ("tool_parts/Read", "tool_parts/Edit", "tool_parts/Bash", "tool_parts/AskUserQuestion",
                            "post_tool_parts/Skill", "user_prompt_parts"):

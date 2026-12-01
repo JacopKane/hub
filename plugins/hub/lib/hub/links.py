@@ -32,7 +32,7 @@ import hashlib
 import os
 import shutil
 
-from . import build, files, history, protect, settings
+from . import build, files, history, settings
 
 RECORD = "links.json"
 OFFERS = "switch-offers.json"
@@ -523,7 +523,7 @@ def held_path(source):
     return path
 
 
-def take(part_id, door=protect.STEP_DOOR):
+def take(part_id, door=history.STEP_DOOR):
     """Move the user's agent of the same name to the held folder, so hub's link can be made."""
     offer = next((offer for offer in offers() if offer["part"] == part_id), None)
     if offer is None:

@@ -12,6 +12,10 @@ import os
 from . import files
 
 NAME = "history.jsonl"
+# The door a change came through when the step ran it, in a terminal or a tool call. Lines an earlier hub
+# wrote hold that hub's old name there instead, or "mod" for a change made in /hub, and nothing reads the
+# label back.
+STEP_DOOR = "step"
 
 
 def path():

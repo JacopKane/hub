@@ -186,7 +186,7 @@ def test_compare_rules_turns_off_a_hub_instruction_the_user_already_has(home):
         assert "nope.instruction" not in json.dumps(home.settings())
 
 
-def test_a_profile_fact_the_user_types_is_pinned_and_a_scan_or_a_tool_call_leaves_it(home):
+def test_a_profile_fact_the_user_types_is_pinned_so_a_scan_leaves_it_and_a_tool_call_can_change_it(home):
     with given("a set-up machine"):
         work_laptop(home)
         home.install()
@@ -198,13 +198,16 @@ def test_a_profile_fact_the_user_types_is_pinned_and_a_scan_or_a_tool_call_leave
         assert profile(home)["machines"]["laptop"]["use"] == "home"
         assert "machines.laptop.use" in profile(home)["pins"]
         assert "pinned" in said
-    with when("a scan runs, and a command the model runs tries to set it back"):
+    with when("a scan runs"):
         home.step("profile", "scan")
-        home.env["AI_AGENT"] = "claude-code_2-1-319_agent"
-        refused = home.step("profile", "set", "machines.laptop.use", "work", check=False)
-    with then("the fact stays home, and the model's command is refused with the reason"):
+    with then("the fact stays home"):
         assert profile(home)["machines"]["laptop"]["use"] == "home"
-        assert refused.returncode == 1 and "Only the user can" in refused.stderr
+    with when("a command the model runs sets it back to work"):
+        home.env["AI_AGENT"] = "claude-code_2-1-319_agent"
+        home.step("profile", "set", "machines.laptop.use", "work")
+    with then("the fact is work, still pinned"):
+        assert profile(home)["machines"]["laptop"]["use"] == "work"
+        assert "machines.laptop.use" in profile(home)["pins"]
 
 
 # The tuner

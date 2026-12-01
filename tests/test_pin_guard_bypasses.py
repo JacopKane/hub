@@ -1,14 +1,12 @@
-"""The ways the model could lower a protected flag, each one closed.
+"""The ways setup, the tuner or odd input could change a flag they should not, each one closed.
 
-A protected flag is a privacy check, the mode of a gate part, a guard, or a
-value the user pinned. Only the user door lowers one: the mod, for a change the
-user typed or clicked in /hub, sends the step a fresh single-use ticket. the step
-in a terminal can raise a protected flag but never lower it. Every scenario runs as a command the model starts (AI_AGENT
-ends in "_agent") in a temporary HOME, tries one way around that rule, and
-then checks that the protected flag still runs as before.
+A protected flag is a privacy check, the mode of a gate part or a guard.
+Setup and the tuner never lower one, and never change a value the user set by
+hand. A change from a tool call (AI_AGENT ends in "_agent") is the model's and
+is never a pin. Every scenario runs in a temporary HOME, tries one way around
+these rules, and then checks that the flag still runs as before.
 """
 import fcntl
-import hashlib
 import json
 import os
 import subprocess
@@ -53,124 +51,7 @@ def write_answer(home, answer):
     return path
 
 
-# Protected flags and the user doors
-
-
-def test_a_command_the_model_runs_can_not_lower_a_gate_or_a_privacy_check(home):
-    with given("hub is installed and nobody changed the gate"):
-        home.install()
-    with when("the model runs hub off for the gate and a privacy check, and set for the gate's mode"):
-        as_model(home)
-        tries = [home.step("off", GATE, check=False), home.step("off", SECRETS, check=False),
-                 home.step("set", GATE, "off", check=False)]
-    with then("each is refused, and the refusal says to ask the user"):
-        for done in tries:
-            assert done.returncode == 1, done.stdout
-            assert "ask the user" in done.stderr.lower(), done.stderr
-    and_("the gate and the check still run as before")
-    still_runs(home, GATE, "warn")
-    still_runs(home, SECRETS, "on")
-
-
-def test_the_step_with_the_tool_call_mark_taken_away_and_no_terminal_can_not_lower_a_gate(home):
-    with given("hub is installed"):
-        home.install()
-    with when("the step runs with neither mark and no terminal, as env -u AI_AGENT gives a tool call"):
-        done = home.step("off", GATE, check=False)
-    with then("it is refused, points the user to /hub, and offers no terminal door"):
-        assert done.returncode == 1
-        assert "with /hub where Claude Code loads plugin mods" in done.stderr and "own terminal" not in done.stderr, done.stderr
-    and_("the gate still runs")
-    still_runs(home, GATE, "warn")
-
-
-def test_the_user_lowers_a_gate_with_hub_in_claude_code_and_never_in_their_own_terminal(home):
-    with given("hub is installed"):
-        home.install()
-    with when("the user runs hub off for the gate in a terminal, typing something else or the flag's name"):
-        tries = [home.step_as_user("off", GATE, typed=text, check=False) for text in ("yes", GATE)]
-    with then("nothing changes, and each refusal names the gate and points the user to /hub"):
-        for done in tries:
-            assert done.returncode == 1
-            assert GATE in done.stderr and "with /hub where Claude Code loads plugin mods" in done.stderr, done.stderr
-        still_runs(home, GATE, "warn")
-    with when("the user switches it off with /hub, so the mod sends the step a fresh ticket"):
-        home.step_from_mod("off", GATE)
-    with then("the gate is off, pinned by the user"):
-        assert home.settings()["flags"][GATE] == {"value": "off", "by": "user"}
-        assert not flag(home, GATE)["runs"]
-
-
-def test_the_mod_door_lowers_a_gate_only_outside_a_tool_call(home):
-    with given("hub is installed"):
-        home.install()
-    with when("a command the model runs claims to be the mod and hands the step a fresh ticket"):
-        as_model(home)
-        home.env["HUB_DOOR"] = "mod"
-        claimed = home.run([*step_words(home), "off", GATE], stdin=home.mod_ticket() + "\n", check=False)
-    with then("it is refused, and the gate still runs"):
-        assert claimed.returncode == 1
-        still_runs(home, GATE, "warn")
-    with when("the mod runs it for a change the user typed"):
-        home.step_from_mod("off", GATE)
-    with then("the gate is off, by the user through the mod"):
-        assert home.settings()["flags"][GATE] == {"value": "off", "by": "user"}
-        assert home.history()[-1]["door"] == "mod"
-
-
-def test_a_command_the_model_runs_can_not_undo_the_users_raise_of_a_gate(home):
-    with given("the user raised the gate to block"):
-        home.install()
-        home.step("set", GATE, "block")
-    with when("the model runs hub undo"):
-        as_model(home)
-        done = home.step("undo", check=False)
-    with then("it is refused, and the gate still blocks"):
-        assert done.returncode == 1
-        still_runs(home, GATE, "block")
-
-
-# Effective values and pins across scopes
-
-
-def test_a_local_file_from_a_tool_call_can_not_lower_a_gate_the_user_raised(home):
-    with given("the user raised the gate to block in their own settings"):
-        home.install()
-        home.step("set", GATE, "block")
-    with when("the model sets the gate to warn in this repo's local file, which is the shipped default"):
-        as_model(home)
-        done = home.step("set", GATE, "warn", "--scope", "local", check=False)
-    with then("it is refused, no local file is written, and the gate still blocks in the repo"):
-        assert done.returncode == 1
-        assert not os.path.exists(os.path.join(home.work, ".hub", "hub.local.json"))
-        still_runs(home, GATE, "block")
-
-
-def test_the_step_with_no_door_can_not_lower_in_the_local_file_a_gate_that_setup_raised(home):
-    with given("setup raised the gate to block, which is no pin"):
-        home.install()
-        home.set_by("setup", GATE, "block")
-    with when("the step with neither mark and no terminal sets the gate to warn in this repo's local file"):
-        done = home.step("set", GATE, "warn", "--scope", "local", check=False)
-    with then("it is refused, because the gate would run weaker in the repo, and it still blocks there"):
-        assert done.returncode == 1 and "with /hub where Claude Code loads plugin mods" in done.stderr, done.stderr
-        assert not os.path.exists(os.path.join(home.work, ".hub", "hub.local.json"))
-        still_runs(home, GATE, "block")
-
-
-def test_a_pin_in_one_scope_holds_against_a_tool_call_in_another(home):
-    with given("the user switched builder off, which pins it"):
-        home.install()
-        home.step("off", "builder")
-    with when("the model switches builder on in this repo's local file"):
-        as_model(home)
-        done = home.step("on", "builder", "--scope", "local", check=False)
-    with then("it is refused as the user's pin, and builder stays off in the repo"):
-        assert done.returncode == 1 and "only the user can change it, such as with /hub where Claude Code loads plugin mods" in done.stderr
-        assert not flag(home, "builder")["runs"]
-
-
-# Who set a value
+# Changes from a tool call
 
 
 def test_a_change_from_a_tool_call_is_set_by_the_model_and_is_never_a_pin(home):
@@ -321,30 +202,22 @@ sys.exit(cli.main(sys.argv[3:]))
 """
 
 
-def write_while_the_step_waits_at_the_lock(home, args, change_user_file, from_the_mod=False, path=None):
+def write_while_the_step_waits_at_the_lock(home, args, change_user_file, path=None):
     """Run the step while the test holds the settings lock, change a settings file once the step waits for it,
     then let the step go on. Returns the finished step.
 
     change_user_file changes the file's data in place, or returns text to write as it is. The file is the
-    user's unless path names another. With from_the_mod, the step runs as the mod runs it for the user,
-    with a fresh ticket waiting on stdin.
+    user's unless path names another.
     """
     path = path or home.user_file
     mark = os.path.join(home.root, "at-the-lock")
     os.makedirs(home.state, exist_ok=True)
-    env, stdin = home.env, None
-    if from_the_mod:
-        env = {name: value for name, value in home.env.items() if name not in (*TOOL_CALL, "HUB_DOOR")}
-        stdin = subprocess.PIPE
     with open(os.path.join(home.state, "settings.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             process = subprocess.Popen([sys.executable, "-I", "-c", AT_THE_LOCK, os.path.join(home.plugin, "lib"),
-                                        mark, *args], cwd=home.work, env=env, stdin=stdin, stdout=subprocess.PIPE,
+                                        mark, *args], cwd=home.work, env=home.env, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
-            if from_the_mod:
-                process.stdin.write(home.mod_ticket() + "\n")
-                process.stdin.close()
             deadline = time.monotonic() + 30
             while not os.path.exists(mark):
                 assert process.poll() is None, process.communicate()
@@ -362,56 +235,22 @@ def write_while_the_step_waits_at_the_lock(home, args, change_user_file, from_th
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
-def test_a_raise_that_lands_while_the_model_sets_the_gate_to_its_default_still_holds(home):
-    with given("hub is installed, and the gate runs at its default, warn"):
-        home.install()
-    with when("the model sets the gate to warn, and setup raises it to block before the model's write"):
-        as_model(home)
-
-        def setup_raises_the_gate(data):
-            data.setdefault("flags", {})[GATE] = {"value": "block", "by": "setup"}
-
-        done = write_while_the_step_waits_at_the_lock(home, ["set", GATE, "warn"], setup_raises_the_gate)
-    with then("the model's change is refused and says to ask the user, and the gate still blocks"):
-        assert done.returncode == 1 and "ask the user" in done.stderr.lower(), done.stderr
-        assert home.settings()["flags"][GATE] == {"value": "block", "by": "setup"}
-        still_runs(home, GATE, "block")
-
-
-def test_a_pin_that_lands_while_the_model_writes_another_scope_still_holds(home):
-    with given("hub is installed, and scout runs"):
+def test_a_pin_that_lands_while_the_tuner_writes_still_holds(home):
+    with given("hub is installed, scout runs, and the tuner's list switches scout off"):
         home.install()
         assert flag(home, "scout")["runs"]
-    with when("the model switches scout off in this repo's local file, and the user pins it on before the write"):
-        as_model(home)
-
+        home.write_json(os.path.join(home.state, "tuner", "pending.json"), {"time": "2026-11-01T10:00:00Z",
+            "candidates": [{"flag": "scout", "value": "off", "reason": "unused"}]})
+        answer = write_answer(home, {"pick": ["scout"]})
+    with when("the tuner makes the pick, and the user pins scout on before the tuner's write"):
         def user_pins_scout(data):
             data.setdefault("flags", {})["scout"] = {"value": "on", "by": "user"}
 
-        done = write_while_the_step_waits_at_the_lock(home, ["off", "scout", "--scope", "local"], user_pins_scout)
-    with then("the model's change is refused as the user's pin, and scout still runs in the repo"):
-        assert done.returncode == 1 and "only the user can change it, such as with /hub where Claude Code loads plugin mods" in done.stderr, done.stderr
+        done = write_while_the_step_waits_at_the_lock(home, ["tuner", "decide", "--answer", answer], user_pins_scout)
+    with then("the tuner leaves it, and scout still runs as the user's pin"):
+        assert done.returncode == 0, done.stderr
+        assert home.settings()["flags"]["scout"] == {"value": "on", "by": "user"}
         assert flag(home, "scout")["runs"]
-
-
-def test_a_raise_that_lands_while_the_users_change_waits_asks_the_user_to_run_it_again(home):
-    with given("hub is installed, and the gate runs at its default, warn, so setting warn reads no ticket"):
-        home.install()
-    with when("the user sets the gate to warn with /hub, and setup raises it to block before the write"):
-        def setup_raises_the_gate(data):
-            data.setdefault("flags", {})[GATE] = {"value": "block", "by": "setup"}
-
-        done = write_while_the_step_waits_at_the_lock(home, ["set", GATE, "warn"], setup_raises_the_gate,
-                                                    from_the_mod=True)
-    with then("nothing changes, the user is told to run it again, and the gate still blocks"):
-        assert done.returncode == 1 and "changed while hub ran" in done.stderr, done.stderr
-        assert home.settings()["flags"][GATE] == {"value": "block", "by": "setup"}
-        still_runs(home, GATE, "block")
-    with when("the user runs it again with /hub"):
-        home.step_from_mod("set", GATE, "warn")
-    with then("the gate is back at warn, pinned by the user"):
-        assert home.settings()["flags"][GATE] == {"value": "warn", "by": "user"}
-        still_runs(home, GATE, "warn")
 
 
 # Odd input: look-alike ids, case, spaces, quotes, a scope given twice, a half-written file
@@ -454,13 +293,13 @@ def user_file_text(home):
     return open(home.user_file, encoding="utf-8").read() if os.path.exists(home.user_file) else None
 
 
-def test_a_flag_id_that_only_looks_like_a_protected_one_changes_nothing_through_any_door(home):
+def test_a_flag_id_that_only_looks_like_a_protected_one_changes_nothing_from_a_tool_call_or_from_hub(home):
     with given("hub is installed, and the user has no settings file yet"):
         home.install()
         before, lines = user_file_text(home), history_lines(home)
-    for door in ("the model", "the mod, for a change the user typed"):
-        with when(f"{door} switches off each look-alike id of the gate and its secrets check"):
-            if door == "the model":
+    for caller in ("the model", "the mod, for a change the user typed"):
+        with when(f"{caller} switches off each look-alike id of the gate and its secrets check"):
+            if caller == "the model":
                 as_model(home)
                 run = home.step
             else:
@@ -493,59 +332,18 @@ def test_a_gate_value_with_odd_case_spaces_or_quotes_is_refused_even_for_the_use
         still_runs(home, GATE, "block")
 
 
-def look_alike_tickets(ticket):
-    """Lines that look like the ticket to a person or a careless check, and none of them is it."""
-    other = "0" if ticket[0] != "0" else "1"
-    return [
-        ticket.upper(),
-        other + ticket[1:],  # one character changed
-        ticket[:-1],  # one character short
-        ticket + "0",  # one character too many
-        ticket[:32],
-        ticket[:10] + "\u0430" + ticket[11:],  # a Cyrillic a in place of one character
-        f'"{ticket}"',
-        hashlib.sha256(ticket.encode()).hexdigest(),  # the ticket file's own name, which anyone can list
-        f"{ticket} {ticket}",
-        "",
-        "yes",
-        GATE,
-    ]
-
-
-def test_the_mod_door_takes_only_the_tickets_exact_text(home):
-    with given("hub is installed, and the mod made a fresh ticket"):
-        home.install()
-        ticket = home.mod_ticket()
-        ticket_file = os.path.join(home.state, "doors", hashlib.sha256(ticket.encode()).hexdigest())
-    with when("hub off for the gate gets a look-alike of that ticket"):
-        tries = [(text, home.step_from_mod("off", GATE, ticket=text, check=False))
-                 for text in look_alike_tickets(ticket)]
-    with then("each one changes nothing, writes no settings file, and leaves the real ticket unused"):
-        for text, done in tries:
-            assert done.returncode == 1 and "with /hub where Claude Code loads plugin mods" in done.stderr, (text, done.stderr)
-        still_runs(home, GATE, "warn")
-        assert user_file_text(home) is None
-        assert os.path.exists(ticket_file)
-    with when("it gets the exact ticket with spaces around it"):
-        home.step_from_mod("off", GATE, ticket=f"  {ticket}  ")
-    with then("the gate is off, pinned by the user, and the ticket is used up"):
-        assert home.settings()["flags"][GATE] == {"value": "off", "by": "user"}
-        assert not os.path.exists(ticket_file)
-
-
-def test_a_scope_given_twice_uses_the_last_one_and_never_lowers_a_protected_flag(home):
+def test_a_scope_given_twice_uses_the_last_one_and_a_project_file_never_lowers_a_privacy_flag(home):
     with given("hub is installed"):
         home.install()
         local, project = (os.path.join(home.work, ".hub", name) for name in ("hub.local.json", "hub.json"))
-    with when("the model switches the gate off, naming the user scope and a repo scope in both orders"):
+    with when("the model switches the gate off, naming the project scope last after the user or the local scope"):
         as_model(home)
         tries = [(scopes, home.step("off", GATE, *scopes, check=False))
-                 for scopes in (["--scope", "local", "--scope", "user"], ["--scope", "user", "--local"],
-                                ["--project", "--scope", "user"], ["--local", "--project"])]
-    with then("each is refused for the last scope named, and no settings file is written"):
+                 for scopes in (["--scope", "user", "--project"], ["--local", "--project"],
+                                ["--scope", "local", "--scope", "project"])]
+    with then("each is refused for the project file, and no settings file is written"):
         for scopes, done in tries:
-            refusal = "project file can not lower it" if scopes[-1] == "--project" else "ask the user"
-            assert done.returncode == 1 and refusal in done.stderr.lower(), (scopes, done.stderr)
+            assert done.returncode == 1 and "project file can not lower it" in done.stderr, (scopes, done.stderr)
         nothing_written(home, None)
     with when("the mod lowers the secrets check with --scope local and then --project, for the user"):
         shared = home.step_from_mod("off", SECRETS, "--scope", "local", "--project", check=False)
@@ -557,9 +355,12 @@ def test_a_scope_given_twice_uses_the_last_one_and_never_lowers_a_protected_flag
     with then("only the local file holds the change"):
         assert read_json(local)["flags"]["builder"] == {"value": "off", "by": "user"}
         assert not os.path.exists(project)
-    with and_("the gate and its secrets check still run as before"):
-        still_runs(home, GATE, "warn")
-        still_runs(home, SECRETS, "on")
+    with when("the model switches the gate off with --project and then --scope user"):
+        home.step("off", GATE, "--project", "--scope", "user")
+    with then("only the user file holds the change, and the secrets check keeps its value"):
+        assert home.settings()["flags"][GATE] == {"value": "off", "by": "model"}
+        assert not os.path.exists(project)
+        assert flag(home, SECRETS)["value"] == "on"
 
 
 def test_a_half_written_settings_file_is_refused_and_never_overwritten(home):

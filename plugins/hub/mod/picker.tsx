@@ -1,7 +1,6 @@
 // hub's feature picker is a pane that lists every part by family, with its flags under it. Each
-// press saves at once through hub's step, with a door ticket of its own, and `u` takes back the
-// changes this visit made, newest first. register.tsx opens it for `/hub pick` and the band's
-// features button.
+// press saves at once through hub's step, and `u` takes back the changes this visit made, newest
+// first. register.tsx opens it for `/hub pick` and the band's features button.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
@@ -20,7 +19,7 @@ import {
   setLine,
   waitsLine,
 } from './picker-texts'
-import { COMMAND, SCREEN_TIMEOUT, change, refresh, runStep } from './register'
+import { COMMAND, SCREEN_TIMEOUT, refresh, runStep } from './register'
 import type {
   HubCommand,
   HubFamily,
@@ -187,7 +186,7 @@ export async function openPicker($: EngineInterface) {
 async function save($: EngineInterface, args: readonly string[], undoing = false, landing?: string, room?: number) {
   let done: Answer
   try {
-    done = await change($, args)
+    done = await runStep($, args)
   } catch (error) {
     $.ui.toast(error instanceof Error ? error.message : String(error))
     return

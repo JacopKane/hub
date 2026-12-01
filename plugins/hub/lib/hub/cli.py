@@ -187,7 +187,6 @@ def profile_command(words):
             apply.run()
         print_json(profile.read())
     elif len(words) == 3 and words[0] == "set":
-        changes.refuse_in_tool_call("set a profile fact, which pins it")
         try:
             value = json.loads(words[2])
         except ValueError:

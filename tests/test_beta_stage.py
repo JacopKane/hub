@@ -75,7 +75,7 @@ def test_a_beta_part_stays_off_is_never_offered_and_every_door_names_its_group(h
         assert found["beta"] == [{"part": "demo_beta", "runs": False}]
 
 
-def test_only_the_user_turns_a_beta_part_on_and_the_step_notes_the_beta(home):
+def test_setup_leaves_a_beta_part_off_and_every_step_that_turns_one_on_notes_the_beta(home):
     with given("hub is installed, then an update brings the beta part demo_beta"):
         install_with_demo_beta(home)
     with when("the setup agent's answer offers to turn the beta part on"):
@@ -87,11 +87,14 @@ def test_only_the_user_turns_a_beta_part_on_and_the_step_notes_the_beta(home):
     with then("setup drops that option, so the question has nothing left and only hub's own question is asked"):
         assert [question["topic"] for question in dialog["questions"]] == ["remote_control"]
         assert beta_state(home) == ("off", False, "default")
-    with when("the model runs the command the user would type, from a tool call"):
+    with when("the model runs the command the user would type, from a tool call, and then turns it off again"):
         home.env.update(TOOL_CALL)
-        refused = home.step("set", "demo_beta", "on", check=False)
-    with then("it is refused, and the part stays off"):
-        assert refused.returncode != 0 and "beta" in refused.stderr
+        by_the_model = home.step("set", "demo_beta", "on")
+        running = beta_state(home)
+        home.step("off", "demo_beta")
+    with then("the part ran, set by the model, with the beta note first, and is off again"):
+        assert by_the_model.stdout.splitlines()[0] == BETA_NOTE
+        assert running == ("on", True, "model")
         assert beta_state(home)[:2] == ("off", False)
     with when("the user types /hub on demo_beta, which runs hub on demo_beta"):
         for name in TOOL_CALL:
@@ -105,16 +108,14 @@ def test_only_the_user_turns_a_beta_part_on_and_the_step_notes_the_beta(home):
     with and_("the doctor and the screen say it is on"):
         assert "Beta, untested: demo_beta is on.\n" in home.step("doctor").stdout
         assert json.loads(home.step("screen", "--json").stdout)["families"][-1]["parts_on"] == 1
-    with when("the model tries to turn it off from a tool call"):
+    with when("the model turns it off from a tool call, though the user set it by hand"):
         home.env.update(TOOL_CALL)
-        kept = home.step("set", "demo_beta", "off", check=False)
-    with then("the user's choice stands, because the user set it by hand"):
-        assert kept.returncode != 0 and "by hand" in kept.stderr
-        assert beta_state(home)[:2] == ("on", True)
-    with when("the user turns it off, then on again with --json"):
+        off = home.step("set", "demo_beta", "off")
+    with then("the part is off again, and the model's value is dropped, since it is the default"):
+        assert beta_state(home) == ("off", False, "default")
+    with when("the user turns it on again with --json"):
         for name in TOOL_CALL:
             home.env.pop(name)
-        off = home.step("off", "demo_beta")
         again = json.loads(home.step("on", "demo_beta", "--json").stdout)
     with then("turning off has no note, and the JSON notes hold the same line"):
         assert BETA_NOTE not in off.stdout

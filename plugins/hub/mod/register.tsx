@@ -91,34 +91,6 @@ export async function runStep($: EngineInterface, args: readonly string[], stdin
   return $.process.run(['python3', '-I', `${$.plugin.root}/lib/hub_switch.py`, ...args], { timeoutMs, stdin })
 }
 
-function hex(bytes: Uint8Array) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-// A change the user typed or clicked comes through the mod, the one door that may lower a
-// protected flag. The mod proves it with a single-use ticket: 32 random bytes, sent as the first
-// line of the step's stdin, and a file named by their sha256 in hub's doors folder. The step removes
-// the file when it takes the ticket, and takes none older than a minute. With no doors folder
-// known yet, the change goes without a ticket, so it can not lower a protected flag.
-async function ticket($: EngineInterface): Promise<string | undefined> {
-  const folder = (await read($, band)).screen?.doors
-  if (folder === undefined) {
-    return undefined
-  }
-  const text = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const name = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))))
-  try {
-    await $.fs.write(`${folder}/${name}`, '{}')
-  } catch {
-    return undefined
-  }
-  return `${text}\n`
-}
-
-export async function change($: EngineInterface, args: readonly string[]) {
-  return runStep($, args, await ticket($))
-}
-
 // Claude Code's refusal reads '"/hub" refused: it is the user's /hub'; the band shows the reason.
 function refusal(error: unknown) {
   const text = error instanceof Error ? error.message : String(error)
@@ -624,7 +596,7 @@ function shown(
 }
 
 async function press($: EngineInterface, button: ShownButton) {
-  const done = button.prints ? await runStep($, button.args) : await change($, button.args)
+  const done = await runStep($, button.args)
   if (done.exitCode !== 0) {
     $.ui.toast(firstLine(done.stderr || done.stdout))
   } else if (button.prints) {
@@ -810,7 +782,7 @@ async function run($: EngineInterface, e: CommandRunInput, typed: string): Promi
   }
   let text: string
   try {
-    const done = changing ? await change($, asked) : await runStep($, asked)
+    const done = await runStep($, asked)
     text = (done.exitCode === 0 ? done.stdout : done.stderr || done.stdout).trimEnd()
   } catch (error) {
     text = `hub did not run: ${error instanceof Error ? error.message : String(error)}`

@@ -1,8 +1,9 @@
-"""A value the user set by hand (a pin) changes only from the user's own doors.
+"""Who a change is recorded as: the model, for a command it runs in a tool call, or else the user.
 
 Claude Code starts a tool's command with AI_AGENT ending in "_agent", and a
 hook with AI_AGENT ending in "_harness" (seen in Claude Code 2.1.319). The step
-treats the first as a call the model made.
+treats the first as a call the model made, and a change the model makes is
+never a pin.
 """
 
 from steps import and_, given, then, when
@@ -13,29 +14,6 @@ HOOK = {"AI_AGENT": "claude-code_2-1-319_harness", "CLAUDECODE": "1"}
 
 def as_caller(home, extra):
     home.env = dict(home.env, **extra)
-
-
-def test_a_pinned_flag_does_not_change_from_a_command_the_model_runs(home):
-    with given("the user pinned demo_gate.dashes off from their own terminal"):
-        home.install()
-        home.step("off", "demo_gate.dashes")
-        before = home.settings()
-    with when("the model runs hub on for it inside a tool call"):
-        as_caller(home, TOOL_CALL)
-        done = home.step("on", "demo_gate.dashes", check=False)
-    with then("the step refuses and says only the user can change it, with /hub"):
-        assert done.returncode == 1
-        assert "only the user can change it, such as with /hub where Claude Code loads plugin mods" in done.stderr
-        assert "terminal" not in done.stderr
-    and_("the settings file is unchanged")
-    assert home.settings() == before
-    with when("the model tries set, undo and pin"):
-        set_done = home.step("set", "demo_gate.dashes", "on", check=False)
-        undo_done = home.step("undo", check=False)
-        pin_done = home.step("pin", "demo_gate.private_paths", check=False)
-    with then("each is refused and nothing changed"):
-        assert [set_done.returncode, undo_done.returncode, pin_done.returncode] == [1, 1, 1]
-        assert home.settings() == before
 
 
 def test_a_flag_nobody_pinned_still_changes_from_a_tool_call_so_the_switch_skill_works(home):
@@ -56,8 +34,9 @@ def test_a_hook_process_is_not_a_tool_call(home):
     with when("the step runs with a hook's environment"):
         as_caller(home, HOOK)
         done = home.step("on", "demo_gate.dashes", check=False)
-    with then("the change lands"):
+    with then("the change lands, set by the user"):
         assert done.returncode == 0, done.stderr
+        assert home.history()[-1]["by"] == "user"
 
 
 def test_the_clock_reads_hub_test_now(home):

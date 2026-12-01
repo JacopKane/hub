@@ -20,4 +20,4 @@ python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py <words>
 
 Reply with the line hub printed, in a code block, and nothing more. It says what changed and how to undo it.
 
-Claude can raise a protection, such as a gate, but only the user can lower one, with /hub where Claude Code loads plugin mods. If hub refuses, show its answer and tell the user the exact change you need. Do not look for another way around it.
+If hub refuses a change, show its answer. It says why and what to do instead.

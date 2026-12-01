@@ -1460,6 +1460,5 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "pending": 0,
     "since": "",
     "side_call": true
-  },
-  "doors": "/home/sam/.local/state/claude-hub/doors"
+  }
 }
