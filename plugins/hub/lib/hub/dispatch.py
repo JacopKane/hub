@@ -19,15 +19,13 @@ answer and logs nothing. When the first still holds the call's lock after
 CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
 SessionStart it also does its own work, see session_start. An error goes to
 errors.log in the state folder. When hub can not store an answer, that answer still counts. After any other
-error, a public step is refused, because the gate could not check it. Every other call runs, so a broken hub
-never stops ordinary work.
+error the hook gives no answer, so every call runs and a broken hub never stops work.
 """
 import contextlib
 import hashlib
 import importlib.util
 import json
 import os
-import re
 import sys
 import time
 import traceback
@@ -41,10 +39,6 @@ from hub import chat_notices, files, resolve, signals, uninstall  # noqa: E402
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
 CALL_LOCK_WAIT = 5  # seconds, so a lock that stays held ends in an error well inside the 15 s hook time
-# Used only when the shell parser can not load: any git or gh call counts as public.
-ROUGH_PUBLIC = re.compile(r"\b(?:git|gh)\b")
-BROKEN = ("hub could not read its settings or parts, so it stopped this public step. "
-          "Fix the error below, then send the command again.")
 
 
 class Flags:
@@ -293,33 +287,6 @@ def claude_output(event, result):
     return output or None
 
 
-def is_public_step(hook_input, raw):
-    """Whether a call that hub failed on would make text public."""
-    if not isinstance(hook_input, dict):
-        return bool(ROUGH_PUBLIC.search(raw or ""))
-    if hook_input.get("tool_name") != "Bash":
-        return False
-    command = (hook_input.get("tool_input") or {}).get("command") or ""
-    try:  # without the log, so naming a push runs no git after the parts have used up their time
-        from hub import command_steps
-        return bool(command_steps.public_steps(command, hook_input.get("cwd") or os.getcwd(), log=False))
-    except Exception:
-        return bool(ROUGH_PUBLIC.search(command))
-
-
-def failure(event, hook_input, raw, error):
-    """The neutral answer after an error.
-
-    It refuses a public step, and every other call gets nothing.
-    """
-    detail = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
-    if event != "PreToolUse":
-        return None
-    if is_public_step(hook_input, raw):
-        return {"refusal": f"{BROKEN}\n{detail}"}
-    return None
-
-
 def log_error():
     try:
         files.append_text(files.state_path("errors.log"),
@@ -333,14 +300,11 @@ def main(argv):
         print("usage: dispatch.py <event>", file=sys.stderr)
         return 2
     event = argv[0]
-    raw, hook_input = "", None
     try:
-        raw = sys.stdin.read()
-        hook_input = json.loads(raw)
-        output = claude_output(event, run(event, hook_input))
-    except Exception as error:  # a broken hub stops only public steps
+        output = claude_output(event, run(event, json.loads(sys.stdin.read())))
+    except Exception:  # a broken hub logs the error and gives no answer, so the call runs
         log_error()
-        output = claude_output(event, failure(event, hook_input, raw, error))
+        output = None
     if output:
         sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
     return 0
