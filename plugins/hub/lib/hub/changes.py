@@ -146,8 +146,8 @@ def weakened(tree, node, value, by, scope, path, place):
 
     It is the flag itself when the flag is protected and the change lowers it,
     either in its own scope or in what a tool runs with all scopes applied. It
-    can also be another flag that runs now and would stop, such as
-    tier_rule.guard when tier_rule is turned off while the guard runs. That
+    can also be another flag that runs now and would stop, such as a gate
+    part's check when the part is turned off while the check runs. That
     other flag counts when it is protected, or when the user set it by hand
     and someone else makes the change. The user may stop their own value. A
     privacy option that loosens a check does not count, because stopping it

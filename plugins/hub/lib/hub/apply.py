@@ -65,9 +65,11 @@ OLD_MARKERS = ("post_tool_use_parts",)
 # State that removed code left behind. The review loop kept its areas there, and the public text gate its
 # seen warnings, each with lock files. away_guard logged urgent questions while it still held them. The
 # message queue kept held messages there, with its lock, switch and log, and restart marked each chat it
-# stopped, for the queue only. Apply deletes them after old_jobs.remove gave back what was held, and one it
-# can not delete stays for the next apply.
-REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl", "queue", os.path.join("sessions", "restarting"))
+# stopped, for the queue only. The hand-back cap kept its count of refusals per agent there, with lock
+# files. Apply deletes them after old_jobs.remove gave back what was held, and one it can not delete stays
+# for the next apply.
+REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl", "queue", os.path.join("sessions", "restarting"),
+                       "handback_cap")
 # The names pre_check.sh reads from hook input. Any other name starts the dispatcher there.
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 STYLE_PART, STYLE_KEY, STYLE_NAME = "hub_style", "outputStyle", "hub-style"  # the name in style.md

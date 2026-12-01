@@ -14,20 +14,10 @@
   "children": [
     {"id": "path", "kind": "option", "type": "text", "default": "{transcript_folder}/{session}/live_notes.md",
      "does": "Where each chat's notes file is. {transcript_folder} is the folder of the chat's transcript, {session} its id, and ~/ the home folder."},
-    {
-      "id": "brief_names_file",
-      "kind": "behavior",
-      "default": "on",
-      "text": "text/brief_hint.md",
-      "cost": "per use",
-      "does": "An agent brief that does not name the chat's notes file is refused, and the reason gives the path.",
-      "children": [
-        {"id": "create_file", "kind": "behavior", "default": "on", "text": "text/header.md", "cost": "none",
-         "does": "Makes the notes file with a short header when it is missing."},
-        {"id": "size_warning", "kind": "behavior", "default": "on", "text": "text/size_warning.md", "cost": "per use",
-         "does": "One line when the notes file grows past 30 KB, then once for every 20 KB more. It never changes the file."}
-      ]
-    },
+    {"id": "create_file", "kind": "behavior", "default": "on", "text": "text/header.md", "cost": "none",
+     "does": "Makes the notes file with a short header when it is missing."},
+    {"id": "size_warning", "kind": "behavior", "default": "on", "text": "text/size_warning.md", "cost": "per use",
+     "does": "One line when the notes file grows past 30 KB, then once for every 20 KB more. It never changes the file."},
     {
       "id": "archive",
       "kind": "behavior",

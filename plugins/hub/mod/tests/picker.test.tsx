@@ -196,7 +196,7 @@ test('the picker rows equal the model, and only the first family with a new or w
   expect(await partLabels(ui)).toEqual(
     tiers?.parts.map(part => `${part.runs ? '[x]' : '[ ]'} ${part.name}`),
   )
-  expect((await ui.find({ type: 'Text', text: /^3 of 11 on$/ }))?.text).toBe('3 of 11 on')
+  expect((await ui.find({ type: 'Text', text: /^3 of 10 on$/ }))?.text).toBe('3 of 10 on')
 
   const tierRows = await partLabels(ui)
   await ui.press({ key: 'family:chats' })

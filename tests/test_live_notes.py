@@ -44,7 +44,7 @@ def message(text, to="researcher-1"):
 SENT = {"success": True, "message": "Message sent to researcher-1"}
 
 
-def test_a_brief_without_the_live_notes_path_is_refused(home, chats):
+def test_every_brief_runs_as_written_and_the_notes_file_is_made_when_live_notes_is_on(home, chats):
     notes = notes_path(home, "WEB")
     with given("hub is installed with live_notes at its default"):
         home.install()
@@ -54,32 +54,24 @@ def test_a_brief_without_the_live_notes_path_is_refused(home, chats):
     with given("live_notes is on, and the chat's notes file does not exist yet"):
         home.step("on", "live_notes")
     with when("the chat starts an agent whose brief does not name the file"):
-        refused = chats.tool("WEB", "Agent", brief("Read the docs and report."))
-    with then("the call is refused, and the reason gives the path to add"):
-        assert refused.refused
-        assert refused.reason == part_text(home, "brief_hint.md", path=notes)
+        plain = chats.tool("WEB", "Agent", brief("Read the docs and report."))
+    with then("it runs unchanged and quiet"):
+        assert plain.ran and not plain.context
+        assert "updatedInput" not in plain.output.get("hookSpecificOutput", {})
     with and_("the notes file now exists with its header"):
         with open(notes) as handle:
             assert handle.read() == part_text(home, "header.md") + "\n\n"
-    with when("a brief names the file, or names it from the home folder with ~"):
-        full = chats.tool("WEB", "Agent", brief(f"Live notes: {notes}. Read the docs and report."))
+    with when("a brief names the file, names it from the home folder with ~, or names another chat's notes"):
         short = notes.replace(home.root, "~", 1)
-        tilde = chats.tool("WEB", "Agent", brief(f"Live notes: {short}. Read the docs and report."))
-    with then("both run unchanged and quiet"):
-        assert full.ran and tilde.ran
-        assert "updatedInput" not in full.output.get("hookSpecificOutput", {}) and not full.context
-    with when("a subagent starts its own agent without the file"):
-        nested = chats.tool("WEB", "Agent", brief("Count the files."), agent_id="agent-1", agent_type="builder")
-    with then("it runs, because the subagent's brief already carried the notes"):
-        assert nested.ran
-    with when("the notes of another chat are named instead of this chat's"):
-        other = chats.tool("WEB", "Agent", brief(f"Live notes: {notes_path(home, 'DOCS')}. Report."))
-    with then("the call is refused"):
-        assert other.refused
-    with when("the user turns live_notes.brief_names_file off"):
-        home.step("off", "live_notes.brief_names_file")
-    with then("a brief without the file runs"):
-        assert chats.tool("WEB", "Agent", brief("Read the docs and report.")).ran
+        named = [chats.tool("WEB", "Agent", brief(f"Live notes: {path}. Read the docs and report."))
+                 for path in (notes, short, notes_path(home, "DOCS"))]
+    with then("each one runs unchanged and quiet"):
+        assert [(call.ran, call.context) for call in named] == [(True, "")] * 3
+        assert not any("updatedInput" in call.output.get("hookSpecificOutput", {}) for call in named)
+    with when("a subagent starts its own agent"):
+        nested = chats.tool("DOCS", "Agent", brief("Count the files."), agent_id="agent-1", agent_type="builder")
+    with then("it runs, and its chat's notes file is not made for it"):
+        assert nested.ran and not os.path.exists(notes_path(home, "DOCS"))
 
 
 def test_a_brief_that_starts_background_work_gets_the_stay_line(home, chats):
@@ -160,9 +152,9 @@ def test_the_notes_file_follows_its_path_setting_and_warns_once_as_it_grows(home
         home.step("on", "live_notes")
         home.step("set", "live_notes.path", "~/notes/{session}.md")
     with when("the chat starts an agent without the file"):
-        refused = chats.tool("WEB", "Agent", brief("Report."))
-    with then("the reason gives the new path, and that file is made"):
-        assert refused.refused and custom in refused.reason and os.path.exists(custom)
+        made = chats.tool("WEB", "Agent", brief("Report."))
+    with then("it runs, and the file is made at the new path"):
+        assert made.ran and os.path.exists(custom)
     with when("the notes file grows past 30 KB"):
         with open(custom, "a") as handle:
             handle.write("- a fact\n" * 3500)

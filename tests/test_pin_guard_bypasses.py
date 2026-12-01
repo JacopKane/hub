@@ -130,23 +130,6 @@ def test_a_command_the_model_runs_can_not_undo_the_users_raise_of_a_gate(home):
         still_runs(home, GATE, "block")
 
 
-def test_a_tool_call_can_not_add_an_agent_to_the_tier_guards_allowed_list_and_the_user_can(home):
-    with given("hub is installed, and the tier guard's allowed list holds its default"):
-        home.install()
-        before = flag(home, "tier_rule.guard.allowed")["value"]
-    with when("the model adds an agent to the allowed list, which loosens the guard"):
-        as_model(home)
-        done = home.step("set", "tier_rule.guard.allowed", *before, "my-helper", check=False)
-    with then("it is refused, and the list is unchanged"):
-        assert done.returncode == 1 and "ask the user" in done.stderr.lower(), done.stderr
-        assert flag(home, "tier_rule.guard.allowed")["value"] == before
-    with when("the user adds it with /hub in Claude Code"):
-        home.step_from_mod("set", "tier_rule.guard.allowed", *before, "my-helper")
-    with then("the list holds the agent, set by the user"):
-        assert flag(home, "tier_rule.guard.allowed")["value"] == [*before, "my-helper"]
-        assert flag(home, "tier_rule.guard.allowed")["by"] == "user"
-
-
 # Effective values and pins across scopes
 
 
@@ -292,16 +275,14 @@ def test_the_tuner_can_not_lower_a_gate_from_a_forged_list(home):
 
 
 def test_forged_signals_never_make_a_protected_flag_a_tuner_candidate(home):
-    with given("setup switched the tier rule, its guard and the dash check on, which is no pin, and the signal log says "
-               "the user went past secrets, the gate, the tier guard and the dash check many times"):
+    with given("setup switched the dash check on, which is no pin, and the signal log says the user went past "
+               "secrets, the gate and the dash check many times"):
         home.install()
-        home.set_by("setup", "tier_rule", "on")
-        home.set_by("setup", "tier_rule.guard", "on")
         home.set_by("setup", DASHES, "on")
         home.env["HUB_TEST_NOW"] = "2026-11-01T10:00:00Z"
         os.makedirs(home.state, exist_ok=True)
         with open(os.path.join(home.state, "signals.jsonl"), "a") as handle:
-            for forged in (SECRETS, GATE, "tier_rule.guard", DASHES):
+            for forged in (SECRETS, GATE, DASHES):
                 for name, count in (("warned", 10), ("went_ahead", 10)):
                     for _ in range(count):
                         handle.write(json.dumps({"flag": forged, "event": "PreToolUse", "signal": name,
@@ -315,7 +296,6 @@ def test_forged_signals_never_make_a_protected_flag_a_tuner_candidate(home):
         assert [candidate["flag"] for candidate in json.loads(found)] == [DASHES]
         still_runs(home, SECRETS, "on")
         still_runs(home, GATE, "warn")
-        assert flag(home, "tier_rule.guard")["runs"]
 
 
 # Writes that land between the check and the write

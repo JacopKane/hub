@@ -9,7 +9,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 7,
-    "parts_total": 28,
+    "parts_total": 27,
     "start_text": 1210
   },
   "strip": [
@@ -205,7 +205,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     {
       "family": "tiers",
       "parts_on": 3,
-      "parts_total": 11,
+      "parts_total": 10,
       "parts": [
         {
           "id": "builder",
@@ -393,31 +393,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "next_session": true,
           "stage": null,
           "kind": "agent",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
-        {
-          "id": "handback_cap",
-          "name": "handback_cap",
-          "depth": 0,
-          "does": "Keeps an agent's hand-back report under a word cap, so the main chat reads less.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
           "type": "switch",
           "values": [
             "off",
@@ -700,49 +675,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "waits_for": [
                 "researcher or worker"
               ]
-            },
-            {
-              "id": "tier_rule.guard",
-              "name": "guard",
-              "depth": 1,
-              "does": "Stops an agent call that sets no model and starts no tier agent, and names the tiers that run. While it is off, it only counts such calls.",
-              "value": "off",
-              "effective": "off",
-              "runs": false,
-              "by": "default",
-              "scope": "shipped",
-              "relevant": true,
-              "hidden_because": null,
-              "cost": "per use",
-              "next_session": false,
-              "stage": null,
-              "kind": "behavior",
-              "type": "switch",
-              "values": [
-                "off",
-                "on"
-              ],
-              "waits_for": []
-            },
-            {
-              "id": "tier_rule.guard.allowed",
-              "name": "guard.allowed",
-              "depth": 2,
-              "does": "More agent names the guard lets through, such as a built-in agent you trust with the main chat's model.",
-              "value": [],
-              "effective": [],
-              "runs": false,
-              "by": "default",
-              "scope": "shipped",
-              "relevant": true,
-              "hidden_because": null,
-              "cost": "",
-              "next_session": false,
-              "stage": null,
-              "kind": "option",
-              "type": "list",
-              "values": [],
-              "waits_for": []
             }
           ]
         },
