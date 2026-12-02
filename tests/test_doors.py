@@ -430,6 +430,88 @@ def test_while_away_guard_counts_the_user_away_a_change_stays_in_the_strip_until
         assert not any("scout" in line["text"] for line in back["strip"])
 
 
+NEVER_READ_FLAGS = {"tuner.tune.soften_gates": "off", "tuner.tune.profile_facts": "off",
+                    "tuner.tune.unused_days": 60, "status_band.setup_ready": "off"}
+
+
+def test_flags_no_code_ever_read_are_dropped_from_an_older_settings_file(home):
+    with given("a settings file from an older hub that set four flags no code ever read"):
+        home.install()
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {}).update({name: {"by": "user", "value": value}
+                                             for name, value in NEVER_READ_FLAGS.items()})
+        home.write_json(home.user_file, data)
+    with then("the settings load, and neither the flag list nor the doctor names them"):
+        shown = home.show("--all")["flags"]
+        assert not [name for name in NEVER_READ_FLAGS if name in shown]
+        assert "tuner.tune.every_hours" in shown and "status_band.offers" in shown
+        doctor = home.step("doctor", check=False).stdout
+        assert not [name for name in NEVER_READ_FLAGS if name.rsplit(".", 1)[1] in doctor]
+    with and_("the band still draws its zones from the screen model"):
+        band = screen(home)["band"]
+        assert band["offers"] and band["notices"] and "setup_ready" not in band
+    with and_("none of them can be set any more"):
+        for name in NEVER_READ_FLAGS:
+            refused = home.step("set", name, "on", check=False)
+            assert refused.returncode == 1 and "no flag named" in refused.stderr, name
+    with when("the user changes any value, so hub writes the settings file"):
+        home.step("set", "tuner.tune.every_hours", "48")
+    with then("the file holds the new value and no longer names the four flags"):
+        flags = home.settings()["flags"]
+        assert flags["tuner.tune.every_hours"]["value"] == 48
+        assert not [name for name in NEVER_READ_FLAGS if name in flags]
+
+
+# One flag of each part hub removed, a nested one among them, as an older hub wrote them.
+REMOVED_PART_FLAGS = {"pr_test_gate": "on", "public_text_gate.targets.commit": "off", "review_loop": "on",
+                      "review_loop.stop_after.rounds": 3, "self_protection.lowering": "on"}
+
+
+def test_an_older_install_loses_what_the_removed_parts_left_behind(home):
+    with given("a settings file that still sets flags of the removed parts, beside a flag of a part that ships"):
+        home.install()
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {}).update({name: {"by": "user", "value": value}
+                                             for name, value in REMOVED_PART_FLAGS.items()})
+        data["flags"]["pr_gif"] = {"by": "user", "value": "off"}
+        home.write_json(home.user_file, data)
+    with and_("the state folders the review loop and the public text gate wrote, with their lock files"):
+        leftovers = [os.path.join(home.state, "review_loop", "main.json"),
+                     os.path.join(home.state, "review_loop", "main.lock"),
+                     os.path.join(home.state, "gate", "0123456789abcdef.json"),
+                     os.path.join(home.state, "gate", "0123456789abcdef.json.lock")]
+        for path in leftovers:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            home.write_json(path, {})
+    with and_("the urgent log away_guard kept while it still held questions"):
+        home.write_json(os.path.join(home.state, "away_urgent.jsonl"), {})
+    with when("hub applies"):
+        applied = home.step("apply", check=False)
+    with then("apply works, and both state folders and the urgent log are gone while the rest of the state stays"):
+        assert applied.returncode == 0, applied.stderr
+        assert not os.path.exists(os.path.join(home.state, "review_loop"))
+        assert not os.path.exists(os.path.join(home.state, "gate"))
+        assert not os.path.exists(os.path.join(home.state, "away_urgent.jsonl"))
+        assert os.path.exists(os.path.join(home.state, "resolved.json"))
+        assert home.errors() == ""
+    with when("the user changes any value, so hub writes the settings file"):
+        home.step("set", "tuner.tune.every_hours", "48")
+    with then("the file no longer names a flag of a removed part, and keeps the user's value for pr_gif"):
+        flags = home.settings()["flags"]
+        assert not [name for name in REMOVED_PART_FLAGS if name in flags]
+        assert flags["pr_gif"]["value"] == "off"
+        assert flags["tuner.tune.every_hours"]["value"] == 48
+    with and_("no shipped part.json names a dropped flag or a removed part, so a new flag can not reuse one"):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        try:
+            from hub import files, tree
+            shipped = tree.load(os.path.join(PLUGIN, "parts")).nodes
+        finally:
+            sys.path.remove(os.path.join(PLUGIN, "lib"))
+        assert "tuner.tune.every_hours" in shipped
+        assert not [name for name in shipped if files.is_dropped_flag(name)]
+
+
 def mod_fixture():
     with open(os.path.join(PLUGIN, "mod", "tests", "day9.ts"), encoding="utf-8") as handle:
         text = handle.read()

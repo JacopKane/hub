@@ -195,10 +195,11 @@ def test_a_settings_file_with_the_retired_self_protection_flags_loads_with_no_er
         step(home, "off", "scout")
         step(home, "undo")
         home.step("apply")
-    with then("each step works, and the retired flags stay in the file as they were"):
+    with then("each step works, and the write took the retired flags out of the file but kept the user's choice"):
         assert home.show()["flags"]["scout"]["effective"] == "on"
         kept = home.settings()["flags"]
-        assert {flag: kept.get(flag) for flag in RETIRED_FLAGS} == RETIRED_FLAGS
+        assert not [flag for flag in kept if flag.startswith("self_protection")]
+        assert kept["humanize"]["value"] == "on"
 
 
 def test_no_file_under_bin_ships():

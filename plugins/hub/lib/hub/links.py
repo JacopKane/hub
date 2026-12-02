@@ -42,8 +42,6 @@ AGENTS_FOLDER_MADE = "agents-folder-made.json"
 PREFIX = "hub-"
 PINNED_KINDS = ("agent", "skill", "style", "bin")
 STYLE_FILE = "hub-style.md"
-# The file each shell reads at start, by the name of $SHELL.
-SHELL_FILES = {"zsh": "~/.zshrc", "bash": "~/.bashrc", "fish": "~/.config/fish/config.fish"}
 
 
 class LinkError(ValueError):

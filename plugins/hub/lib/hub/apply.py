@@ -61,6 +61,10 @@ EVERY_TOOL_MARKERS = {"PostToolUse": "post_tool_use_every_parts"}
 # resolved.json. Older versions kept one PostToolUse marker for every named tool, which apply removes.
 TOOL_PARTS, POST_TOOL_PARTS, MARKERS_DONE = "tool_parts", "post_tool_parts", "markers_done"
 OLD_MARKERS = ("post_tool_use_parts",)
+# State that removed code left behind. The review loop kept its areas there, and the public text gate its
+# seen warnings, each with lock files. away_guard logged urgent questions while it still held them.
+# Apply deletes them, and one it can not delete stays for the next apply.
+REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl")
 # The names pre_check.sh reads from hook input. Any other name starts the dispatcher there.
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 STYLE_PART, STYLE_KEY, STYLE_NAME = "hub_style", "outputStyle", "hub-style"  # the name in style.md
@@ -122,6 +126,9 @@ def run(tree=None):
     # not run before gets its "on" below anyway, and one that no longer runs gets its "off".
     old_lines, _finished = old_jobs.remove(restart=lambda parts: switched.restart(tree, parts & ran_before & running))
     lines += old_lines
+    for name in REMOVED_PARTS_STATE:
+        with contextlib.suppress(OSError):
+            remove(files.state_path(name))
     files.append_line(files.state_path(APPLIES), {"time": resolve.now(), "lines": len(lines)})
     newest.record_build()
     files.write_json(files.state_path(resolve.RESOLVED), data)

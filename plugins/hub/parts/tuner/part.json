@@ -97,19 +97,9 @@
           "does": "May turn a part, behavior or instruction off."
         },
         {
-          "id": "soften_gates",
-          "default": "on",
-          "does": "May offer to move a gate from block to warn. It never moves it."
-        },
-        {
           "id": "offers",
           "default": "on",
           "does": "May offer a part. It never turns one on."
-        },
-        {
-          "id": "profile_facts",
-          "default": "on",
-          "does": "May add a fact to the profile."
         },
         {
           "id": "every_hours",
@@ -121,13 +111,6 @@
             168
           ],
           "does": "The fewest hours between two tuning runs."
-        },
-        {
-          "id": "unused_days",
-          "kind": "option",
-          "type": "number",
-          "default": 30,
-          "does": "The days a skill or agent may go unused before the tuner offers to turn it off."
         },
         {
           "id": "model",
