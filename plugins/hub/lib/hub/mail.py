@@ -148,9 +148,20 @@ def path_for(note_id):
     return os.path.join(folder(), safe + ".json") if safe else None
 
 
+# The type each field of a note must have. A note with a field of another type is skipped, because the code that
+# reads notes relies on these types.
+TEXT_FIELDS = ("id", "from", "to", "title", "body")
+TIME_FIELDS = ("read_at", "noticed_at")  # None while the note waits
+
+
+def is_time(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def is_note(data):
-    return isinstance(data, dict) and isinstance(data.get("id"), str) and isinstance(data.get("to"), str) and \
-        isinstance(data.get("time"), (int, float))
+    return isinstance(data, dict) and all(isinstance(data.get(field), str) for field in TEXT_FIELDS) and \
+        is_time(data.get("time")) and all(data.get(field) is None or is_time(data[field]) for field in TIME_FIELDS) and \
+        isinstance(data.get("read_by"), (str, type(None))) and isinstance(data.get("script"), (bool, type(None)))
 
 
 def load_notes():

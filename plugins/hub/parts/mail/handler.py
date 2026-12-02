@@ -4,19 +4,22 @@ At each start it keeps the chat's session record (sessions.note), so a mail
 command run in the chat finds its sender with the coordinator part off. It
 deletes read notes past mail.keep_days, leaves the day's reminders and adds
 the chat's unread count to the start context. It lists the mail folder
-first and returns at once when nothing is unread, so a start with no mail
-reads no chat listing. At session end it drops the record.
+first and returns at once when nothing is unread. It reads the chat listing
+only when a reminder is due or the count needs to know which chat is the
+coordinator. An error in the mail work is logged and skipped, so the other
+parts' start text still arrives. At session end it drops the record.
 
 doctor(flags) warns about notes unread for more than mail.stale_days.
 """
 import os
 import sys
+import traceback
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import mail, sessions  # noqa: E402
+from hub import files, mail, resolve, sessions  # noqa: E402
 
 PART = mail.PART
 
@@ -25,6 +28,13 @@ def handle(event, hook_input, flags, answer):
     sessions.note(event, hook_input)
     if event != "SessionStart" or hook_input.get("agent_id"):
         return
+    try:
+        at_start(hook_input, flags, answer)
+    except Exception:  # noqa: BLE001  mail never costs the other parts their start text
+        log_error()
+
+
+def at_start(hook_input, flags, answer):
     at = mail.now()
     notes = mail.load_notes()
     if flags.runs(f"{PART}.at_start"):
@@ -32,14 +42,35 @@ def handle(event, hook_input, flags, answer):
     unread = [note for note in notes if mail.is_unread(note)]
     if not unread:
         return
-    rows = sessions.listing()
-    mail.remind(flags, at, unread, rows)
+    listing = []
+
+    def rows():
+        """The chat listing, read once and only when something needs it."""
+        if not listing:
+            listing.append(sessions.listing())
+        return listing[0]
+
+    if any(mail.reminder_due(note, at) for note in unread):
+        mail.remind(flags, at, unread, rows())
     if flags.runs(f"{PART}.at_start"):
         answer.add_context(start_counts(hook_input, flags, unread, rows))
 
 
+def log_error():
+    try:
+        files.append_text(files.state_path("errors.log"), f"{resolve.now()} mail\n{traceback.format_exc()}\n")
+    except OSError:
+        pass
+
+
 def start_counts(hook_input, flags, unread, rows):
-    """The chat's own count, and the user's count where the user's notes show."""
+    """The chat's own count, and the user's count where the user's notes show.
+
+    rows gives the chat listing. It is read only when the coordinator part runs and a note is for the
+    coordinator or the user, since only those counts depend on which chat is the coordinator.
+    """
+    needs_listing = flags.runs("coordinator") and any(note["to"] in (mail.USER, mail.COORDINATOR) for note in unread)
+    rows = rows() if needs_listing else []
     coordinator = mail.coordinator_name(flags)
     is_coordinator_chat = hook_input.get("session_id") in mail.coordinator_sessions(flags, rows)
     name = sessions.name_of(hook_input)

@@ -322,6 +322,63 @@ def test_a_note_waits_for_a_closed_chat_and_is_reminded_once_a_day(home):
         chats.close()
 
 
+def test_a_broken_note_file_is_skipped_and_never_costs_a_chat_its_start_text(home):
+    chats = Chats(home)
+    try:
+        with given("HUB runs, MUSIC is closed, and HUB left MUSIC a note"):
+            home.install()
+            set_clock(home, T)
+            hub = chats.start("HUB", title="HUB", live=True, commands=True)
+            chats.set_listing([chats.row("HUB", pid=hub.pid)])
+            good = sent_id(in_chat(home, hub, "mail", "send", "MUSIC", "Set list ready", "--body", "Play it Friday."))
+        with when("MUSIC starts with only that note waiting, and closes again"):
+            set_clock(home, T + DAY + 60)
+            clean_start = chats.start("MUSIC", title="MUSIC", live=True, commands=True).start_context
+            chats.send("MUSIC", "SessionEnd")
+        with then("its start counts 1 unread note"):
+            assert part_text(home, "start_count_one.md") in clean_start
+
+        with given("the mail folder also holds a file that is not JSON and two notes with fields of the wrong type"):
+            folder = os.path.join(home.state, "mail")
+            broken = {"20270101-000000-aaaa": {"id": "20270101-000000-aaaa", "time": T, "from": "HUB", "to": "MUSIC",
+                                               "title": "Read long ago", "body": "x", "read_at": "soon"},
+                      "20270101-000000-bbbb": {"id": "20270101-000000-bbbb", "time": T, "from": ["HUB"], "to": "MUSIC",
+                                               "title": 7, "body": None, "read_at": None, "noticed_at": "yesterday"}}
+            for note_id, data in broken.items():
+                with open(os.path.join(folder, note_id + ".json"), "w") as handle:
+                    json.dump(data, handle)
+            with open(os.path.join(folder, "20270101-000000-cccc.json"), "w") as handle:
+                handle.write('{"id": "20270101-000000-cccc", "to": ')
+        with when("MUSIC starts again at the same time"):
+            music = chats.start("MUSIC", title="MUSIC", live=True, commands=True)
+        with then("its start text is the same as before, with the count of the one good note"):
+            assert music.start_context == clean_start
+        with and_("its list shows the good note and nothing from the broken files"):
+            listed = in_chat(home, music, "mail")
+            assert good in listed and "Set list ready" in listed
+            assert not [note_id for note_id in [*broken, "20270101-000000-cccc"] if note_id in listed]
+    finally:
+        chats.close()
+
+
+def test_a_script_sends_a_note_body_from_standard_input(home):
+    with given("hub is installed, and a nightly script runs outside any chat"):
+        home.install()
+        set_clock(home, T)
+        command = [sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"),
+                   "mail", "send", "user", "Backup done", "--from", "nightly"]
+    with when("the script sends a note with no --body and pipes the body in"):
+        sent = home.run(command, stdin="All 3 folders copied.\nNext run at 02:00.\n")
+    with then("the note keeps the piped body exactly"):
+        assert stored(home, sent_id(sent.stdout))["body"] == "All 3 folders copied.\nNext run at 02:00.\n"
+    with when("it pipes a body over the limit"):
+        too_long = home.run(command, stdin="x" * 8001, check=False)
+    with then("the send is refused, and no second note is kept"):
+        assert too_long.returncode != 0
+        assert part_text(home, "body_too_long.md") in too_long.stderr + too_long.stdout
+        assert len(all_notes(home)) == 1
+
+
 def test_a_script_outside_any_chat_leaves_a_note_for_the_user(home):
     chats = Chats(home)
     try:
