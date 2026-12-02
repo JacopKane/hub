@@ -1068,31 +1068,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           ]
         },
         {
-          "id": "queue",
-          "name": "queue",
-          "depth": 0,
-          "does": "A message to another idle main chat waits a short time, so two quick messages wake it once.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
-        {
           "id": "restart",
           "name": "restart",
           "depth": 0,

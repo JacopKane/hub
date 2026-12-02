@@ -70,7 +70,6 @@ RESUME_WAIT = timing("HUB_RESTART_RESUME_WAIT", 90)
 STILL = timing("HUB_RESTART_STILL", 30)  # typed text that stays this long is not being typed
 CALLER_WAIT = timing("HUB_RESTART_CALLER_WAIT", 600)
 RENAME_WAIT = timing("HUB_RESTART_RENAME_WAIT", 10)  # how long a chat that came back may take to reach its prompt
-RECORD_WAIT = 10  # how long a chat that is back may take to write its hub record, which the queue reads
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 TYPED = "text is typed in its input box"
@@ -403,7 +402,6 @@ class Run:
         self.upgrade_line = ""
         self.server = os.environ.get("HUB_TMUX_SERVER") or None
         self.rows = []
-        self.marked = set()  # the sessions this run marked as restarting, so the queue holds posts to them
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -508,8 +506,6 @@ class Run:
         log(f"{row['name']}: stopping")
         self.stopped[row["session"]] = row
         self.journal()
-        sessions.mark_restarting(row["session"], os.getpid())  # before the stop, since a post during /exit is lost
-        self.marked.add(row["session"])
         if row["kind"] == "background":
             row["sent"] = True
             call(["claude", "stop", row["background_id"]])
@@ -549,11 +545,6 @@ class Run:
     def forget(self, row):
         self.stopped.pop(row["session"], None)
         self.journal()
-        self.unmark(row["session"])
-
-    def unmark(self, session):
-        sessions.clear_restarting(session)
-        self.marked.discard(session)
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
@@ -614,10 +605,6 @@ class Run:
         while time.time() < end:
             now = self.row_now(row)
             if now and now.get("pid") != row["pid"]:
-                # The queue posts to the address in the chat's new record, so the mark stays until that record is written.
-                record_end = time.time() + RECORD_WAIT
-                while (sessions.record(row["session"]) or {}).get("pid") != now["pid"] and time.time() < record_end:
-                    time.sleep(POLL)
                 self.forget(row)
                 if row["kind"] == "interactive" and (now.get("name") or "") != row["name"]:
                     return self.rename(row)
@@ -638,7 +625,6 @@ class Run:
         return "back, renamed"
 
     def not_back(self, row, why):
-        self.unmark(row["session"])  # the queue may give up on what waits for it, and tell each sender
         row["resume_failed"] = True
         self.problems.append(row["name"])
         log(f"{row['name']}: not back, {why}")
@@ -787,8 +773,6 @@ def run(options, values, rows):
         log(f"error: {error!r}")
         restart.report(rows)
     finally:
-        for session in list(restart.marked):
-            restart.unmark(session)
         clear_answers()
         try:
             os.unlink(lock)

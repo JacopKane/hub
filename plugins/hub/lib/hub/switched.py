@@ -4,7 +4,6 @@ A part names them in part.json under when_switched: a script in its folder,
 the arguments for "on" and the arguments for "off". Apply runs "off" for a
 part that ran at the last apply and no longer runs, and "on" for a part that
 runs now and did not before. Uninstall runs "off" for every part that runs.
-The queue uses this to send what it holds before it stops.
 
 Each command runs as its own process with python3 -I, because apply also
 runs inside hooks, where this process's output is the hook's answer. What it
@@ -16,7 +15,7 @@ import sys
 
 from . import files, tree as tree_module
 
-TIMEOUT_SECONDS = 120  # the queue's off step posts what waits, so it gets the time a post may take
+TIMEOUT_SECONDS = 120  # an off step may still have work to hand on before its part stops
 
 
 def running_parts(data):
@@ -34,12 +33,6 @@ def changes(tree, before, after):
     offs = [(part, "off") for part in named if part.id in before and part.id not in after]
     ons = [(part, "on") for part in named if part.id in after and part.id not in before]
     return offs + ons
-
-
-def restart(tree, ids):
-    """Run "on" for the parts in ids, such as those an older hub's job just stopped. Returns the lines printed."""
-    return [line for part in tree.parts if part.id in ids and part.data.get("when_switched")
-            for line in run(part, "on")]
 
 
 def run(part, which):

@@ -251,6 +251,8 @@ def test_restart_asks_first_and_resumes_each_chat_in_its_own_terminal(world):
         assert "the restart run is done" in [line for line in world.events(started)
                                              if line["event"] == "resume" and line["name"] == "HUB"][0]["prompt"]
         assert os.listdir(os.path.join(world.home.state, "restart", "answers")) == []
+    with and_("no chat was marked as restarting, since nothing holds a message for a chat that stops"):
+        assert not os.path.exists(os.path.join(world.home.state, "sessions", "restarting"))
 
 
 def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(world):
@@ -278,30 +280,6 @@ def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(
         assert not [line for line in world.events(started) if line["event"] in ("rename", "sent")
                     and line["name"] in ("API", SESSIONS["API"][-8:])]
         assert "- API (interactive): back, but not renamed" in report
-
-
-def test_a_chat_is_marked_as_restarting_from_before_its_exit_until_it_is_back(world):
-    with given("WEB runs in a tmux pane and answered ready"):
-        world.start("WEB")
-        world.answer("WEB", "ready")
-        mark = os.path.join(world.home.state, "sessions", "restarting", SESSIONS["WEB"] + ".json")
-    with when("the restart runs, and the queue's view of WEB is watched the whole time"):
-        started = time.time()
-        printed = world.restart("run", "--wait", "0.1").stdout
-        result = os.path.join(os.path.dirname(printed.split("Report: ", 1)[1].split()[0]), "result.json")
-        first_seen = None
-        while not os.path.exists(result) and time.time() < started + 120:
-            if first_seen is None and os.path.exists(mark):
-                first_seen = time.time()
-            time.sleep(0.02)
-        with open(result) as handle:
-            results = json.load(handle)["results"]
-    with then("WEB was marked before /exit went in, so the queue held its posts through the stop"):
-        [stopped] = [line for line in world.events(started) if line["event"] == "stop" and line["name"] == "WEB"]
-        assert first_seen is not None and first_seen < stopped["time"]
-    with and_("WEB is back, and the mark is gone, so what waited for it goes now"):
-        assert results["WEB"] == "back"
-        assert not os.path.exists(mark)
 
 
 def test_a_chat_with_anything_to_lose_is_held_untouched(world):
@@ -444,13 +422,10 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
     with then("WEB restarts"):
         assert steps_of(world.events(started), {"WEB"}) == [("stop", "WEB"), ("resume", "WEB")]
         assert results["WEB"] == "back"
-    with and_("the skill's ask starts with the queue's urgent mark, so a queue on the asking side sends it at once"):
-        with open(os.path.join(REPO, "plugins", "hub", "parts", "queue", "part.json")) as handle:
-            urgent = next(child["default"] for child in json.load(handle)["children"]
-                          if child["id"] == "urgent_prefix")
+    with and_("the skill's ask starts with the urgent mark, so a message hook on the asking side sends it at once"):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             step = next(line for line in handle if line.startswith("2. "))
-        assert step.split('"', 2)[1].startswith(urgent + " May I restart you?")
+        assert step.split('"', 2)[1].startswith("[urgent] May I restart you?")
 
 
 def processes_named(path):

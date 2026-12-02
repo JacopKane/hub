@@ -5,33 +5,15 @@ shim in hub's state folder, and kept a record of each job. Apply and
 uninstall now take all of that away. launchctl and systemctl are the
 recording fakes, so the scenarios read back what hub asked them to do.
 """
-import fcntl
 import json
 import os
 import plistlib
-import threading
 
-import pytest
-
-from chats import Chats
 from steps import and_, given, then, when
-from test_queue import Queue
 
 JOB = "queue-flush"
 LABEL = f"hubctl.{JOB}"
 OLD_FLAGS = ["queue.flush_job", "queue.flush_job.every_seconds"]
-
-
-@pytest.fixture
-def chats(home):
-    chats = Chats(home)
-    yield chats
-    chats.close()
-
-
-@pytest.fixture
-def queue(home, chats):
-    return Queue(home, chats)
 
 
 def plist_file(home):
@@ -88,7 +70,8 @@ def old_install(home, backend="launchd", job_file_left=True, state_left=True):
         "part": "queue", "command": [*command, "flush"], "every_seconds": 30, "at_login": False,
         "keep_alive": False, "start": [*command, "on"], "stop": [*command, "stop"], "backend": backend,
         "files": paths, "written": "2026-11-01T10:00:00Z", "load_exit": 0}})
-    data = home.settings()
+    data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+    data.setdefault("flags", {})
     data["flags"]["queue.flush_job"] = {"by": "user", "value": "on"}
     data["flags"]["queue.flush_job.every_seconds"] = {"by": "user", "value": 30}
     home.write_json(home.user_file, data)
@@ -113,13 +96,9 @@ def nothing_left(home, *paths, bin_folder_gone=True):
     assert left == [], left
 
 
-def queue_is_off(home):
-    return os.path.exists(os.path.join(home.state, "queue", "off"))
-
-
-def test_an_update_takes_away_the_old_flush_job_and_its_shim_and_the_queue_sends_from_its_hooks(home, queue):
-    with given("an older install with the queue on, its flush job loaded in launchd, the shim and the job record"):
-        queue.on()
+def test_an_update_takes_away_the_old_flush_job_and_its_shim_and_drops_its_flags(home):
+    with given("an older install with its flush job loaded in launchd, the shim, the job record and the job's flags"):
+        home.install()
         old_install(home)
     with when("the updated hub applies its settings"):
         applied = home.step("apply")
@@ -128,35 +107,21 @@ def test_an_update_takes_away_the_old_flush_job_and_its_shim_and_the_queue_sends
         assert loaded(home)["launchd"] == []
         nothing_left(home, plist_file(home))
         assert "Traceback" not in applied.stdout + applied.stderr
-    with and_("the job's old stop delivered nothing it should not, and the queue is still on"):
-        assert not os.path.exists(os.path.join(home.state, "queue", "off"))
-    with when("LOBBY sends WEB a message"):
-        queue.start("LOBBY", "WEB")
-        sent = queue.send("LOBBY", queue.address("WEB"), "The build is green.")
-    with then("it is held, with no flush job running"):
-        assert sent.refused and [item["body"] for item in queue.held("WEB")] == ["The build is green."]
-    with when("the quiet time passes and LOBBY's next prompt runs a hook"):
-        queue.wait(3)
-        queue.chats.send("LOBBY", "UserPromptSubmit", prompt="next task")
-    with then("that hook sends the message on to WEB"):
-        posts = queue.posts("WEB", wait=10)
-        assert len(posts) == 1 and "The build is green." in posts[0][0]["message"]["content"]
     with and_("show and the doctor name no flush job flag, and hub logged no error"):
         assert not set(OLD_FLAGS) & set(home.show("--all")["flags"])
         doctor = home.step("doctor")
         assert "flush_job" not in doctor.stdout + doctor.stderr and "job " not in doctor.stdout
         assert home.errors() == ""
-    with when("the user then changes another queue setting"):
-        home.step("set", "queue.quiet_seconds", "5")
+    with when("the user then changes another setting"):
+        home.step("set", "restart.ask_first", "off")
     with then("the change goes through, and the settings file no longer holds the old flags"):
-        assert home.show()["flags"]["queue.quiet_seconds"]["value"] == 5
+        assert home.show()["flags"]["restart.ask_first"]["value"] == "off"
         assert not set(OLD_FLAGS) & set(home.settings()["flags"])
 
 
 def test_the_cleanup_with_no_record_a_plist_already_gone_or_systemd_instead_of_launchd(home):
-    with given("hub is installed with the queue on, and only the old shim is left, with no job record"):
+    with given("hub is installed, and only the old shim is left, with no job record"):
         home.install()
-        home.step("on", "queue")
         write(shim(home), "#!/bin/sh\n")
     with when("apply runs"):
         home.step("apply")
@@ -181,14 +146,11 @@ def test_the_cleanup_with_no_record_a_plist_already_gone_or_systemd_instead_of_l
         assert ["--user", "daemon-reload"] in made
         assert loaded(home)["systemd"] == []
         nothing_left(home, *unit_files(home))
-    with and_("the queue is still on"):
-        assert not os.path.exists(os.path.join(home.state, "queue", "off"))
 
 
 def test_uninstall_takes_away_an_old_flush_job_too(home):
-    with given("an older install with the queue on and its flush job loaded in launchd"):
+    with given("an older install with its flush job loaded in launchd"):
         home.install()
-        home.step("on", "queue")
         old_install(home)
     with when("the user uninstalls hub before any update applied"):
         home.step("uninstall")
@@ -199,9 +161,8 @@ def test_uninstall_takes_away_an_old_flush_job_too(home):
 
 
 def test_the_old_flush_job_is_found_by_its_own_name_when_the_state_folder_holds_nothing_of_it(home):
-    with given("hub is installed with the queue on, and the state folder has no shim, record or log of the old job"):
+    with given("hub is installed, and the state folder has no shim, record or log of the old job"):
         home.install()
-        home.step("on", "queue")
     with and_("the old flush job is still loaded in launchd from its plist, as after the state folder moved"):
         old_install(home, state_left=False)
     with when("apply runs"):
@@ -219,14 +180,11 @@ def test_the_old_flush_job_is_found_by_its_own_name_when_the_state_folder_holds_
         assert ["--user", "disable", "--now", f"hubctl-{JOB}.timer"] in calls(home, "systemctl")
         assert loaded(home)["systemd"] == []
         nothing_left(home, *unit_files(home))
-    with and_("the queue is still on"):
-        assert not queue_is_off(home)
 
 
 def test_the_bin_folder_goes_with_the_shim_unless_something_else_is_in_it(home):
     with given("an older install whose bin folder also holds a file the user put there"):
         home.install()
-        home.step("on", "queue")
         old_install(home)
         write(os.path.join(os.path.dirname(shim(home)), "notes.txt"), "mine\n")
     with when("apply runs"):
@@ -234,57 +192,3 @@ def test_the_bin_folder_goes_with_the_shim_unless_something_else_is_in_it(home):
     with then("the shim is gone, and the bin folder stays with the user's file"):
         nothing_left(home, plist_file(home), bin_folder_gone=False)
         assert os.listdir(os.path.dirname(shim(home))) == ["notes.txt"]
-
-
-def test_an_apply_that_fails_right_after_the_old_stop_still_leaves_the_queue_on(home, queue):
-    with given("an older install with the queue on and its flush job loaded in launchd"):
-        queue.on()
-        old_install(home)
-    with and_("the apply log can not be written, so the apply fails after the old job's stop"):
-        log = os.path.join(home.state, "applies.jsonl")
-        os.unlink(log)
-        os.makedirs(log)
-    with when("the updated hub applies its settings"):
-        home.step("apply", check=False)
-    with and_("the log can be written again, and apply runs once more"):
-        os.rmdir(log)
-        home.step("apply")
-    with then("the old job is gone and the queue is on"):
-        nothing_left(home, plist_file(home))
-        assert not queue_is_off(home)
-    with when("LOBBY sends WEB a message"):
-        queue.start("LOBBY", "WEB")
-        sent = queue.send("LOBBY", queue.address("WEB"), "Still holding?")
-    with then("it is held"):
-        assert sent.refused and [item["body"] for item in queue.held("WEB")] == ["Still holding?"]
-
-
-def test_an_old_stop_that_times_out_at_uninstall_is_followed_by_the_new_stop(home, queue):
-    with given("the queue is on, and LOBBY's message to WEB is held"):
-        queue.on()
-        queue.start("LOBBY", "WEB")
-        assert queue.send("LOBBY", queue.address("WEB"), "Do not drop me.").refused
-    with and_("an older install's flush job is still recorded, and its stop gets 3 seconds"):
-        old_install(home)
-        source = os.path.join(home.plugin, "lib", "hub", "old_jobs.py")
-        with open(source) as handle:
-            code = handle.read()
-        assert "STOP_TIMEOUT = 120" in code
-        with open(source, "w") as handle:
-            handle.write(code.replace("STOP_TIMEOUT = 120", "STOP_TIMEOUT = 3"))
-    with and_("another flush holds the queue lock for 6 seconds, so the old stop runs out of time"):
-        lock_path = os.path.join(home.state, "queue", "lock")
-        lock = open(lock_path, "a")
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        release = threading.Timer(6, lock.close)
-        release.start()
-    with when("the user uninstalls hub"):
-        try:
-            home.step("uninstall")
-        finally:
-            release.cancel()
-            lock.close()
-    with then("the new stop ran after the old one was cut off, so WEB got the message once and nothing is held"):
-        posts = queue.posts("WEB", wait=2)
-        assert len(posts) == 1 and "Do not drop me." in posts[0][0]["message"]["content"]
-        assert queue.held("WEB") == []

@@ -16,8 +16,6 @@ test, so a reused pid never counts as alive.
 A listing that is slow or fails returns None and writes one line to the
 doctor log, and callers then go on without it.
 """
-import contextlib
-import fcntl
 import json
 import os
 import re
@@ -199,74 +197,6 @@ def update(session, **values):
 
 def is_alive(data):
     return bool(data) and alive(data.get("pid"), data.get("start"))
-
-
-# A restart marks a chat from just before its stop until it is back. A post that lands during /exit is lost, so the
-# queue posts nothing to a marked chat. posting_to() holds a shared lock around each post. mark_restarting() takes
-# the same lock alone once, so when it returns, no post is under way.
-
-RESTARTING = os.path.join(FOLDER, "restarting")
-RESTARTING_SECONDS = 30 * 60  # a mark this old belongs to a run that went wrong, so it no longer holds posts
-BARRIER_SECONDS = 30
-
-
-def restarting_path(session, suffix=".json"):
-    session = SAFE_ID.sub("", str(session or ""))
-    return files.state_path(os.path.join(RESTARTING, session + suffix)) if session else None
-
-
-def mark_restarting(session, owner_pid):
-    """Mark the chat as restarting, owned by owner_pid, then wait until no post to it is under way."""
-    path = restarting_path(session)
-    if path is None:
-        return False
-    info = process_info(owner_pid) or {}
-    files.write_json(path, {"owner": owner_pid, "owner_start": info.get("start"), "time": time.time()})
-    with open(restarting_path(session, ".lock"), "a") as handle:
-        deadline = time.time() + BARRIER_SECONDS
-        while True:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:
-                    return False
-                time.sleep(0.05)
-    return True
-
-
-def clear_restarting(session):
-    path = restarting_path(session)
-    try:
-        os.unlink(path)
-    except (OSError, TypeError):
-        pass
-
-
-def restarting(session):
-    """Whether a live restart run marked this chat less than RESTARTING_SECONDS ago."""
-    path = restarting_path(session)
-    data = files.read_json(path) if path else None
-    if not isinstance(data, dict):
-        return False
-    try:
-        age = time.time() - float(data.get("time"))
-    except (TypeError, ValueError):
-        return False
-    return 0 <= age <= RESTARTING_SECONDS and alive(data.get("owner"), data.get("owner_start"))
-
-
-@contextlib.contextmanager
-def posting_to(session):
-    """Yields whether a post to the chat may go now. The shared lock keeps a restart's mark from landing mid-post."""
-    lock = restarting_path(session, ".lock")
-    if lock is None:
-        yield True
-        return
-    os.makedirs(os.path.dirname(lock), exist_ok=True)
-    with open(lock, "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_SH)
-        yield not restarting(session)
 
 
 # the listing

@@ -206,7 +206,6 @@ test('the picker rows equal the model, and only the first family with a new or w
     '[ ] chat_names',
     '[x] coordinator',
     '[ ] permission_relay',
-    '[ ] queue',
     '[ ] restart',
   ])
   expect((await ui.find({ type: 'Button', key: 'family:tiers' }))?.props.label).toBe('▾ tiers')
