@@ -74,6 +74,29 @@ def test_every_brief_runs_as_written_and_the_notes_file_is_made_when_live_notes_
         assert nested.ran and not os.path.exists(notes_path(home, "DOCS"))
 
 
+def test_an_old_off_for_the_brief_check_children_stays_off_after_the_update(home, chats):
+    notes = notes_path(home, "WEB")
+    with given("settings from an older hub, where the user turned the notes file and its size warning off "
+               "under the brief check"):
+        home.install()
+        home.step("on", "live_notes")
+        data = home.settings()
+        data["flags"].update({"live_notes.brief_names_file": {"value": "on", "by": "user"},
+                              "live_notes.brief_names_file.create_file": {"value": "off", "by": "user"},
+                              "live_notes.brief_names_file.size_warning": {"value": "off", "by": "user"}})
+        home.write_json(home.user_file, data)
+    with when("the switch step changes another flag, and the chat starts an agent"):
+        home.step("on", "live_notes.broadcast")
+        started = chats.tool("WEB", "Agent", brief("Read the docs and report."))
+    with then("both values sit under their new ids, still off and still the user's, and the old ids are gone"):
+        flags = home.settings()["flags"]
+        assert flags["live_notes.create_file"] == {"value": "off", "by": "user"}
+        assert flags["live_notes.size_warning"] == {"value": "off", "by": "user"}
+        assert not [name for name in flags if name.startswith("live_notes.brief_names_file")]
+    with and_("the agent runs, and no notes file is made"):
+        assert started.ran and not os.path.exists(notes)
+
+
 def test_a_brief_that_starts_background_work_gets_the_stay_line(home, chats):
     notes = notes_path(home, "WEB")
     stay = told = None

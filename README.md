@@ -46,10 +46,9 @@ Only 8 parts start on. On the first run, hub reads your setup on your own machin
 Each step of a chat reads its whole context again, so a small context saves on every step.
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file, so they cost nothing until then.
-- The hand-back cap keeps an agent's report under 200 words by default, so the main chat reads less.
 - The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
 
-All three start off, and you turn them on when you need them.
+Both start off, and you turn them on when you need them.
 
 ## Quick start
 
