@@ -66,6 +66,7 @@ type Top = {
   waiting: string
   zone: Zone | null
   rule: string
+  unread: string | null
   failed: string | null
   features: boolean
 }
@@ -81,6 +82,10 @@ type Shown = {
 }
 
 type Notice = { text: string; cells: number | null; buttons: ShownButton[]; isClash?: boolean }
+
+// The counts the top row shows before features: the viewer's unread notes as ✉N and the failed checks as ✗N.
+type Counts = { unread: string | null; failed: string | null }
+const NO_COUNTS: Counts = { unread: null, failed: null }
 
 // A change may take a while to apply, but reading the screen should be quick. The band keeps
 // its last state until a read ends. So a stuck step never holds up a session start or a turn.
@@ -379,7 +384,7 @@ function fresh(line: HubStripLine, time: number, flags: HubBandFlags, away: numb
   return time === 0 || Date.parse(line.time) >= oldest
 }
 
-// The band has two rows. The top row is "1 hub ── 2 prompts wait  chats ──── ✗2 [ features ]",
+// The band has two rows. The top row is "1 hub ── 2 prompts wait  chats ──── ✉1 ✗2 [ features ]",
 // and the event row below it is "notice  [ undo ]". Only the coordinator chat shows the count of
 // prompts that wait in other chats. The notice is, in the order surfaces.md gives, the question of
 // a chat that needs the user, the newest change with a button, or an offer. With no notice, or once
@@ -390,6 +395,7 @@ function clashText(got: HubCommand) {
 }
 
 const MOST_FAILED = 99
+const MOST_UNREAD = 99
 // The dim mark after the label, the gap between parts of one row, and the dim rule that fills the
 // top row, which keeps at least this many dashes.
 const LEAD = ' ── '
@@ -424,11 +430,15 @@ function buttonCells(label: string) {
 
 const FEATURES_CELLS = buttonCells(FEATURES_LABEL)
 
+// A count such as ✉2 or ✗2 with the space after it, or nothing.
+function countCells(count: string | null) {
+  return count === null ? 0 : cellWidth(count) + 1
+}
+
 // The cells the top row takes whatever the chats are: the label, the rule's two spaces, the
-// failed checks count with its space, and the features button.
-function fixedCells(label: string, failed: string | null) {
-  const failedCells = failed === null ? 0 : cellWidth(failed) + 1
-  return cellWidth(label) + 2 + failedCells + buttonCells(FEATURES_LABEL)
+// unread notes and failed checks counts with their spaces, and the features button.
+function fixedCells(label: string, counts: Counts) {
+  return cellWidth(label) + 2 + countCells(counts.unread) + countCells(counts.failed) + buttonCells(FEATURES_LABEL)
 }
 
 // The waiting count with the gap after it, when chats follow it.
@@ -464,16 +474,16 @@ function zone(chats: HubChatsZone, room: number): Zone {
 }
 
 // The room for the chats: the row less its fixed parts, the lead, the waiting count and the least rule.
-function chatsRoom(columns: number, label: string, waiting: string, failed: string | null) {
-  return columns - fixedCells(label, failed) - LEAD.length - waitingCells(waiting, true) - LEAST_RULE
+function chatsRoom(columns: number, label: string, waiting: string, counts: Counts) {
+  return columns - fixedCells(label, counts) - LEAD.length - waitingCells(waiting, true) - LEAST_RULE
 }
 
 // The cells the top row's parts take, all but the rule.
 function partsCells(parts: Omit<Top, 'rule'>) {
   const lead = parts.waiting !== '' || parts.zone !== null ? LEAD.length : 0
-  const failedCells = parts.failed === null ? 0 : cellWidth(parts.failed) + 1
   const features = parts.features ? FEATURES_CELLS : 0
-  return (parts.label?.width ?? 0) + lead + waitingCells(parts.waiting, parts.zone !== null) + (parts.zone?.width ?? 0) + failedCells + features
+  return (parts.label?.width ?? 0) + lead + waitingCells(parts.waiting, parts.zone !== null) + (parts.zone?.width ?? 0) +
+    countCells(parts.unread) + countCells(parts.failed) + features
 }
 
 // The dim rule fills the cells the parts leave, with a space at each end, or only spaces when
@@ -484,24 +494,29 @@ function ruleText(cells: number) {
 
 // The top row at a width. The full row keeps a rule of at least 3 dashes, and its chats fold or
 // are cut to the room it leaves. When even that does not fit, parts go in the order of loss: the
-// chats, then the rule down to one space, the failed checks count, the waiting count, the label,
-// and last the features button. A chat that asks still shows in the event row's question.
-function topRow(columns: number, label: string, waiting: string, failed: string | null, chats: HubChatsZone | null): Top {
-  const room = chatsRoom(columns, label, waiting, failed)
+// chats, then the rule down to one space, the failed checks count, the unread notes count, the
+// waiting count, the label, and last the features button. A chat that asks still shows in the
+// event row's question.
+function topRow(columns: number, label: string, waiting: string, counts: Counts, chats: HubChatsZone | null): Top {
+  const room = chatsRoom(columns, label, waiting, counts)
   const labelZone = { text: label, width: cellWidth(label) }
-  const full = { label: labelZone, waiting, zone: chats !== null && room >= 1 ? zone(chats, room) : null, failed, features: true }
+  const full = { label: labelZone, waiting, zone: chats !== null && room >= 1 ? zone(chats, room) : null, ...counts, features: true }
   const bare = { ...full, zone: null }
+  const noFailed = { ...bare, failed: null }
+  const noCounts = { ...noFailed, unread: null }
   const tries = [
     { parts: full, leastRule: LEAST_RULE + 2 },
     { parts: bare, leastRule: 1 },
-    { parts: { ...bare, failed: null }, leastRule: 1 },
-    { parts: { ...bare, failed: null, waiting: '' }, leastRule: 1 },
-    { parts: { ...bare, failed: null, waiting: '', label: null }, leastRule: 0 },
+    { parts: noFailed, leastRule: 1 },
+    { parts: noCounts, leastRule: 1 },
+    { parts: { ...noCounts, waiting: '' }, leastRule: 1 },
+    { parts: { ...noCounts, waiting: '', label: null }, leastRule: 0 },
   ]
   const fitting = tries.find(attempt => partsCells(attempt.parts) + attempt.leastRule <= columns)?.parts ?? {
     label: { text: label, width: Math.max(0, columns) },
     waiting: '',
     zone: null,
+    unread: null,
     failed: null,
     features: false,
   }
@@ -510,6 +525,10 @@ function topRow(columns: number, label: string, waiting: string, failed: string 
 
 function failedText(count: number) {
   return count > MOST_FAILED ? `✗${MOST_FAILED}+` : `✗${count}`
+}
+
+function unreadText(count: number) {
+  return count > MOST_UNREAD ? `✉${MOST_UNREAD}+` : `✉${count}`
 }
 
 // Only the question's line comes with its cells from the step; the mod counts the other notices.
@@ -568,7 +587,7 @@ function shown(
   const { screen, failure } = state
   if (failure !== null) {
     const text = `✗ hub did not answer: ${failure}`
-    return { top: topRow(columns, '1 hub', '', null, null), text, textCells: cellWidth(text), buttons: [], isClash: false, tasks: null }
+    return { top: topRow(columns, '1 hub', '', NO_COUNTS, null), text, textCells: cellWidth(text), buttons: [], isClash: false, tasks: null }
   }
   if (screen === null || !screen.band.runs) {
     return null
@@ -576,6 +595,7 @@ function shown(
   const flags = screen.band
   const chats = flags.chats ? screen.board?.chats ?? null : null
   const count = flags.problems ? screen.board?.failed ?? 0 : 0
+  const unread = flags.unread ? screen.board?.unread ?? 0 : 0
   const found = notice(screen, time, got, clashShows)
   const foundTasks = bandTasks(screen)
   const text = rowsText(found, foundTasks)
@@ -584,9 +604,9 @@ function shown(
   const tasks = isFolded ? null : foundTasks
   const prompts = waitingText(waiting)
   const label = `${flags.first_digit} hub`
-  const failed = count > 0 ? failedText(count) : null
+  const counts = { unread: unread > 0 ? unreadText(unread) : null, failed: count > 0 ? failedText(count) : null }
   return {
-    top: topRow(columns, label, prompts, failed, chats),
+    top: topRow(columns, label, prompts, counts, chats),
     text: line?.text ?? null,
     textCells: line === null ? 0 : line.cells ?? cellWidth(line.text),
     buttons: line?.buttons ?? [],
@@ -920,6 +940,12 @@ export const register: Register = on => {
             <Text dimColor>{parts.rule}</Text>
           </Box>
         )}
+        {parts.unread !== null && (
+          <Text key="unread" wrap="truncate-end">
+            {parts.unread}
+          </Text>
+        )}
+        {parts.unread !== null && <Text dimColor> </Text>}
         {parts.failed !== null && (
           <Text key="failed" color="red">
             {parts.failed}

@@ -11,8 +11,8 @@
     band      the status_band flags the band draws from: which zones run, its first digit, how
               many minutes a change line and an offer line stay, and after how many minutes
               the rows below the top row fold away
-    board     the other chats, every chat's task rows (board.band_tasks), the failed checks, and
-              whether this chat is the coordinator
+    board     the other chats, every chat's task rows (board.band_tasks), the failed checks, this chat's
+              unread notes (viewer_unread), and whether this chat is the coordinator
     away      since when away_guard counts the user away, in seconds, or None. While the user is
               away the band keeps its rows, and the strip keeps every change since then.
     hidden    how many flags are not relevant here
@@ -31,7 +31,7 @@ import os
 import socket
 import time
 
-from . import apply, board as board_module, changes as changes_module, doctor, files, history, resolve, slots
+from . import apply, board as board_module, changes as changes_module, doctor, files, history, mail, resolve, slots
 from . import sessions, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
@@ -146,7 +146,7 @@ def band(flags, keep_minutes):
     return {"runs": runs("status_band"),
             "notices": runs("status_band.notices"), "offers": runs("status_band.offers"),
             "chats": runs("status_band.chats"), "tasks": runs("status_band.tasks"),
-            "problems": runs("status_band.problems"),
+            "problems": runs("status_band.problems"), "unread": runs("status_band.unread"),
             "first_digit": digit if isinstance(digit, int) else 1, "keep_minutes": keep_minutes,
             "offer_keep_minutes": OFFER_KEEP_MINUTES,
             "collapse_minutes": number_set(flags, COLLAPSE_MINUTES, COLLAPSE_MINUTES_DEFAULT)}
@@ -171,14 +171,37 @@ def away_since(flags):
     return state["since"] if state else None
 
 
+def viewer_unread(all_flags, counts, data):
+    """The unread notes the band shows for the chat it runs in: the chat's own notes, plus the user's when it is
+    the coordinator chat or when no coordinator chat runs. It needs no chat board, so it reads the board only
+    when a stale note may lack a card."""
+    if not counts["user"] and not counts["chats"]:
+        return 0
+    viewer = board_module.own_session()
+    record = sessions.record(viewer) if viewer else None
+    name = record.get("title") if isinstance(record, dict) else None
+    own = board_module.unread_of(name, counts) if isinstance(name, str) else 0
+    coordinator_name = all_flags.get("coordinator.name", {}).get("value") or "HUB"
+    is_coordinator = bool(all_flags.get("coordinator", {}).get("runs")) and sessions.same_name(name, coordinator_name)
+    if not is_coordinator and mail.coordinator_running(all_flags):
+        return own
+    if counts["stale"]:
+        data = data or board_module.load(at=board_module.now(), notice=False, unread=counts)
+    names = [card["name"] for card in data["cards"]] if data else []
+    return own + board_module.unread_for_user(counts, names)
+
+
 def board_zones(flags, all_flags=None):
-    """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, and
-    whether this chat is the coordinator. The coordinator's band rereads the board while the chat is idle."""
+    """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, the viewer's
+    unread notes, and whether this chat is the coordinator. The coordinator's band rereads the board while
+    the chat is idle."""
     all_flags = all_flags or {}
     chats = failed = tasks = None
     coordinator = False
+    unread = 0
     wants_board = flags["runs"] and (flags["chats"] or flags["tasks"])
-    data = board_module.load() if wants_board else None
+    counts = mail.unread_counts(all_flags, at=board_module.now())
+    data = board_module.load(unread=counts) if wants_board else None
     if flags["runs"] and flags["tasks"]:
         tasks = board_module.band_tasks(data)
     if flags["runs"] and flags["chats"]:
@@ -190,7 +213,9 @@ def board_zones(flags, all_flags=None):
             sessions.same_name(record.get("title"), name)
     if flags["runs"] and flags["problems"]:
         failed = board_module.failed_checks()
-    return {"chats": chats, "tasks": tasks, "failed": failed or 0, "coordinator": coordinator}
+    if flags["runs"] and flags["unread"]:
+        unread = viewer_unread(all_flags, counts, data)
+    return {"chats": chats, "tasks": tasks, "failed": failed or 0, "unread": unread, "coordinator": coordinator}
 
 
 def row(node, record):
