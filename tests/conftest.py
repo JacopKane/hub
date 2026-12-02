@@ -14,18 +14,14 @@ must still be absent if they were absent at the start, and the real Claude
 Code folders must hold no hub- entry they did not hold at the start, or the
 run fails.
 """
-import hashlib
 import itertools
 import json
 import os
-import pty
 import pwd
-import secrets
 import shlex
 import shutil
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -219,70 +215,23 @@ class Home:
         return self.run([sys.executable, "-I", "-c", code, os.path.join(self.plugin, "lib"), flag_id,
                          json.dumps(value), by], check=check)
 
-    def step_as_user(self, *args, typed=None, cwd=None, check=True):
-        """The step as the user runs it in their own terminal, which can raise a protected flag but not lower it.
-
-        No tool-call mark and no mod mark, and stdin is a terminal (a pty) with one
-        line typed into it: the word after the verb, unless `typed` says what to type.
-        The step never reads a terminal, so the typed line shows that typing opens no door.
-        """
-        env = {name: value for name, value in self.env.items() if name not in (*TOOL_CALL_MARKERS, "HUB_DOOR")}
-        controller, terminal = pty.openpty()
-        try:
-            process = subprocess.Popen(
-                [sys.executable, os.path.join(self.plugin, "lib", "hub_switch.py"), *args], cwd=cwd or self.work,
-                env=env, stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            os.close(terminal)
-            terminal = None
-            answer = typed if typed is not None else (args[1] if len(args) > 1 else "")
-            os.write(controller, (answer + "\n").encode())
-            stdout, stderr = process.communicate(timeout=60)
-        finally:
-            if terminal is not None:
-                os.close(terminal)
-            os.close(controller)
-        done = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
-        if check and done.returncode != 0:
-            raise AssertionError(f"{args} exited {done.returncode}\n{stdout}\n{stderr}")
-        return done
-
-    def mod_ticket(self, age_seconds=0):
-        """A door ticket as the mod makes one: random bytes, and a file named by their sha256 in the doors folder.
-
-        age_seconds makes the file that much older, as a ticket the mod made a while ago.
-        """
-        ticket = secrets.token_hex(32)
-        folder = os.path.join(self.state, "doors")
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, hashlib.sha256(ticket.encode()).hexdigest())
-        with open(path, "w") as handle:
-            handle.write("{}")
-        if age_seconds:
-            then = time.time() - age_seconds
-            os.utime(path, (then, then))
-        return ticket
-
-    def step_from_mod(self, *args, ticket=None, cwd=None, check=True):
+    def step_from_mod(self, *args, cwd=None, check=True):
         """The step as the mod runs it for a change the user typed or clicked: no tool-call marker, no
-        terminal, and a fresh door ticket on stdin unless `ticket` gives the line to send."""
-        env = {name: value for name, value in self.env.items() if name not in (*TOOL_CALL_MARKERS, "HUB_DOOR")}
-        line = self.mod_ticket() if ticket is None else ticket
+        terminal and nothing on stdin."""
+        env = {name: value for name, value in self.env.items() if name not in TOOL_CALL_MARKERS}
         process = subprocess.run([sys.executable, "-I", os.path.join(self.plugin, "lib", "hub_switch.py"), *args],
-                                 cwd=cwd or self.work, env=env, input=line + "\n", capture_output=True, text=True,
+                                 cwd=cwd or self.work, env=env, input="", capture_output=True, text=True,
                                  timeout=60)
         if check and process.returncode != 0:
             raise AssertionError(f"{args} exited {process.returncode}\n{process.stdout}\n{process.stderr}")
         return process
 
     def step_from_mod_started(self, *args):
-        """The step started as step_from_mod starts it, with its fresh ticket already sent, and not waited
-        for, so several can run at once."""
-        env = {name: value for name, value in self.env.items() if name not in (*TOOL_CALL_MARKERS, "HUB_DOOR")}
+        """The step started as step_from_mod starts it, and not waited for, so several can run at once."""
+        env = {name: value for name, value in self.env.items() if name not in TOOL_CALL_MARKERS}
         process = subprocess.Popen([sys.executable, "-I", os.path.join(self.plugin, "lib", "hub_switch.py"), *args],
                                    cwd=self.work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
-        process.stdin.write(self.mod_ticket() + "\n")
         process.stdin.close()
         return process
 

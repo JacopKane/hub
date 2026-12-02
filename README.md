@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.22. It is early software, so expect changes that break things.
+hub is at version 0.20.23. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -97,11 +97,11 @@ Tell Claude what to change in plain words. For example:
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Only you can lower a protection, with `/hub`. When Claude tries to lower one, hub refuses and Claude asks you. Claude can raise a protection at any time.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. Setup and the tuner never lower a protection or change a value you set yourself.
 
 Known limits:
 
-- `/hub` and the status band are optional extras. They work where Claude Code loads plugin mods. Without the mod, plain words still switch parts and uninstall hub. Lowering a protection, pinning a value and taking or declining an offer need `/hub`.
+- `/hub` and the status band are optional extras. They work where Claude Code loads plugin mods. Without the mod, plain words still switch parts and uninstall hub.
 - Restarting chats from hub works only in iTerm2 or tmux.
 
 ## How hub compares

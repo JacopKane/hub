@@ -57,25 +57,20 @@ def test_the_switch_skill_tells_claude_to_change_parts_from_plain_words():
     assert "python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py" in text
 
 
-def test_a_tool_call_raises_a_protection_but_never_lowers_one_and_is_pointed_to_hub(home):
+def test_a_tool_call_raises_a_gate_and_lowers_it_again_as_the_switch_skill_asks(home):
     with given("hub is installed with the demo gate at warn"):
         home.install()
-        assert home.show()["flags"][GATE]["effective"] == "warn"
-    with when("Claude runs the step to switch the gate off from a tool call"):
-        lowered = step(home, "off", GATE, check=False)
-    with then("the step refuses, says only the user can make the change, points to /hub, and the gate stays"):
-        assert lowered.returncode == 1, lowered.stdout
-        assert "only the user" in lowered.stderr and "/hub" in lowered.stderr, lowered.stderr
         assert home.show()["flags"][GATE]["effective"] == "warn"
     with when("Claude raises the gate to block from a tool call"):
         step(home, "set", GATE, "block")
     with then("the raise works"):
         assert home.show()["flags"][GATE]["effective"] == "block"
-    with when("Claude tries to put it back to warn, which is lower than block"):
-        back = step(home, "set", GATE, "warn", check=False)
-    with then("that is refused too, and the gate still blocks"):
-        assert back.returncode == 1 and "/hub" in back.stderr, back.stderr
-        assert home.show()["flags"][GATE]["effective"] == "block"
+    with when("Claude puts it back to warn, which is lower than block, and then switches it off"):
+        back = step(home, "set", GATE, "warn")
+        lowered = step(home, "off", GATE)
+    with then("both work, each with its undo line, and the gate is off"):
+        assert all('Say "undo that" to take it back.' in done.stdout for done in (back, lowered))
+        assert home.show()["flags"][GATE]["effective"] == "off"
 
 
 def installed_with_a_key(home):

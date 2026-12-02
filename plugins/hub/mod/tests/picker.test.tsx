@@ -271,17 +271,15 @@ test('instructions sit behind one row per part, and value lines are not buttons'
   await ui.unmount()
 })
 
-test('a press on an off row runs on with a fresh ticket, and a press on an on row runs off', async ($, on) => {
+test('a press on an off row runs on, and a press on an on row runs off, with nothing on stdin and no file written', async ($, on) => {
   const { ui, fake, written } = await open($, on)
 
   await ui.press({ key: 'row:researcher' })
   await ui.press({ key: 'row:scout' })
 
   expect(changes(fake)).toEqual(['on researcher', 'off scout'])
-  const tickets = fake.calls.filter(call => !call.args.startsWith('screen ')).map(call => call.stdin ?? '')
-  expect(tickets.every(line => /^[0-9a-f]{64}\n$/.test(line))).toBe(true)
-  expect(tickets[0]).not.toBe(tickets[1])
-  expect(written.filter(path => path.startsWith(`${DAY9.doors}/`))).toHaveLength(2)
+  expect(fake.calls.every(call => call.stdin === undefined)).toBe(true)
+  expect(written).toEqual([])
   expect((await ui.find({ type: 'Button', key: 'row:researcher' }))?.props.label).toBe('[x] researcher')
   expect((await ui.find({ type: 'Button', key: 'row:scout' }))?.props.label).toBe('[ ] scout')
   // The band reads the model again after each change.
@@ -289,7 +287,7 @@ test('a press on an off row runs on with a fresh ticket, and a press on an on ro
   await ui.unmount()
 })
 
-test('a protected row lowers only through its own control, which carries a ticket', async ($, on) => {
+test('a privacy check turns off only through its own control', async ($, on) => {
   const { ui, fake } = await open($, on)
 
   await ui.press({ key: 'family:gates' })
@@ -302,7 +300,6 @@ test('a protected row lowers only through its own control, which carries a ticke
   await ui.select({ key: 'row:demo_gate.secrets', value: 'off' })
   const lowered = fake.calls.filter(call => call.args === 'set demo_gate.secrets off')
   expect(lowered).toHaveLength(1)
-  expect(lowered[0].stdin).toMatch(/^[0-9a-f]{64}\n$/)
   await ui.unmount()
 })
 
@@ -317,7 +314,6 @@ test('a select runs set with the picked mode', async ($, on) => {
 
   await ui.select({ key: 'row:demo_gate', value: 'block' })
   expect(changes(fake)).toEqual(['set demo_gate block'])
-  expect(fake.calls.find(call => call.args === 'set demo_gate block')?.stdin).toMatch(/^[0-9a-f]{64}\n$/)
   await ui.unmount()
 })
 
@@ -355,7 +351,6 @@ test('u takes back the changes this visit made, newest first, and shows only whi
   await ui.press({ key: 'undo' })
   await ui.press({ key: 'undo' })
   expect(changes(fake)).toEqual(['on researcher', 'off scout', 'undo pick2', 'undo pick1'])
-  expect(fake.calls.find(call => call.args === 'undo pick2')?.stdin).toMatch(/^[0-9a-f]{64}\n$/)
   expect(await ui.find({ key: 'undo' })).toBeUndefined()
   await ui.unmount()
 })

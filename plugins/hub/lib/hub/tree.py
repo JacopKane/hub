@@ -200,13 +200,13 @@ def _check_node(node, problems, part_dir):
 
 
 def _check_stage(node, problems, where):
-    """A beta flag defaults off and a beta part is never offered, so only the user turns one on."""
+    """A beta flag defaults off and a beta part is never offered, so only a direct switch turns one on."""
     data = node.data
     if "stage" in data:
         if data["stage"] not in STAGES:
             problems.append(f"{where}: {node.id}: stage must be one of {sorted(STAGES)}")
         elif data.get("default", "off" if node.parent is None else "on") != "off":
-            problems.append(f"{where}: {node.id}: a beta flag must default off, so only the user turns it on")
+            problems.append(f"{where}: {node.id}: a beta flag must default off, so only a direct switch turns it on")
     if "stage" in data and node.parent is not None and node.parent.stage != BETA:
         problems.append(f"{where}: {node.id}: a beta flag needs a beta part, because the doors mark beta on the part")
     if node.stage == BETA and node.parent is None and "offer_when" in data:

@@ -250,18 +250,18 @@ test('/hub off changes the flag through the step, prints the row and redraws the
   expect(engineRan).toBe(0)
 })
 
-test('a change the user types or clicks carries a fresh ticket the doors folder holds the hash of, and a read none', async ($, on) => {
-  const sent: [string, string | undefined, string | undefined][] = []
-  const written: { path: string; text: string }[] = []
+test('a change the user types or clicks runs the step with nothing on stdin, and the mod writes no file', async ($, on) => {
+  const sent: [string, string | undefined][] = []
+  const written: string[] = []
   const clock = mock.clock(on, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('fs.write', (_, e) => {
-    written.push({ path: e.path, text: e.text })
+    written.push(e.path)
     return { value: undefined }
   })
   on('process.run', (_, e) => {
-    sent.push([e.argv.slice(3).join(' '), e.init?.stdin, e.init?.env?.HUB_DOOR])
+    sent.push([e.argv.slice(3).join(' '), e.init?.stdin])
     return { value: e.argv[3] === 'screen' ? json(DAY9) : ok(ROW) }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -274,17 +274,8 @@ test('a change the user types or clicks carries a fresh ticket the doors folder 
 
   const changes = sent.filter(([args]) => !args.startsWith('screen --json'))
   expect(changes.map(([args]) => args)).toEqual(['off demo_gate', 'undo d9dash000001'])
-  const tickets = changes.map(([, stdin]) => stdin ?? '')
-  expect(tickets.every(line => /^[0-9a-f]{64}\n$/.test(line))).toBe(true)
-  expect(tickets[0]).not.toBe(tickets[1])
-  const hashes = await Promise.all(tickets.map(async line => {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(line.trim()))
-    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-  }))
-  expect(written.map(file => file.path)).toEqual(hashes.map(hash => `${DAY9.doors}/${hash}`))
-  expect(written.every(file => !file.text.includes(tickets[0].trim()) && !file.text.includes(tickets[1].trim()))).toBe(true)
-  expect(sent.every(([, , door]) => door === undefined)).toBe(true)
-  expect(sent.filter(([args]) => args.startsWith('screen --json')).every(([, stdin]) => stdin === undefined)).toBe(true)
+  expect(sent.every(([, stdin]) => stdin === undefined)).toBe(true)
+  expect(written).toEqual([])
 })
 
 test('/hub keeps quoted words together', async ($, on) => {

@@ -18,7 +18,6 @@
     hidden    how many flags are not relevant here
     command_clash  the names Claude Code refused the mod's command, or None (doctor.py)
     relay     whether permission_relay runs, so the mod asks it for waiting prompts
-    doors     the folder the mod writes its door tickets to (protect.py)
 
 Core has no family row and is left out of the counts. The header counts from
 the manifests, so its total follows each new part. A line leaves the strip
@@ -32,7 +31,7 @@ import os
 import socket
 import time
 
-from . import apply, board as board_module, changes as changes_module, doctor, files, history, protect, resolve, slots
+from . import apply, board as board_module, changes as changes_module, doctor, files, history, resolve, slots
 from . import sessions, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
@@ -289,7 +288,6 @@ def model(cwd=None, tool="claude_code", everything=False):
         "everything": everything,
         "command_clash": doctor.command_clash(),
         "tuner": tuner.screen_state(flags),
-        "doors": protect.doors_folder(),
     }
 
 

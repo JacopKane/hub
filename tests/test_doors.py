@@ -524,10 +524,9 @@ def test_the_mod_tests_draw_the_band_from_the_real_day_9_model(home):
         day9(home)
     with when("hub screen --json runs, and the mod tests' copy of the model is read"):
         real, copy = screen(home), mod_fixture()
-    with then("they are the same, but for the machine name, the times and the doors folder"):
+    with then("they are the same, but for the machine name and the times"):
         for model in (real, copy):
             model["header"]["machine"] = "laptop"
-            model["doors"] = "/home/sam/.local/state/claude-hub/doors"
             for line in model["strip"]:
                 line["time"] = "-"
         assert copy == real
