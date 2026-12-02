@@ -5,11 +5,13 @@ prompt or auto mode block in one chat. It keeps a cleaned one-line preview
 and a hash of the tool input, never the input itself. The relay folder and
 its waiting folder are 0700 and every file in them is 0600.
 
-Each record is signed with an HMAC key that only hub keeps, in
-<state>/relay/key. A file that is not a regular file, whose name is not its
-id, or whose signature does not match is removed and never shown, so a
-record a chat's own command writes can not reach the coordinator. A record
-whose chat ended, or whose chat is now another process, is removed too.
+Each record is signed with an HMAC key that hub keeps in <state>/relay/key.
+A file that is not a regular file, whose name is not its id, or whose
+signature does not match is removed and never shown. A chat can read that
+key, because no guard keeps tool calls out of the relay folder. So the
+signature stops stray and damaged files, not a chat that sets out to forge a
+record. A record whose chat ended, or whose chat is now another process, is
+removed too.
 
 All changes happen under one lock in the relay folder. At most 20 records
 are kept for one chat and 200 in all, and the oldest go first.

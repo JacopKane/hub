@@ -13,8 +13,7 @@
     "PostToolUse": {"tools": []},
     "Stop": {"tools": []},
     "UserPromptSubmit": {"tools": []},
-    "SessionEnd": {"tools": []},
-    "PreToolUse": {"tools": ["Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write"]}
+    "SessionEnd": {"tools": []}
   },
   "commands": {
     "relay": {"script": "relay_cli.py", "does": "Internal. The prompts that wait in other chats, for the coordinator's mod (next, pick, again)."}
@@ -37,9 +36,6 @@
     {"id": "dialogs", "kind": "behavior", "default": "on", "cost": "none",
      "does": "The coordinator shows one dialog at a time, and only while its prompt box is idle."},
     {"id": "jump", "kind": "behavior", "default": "on", "cost": "none",
-     "does": "Open the tab brings the waiting chat's tab or pane to the front. It never types there."},
-    {"id": "guard", "kind": "behavior", "default": "on", "text": "text/guard.md", "cost": "none",
-     "signals": ["blocked"],
-     "does": "Refuses tool calls that read, search or write the relay folder, so a prompt's text never reaches a model."}
+     "does": "Open the tab brings the waiting chat's tab or pane to the front. It never types there."}
   ]
 }

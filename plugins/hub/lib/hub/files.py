@@ -27,14 +27,15 @@ OLD_STATE_NAME = "hubctl"
 # Flags hub no longer has, which a settings file may still name: the terminal link, which put an older
 # hub's command on the PATH, the queue's flush job, the band's line time in hours, which is in minutes
 # now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
-# serves Cursor, and four flags no code ever read (three tuner switches and the band's setup line).
+# serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), and the
+# permission relay's guard, which refused calls that named the relay's folder.
 # Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
                  "cursor_link", "cursor_link.plugin", "cursor_link.text_slots", "cursor_link.agent_copies",
                  "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
-                 "tuner.tune.unused_days", "status_band.setup_ready")
+                 "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
                  "sentry_write_gate", "slack_write_gate")

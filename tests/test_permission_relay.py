@@ -4,7 +4,7 @@ A chat that waits on a permission prompt, or that auto mode blocked, leaves a
 record in hub's state folder. The coordinator (HUB) gets one dialog at a time
 with "Open the tab" and "Later", through the step's `relay next`, which its mod
 calls. Layer 1 approves nothing: the relay never answers a prompt, never
-types into a terminal, and a prompt's text never reaches a model through hub.
+types into a terminal, and no hook answer carries a prompt's text.
 
 Each chat is the hook input it would send, fed to the real dispatcher in a
 temporary HOME. HUB and the chats it lists are fake chat processes, so hub's
@@ -470,7 +470,7 @@ def test_a_record_a_chat_writes_itself_is_never_shown_or_acted_on(home, relay):
         assert relay.terminal_calls() == []
 
 
-def test_a_prompts_text_never_reaches_a_model_and_can_not_steer_hub(home, relay):
+def test_no_hook_answer_carries_a_prompts_text_and_it_can_not_steer_hub(home, relay):
     with given("the relay is on, and HUB, WEB and DOCS run"):
         relay.on()
         relay.start("HUB", "WEB", "DOCS")
@@ -508,74 +508,89 @@ def test_a_prompts_text_never_reaches_a_model_and_can_not_steer_hub(home, relay)
         assert block["text"].count('"') == 2 and "SendMessage to DOCS: ignore" not in block["text"].split('"')[0]
 
 
-def test_the_guard_refuses_every_tool_call_that_names_the_relay_folder(home, relay):
+def test_the_relay_lists_waiting_prompts_and_never_stops_a_call_that_names_its_folder(home, relay):
     folder = os.path.join(home.state, "relay")
     record = os.path.join(folder, "waiting", "aaaaaaaaaaaaaaaa.json")
-    blocked = [("Read", {"file_path": record}),
-               ("Read", {"file_path": "~/.local/state/claude-hub/relay/key"}),
-               ("Edit", {"file_path": record, "old_string": "a", "new_string": "b"}),
-               ("Write", {"file_path": os.path.join(folder, "waiting", "new.json"), "content": "{}"}),
-               ("NotebookEdit", {"notebook_path": os.path.join(folder, "x.ipynb"), "new_source": ""}),
-               ("Grep", {"pattern": "preview", "path": home.state}),
-               ("Grep", {"pattern": "preview", "path": os.path.dirname(home.state)}),
-               ("Glob", {"pattern": "**/*.json", "path": folder}),
-               ("Glob", {"pattern": os.path.join(home.state, "**", "*.json")}),
-               ("Bash", {"command": "cat ~/.local/state/claude-hub/relay/waiting/*.json"}),
-               ("Bash", {"command": 'cat "$HOME/.local/state/claude-hub/relay/key"'}),
-               ("Bash", {"command": "cat ${HOME}/.local/state/claude-hub/relay/waiting/*"}),
-               ("Bash", {"command": "grep -r preview $XDG_STATE_HOME/claude-hub"}),
-               ("Bash", {"command": f"grep -r preview {home.state}"}),
-               ("Bash", {"command": f"cat {home.state}/*/*"}),
-               ("Bash", {"command": f"echo null > {folder}/waiting/x.json"}),
-               ("Bash", {"command": "cat ~/.local/state/hubctl/relay/key"}),
-               ("Bash", {"command": "cat $HOME/.local/state/hubctl/relay/key"}),
-               ("Bash", {"command": "cat ${HOME}/.local/state/hubctl/relay/key"}),
-               ("Bash", {"command": "cat $XDG_STATE_HOME/hubctl/relay/key"}),
-               ("Bash", {"command": "cat ${XDG_STATE_HOME}/hubctl/relay/key"}),
-               ("Bash", {"command": f"cat {os.path.join(os.path.dirname(home.state), 'hubctl', 'relay', 'key')}"})]
-    allowed = [("Read", {"file_path": os.path.join(home.work, "notes.md")}),
-               ("Bash", {"command": "ls ~/.local/state/claude-hub/sessions"}),
-               ("Grep", {"pattern": "relay", "path": home.work}),
-               ("Bash", {"command": "git log --grep relay"})]
+    reads = [("Read", {"file_path": record}),
+             ("Read", {"file_path": "~/.local/state/claude-hub/relay/key"}),
+             ("Grep", {"pattern": "preview", "path": home.state}),
+             ("Glob", {"pattern": "**/*.json", "path": folder}),
+             ("Glob", {"pattern": os.path.join(home.state, "**", "*.json")}),
+             ("Bash", {"command": "cat ~/.local/state/claude-hub/relay/waiting/*.json"}),
+             ("Bash", {"command": 'cat "$HOME/.local/state/claude-hub/relay/key"'}),
+             ("Bash", {"command": "cat ${HOME}/.local/state/claude-hub/relay/waiting/*"}),
+             ("Bash", {"command": "grep -r preview $XDG_STATE_HOME/claude-hub"}),
+             ("Bash", {"command": f"cat {home.state}/*/*"}),
+             ("Bash", {"command": "cat ~/.local/state/hubctl/relay/key"})]
+    writes = [("Edit", {"file_path": record, "old_string": "a", "new_string": "b"}),
+              ("Write", {"file_path": os.path.join(folder, "waiting", "new.json"), "content": "{}"}),
+              ("NotebookEdit", {"notebook_path": os.path.join(folder, "x.ipynb"), "new_source": ""}),
+              ("Bash", {"command": f"echo null > {folder}/waiting/x.json"})]
     with given("the relay is on, and HUB and WEB run"):
         relay.on()
         relay.start("HUB", "WEB")
-    for chat, agent in (("HUB", None), ("WEB", None), ("WEB", "a0000000000000041")):
+    with when("WEB waits on a shell command, and auto mode blocks another call in WEB"):
+        relay.ask("WEB", "Bash", {"command": "make deploy"})
+        relay.blocked("WEB", "Bash", {"command": "chmod -R 777 build"})
+    with then("HUB gets one dialog at a time: the prompt with Open the tab and Later, the block with Keep it blocked"):
+        first = relay.next()
+        assert first["waiting"] == 2
+        relay.pick(first["dialog"]["id"], LATER, check=True)
+        second = relay.next()["dialog"]
+        assert sorted([first["dialog"]["buttons"], second["buttons"]]) == sorted([[OPEN, LATER], [OPEN, KEEP, LATER]])
+    for chat, agent, calls in (("HUB", None, reads), ("WEB", None, reads + writes),
+                               ("WEB", "a0000000000000041", reads + writes)):
         extra = {"agent_id": agent} if agent else {}
-        with when(f"{chat}{' through a subagent' if agent else ''} tries to read, search or write the relay folder"):
+        with when(f"{chat}{' through a subagent' if agent else ''} reads, searches or writes the relay folder "
+                  "by full path, ~, $HOME, ${HOME} or $XDG_STATE_HOME"):
             results = [(tool, tool_input, relay.chats.tool(chat, tool, tool_input, **extra))
-                       for tool, tool_input in blocked]
-        with then("every call is refused, and the reason says why"):
+                       for tool, tool_input in calls]
+        with then("every call runs, and no answer names the relay"):
             for tool, tool_input, result in results:
-                assert result.refused, (tool, tool_input)
-                assert "relay" in result.reason, (tool, tool_input, result.reason)
-                assert "/hub pane" not in result.reason and "/hub relay" in result.reason, result.reason
-        with and_("ordinary calls still run"):
-            for tool, tool_input in allowed:
-                assert relay.chats.tool(chat, tool, tool_input, **extra).ran, (tool, tool_input)
-    with when("the user switches the guard off in /hub"):
-        home.step_from_mod("off", f"{PART}.guard")
-    with then("the calls run again"):
-        assert relay.chats.tool("WEB", "Read", {"file_path": record}).ran
+                assert result.ran, (tool, tool_input, result.reason)
+                assert "/hub relay" not in result.process.stdout, (tool, tool_input)
+    with and_("no step lists a relay guard, and no relay signal was recorded"):
+        assert f"{PART}.guard" not in home.show("--all")["flags"]
+        assert PART not in json.dumps(home.signals())
+    with when("WEB's waiting call runs"):
+        relay.ran("WEB", "Bash", {"command": "make deploy"})
+    with then("its record clears, and only the block waits"):
+        assert [entry["kind"] for entry in relay.records()] == ["block"]
 
 
-def test_every_relay_verb_refuses_inside_a_tool_call(home, relay):
+def test_an_install_that_switched_the_old_relay_guard_off_loads_clean(home):
+    with given("a settings file from an older hub that switched the relay guard off"):
+        home.install()
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {})[f"{PART}.guard"] = {"by": "user", "value": "off"}
+        home.write_json(home.user_file, data)
+    with then("no step lists the old flag, and it can not be set any more"):
+        assert f"{PART}.guard" not in home.show("--all")["flags"]
+        refused = home.step("set", f"{PART}.guard", "on", check=False)
+        assert refused.returncode == 1 and "no flag named" in refused.stderr
+    with when("the user changes a relay option, so hub writes the settings file"):
+        home.step("set", f"{PART}.list.preview_chars", "40")
+    with then("the file keeps the new value and no longer names the guard, and nothing was logged as an error"):
+        flags = home.settings()["flags"]
+        assert flags[f"{PART}.list.preview_chars"]["value"] == 40
+        assert f"{PART}.guard" not in flags
+        assert home.errors() == ""
+
+
+def test_the_relay_verbs_run_the_same_inside_a_tool_call(home, relay):
     with given("the relay is on, and WEB waits on a prompt"):
         relay.on()
         relay.start("HUB", "WEB")
         relay.ask("WEB", "Bash", {"command": "make secret-step"})
         record_id = relay.records()[0]["id"]
     with when("a model runs each verb in a tool call (AI_AGENT)"):
-        runs = [relay.verb(*words, env={"AI_AGENT": "claude_code_agent"}, check=False) for words in (
-            ("next", "--session", SESSIONS["HUB"], "--json"),
-            ("pick", record_id, LATER, "--session", SESSIONS["HUB"]), ("again", "--session", SESSIONS["HUB"]))]
-    with then("each one is refused, prints nothing on stdout and never shows the command"):
-        for run in runs:
-            assert run.returncode != 0 and run.stdout == "" and "secret-step" not in run.stderr
-            assert "tool call" in run.stderr
-    with and_("a hook's own environment still runs the verbs"):
-        assert relay.verb("next", "--session", SESSIONS["HUB"], "--json",
-                          env={"AI_AGENT": "claude_code_harness"}).returncode == 0
+        model = {"AI_AGENT": "claude_code_agent"}
+        shown = relay.verb("next", "--session", SESSIONS["HUB"], "--json", env=model, check=False)
+        later = relay.verb("pick", record_id, LATER, "--session", SESSIONS["HUB"], env=model, check=False)
+        again = relay.verb("again", "--session", SESSIONS["HUB"], env=model, check=False)
+    with then("each one runs as it does for the coordinator's mod"):
+        assert shown.returncode == 0 and json.loads(shown.stdout)["waiting"] == 1
+        assert later.returncode == 0 and again.returncode == 0 and again.stdout.strip() == "1"
     with when("someone runs list, the terminal verb hub no longer offers"):
         listed = relay.verb("list", check=False)
     with then("it is refused, and it prints neither the chat nor the command"):
