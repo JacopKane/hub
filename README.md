@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.21. It is early software, so expect changes that break things.
+hub is at version 0.20.22. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -46,10 +46,9 @@ Only 8 parts start on. On the first run, hub reads your setup on your own machin
 Each step of a chat reads its whole context again, so a small context saves on every step.
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file, so they cost nothing until then.
-- The hand-back cap keeps an agent's report under 200 words by default, so the main chat reads less.
 - The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
 
-All three start off, and you turn them on when you need them.
+Both start off, and you turn them on when you need them.
 
 ## Quick start
 
@@ -179,7 +178,7 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 ## Feature flags
 
 <details>
-<summary>Core and all 30 parts, and how they start</summary>
+<summary>Core and all 29 parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -201,7 +200,6 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | "turn on critic" |
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
-| handback_cap | Keeps an agent's report under a word cap | off | "turn on the hand-back cap" |
 | live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |

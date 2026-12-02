@@ -1,11 +1,9 @@
 """The chat's live notes, in Claude Code.
 
-- brief_names_file: an Agent call from the chat itself must name the chat's
-  notes file in its brief, in full or from the home folder with ~. Otherwise
-  it is refused, and the reason gives the path. Its child create_file makes
-  the file with a header when it is missing, and size_warning says once per
-  step when the file grows past 30 KB, then every 20 KB. Neither changes
-  what the chat wrote.
+- create_file: an Agent call from the chat itself makes the chat's notes
+  file with a header when it is missing.
+- size_warning: the same call gets one line when the notes file grows past
+  30 KB, then once for every 20 KB more. Neither changes what the chat wrote.
 - archive: when the notes file is over its limit (above_bytes), an Agent
   call from the chat moves the older dated lines unchanged and in order to
   an archive beside the notes, named after them with -archive added, so
@@ -32,8 +30,8 @@
   another chat's inbox (uds:) or to a remote session is skipped, because the
   coordinator passes rules between chats.
 
-An Agent call from a subagent carries agent_id and passes, since its own
-brief already named the notes. A subagent's messages get the reminder too.
+An Agent call from a subagent carries agent_id and is left alone. A
+subagent's messages get the reminder too.
 The dispatcher logs any error and lets the call run.
 """
 import fcntl
@@ -147,25 +145,20 @@ def notes_path(hook_input, flags):
     return os.path.normpath(path) if os.path.isabs(path) else None
 
 
-def names_file(prompt, path):
-    home = files.home().rstrip(os.sep) + os.sep
-    return path in prompt or (path.startswith(home) and "~/" + path[len(home):] in prompt)
-
-
 def create(path, flags):
-    if os.path.exists(path) or not flags.runs(f"{PART}.brief_names_file.create_file"):
+    if os.path.exists(path) or not flags.runs(f"{PART}.create_file"):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         with open(path, "x", encoding="utf-8") as handle:
-            handle.write(flags.text(f"{PART}.brief_names_file.create_file") + "\n\n")
+            handle.write(flags.text(f"{PART}.create_file") + "\n\n")
     except FileExistsError:  # another hook made it first
         pass
 
 
 def size_warning(path, flags):
     """The warning once per step past 30 KB, else ""."""
-    flag_id = f"{PART}.brief_names_file.size_warning"
+    flag_id = f"{PART}.size_warning"
     if not flags.runs(flag_id):
         return ""
     try:
@@ -389,11 +382,7 @@ def before_agent(hook_input, flags, answer):
     path = notes_path(hook_input, flags)
     if path is not None:
         answer.add_context(archive_old_lines(path, flags))
-    if path is not None and flags.runs(f"{PART}.brief_names_file"):
         create(path, flags)
-        if not names_file(prompt, path):
-            answer.refuse(flags.text(f"{PART}.brief_names_file").format(path=path))
-            return
         answer.add_context(size_warning(path, flags))
     if (flags.runs(f"{PART}.stay_line") and hook_input.get("permission_mode") != "auto"
             and orders_background(prompt) and not says_stay(prompt)):
@@ -425,9 +414,6 @@ def handle(event, hook_input, flags, answer):
 
 
 def doctor(flags):
-    """What the step's doctor says: where the notes are and whether briefs are checked."""
+    """What the step's doctor says: where the notes are."""
     pattern = flags.value(f"{PART}.path") or DEFAULT_PATH
-    if flags.runs(f"{PART}.brief_names_file"):
-        return [("note", f"every agent brief must name the chat's notes file, which is {pattern}.")]
-    return [("note", f"agent briefs are not checked, because {PART}.brief_names_file is off. The notes file "
-                     f"is {pattern}.")]
+    return [("note", f"the chat's notes file is {pattern}.")]

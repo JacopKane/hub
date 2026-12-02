@@ -146,89 +146,7 @@ def test_the_shipped_agent_parts_are_off_by_default_with_no_offer_condition():
             assert "offer_when" not in data, name
 
 
-# the tier guard
-
 CALL_IDS = itertools.count(1)
-
-
-def agent_call(home, cwd=None, **tool_input):
-    """Send one Agent call through the real hook. Returns the HookResult."""
-    cwd = cwd or home.work
-    data = load_fixture("claude_code", "PreToolUse.Agent.json")
-    data.update(cwd=cwd, tool_use_id=f"toolu_agent_{next(CALL_IDS):06d}")
-    data["tool_input"] = dict({"description": "Do it", "prompt": "Do the job."}, **tool_input)
-    if "subagent_type" in tool_input and tool_input["subagent_type"] is None:
-        data["tool_input"].pop("subagent_type")
-    return home.send("claude_code", "PreToolUse", data)
-
-
-def guard_signals(home, name):
-    return [line for line in home.signals() if line["flag"] == "tier_rule.guard" and line["signal"] == name]
-
-
-def write_agent(folder, file_name, name):
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, file_name), "w") as handle:
-        handle.write(f"---\nname: {name}\ndescription: A helper of my own.\n---\n\nHelp.\n")
-
-
-def test_the_tier_guard_only_counts_untiered_calls_until_it_is_switched_on_then_refuses_them(home):
-    with given("the user turned builder and the tier rule on, and hub is installed with the guard off, as it ships"):
-        home.switch_on("builder", "tier_rule")
-        home.install()
-        assert not home.show()["flags"]["tier_rule.guard"]["runs"]
-    with when("the main chat starts a general-purpose agent with no model"):
-        result = agent_call(home, subagent_type="general-purpose")
-    with then("the call runs and the guard logs one untiered signal for the tuner"):
-        assert result.ran and not result.context
-        assert len(guard_signals(home, "untiered")) == 1
-    with when("the user switches the guard on and the same kind of call comes"):
-        home.step("on", "tier_rule.guard")
-        result = agent_call(home, subagent_type="general-purpose")
-    with then("it is refused, and the reason names each tier that runs with its agents, model and effort"):
-        assert result.refused
-        assert "general-purpose" in result.reason and "(tier_rule.guard)" in result.reason
-        assert "Mechanical: scout (haiku, effort not set)" in result.reason
-        assert "Judgement: builder (opus, high)" in result.reason
-        assert "Standard" not in result.reason
-        assert len(guard_signals(home, "refused")) == 1
-    with and_("a call with no agent type at all is refused the same way"):
-        assert agent_call(home, subagent_type=None).refused
-    with then("a hub agent that runs, a call with a model and a fork all pass"):
-        assert agent_call(home, subagent_type="scout").ran
-        assert agent_call(home, subagent_type="builder").ran
-        assert agent_call(home, subagent_type="general-purpose", model="sonnet").ran
-        assert agent_call(home, subagent_type="fork").ran
-    with and_("a hub agent that is off is refused, until the user switches it on"):
-        review = "Do the job."
-        refused = agent_call(home, subagent_type="reviewer", prompt=review)
-        assert refused.refused and "(tier_rule.guard)" in refused.reason
-        home.step("on", "reviewer")
-        assert agent_call(home, subagent_type="reviewer", prompt=review).ran
-        assert "Judgement: builder (opus, high), reviewer (opus, high)" in \
-            agent_call(home, subagent_type="general-purpose").reason
-    with when("the user has an agent of their own, and the repo has one too"):
-        write_agent(os.path.join(home.root, ".claude", "agents"), "my-helper.md", "helper")
-        write_agent(os.path.join(home.work, ".claude", "agents"), "repo-helper.md", "repo-helper")
-        nested = os.path.join(home.work, "src")
-        os.makedirs(nested)
-    with then("both pass, by name and by file name, also from a folder deeper in the repo"):
-        assert agent_call(home, subagent_type="helper").ran
-        assert agent_call(home, subagent_type="my-helper").ran
-        assert agent_call(home, subagent_type="repo-helper", cwd=nested).ran
-    with when("the user allows one more name"):
-        assert agent_call(home, subagent_type="Explore").refused
-        home.step_from_mod("set", "tier_rule.guard.allowed", "Explore")
-    with then("that name passes and others are still refused"):
-        assert agent_call(home, subagent_type="Explore").ran
-        assert agent_call(home, subagent_type="Plan").refused
-    with and_("the refusal says only the user can allow a name, with /hub in Claude Code"):
-        reason = agent_call(home, subagent_type="Plan").reason
-        assert "Only the user can" in reason and "/hub in Claude Code" in reason and "terminal" not in reason
-        assert "tier_rule.guard.allowed" in reason
-    with and_("it tells the agent not to change that setting, and gives it no command to run"):
-        assert "Do not change" in reason and "yourself" in reason
-        assert "hubctl" not in reason
 
 
 def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
@@ -240,7 +158,7 @@ def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
         named = sorted({tool for part in tree.load(os.path.join(PLUGIN, "parts")).parts
                         if "claude_code" in part.runs_in
                         for tool in part.handlers.get("PreToolUse", {}).get("tools", []) if tool != "Bash"})
-        assert {"Agent", "AskUserQuestion", "Edit", "SubagentHandback"} <= set(named)
+        assert {"Agent", "AskUserQuestion", "Edit"} <= set(named) and "SubagentHandback" not in named
     with then("it keeps the Bash group, adds a group for the named tools, and one group for every other tool"):
         matchers = [group["matcher"] for group in groups]
         assert matchers[:2] == ["Bash", "|".join(named)] and len(matchers) == 3
@@ -258,60 +176,11 @@ def test_a_handler_that_names_an_unknown_tool_to_run_in_is_a_tree_error(home):
     with given("hub is installed"):
         home.install()
     with when("a manifest's handler says it runs in a tool hub does not know"):
-        home.edit_manifest("tier_rule", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
+        home.edit_manifest("live_notes", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
         result = home.step("apply", check=False)
     with then("apply stops and names the part and the field"):
         assert result.returncode == 1
-        assert "tier_rule" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
-
-
-# the hand-back cap
-
-def words(count):
-    return " ".join(["word"] * count)
-
-
-def handback(home, message, agent_id="a0000000000000001"):
-    data = load_fixture("claude_code", "PreToolUse.SubagentHandback.json")
-    data.update(cwd=home.work, agent_id=agent_id, tool_use_id=f"toolu_back_{next(CALL_IDS):06d}")
-    data["tool_input"] = {"message": message}
-    return home.send("claude_code", "PreToolUse", data)
-
-
-def test_a_hand_back_over_the_cap_is_refused_twice_per_agent_then_goes_through_with_a_warning(home):
-    with given("hub is installed, where the cap ships off"):
-        home.install()
-        assert not home.show()["flags"]["handback_cap"]["runs"]
-        assert handback(home, words(250)).ran
-    with when("the user switches the cap on and an agent hands back 250 words"):
-        home.step("on", "handback_cap")
-        result = handback(home, words(250))
-    with then("it is refused with the count and the cap"):
-        assert result.refused
-        assert "250 words, the cap is 200" in result.reason and "(handback_cap.refuse_over)" in result.reason
-    with and_("a hand-back inside the ten percent margin goes through without a word"):
-        quiet = handback(home, words(215))
-        assert quiet.ran and not quiet.context
-    with when("the same agent tries twice more with 250 words"):
-        second, third = handback(home, words(250)), handback(home, words(250))
-    with then("the second is refused, and the third goes through with a warning that names the cap"):
-        assert second.refused
-        assert third.ran and "250 words, the cap is 200" in third.context
-    with and_("another agent still gets its own two refusals"):
-        assert handback(home, words(250), agent_id="a0000000000000002").refused
-    with and_("each refusal and the pass over the cap are logged as signals"):
-        names = [line["signal"] for line in home.signals() if line["flag"].startswith("handback_cap")]
-        assert names.count("refused") == 3 and names.count("over_cap") == 1
-    with when("the user raises the cap to 300 words"):
-        home.step("set", "handback_cap.words", "300")
-    with then("250 words go through"):
-        assert handback(home, words(250), agent_id="a0000000000000003").ran
-    with when("the user switches off refusing and an agent hands back 400 words"):
-        home.step("off", "handback_cap.refuse_over")
-        result = handback(home, words(400), agent_id="a0000000000000004")
-    with then("it goes through with the warning only"):
-        assert result.ran and "400 words, the cap is 300" in result.context
-
+        assert "live_notes" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
 
 
 # the context budget
@@ -756,15 +625,13 @@ def test_the_size_reminder_stays_quiet_when_all_is_under_the_limits_or_the_files
         assert not home.errors(), home.errors()
 
 
-def test_the_hand_back_cap_and_the_context_budget_run_once_switched_on(home):
-    with given("hub is installed and the user switched both parts on"):
+def test_the_context_budget_runs_once_switched_on(home):
+    with given("hub is installed and the user switched the context budget on"):
         home.install()
-        home.step("on", "handback_cap")
         home.step("on", "context_budget")
-    with then("both run"):
-        assert home.show()["flags"]["handback_cap"]["runs"] and home.show()["flags"]["context_budget"]["runs"]
-    with and_("both ship off and are offered at any time"):
-        for name in ("handback_cap", "context_budget"):
-            with open(os.path.join(PLUGIN, "parts", name, "part.json")) as handle:
-                data = json.load(handle)
-            assert (data["default"], data["offer_when"], data["family"]) == ("off", "true", "tiers"), name
+    with then("it runs"):
+        assert home.show()["flags"]["context_budget"]["runs"]
+    with and_("it ships off and is offered at any time"):
+        with open(os.path.join(PLUGIN, "parts", "context_budget", "part.json")) as handle:
+            data = json.load(handle)
+        assert (data["default"], data["offer_when"], data["family"]) == ("off", "true", "tiers")

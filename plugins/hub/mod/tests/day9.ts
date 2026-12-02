@@ -15,7 +15,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 10,
-    "parts_total": 30,
+    "parts_total": 29,
     "start_text": 1210
   },
   "strip": [
@@ -109,7 +109,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "tiers",
       "parts_on": 3,
-      "parts_total": 11,
+      "parts_total": 10,
       "parts": [
         {
           "id": "builder",
@@ -159,23 +159,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "stage": null,
-          "children": []
-        },
-        {
-          "id": "handback_cap",
-          "name": "handback_cap",
-          "depth": 0,
-          "does": "Keeps an agent's hand-back report under a word cap, so the main chat reads less.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
           "stage": null,
           "children": []
         },

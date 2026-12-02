@@ -73,12 +73,11 @@ def test_in_auto_mode_no_part_changes_a_call_and_every_note_and_refusal_stays(ho
     with then("each still gets its one note"):
         assert offline.context == part_text(home, "chat_names", "offline_note.md", name="HUB")
         assert stopped.context == part_text(home, "chat_names", "stopped_note.md", name="HUB")
-    with and_("a brief without the notes path is refused in both modes, since a refusal changes no input"):
+    with and_("a brief without the notes path runs as written in both modes, since no part checks briefs now"):
         for mode in ("auto", "default"):
-            refused = chats.tool("WEB", "Agent", {"description": "[sonnet] Read docs", "subagent_type": "researcher",
-                                                  "prompt": "Read the docs and report."}, permission_mode=mode)
-            assert refused.refused, mode
-            assert refused.reason == part_text(home, "live_notes", "brief_hint.md", path=notes)
+            plain = chats.tool("WEB", "Agent", {"description": "[sonnet] Read docs", "subagent_type": "researcher",
+                                                "prompt": "Read the docs and report."}, permission_mode=mode)
+            assert plain.ran and updated(plain) is None, mode
     with and_("a call with no permission mode at all is treated as before and rewritten"):
         bare = chats.input("WEB", "PreToolUse", "SendMessage", send)
         bare.pop("permission_mode", None)

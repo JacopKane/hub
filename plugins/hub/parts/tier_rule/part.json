@@ -5,7 +5,6 @@
   "kind": "rule",
   "default": "off",
   "runs_in": ["claude_code"],
-  "handlers": {"PreToolUse": {"tools": ["Agent"], "runs_in": ["claude_code"]}},
   "does": "Start text that tells the main chat which agent tier fits a job.",
   "children": [
     {
@@ -46,19 +45,6 @@
      "cost": "start text", "does": "An agent sends back anything public as the exact text, for the user to decide."},
     {"id": "description_prefix", "kind": "instruction", "default": "on", "runs_in": ["claude_code"],
      "text": "text/description_prefix.md", "cost": "start text",
-     "does": "An agent's description starts with its model in brackets, so the task list shows the tier."},
-    {
-      "id": "guard",
-      "kind": "behavior",
-      "default": "off",
-      "runs_in": ["claude_code"],
-      "signals": ["untiered", "refused"],
-      "cost": "per use",
-      "does": "Stops an agent call that sets no model and starts no tier agent, and names the tiers that run. While it is off, it only counts such calls.",
-      "children": [
-        {"id": "allowed", "kind": "option", "type": "list", "default": [],
-         "does": "More agent names the guard lets through, such as a built-in agent you trust with the main chat's model."}
-      ]
-    }
+     "does": "An agent's description starts with its model in brackets, so the task list shows the tier."}
   ]
 }
