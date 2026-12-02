@@ -50,6 +50,9 @@ DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop"
 MOVED_FLAGS = {"coordinator.work_guard.allowed": "coordinator.delegate_nudge.allowed",
                "live_notes.brief_names_file.create_file": "live_notes.create_file",
                "live_notes.brief_names_file.size_warning": "live_notes.size_warning"}
+# Dropped parents whose moved children ran only while the parent ran. When the settings turned such a parent
+# off, each of its moved children takes that off, so a child that never ran does not start after the move.
+OFF_HOLDS_MOVED = ("live_notes.brief_names_file",)
 
 
 def is_dropped_flag(name):
@@ -63,9 +66,18 @@ def without_dropped_flags(flags):
         return flags
     kept = {name: entry for name, entry in flags.items() if not is_dropped_flag(name)}
     for old, new in MOVED_FLAGS.items():
-        if old in flags and new not in kept:
-            kept[new] = flags[old]
+        held_off = off_parent_entry(flags, old)
+        if new not in kept and (held_off or old in flags):
+            kept[new] = held_off or flags[old]
     return kept
+
+
+def off_parent_entry(flags, old):
+    """The off entry the moved flag old takes from a parent in OFF_HOLDS_MOVED that the settings turned off, or None."""
+    parents = [parent for parent in OFF_HOLDS_MOVED if old.startswith(parent + ".")]
+    entries = [flags.get(parent) for parent in parents]
+    return next((dict(entry, value="off") for entry in entries
+                 if isinstance(entry, dict) and entry.get("value") in ("off", None, False)), None)
 
 
 def home():

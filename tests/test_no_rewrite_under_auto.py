@@ -4,9 +4,9 @@ Two parts change a tool call's input: chat_names turns a plain chat name into
 the live chat's inbox address, and live_notes adds the stay line to a brief
 that starts background work. Auto mode judges a call whose input a hook
 changed on a separate path, which can end with no verdict. So in auto mode
-both parts leave the input as the model wrote it. Their notes and the brief
-check change no input, so they stay in every mode. Each chat is the hook input
-it would send, fed to the real dispatcher in a temporary HOME.
+both parts leave the input as the model wrote it. Their notes change no input,
+so they stay in every mode. Each chat is the hook input it would send, fed to
+the real dispatcher in a temporary HOME.
 """
 import os
 
@@ -34,7 +34,7 @@ def updated(result):
     return result.output.get("hookSpecificOutput", {}).get("updatedInput")
 
 
-def test_in_auto_mode_no_part_changes_a_call_and_every_note_and_refusal_stays(home, chats):
+def test_in_auto_mode_no_part_changes_a_call_and_every_note_stays(home, chats):
     notes = os.path.join(home.root, ".claude", "projects", "demo", SESSIONS["WEB"], "live_notes.md")
     prompt = f"Live notes: {notes}.\nRun the suite with run_in_background, then fix what fails."
     send = {"to": "HUB", "message": "The tests pass."}

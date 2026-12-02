@@ -97,6 +97,36 @@ def test_an_old_off_for_the_brief_check_children_stays_off_after_the_update(home
         assert started.ran and not os.path.exists(notes)
 
 
+@pytest.mark.parametrize("parent_off", ["off", None])
+def test_an_old_off_for_the_brief_check_itself_keeps_its_children_off_after_the_update(home, chats, parent_off):
+    notes = notes_path(home, "WEB")
+    with given("settings from an older hub, where the user turned the brief check off (or stored no value) and "
+               "left one child on and the other unset, so neither ran"):
+        home.install()
+        home.step("on", "live_notes")
+        data = home.settings()
+        data["flags"].update({"live_notes.brief_names_file": {"value": parent_off, "by": "user"},
+                              "live_notes.brief_names_file.create_file": {"value": "on", "by": "user"}})
+        home.write_json(home.user_file, data)
+    with when("the switch step changes another flag, and the chat starts an agent"):
+        home.step("on", "live_notes.broadcast")
+        started = chats.tool("WEB", "Agent", brief("Read the docs and report."))
+    with then("both children sit under their new ids as the user's off, and the old ids are gone"):
+        flags = home.settings()["flags"]
+        assert flags["live_notes.create_file"] == {"value": "off", "by": "user"}
+        assert flags["live_notes.size_warning"] == {"value": "off", "by": "user"}
+        assert not [name for name in flags if name.startswith("live_notes.brief_names_file")]
+    with and_("the agent runs, and no notes file is made"):
+        assert started.ran and not os.path.exists(notes)
+    with when("the chat keeps a notes file of its own past 30 KB and names it in a brief"):
+        os.makedirs(os.path.dirname(notes), exist_ok=True)
+        with open(notes, "w") as handle:
+            handle.write("- a fact\n" * 3500)
+        named = chats.tool("WEB", "Agent", brief(f"Live notes: {notes}. Report."))
+    with then("the agent runs with no size warning"):
+        assert named.ran and part_text(home, "size_warning.md", kb=30) not in named.context
+
+
 def test_a_brief_that_starts_background_work_gets_the_stay_line(home, chats):
     notes = notes_path(home, "WEB")
     stay = told = None
