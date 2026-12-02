@@ -118,6 +118,35 @@ def test_turning_off_one_rule_removes_only_that_sentence_and_the_slots_keep_whol
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_the_rule_to_do_an_ordered_job_now_loads_by_default_and_turning_it_off_drops_only_that_rule(home):
+    flag = "working_rules.judgement.never_defer_ordered_jobs"
+    with given("working_rules is on, and the user never switched its judgement rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        judgement = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "judgement")
+        rule = next(child for child in judgement["children"] if child["id"] == "never_defer_ordered_jobs")
+        assert rule["default"] == "on"
+        never_defer = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".judgement." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule under the judgement heading, with the other judgement rules"):
+        assert "An ordered job is done now." in never_defer
+        assert "the user" in never_defer and "quoted" in never_defer
+        assert never_defer in before
+        assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(never_defer)
+        assert all(text in before for text in other_rules)
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("the rule is gone and every other judgement rule stays"):
+        assert never_defer not in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):
     with given("path_rules is on, in a repo with tests/test_app.py"):
         home.install()
