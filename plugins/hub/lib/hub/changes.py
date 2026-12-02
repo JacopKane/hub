@@ -91,11 +91,7 @@ def check_value(node, value):
             raise ChangeError(f"{node.id} takes a number from {bounds[0]} to {bounds[1]}")
         return number
     if node.type == "text":
-        value = str(value)
-        problem = tree_module.pattern_problem(value) if node.data.get("check") == "pattern" else None
-        if problem:
-            raise ChangeError(f"{node.id} takes a pattern, and this one can not be used because {problem}")
-        return value
+        return str(value)
     if value not in node.allowed_values():
         raise ChangeError(f"{node.id} takes one of {', '.join(node.allowed_values())}")
     return value

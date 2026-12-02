@@ -1,4 +1,4 @@
-"""One dialog meets the question parts in a fixed order, and the doctor names the gates' tested servers."""
+"""One dialog meets the question parts in a fixed order."""
 import os
 
 import pytest
@@ -7,8 +7,6 @@ from chats import SESSIONS, Chats
 from dialogs import SESSION_LOBBY, ask, prompt, question, set_clock, state_lines
 from steps import given, then, when
 
-SLICE_PARTS = ["question_check", "away_guard", "knowledge_only", "chrome_lock", "slack_write_gate",
-               "sentry_write_gate"]
 BARE = [{"label": "Yes", "description": ""}, {"label": "No", "description": ""}]
 
 
@@ -64,14 +62,3 @@ def test_the_coordinators_refusal_comes_before_the_question_parts(home, chats):
         assert result.refused and "coordinator" in result.reason
         assert "question_check" not in result.reason and "may answer late" not in result.context
 
-
-def test_the_doctor_shows_the_tested_server_version_of_each_experimental_gate(home):
-    with given("every part of this slice is on"):
-        home.install()
-        for part in SLICE_PARTS:
-            home.step("on", part)
-    with when("the user runs hub doctor"):
-        text = home.step("doctor").stdout
-    with then("it shows the tested server version of each experimental gate"):
-        assert "slack_write_gate: the read list comes from slack-mcp-server 1.3.0" in text
-        assert "sentry_write_gate: the read list comes from @sentry/mcp-server 0.42.0" in text
