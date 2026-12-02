@@ -3,8 +3,7 @@
 Away mode never refuses a question or a dialog to the user. PreToolUse on
 AskUserQuestion lets the dialog open and adds one line for the chat: the
 user is away and may answer late, so it keeps working on what does not need
-the answer. A dialog that question_check will refuse is left to it, so it
-gets no note. A typed prompt and a dialog answer mark the user active. After
+the answer. A typed prompt and a dialog answer mark the user active. After
 a silent stretch they turn the silence into a set away state instead of
 ending it. While the user is away, each typed prompt asks the chat to judge
 from the user's words whether they are back. Prompts from other sessions and
@@ -41,13 +40,6 @@ def away_module():
     return load(os.path.join(HERE, "away.py"), "hub_part_away_guard_away")
 
 
-def question_check_refuses(hook_input, flags):
-    if not flags.runs("question_check"):
-        return False
-    check = load(os.path.join(files.PARTS_DIR, "question_check", "handler.py"), "hub_part_question_check")
-    return check.refusal(hook_input, flags) is not None
-
-
 def note_text(away, state, options):
     since = away.show(state["since"], options)
     if state["kind"] == "idle":
@@ -75,7 +67,7 @@ def handle(event, hook_input, flags, answer):
         if not flags.runs(f"{PART}.hold_not_urgent"):
             return
         state = away.current(options)
-        if not state or question_check_refuses(hook_input, flags):
+        if not state:
             return
         # A note only, never a refusal: a question to the user always reaches them
         answer.signal(f"{PART}.hold_not_urgent", "noted")

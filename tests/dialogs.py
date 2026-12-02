@@ -13,7 +13,7 @@ CALL_IDS = itertools.count(1)
 SESSION_WEB = "00000000-0000-4000-8000-0000000000a1"
 SESSION_DOCS = "00000000-0000-4000-8000-0000000000b2"
 SESSION_LOBBY = "00000000-0000-4000-8000-0000000000c3"
-# A question with every part question_check looks for: length, a path, an example and a pick.
+# A question with full context: a path, an example and a recommended pick.
 FULL_QUESTION = (
     "The settings page lists every part as a tree today, in plugins/web/settings.py, and the new change strip "
     "needs a place on it. For example, after a switch the strip shows one line with an undo button above the "

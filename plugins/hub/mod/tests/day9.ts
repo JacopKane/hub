@@ -15,7 +15,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 10,
-    "parts_total": 32,
+    "parts_total": 31,
     "start_text": 1210
   },
   "strip": [
@@ -429,7 +429,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "questions",
       "parts_on": 0,
-      "parts_total": 3,
+      "parts_total": 2,
       "parts": [
         {
           "id": "away_guard",
@@ -453,23 +453,6 @@ export const DAY9: HubScreen = /* json */ {
           "name": "knowledge_only",
           "depth": 0,
           "does": "Reminds the chat to explain shared material, such as a link, a paste or an image, and to change nothing.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "children": []
-        },
-        {
-          "id": "question_check",
-          "name": "question_check",
-          "depth": 0,
-          "does": "Opens a question dialog only when it carries what the user needs to answer it.",
           "value": "off",
           "effective": "off",
           "runs": false,

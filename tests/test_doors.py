@@ -13,6 +13,7 @@ import sys
 import time
 
 from conftest import FIXTURES, PLUGIN
+from dialogs import ask, question
 from steps import and_, given, then, when
 
 DAY9 = os.path.join(FIXTURES, "day9")
@@ -780,3 +781,39 @@ def test_the_command_the_switch_skill_names_changes_a_flag_and_prints_the_row(ho
         assert DASHES in done.stdout
     with and_("apply put no skill named hub in ~/.claude/skills"):
         assert not os.path.lexists(os.path.join(home.root, ".claude", "skills", "hub"))
+
+
+# Flags of the dialog check, a nested one among them, as an older hub wrote them.
+DIALOG_CHECK_FLAGS = {"question_check": "on", "question_check.context.question_min": 300,
+                      "question_check.plain_names": "off"}
+
+
+def test_an_install_that_set_the_dialog_check_loads_clean_and_a_thin_dialog_opens(home):
+    with given("a settings file from an older hub that turned the dialog check on with its own values"):
+        home.install()
+        data = home.settings() if os.path.exists(home.user_file) else {"version": 1, "flags": {}}
+        data.setdefault("flags", {}).update({name: {"by": "user", "value": value}
+                                             for name, value in DIALOG_CHECK_FLAGS.items()})
+        home.write_json(home.user_file, data)
+    with then("the settings load, and neither the flag list nor the doctor names the check"):
+        shown = home.show("--all")["flags"]
+        assert not [name for name in shown if name.startswith("question_check")]
+        assert "away_guard" in shown
+        assert "question_check" not in home.step("doctor", check=False).stdout
+    with and_("the check can not be turned on again"):
+        refused = home.step("on", "question_check", check=False)
+        assert refused.returncode == 1 and "no flag named" in refused.stderr
+    with when("a chat opens a dialog with a two-word question and bare options"):
+        thin = ask(home, [question("Ship it?", [{"label": "Yes", "description": ""},
+                                                {"label": "No", "description": ""}])])
+    with then("it opens with no refusal, no ask and no note, and hub records no signal for it"):
+        assert thin.ran and not thin.refused and thin.reason == "" and thin.context == ""
+        assert not thin.output.get("hookSpecificOutput", {}).get("permissionDecision")
+        assert not [line for line in home.signals() if "question_check" in json.dumps(line)]
+        assert home.errors() == ""
+    with when("the user changes any value, so hub writes the settings file"):
+        home.step("set", "tuner.tune.every_hours", "48")
+    with then("the file holds the new value and no longer names the check"):
+        flags = home.settings()["flags"]
+        assert flags["tuner.tune.every_hours"]["value"] == 48
+        assert not [name for name in flags if name.startswith("question_check")]
