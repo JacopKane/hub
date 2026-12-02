@@ -6,12 +6,13 @@ is the real `tasks` command reading the files the hooks wrote.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 
 import pytest
 
-from conftest import load_fixture
+from conftest import PLUGIN, load_fixture
 from dialogs import prompt
 from steps import and_, given, then, when
 from test_dispatch_order import EveryToolGroup
@@ -20,6 +21,18 @@ PART = "task_list"
 GLYPHS = "▶✓✗■?"
 EMPTY = "No tasks yet. Agents, background jobs, questions, waits and timers show up here when they start."
 NOON = 1794312000  # Tue 10 Nov 2026 12:00 UTC, so "today" never crosses midnight in a test
+# A made-up gate that refuses a question dialog with no options. It runs after the task list, as a real
+# gate would, so the task list only knows after every part answered whether the dialog opens.
+QUESTION_GATE = {"$schema": "../../../../schema/part.schema.json", "id": "ask_gate", "family": "gates",
+                 "kind": "hook", "default": "on", "runs_in": ["claude_code"],
+                 "handlers": {"PreToolUse": {"tools": ["AskUserQuestion"]}},
+                 "does": "Refuses a question dialog with no options."}
+QUESTION_GATE_CODE = '''
+def handle(event, hook_input, flags, answer):
+    questions = hook_input.get("tool_input", {}).get("questions", [])
+    if any(not question.get("options") for question in questions):
+        answer.refuse("Give each question its options.")
+'''
 
 
 def transcript_path(home, session):
@@ -555,6 +568,34 @@ def test_a_question_dialog_without_a_question_list_is_named_by_its_call(tasks_on
         send(home, ask)
     with then("the question still opens, named by its call"):
         assert by_key(home)["toolu_lab0002"]["title"] == "toolu_lab0002"
+
+
+def test_a_question_another_part_refuses_opens_nothing_and_the_next_one_still_opens(home, tmp_path):
+    source = os.path.join(str(tmp_path), "plugin-with-gate")
+    with given("the task list is on, with a gate that refuses a question dialog with no options"):
+        shutil.copytree(PLUGIN, source, ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(source, "parts", "ask_gate"))
+        with open(os.path.join(source, "parts", "ask_gate", "part.json"), "w") as handle:
+            json.dump(QUESTION_GATE, handle)
+        with open(os.path.join(source, "parts", "ask_gate", "handler.py"), "w") as handle:
+            handle.write(QUESTION_GATE_CODE)
+        home.install(source)
+        home.step("on", PART)
+        home.env["HUB_NOW"] = str(NOON)
+    with when("a chat opens a dialog whose question has no options"):
+        full = payload(home, "PreToolUse.AskUserQuestion.json")
+        bare = dict(full, tool_use_id="toolu_lab0090",
+                    tool_input={"questions": [dict(full["tool_input"]["questions"][0], options=[])]})
+        refused = send(home, bare)
+    with then("the gate refuses it, and the task list has no question"):
+        assert refused.refused and refused.reason == "Give each question its options."
+        assert listed(home) == []
+    with when("the chat opens the same dialog with its options"):
+        opened = send(home, payload(home, "PreToolUse.AskUserQuestion.json"))
+    with then("it runs, and the task list shows it as a question that waits on the user"):
+        task = by_key(home)["toolu_lab0002"]
+        assert opened.ran and (task["kind"], task["state"]) == ("question", "waiting_on_you")
+        assert len(listed(home)) == 1
 
 
 def test_a_permission_prompt_needs_you_until_the_call_runs(tasks_on):
