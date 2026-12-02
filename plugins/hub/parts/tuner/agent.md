@@ -37,7 +37,7 @@ An option changes the profile of this machine with `machine`, or flags with `fla
 
 ## Tuning
 
-Sometimes the brief holds a list of changes hub's rules found, one per line, such as `- link_check off: you went past it 9 times`. Then reply with only `{"pick": ["link_check"]}`, naming the changes to make. hub makes only changes from the list, and it never changes a flag the user set by hand.
+Sometimes the brief holds a list of changes hub's rules found, one per line, such as `- path_rules off: you went past it 9 times`. Then reply with only `{"pick": ["path_rules"]}`, naming the changes to make. hub makes only changes from the list, and it never changes a flag the user set by hand.
 
 - Pick a change when its reason shows the user does not want the flag. Leave out a change you are unsure of. The rules list it again if the signals go on.
 <!-- hub:section tuner.tune.instructions.one_line -->

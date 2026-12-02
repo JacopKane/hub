@@ -15,7 +15,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 10,
-    "parts_total": 33,
+    "parts_total": 32,
     "start_text": 1210
   },
   "strip": [
@@ -545,7 +545,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "rules",
       "parts_on": 2,
-      "parts_total": 7,
+      "parts_total": 6,
       "parts": [
         {
           "id": "hub_style",
@@ -578,23 +578,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "stage": null,
-          "children": []
-        },
-        {
-          "id": "link_check",
-          "name": "link_check",
-          "depth": 0,
-          "does": "Sends a reply back once when it names a PR, issue or ticket without a link, or a local file the terminal can not open, so every reference can be opened.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
           "stage": null,
           "children": []
         },

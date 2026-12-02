@@ -15,8 +15,10 @@ never changes the body. The kinds:
 - missing_not_tested: the testing part has no line on what was not tested.
   Its line is the heading's.
 - mention: an @ before a name, outside code and links.
-- bare_reference: a PR, issue or ticket without a link, found the way
-  link_check finds one in a reply.
+- bare_reference: a PR, issue or ticket without a link, or a path that
+  starts with ~/ or ./, outside code blocks, links and URLs. A colour such as
+  "colour: #123456" is not a PR, and a prefix in TICKET_SKIP, such as UTF in
+  UTF-8, is not a ticket.
 - em_dash: an em dash on any line, code too.
 
 A body with more than 240 words outside code blocks, details blocks and
@@ -24,7 +26,6 @@ HTML comments, which is more than a minute's read, gets a notice. A notice
 is not a finding. The exit code is 0 without findings, 1 with one and 2 on
 wrong words.
 """
-import importlib.util
 import json
 import os
 import re
@@ -58,7 +59,7 @@ NEAR_MISSES = {"how it s tested", "how its tested", "how this was tested", "how 
 # A line on what was not tested, searched in the testing part up to the next heading of its level or higher.
 NOT_TESTED = re.compile(r"(?i)\b(not|un)[ -]?tested\b|\bleft out\b|\bnot (covered|run|checked)\b"
                         r"|\bno (smoke run|bdd|scenarios?)\b|\bdid(?: not|n['\u2019]?t) test\b")
-# Unlike link_check's LINK, this one keeps the link text, so a mention in it still counts.
+# This one keeps the link text, so a mention in it still counts.
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 MENTION = re.compile(r"(?<![\w@.+/-])@[A-Za-z0-9][\w-]*")
 WORD = re.compile(r"\S+")
@@ -67,46 +68,46 @@ TEMPLATE_FOLDER = "pull_request_template"
 TEMPLATE_PLACES = ("", ".github", "docs")
 
 
-def link_check():
-    """link_check's handler, read from its own folder, so both find the same bare references."""
-    spec = importlib.util.spec_from_file_location("hub_link_check", os.path.join(PARTS_DIR, "link_check", "handler.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+URL = re.compile(r"<?https?://[^\s>)\]]+>?")
+# A link with its text, which bare_references leaves out whole.
+WHOLE_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
+PR = re.compile(r"(?<![\w/&#])#(\d{1,6})(?![\w-])")
+PR_WORD = re.compile(r"\bPR\s+(\d+)\b")
+ISSUE_REPO = re.compile(r"(?<![\w/])[\w.-]+/[\w.-]+#\d+\b")
+ISSUE_WORD = re.compile(r"\b[Ii]ssue\s+#?(\d+)\b")
+TICKET = re.compile(r"(?<![\w/-])([A-Z][A-Z0-9]{1,9})-(\d+)(?![\w-])")
+TICKET_SKIP = {"UTF", "SHA", "ISO", "AES", "RSA", "TLS", "SSL", "HTTP", "IPV", "MP", "ES"}
+COLOUR_BEFORE = re.compile(r"(colou?r|fill|stroke|background|border|bg|hex)\s*:?\s*$", re.I)
+# A path that starts with ~/ or ./ runs to the first space, quote, bracket, comma or semicolon,
+# and never ends on a full stop or colon.
+HOME_PATH = re.compile(r"(?<![\w/.~-])(?:~/|\./)[^\s`'\"()\[\]<>,;]+(?<![.:])")
 
 
-# The check uses link_check's FENCE, INLINE_CODE and URL patterns and its bare_references,
-# so both read a body the same way.
-REFERENCES = link_check()
+def bare_references(line):
+    """The bare PR, issue and ticket references and the ~/ or ./ paths in one line, in that order.
 
-
-class TicketValues:
-    """The flags link_check's bare_references reads: every kind on, and its ticket lists."""
-
-    def __init__(self, flags):
-        self.values = {}
-        for name in ("prefixes", "skip"):
-            record = flags.get(f"link_check.tickets.{name}") or {}
-            self.values[f"link_check.tickets.{name}"] = record.get("value")
-        if self.values.get("link_check.tickets.skip") is None:
-            with open(os.path.join(PARTS_DIR, "link_check", "part.json"), encoding="utf-8") as handle:
-                manifest = json.load(handle)
-            tickets = next(child for child in manifest["children"] if child["id"] == "tickets")
-            for child in tickets["children"]:
-                self.values[f"link_check.tickets.{child['id']}"] = child["default"]
-
-    def runs(self, _flag_id):
-        return True
-
-    def value(self, flag_id):
-        return self.values.get(flag_id)
+    References are looked for outside inline code. Paths are looked for in inline code too,
+    since a path in backticks opens no better.
+    """
+    body = URL.sub(" ", WHOLE_LINK.sub(" ", INLINE_CODE.sub(" ", line)))
+    found = ISSUE_REPO.findall(body) + [match.group(0) for match in ISSUE_WORD.finditer(body)]
+    for match in PR.finditer(body):
+        before = body[max(0, match.start() - 20):match.start()]
+        if not COLOUR_BEFORE.search(before) and not ISSUE_WORD.search(before + match.group(0)):
+            found.append(match.group(0))
+    found += [match.group(0) for match in PR_WORD.finditer(body)]
+    found += [match.group(0) for match in TICKET.finditer(body) if match.group(1) not in TICKET_SKIP]
+    found += HOME_PATH.findall(URL.sub(" ", WHOLE_LINK.sub(" ", line)).replace("`", " "))
+    return found
 
 
 def plain_lines(body):
     """The body's lines with fenced code and HTML comments blanked, so line numbers stay."""
     lines, fenced, in_comment = [], None, False
     for line in body.split("\n"):
-        match = REFERENCES.FENCE.match(line)
+        match = FENCE.match(line)
         if fenced:
             if match and match.group(1)[0] == fenced[0] and len(match.group(1)) >= len(fenced):
                 fenced = None
@@ -270,15 +271,13 @@ def check(body, cwd):
     findings += [{"kind": "missing_heading", "line": None, "heading": heading} for heading in missing]
     tested = tested_part(body, cwd, testing_needed)
     findings += tested["findings"]
-    tickets = TicketValues(flags)
     lines = plain_lines(body)
     for number, line in enumerate(body.split("\n"), 1):
         plain = lines[number - 1]
-        words = REFERENCES.URL.sub(" ", LINK.sub(lambda match: " " + match.group(1) + " ",
-                                                 REFERENCES.INLINE_CODE.sub(" ", plain)))
+        words = URL.sub(" ", LINK.sub(lambda match: " " + match.group(1) + " ", INLINE_CODE.sub(" ", plain)))
         if MENTION.search(words):
             findings.append({"kind": "mention", "line": number})
-        if REFERENCES.bare_references(plain, tickets):
+        if bare_references(plain):
             findings.append({"kind": "bare_reference", "line": number})
         if DASH in line:
             findings.append({"kind": "em_dash", "line": number})
