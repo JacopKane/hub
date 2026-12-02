@@ -294,6 +294,34 @@ def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptio
         assert topic in copy
 
 
+def test_a_change_to_hub_is_done_only_when_it_works_in_the_coordinator_chat_itself(home):
+    with given("the coordinator is on, so the follow_through section runs"):
+        coordinator_on(home)
+        link = os.path.join(home.root, ".claude", "skills", "hub-coordinator")
+        with open(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+        follow = shipped.split("<!-- hub:section coordinator.instructions.follow_through -->\n")[1]
+        follow = follow.split("<!-- hub:end -->")[0]
+    with then("a change to hub is done only when it is merged, installed and seen working in this chat"):
+        done = next(line for line in follow.splitlines() if "A change to hub itself is done only when" in line)
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            assert done in handle.read()
+        assert "merged" in done and "installed in the plugin" in done
+        assert "seen working in this coordinator chat" in done
+    with and_("a green suite, a merged PR or a topic chat where it works is named as not enough, with the reason"):
+        assert "green suite" in done and "merged PR" in done and "topic chat" in done
+        assert "not enough" in done and "because" in done
+    with and_("the rule sits with the other done rules, before the line for reviews and questions"):
+        assert done.index("A change to hub itself") > done.index("never show it as done")
+        assert done.index("A change to hub itself") < done.index("a review, a PR answer or a question")
+        assert DASH not in done
+    with when("the user turns off coordinator.instructions.follow_through"):
+        home.step("off", "coordinator.instructions.follow_through")
+    with then("the rule leaves the built skill with its section"):
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            assert "A change to hub itself is done only when" not in handle.read()
+
+
 DAY = 86400
 NOW = 1_800_000_000
 
