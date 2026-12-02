@@ -1,0 +1,1 @@
+--from is only for a script outside a chat. A note sent from a chat is always from that chat.

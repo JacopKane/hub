@@ -1,0 +1,1 @@
+--from cannot be user, coordinator or {name}, so no note can look like it came from them.

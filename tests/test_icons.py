@@ -37,6 +37,9 @@ def test_every_glyph_is_one_cell_wide_and_has_a_plain_word(home):
                 assert unicodedata.east_asian_width(character) not in ("W", "F"), icon
                 assert not is_emoji_default(character) and character != "️", icon
             assert icon["plain"].strip() and icon["label"].strip() and icon["meaning"].strip(), icon
+    with and_("the unread icon means notes for the user or a chat on this machine, since mail has no sync"):
+        unread = next(icon for icon in icons if icon["id"] == "unread")
+        assert (unread["glyph"], unread["meaning"]) == ("✉", "Unread notes for the user or for a chat.")
     with and_("hub board --plain prints no glyph from the table"):
         home.install()
         home.step("on", "chat_board")
