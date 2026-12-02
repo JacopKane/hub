@@ -29,6 +29,18 @@
       ]
     },
     {
+      "id": "archive",
+      "kind": "behavior",
+      "default": "on",
+      "text": "text/archived.md",
+      "cost": "per use",
+      "does": "When the notes file grows past its limit, its older dated lines move unchanged and in order to a file beside it, named after it with -archive added, so agents read less. Rules, facts, undated lines and the newest 20 KB stay.",
+      "children": [
+        {"id": "above_bytes", "kind": "option", "type": "number", "default": 56320,
+         "does": "The size of the notes file, in bytes, above which older lines move."}
+      ]
+    },
+    {
       "id": "stay_line",
       "kind": "behavior",
       "default": "on",
