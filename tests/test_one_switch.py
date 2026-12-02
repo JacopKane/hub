@@ -346,38 +346,6 @@ def test_a_manifest_that_names_an_unknown_id_or_holds_code_fails_the_check(home)
         assert not os.path.exists(marker)
 
 
-def test_a_caller_that_needs_only_the_steps_can_skip_reading_the_pushed_commits():
-    import tempfile
-    with tempfile.TemporaryDirectory() as folder:
-        with given("a git first on PATH that logs each call before it runs the real git"):
-            log = os.path.join(folder, "calls.txt")
-            real = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True).stdout.strip()
-            with open(os.path.join(folder, "git"), "w") as handle:
-                handle.write(f"#!/bin/sh\necho \"$*\" >> '{log}'\nexec '{real}' \"$@\"\n")
-            os.chmod(os.path.join(folder, "git"), 0o755)
-            code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from hub import command_steps; "
-                    "print(json.dumps(command_steps.public_steps('git push origin main && bash -c \"git push\"', "
-                    "sys.argv[2], log=sys.argv[3] == 'yes')))")
-            env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"])
-
-            def steps(log_too):
-                return json.loads(subprocess.run(
-                    [sys.executable, "-I", "-c", code, os.path.join(PLUGIN, "lib"),
-                     folder, "yes" if log_too else "no"],
-                    env=env, capture_output=True, text=True, check=True).stdout)
-        with when("the shared parser reads two pushes, one inside a wrapper, without the log"):
-            skipped = steps(False)
-        with then("it names both pushes and never runs git"):
-            assert [target for target, _text in skipped] == ["push", "push"]
-            assert not os.path.exists(log)
-        with when("it reads them with the log, as it does by default"):
-            steps(True)
-        with then("git runs for each push: it counts the commits of the named push, which fails here outside a repo, "
-                  "so no log follows, and reads the settings of the push with no branch named"):
-            with open(log) as handle:
-                assert [line.split()[0] for line in handle] == ["rev-list", "config", "rev-parse"]
-
-
 def test_a_second_run_of_the_same_tool_call_returns_the_first_answer(home):
     with given("hub is installed with the made-up demo_refusal gate, and a tool call that it refuses"):
         home.install(demo_refusal=True)

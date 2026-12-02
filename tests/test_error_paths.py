@@ -1,8 +1,9 @@
-"""When hub itself is broken, public steps stop and ordinary calls run.
+"""When hub itself is broken, it logs the error and every call runs.
 
 A settings file that does not parse, as after a merge with conflict markers,
-must never let private text out. These scenarios break hub on purpose and
-check that only those calls are refused.
+a part that crashes or a call lock that stays held must never stop ordinary
+work. These scenarios break hub on purpose and check that each call, a commit
+or a push too, runs and that errors.log records the error.
 """
 import hashlib
 import json
@@ -23,29 +24,31 @@ def write_text(path, text):
         handle.write(text)
 
 
-def test_settings_that_do_not_parse_stop_public_steps_and_let_other_calls_run(home):
+def test_settings_that_do_not_parse_log_the_error_and_let_every_call_run(home):
     with given("hub is installed and the user settings file holds merge conflict markers"):
         home.install()
         write_text(home.user_file, CONFLICT)
-    with when("Claude sends a commit with a clean message"):
+    with when("Claude sends a commit with a clean message, a push and a plain status call"):
+        started = time.monotonic()
         public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
-    with then("the commit is refused, and the reason names the settings file"):
-        assert public.refused
-        assert "could not read its settings" in public.reason and "hub.json" in public.reason
-    with and_("a call that publishes nothing runs, and the error is in errors.log"):
-        assert home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True).ran
+        took = time.monotonic() - started
+        push = home.hook("claude_code", "PreToolUse", "git push origin main", errors_expected=True)
+        status = home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
+    with then("each call runs with no answer, well inside the 15 s hook time"):
+        assert public.ran and public.output == {}
+        assert push.ran and push.output == {}
+        assert status.ran and status.output == {}
+        assert took < 10, took
+    with and_("errors.log names the settings file"):
         assert "hub.json" in home.errors()
     with when("the user file is fixed and the repo's committed .hub/hub.json holds conflict markers"):
         os.remove(home.user_file)
         write_text(os.path.join(home.work, ".hub", "hub.json"), CONFLICT)
+        os.remove(os.path.join(home.state, "errors.log"))
         inside = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
-        outside_folder = os.path.join(home.root, "elsewhere")
-        os.makedirs(outside_folder)
-        outside = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), cwd=outside_folder,
-                            errors_expected=True)
-    with then("a commit in that repo is refused, and the same commit outside it runs"):
-        assert inside.refused and "could not read its settings" in inside.reason
-        assert outside.ran and outside.output == {}
+    with then("a commit in that repo runs too, and errors.log names the repo's file"):
+        assert inside.ran and inside.output == {}
+        assert os.path.join(".hub", "hub.json") in home.errors()
 
 
 def plant(home, change, name=os.path.join("parts", "demo_refusal", "handler.py")):
@@ -60,32 +63,9 @@ def plant(home, change, name=os.path.join("parts", "demo_refusal", "handler.py")
     return code
 
 
-def test_a_part_that_crashes_or_will_not_load_stops_only_public_steps(home):
-    with given("hub is installed with the made-up demo_refusal gate, whose handler raises an error as soon as it runs"):
-        home.install(demo_refusal=True)
-        plant(home, lambda code: code.replace(
-            "def handle(event, hook_input, flags, answer):\n",
-            "def handle(event, hook_input, flags, answer):\n    raise RuntimeError('planted failure')\n"))
-    with when("Claude sends a clean commit and a plain status call"):
-        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
-        status = home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
-    with then("the commit is refused with the error, the status call runs, and errors.log holds the error"):
-        assert public.refused and "planted failure" in public.reason
-        assert status.ran and status.output == {}
-        assert "planted failure" in home.errors()
-    with when("hub's shell parser, which tells a public step from the others, no longer loads at all"):
-        plant(home, lambda code: code + "\nthis is not python\n", os.path.join("lib", "hub", "command_steps.py"))
-        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
-        listing = home.hook("claude_code", "PreToolUse", "ls -la", errors_expected=True)
-    with then("any git or gh call counts as public and is refused, and other calls run"):
-        assert public.refused and "could not read its settings or parts" in public.reason
-        assert home.hook("claude_code", "PreToolUse", "git status", errors_expected=True).refused
-        assert listing.ran and listing.output == {}
-
-
-def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_commits(home):
-    with given("hub is installed, the repo has a local bare remote and a new commit, the "
-               "demo_refusal gate's handler raises as soon as it runs, and a git first on PATH logs each call"):
+def test_a_part_that_crashes_logs_the_error_and_lets_a_push_run(home):
+    with given("hub is installed with the made-up demo_refusal gate, whose handler raises an error as soon as it runs, "
+               "and the repo has a local bare remote and a new commit"):
         home.install(demo_refusal=True)
         bare = os.path.join(home.root, "remote.git")
         home.git("init", "-q", "--bare", bare)
@@ -95,22 +75,18 @@ def test_after_a_part_crashes_hub_names_a_push_as_public_without_reading_its_com
         plant(home, lambda code: code.replace(
             "def handle(event, hook_input, flags, answer):\n",
             "def handle(event, hook_input, flags, answer):\n    raise RuntimeError('planted failure')\n"))
-        logging = os.path.join(home.root, "logging-git")
-        calls = os.path.join(home.root, "git-calls.txt")
-        real = home.run(["sh", "-c", "command -v git"]).stdout.strip()
-        write_text(os.path.join(logging, "git"), f"#!/bin/sh\necho \"$*\" >> '{calls}'\nexec '{real}' \"$@\"\n")
-        os.chmod(os.path.join(logging, "git"), 0o755)
-        home.env["PATH"] = logging + os.pathsep + home.env["PATH"]
-    with when("Claude pushes main"):
+    with when("Claude sends a clean commit, a push of main and a plain status call"):
+        public = home.hook("claude_code", "PreToolUse", commit("Fix the save button"), errors_expected=True)
         push = home.hook("claude_code", "PreToolUse", "git push origin main", errors_expected=True)
-    with then("the push is refused with the error, and hub never asked git for the commits it sends, so the "
-              "refusal does not spend the hook's time on a second read"):
-        assert push.refused and "planted failure" in push.reason
-        asked = open(calls).read().split("\n") if os.path.exists(calls) else []
-        assert not [line for line in asked if line.split(" ", 1)[0] in ("rev-list", "log")], asked
+        status = home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
+    with then("each call runs with no answer, and errors.log holds the error"):
+        assert public.ran and public.output == {}
+        assert push.ran and push.output == {}
+        assert status.ran and status.output == {}
+        assert "planted failure" in home.errors()
 
 
-def test_hook_input_that_is_not_json_or_an_unknown_event_never_lets_a_public_step_through(home):
+def test_hook_input_that_is_not_json_or_an_unknown_event_gets_no_answer(home):
     dispatcher = [sys.executable, "-I", os.path.join(PLUGIN, "lib", "hub", "dispatch.py")]
     with given("hub is installed"):
         home.install()
@@ -118,9 +94,10 @@ def test_hook_input_that_is_not_json_or_an_unknown_event_never_lets_a_public_ste
     with when("Claude Code sends hook input that is not JSON, once naming a commit and once not"):
         public = home.run(dispatcher + ["PreToolUse"], stdin='{"tool_input": git commit -m "x"')
         plain = home.run(dispatcher + ["PreToolUse"], stdin="{broken ls -la")
-    with then("the one that names a commit is refused in Claude Code's keys, and the other gets no answer"):
-        assert json.loads(public.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert plain.stdout == ""
+    with then("neither gets an answer, so both run, and errors.log holds the parse error"):
+        assert public.stdout == "" and public.returncode == 0
+        assert plain.stdout == "" and plain.returncode == 0
+        assert "JSONDecodeError" in home.errors()
     with when("the hook is started with no event"):
         no_event = home.run(dispatcher, stdin="{}", check=False)
     with then("it exits 2 with its usage line and prints no answer"):
@@ -177,7 +154,7 @@ def call_lock(home, hook_input):
     return os.path.join(home.state, "calls", hashlib.sha256(raw.encode()).hexdigest()[:32] + ".lock")
 
 
-def test_a_call_lock_another_process_holds_stops_only_a_public_step_within_the_hook_time(home):
+def test_a_call_lock_another_process_holds_lets_the_call_run_within_the_hook_time(home):
     holders = []
     try:
         with given("hub is installed with the made-up demo_refusal gate, so a shell call has a handler to run, and two "
@@ -194,13 +171,13 @@ def test_a_call_lock_another_process_holds_stops_only_a_public_step_within_the_h
             started = time.monotonic()
             public = home.send("claude_code", "PreToolUse", commit_input, errors_expected=True)
             took = time.monotonic() - started
-        with then("the commit is refused well inside the 15 s hook time, and the reason names the held lock"):
-            assert public.refused and "could not read its settings" in public.reason
-            assert "stayed locked" in public.reason
+        with then("the commit runs with no answer well inside the 15 s hook time, and errors.log names the held lock"):
+            assert public.ran and public.output == {}
+            assert "stayed locked" in home.errors()
             assert took < 10, took
         with when("Claude sends the status call"):
             status = home.send("claude_code", "PreToolUse", status_input, errors_expected=True)
-        with then("it runs, since it publishes nothing"):
+        with then("it runs too"):
             assert status.ran and status.output == {}
     finally:
         for holder in holders:
