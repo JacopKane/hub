@@ -72,6 +72,9 @@ NEW_LINES = {
     "needs_from.md": (
         [],
         "Outside a chat, mail send needs --from <name>, so the note shows who left it."),
+    "needs_to.md": (
+        [],
+        "mail send needs a chat's name, coordinator or user, so the note has someone to read it."),
     "from_inside_chat.md": (
         [],
         "--from is only for a script outside a chat. A note sent from a chat is always from that chat."),

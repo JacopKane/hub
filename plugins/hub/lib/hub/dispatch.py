@@ -218,18 +218,39 @@ def with_notices(result, notices):
     return result
 
 
+def with_handover(result, notices):
+    """The answer with the chat's marked notices as the reason its reply end is blocked, after a part's own."""
+    if not notices:
+        return result
+    result = dict(result or {})
+    result["refusal"] = "\n\n".join(part for part in (result.get("refusal"), notices) if part)
+    return result
+
+
 def run(event, hook_input, tool="claude_code"):
-    """The neutral answer for one event, or None when no handler runs or hub was uninstalled."""
+    """The neutral answer for one event, or None when no handler runs or hub was uninstalled.
+
+    Kept notices go out as context at a start or a prompt. At a reply end the
+    marked ones go out as the reason the end is blocked, so a busy chat goes
+    on to them in one more turn. A reply end that such a block caused
+    (stop_hook_active) hands nothing over, so it never loops.
+    """
     if uninstall.is_out():
         return None
-    notices = ""
-    if tool == "claude_code" and event in chat_notices.EVENTS and not hook_input.get("agent_id"):
-        notices = chat_notices.take(hook_input.get("session_id"))
+    session = hook_input.get("session_id")
+    notices = marked = ""
+    if tool == "claude_code" and not hook_input.get("agent_id"):
+        if event in chat_notices.EVENTS:
+            notices = chat_notices.take(session)
+        elif event == "Stop" and not hook_input.get("stop_hook_active"):
+            marked = chat_notices.take_marked(session, chat_notices.AT_STOP)
     try:
-        return with_notices(answer_for(event, hook_input, tool), notices)
+        return with_handover(with_notices(answer_for(event, hook_input, tool), notices), marked)
     except Exception:
         if notices:  # the error answer has no room for them, so they wait for the next hook
-            chat_notices.leave(hook_input.get("session_id"), notices)
+            chat_notices.leave(session, notices)
+        if marked:
+            chat_notices.leave(session, marked, mark=chat_notices.AT_STOP)
         raise
 
 

@@ -12,8 +12,11 @@
 # It writes markers_done after every marker and after resolved.json. While
 # that mark is missing, unreadable or older than resolved.json, no marker is
 # trusted and the dispatcher starts. So does a tool name this check can not
-# read for sure. UserPromptSubmit also starts it while a notice waits for a
-# chat, since the dispatcher hands those over whichever parts run. The
+# read for sure. UserPromptSubmit and Stop also start it while a notice
+# waits for this chat, since the dispatcher hands those over whichever parts
+# run: at a prompt all of them, at a reply end the ones mail marked. Only
+# while some notice file exists is the hook input read, once, for its
+# session id; an id this check can not read for sure starts it too. The
 # dispatcher also starts when the settings changed after the last apply, or
 # when the repo has its own hub settings, since it must resolve them first,
 # and while the settings folder still has its old name, so the move happens.
@@ -60,6 +63,27 @@ asleep() {  # whether the marker $1 names only the coordinator, and no chat with
   return 0
 }
 
+own_notice() {  # starts the dispatcher when a notice waits for this chat's session
+  for notice in "$state"/chat_notices/*.jsonl; do
+    [ -e "$notice" ] || return 0
+    break
+  done
+  input=$(cat)
+  piped=1
+  rest=${input#*'"session_id"'}
+  [ "$rest" = "$input" ] && dispatch
+  case $rest in *'"session_id"'*) dispatch ;; esac
+  gap=${rest%%'"'*}
+  [ "$gap" = "$rest" ] && dispatch
+  case $gap in *:*) ;; *) dispatch ;; esac
+  case $gap in *[!\ :]*) dispatch ;; esac
+  rest=${rest#*'"'}
+  session=${rest%%'"'*}
+  case $session in ''|*[!A-Za-z0-9_-]*) dispatch ;; esac
+  [ -e "$state/chat_notices/$session.jsonl" ] && dispatch
+  return 0
+}
+
 named_tool() {  # starts the dispatcher unless the call's tool surely has no marker in the folder $1
   tools="$state/$1"
   { [ -d "$tools" ] && [ -r "$tools" ] && [ -x "$tools" ]; } || dispatch
@@ -97,18 +121,17 @@ case "$1" in
   PostToolUseFailure) marker=post_tool_use_failure_parts ;;
   UserPromptSubmit)
     marker=user_prompt_parts
-    for notice in "$state"/chat_notices/*.jsonl; do
-      [ -e "$notice" ] && dispatch
-      break
-    done ;;
-  Stop) marker=stop_parts ;;
+    own_notice ;;
+  Stop)
+    marker=stop_parts
+    own_notice ;;
   SubagentStop) marker=subagent_stop_parts ;;
   *) dispatch ;;
 esac
 if [ -e "$state/$marker" ]; then
   asleep "$state/$marker" || dispatch
   if [ "$1" = UserPromptSubmit ]; then
-    input=$(cat)
+    [ -n "$piped" ] || input=$(cat)
     piped=1
     case $input in *'"session_title"'*) dispatch ;; esac
   fi
