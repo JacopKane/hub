@@ -23,7 +23,10 @@
   until that work ends gets the stay line added at the end. Its child
   tell_sender tells the chat. A sentence that only says someone else runs a
   job in the background is no order, and neither is a wait for other work,
-  such as a review.
+  such as a review. In auto mode the brief is left as written and no note
+  comes, because auto mode judges a call whose input a hook changed on a
+  separate path that can end with no verdict. The refusal and the size
+  warning change no input, so they work in every mode.
 - broadcast: after a SendMessage that carries a rule, the sender is reminded
   to add it to the notes and pass it to every running agent. A message to
   another chat's inbox (uds:) or to a remote session is skipped, because the
@@ -392,7 +395,8 @@ def before_agent(hook_input, flags, answer):
             answer.refuse(flags.text(f"{PART}.brief_names_file").format(path=path))
             return
         answer.add_context(size_warning(path, flags))
-    if flags.runs(f"{PART}.stay_line") and orders_background(prompt) and not says_stay(prompt):
+    if (flags.runs(f"{PART}.stay_line") and hook_input.get("permission_mode") != "auto"
+            and orders_background(prompt) and not says_stay(prompt)):
         line = flags.text(f"{PART}.stay_line")
         answer.rewrite(dict(tool_input, prompt=prompt.rstrip() + "\n\n" + line))
         if flags.runs(f"{PART}.stay_line.tell_sender"):

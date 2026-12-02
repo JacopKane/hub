@@ -10,8 +10,11 @@
   chat's address failed because that chat stopped.
 
 It keeps hub's session records (sessions.note), which resolve reads. A send
-to the name of one of this chat's own subagents is left alone. The
-part never decides a permission, so the user's permission rules still apply.
+to the name of one of this chat's own subagents is left alone. In auto mode
+resolve changes nothing, because auto mode judges a call whose input a hook
+changed on a separate path that can end with no verdict; the send goes the
+native way. The part never decides a permission, so the user's permission
+rules still apply.
 """
 import glob
 import json
@@ -50,9 +53,13 @@ def own_subagent_named(name, transcript_path):
     return False
 
 
+def in_auto_mode(hook_input):
+    return hook_input.get("permission_mode") == "auto"
+
+
 def resolve(hook_input, flags, answer):
     tool_input = hook_input.get("tool_input")
-    if not flags.runs(f"{PART}.resolve") or not isinstance(tool_input, dict):
+    if not flags.runs(f"{PART}.resolve") or not isinstance(tool_input, dict) or in_auto_mode(hook_input):
         return
     to, message = tool_input.get("to"), tool_input.get("message")
     if not is_plain_name(to) or not isinstance(message, str) or not message.strip():
