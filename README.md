@@ -8,7 +8,7 @@ hub turns Claude Code into a small team that you run from one chat. Each kind of
 
 The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
 
-hub is at version 0.20.18. It is early software, so expect changes that break things.
+hub is at version 0.20.19. It is early software, so expect changes that break things.
 
 ## What works today and what is planned
 
@@ -31,7 +31,7 @@ Claude Code's own agent teams, still experimental, run teammates in parallel ins
 
 ### One chat you talk to
 
-The coordinator passes your words to the chat that owns each topic. It brings their questions back to you and follows each job to its end. It does no topic work itself, and hub refuses topic edits, test runs and commits in that chat. The status band above the prompt shows your other chats. The chat board, which starts off, shows each chat as busy, idle, offline or needs you.
+The coordinator passes your words to the chat that owns each topic. It brings their questions back to you and follows each job to its end. It does no topic work itself. The status band above the prompt shows your other chats. The chat board, which starts off, shows each chat as busy, idle, offline or needs you.
 
 ### Nothing public without your yes
 

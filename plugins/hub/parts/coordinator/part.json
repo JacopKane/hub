@@ -10,7 +10,7 @@
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},
     "SessionEnd": {"tools": []},
-    "PreToolUse": {"tools": ["AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write"]},
+    "PreToolUse": {"tools": ["Bash", "Edit", "Glob", "Grep", "Read", "Write"]},
     "PostToolUse": {"tools": ["Skill"]}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
@@ -20,19 +20,6 @@
     {"id": "start_nudge", "kind": "behavior", "default": "on", "text": "text/start_nudge.md", "cost": "per use",
      "does": "The chat with the coordinator's name is told to load hub-coordinator until it does."},
     {
-      "id": "work_guard",
-      "kind": "behavior",
-      "default": "on",
-      "text": "text/work_guard.md",
-      "cost": "none",
-      "does": "Refuses topic edits, test runs and commits in the coordinator. Its subagents and other chats pass.",
-      "children": [
-        {"id": "allowed", "kind": "option", "type": "list",
-         "default": ["*/live_notes.md", "~/.claude/projects/*/memory/*", "{state}/*"],
-         "does": "Paths the coordinator may still write, as globs. {state} is hub's state folder."}
-      ]
-    },
-    {
       "id": "delegate_nudge",
       "kind": "behavior",
       "default": "on",
@@ -41,14 +28,15 @@
       "does": "Adds one line that asks whether to delegate, after every few tool calls on one prompt.",
       "children": [
         {"id": "every", "kind": "option", "type": "number", "default": 3,
-         "does": "The line comes on every this many Read, Grep, Glob, Bash, Edit or Write calls."}
+         "does": "The line comes on every this many Read, Grep, Glob, Bash, Edit or Write calls."},
+        {"id": "allowed", "kind": "option", "type": "list",
+         "default": ["*/live_notes.md", "~/.claude/projects/*/memory/*", "{state}/*"],
+         "does": "Paths the coordinator keeps its own notes in, as globs, so work on them is not counted. {state} is hub's state folder."}
       ]
     },
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
      "does": "While board tasks are not done and have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts."},
-    {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
-     "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {
       "id": "instructions",
       "kind": "group",

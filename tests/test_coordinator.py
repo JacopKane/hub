@@ -8,9 +8,6 @@ dispatcher in a temporary HOME. The chat listing is a fake `claude agents
 import json
 import os
 import re
-import subprocess
-import sys
-import time
 
 import pytest
 
@@ -48,154 +45,81 @@ QUESTION = {"questions": [{"question": "Which colour?", "header": "Colour", "mul
                                        {"label": "Red", "description": "Loud"}]}]}
 
 
-def test_a_lobby_chat_is_refused_topic_work_and_a_web_chat_is_not(home, chats):
+HIS_PATHS = ["*/live-notes.md", "*/ledger.md", "*/findings.md", "~/.claude/mailbox/*",
+             "~/.claude/projects/*/memory/*", "{state}/*"]
+OLD_GUARDS = ("coordinator.work_guard", "coordinator.question_guard")
+
+
+def test_the_removed_guards_leave_no_trace_and_their_old_settings_load_clean(home, chats):
     source = os.path.join(home.work, "app.py")
-    with given("the coordinator is on and named LOBBY, and LOBBY and WEB run"):
+    with given("settings from an older hub that set both coordinator guards, with the user's own bookkeeping paths"):
         coordinator_on(home)
-        chats.start("LOBBY", title="LOBBY")
-        chats.start("WEB", title="WEB")
-    with when("LOBBY edits a file in the repo, runs the tests or makes a commit"):
-        calls = [chats.tool("LOBBY", "Edit", {"file_path": source, "old_string": "a", "new_string": "b"}),
-                 chats.tool("LOBBY", "Write", {"file_path": source, "content": "print(1)\n"}),
-                 chats.tool("LOBBY", "Bash", {"command": "cd work && python3 -m pytest -q tests"}),
-                 chats.tool("LOBBY", "Bash", {"command": "npm test"}),
-                 chats.tool("LOBBY", "Bash", {"command": "git -C work/demo commit -m 'Fix it'"})]
-    with then("each call is refused, and the reason says to send the work to the chat that owns it"):
-        assert [call.refused for call in calls] == [True] * 5
-        for call in calls:
-            assert "LOBBY" in call.reason and "owns the work" in call.reason
-        assert calls[0].reason == part_text(home, "work_guard.md").format(name="LOBBY")
-    with and_("a command that only reads, and a git step that is not a commit, run"):
-        assert chats.tool("LOBBY", "Bash", {"command": "grep -n pytest README.md"}).ran
-        assert chats.tool("LOBBY", "Bash", {"command": "git log --oneline -3"}).ran
-    with when("LOBBY writes its live notes, a subagent of LOBBY edits the file, and WEB edits it"):
-        notes = chats.tool("LOBBY", "Write", {"file_path": notes_path(home, "LOBBY"), "content": "- a fact\n"})
-        subagent = chats.tool("LOBBY", "Edit", {"file_path": source, "old_string": "a", "new_string": "b"},
-                              agent_id="agent-1", agent_type="builder")
-        web = chats.tool("WEB", "Edit", {"file_path": source, "old_string": "a", "new_string": "b"})
-    with then("all three run"):
-        assert [notes.ran, subagent.ran, web.ran] == [True, True, True]
-    with and_("LOBBY may also write its memory folder"):
-        memory = os.path.join(home.root, ".claude", "projects", "demo", "memory", "fact.md")
-        assert chats.tool("LOBBY", "Write", {"file_path": memory, "content": "x"}).ran
-    with and_("the work guard lets LOBBY write hub's state folder"):
-        state_note = {"file_path": os.path.join(home.state, "note.md"), "content": "x"}
-        assert chats.tool("LOBBY", "Write", state_note).ran
-
-
-def test_the_coordinator_is_on_by_default_until_turned_off_and_its_name_defaults_to_hub(home, chats):
-    source = os.path.join(home.work, "app.py")
-    edit = {"file_path": source, "old_string": "a", "new_string": "b"}
-    with given("hub is installed with the coordinator at its default, and a chat named hub runs and is listed"):
-        home.install()
-        chats.start("HUB", title="hub")
-        chats.set_listing([chats.row("hub", pid=os.getpid(), session=SESSIONS["HUB"])])
-    with then("the chat named hub is refused, whatever the case of its name"):
-        assert chats.tool("HUB", "Edit", edit).refused
-    with when("the user turns the coordinator off in /hub"):
-        home.step_from_mod("off", "coordinator")
-    with then("the chat edits freely"):
-        assert chats.tool("HUB", "Edit", edit).ran
-    with when("the user switches the coordinator on again and leaves its name alone"):
-        home.step("on", "coordinator")
-    with then("the chat named hub is refused again"):
-        assert chats.tool("HUB", "Edit", edit).refused
-    with when("WEB is renamed to HUB in the middle of its session"):
-        chats.start("WEB", title="WEB")
-        before = chats.tool("WEB", "Edit", edit)
-        chats.send("WEB", "UserPromptSubmit", prompt="carry on", session_title="HUB")
-    with then("its next edit is refused, and the one before it ran"):
-        assert before.ran and chats.tool("WEB", "Edit", edit).refused
-    with when("a chat that started before hub has no record, and the listing names it HUB"):
-        chats.set_listing([chats.row("hub", pid=os.getpid(), session=SESSIONS["HUB"]),
-                           chats.row("HUB", pid=os.getpid(), session=SESSIONS["API"])])
-        api = chats.tool("API", "Edit", edit)
-    with then("it is refused too, from the listing"):
-        assert api.refused
-    with when("the user switches coordinator.work_guard off in /hub"):
-        home.step_from_mod("off", "coordinator.work_guard")
-    with then("the chat named hub edits freely again"):
-        assert chats.tool("HUB", "Edit", edit).ran
-
-
-def test_with_a_live_lobby_a_question_in_web_goes_to_lobby(home, chats):
-    with given("LOBBY is live on this machine, with an inbox, and the listing shows LOBBY and WEB"):
-        coordinator_on(home)
+        data = home.settings()
+        data["flags"].update({"coordinator.work_guard": {"value": "on", "by": "user"},
+                              "coordinator.work_guard.allowed": {"value": HIS_PATHS, "by": "model"},
+                              "coordinator.question_guard": {"value": "on", "by": "user"}})
+        home.write_json(home.user_file, data)
+    with when("the switch step shows the flags and then changes another one"):
+        shown = json.dumps(home.show("--all"))
+        home.step("set", "coordinator.delegate_nudge.every", "1")
+    with then("no guard id is listed or reported, the written file no longer holds them, "
+              "and the user's paths now belong to the delegate nudge"):
+        assert not [guard for guard in OLD_GUARDS if guard in shown]
+        flags = home.settings()["flags"]
+        assert not [flag for flag in flags if flag.startswith(OLD_GUARDS)]
+        assert flags["coordinator.delegate_nudge.allowed"] == {"value": HIS_PATHS, "by": "model"}
+        assert not os.path.exists(os.path.join(home.plugin, "parts", "coordinator", "text", "work_guard.md"))
+        assert not os.path.exists(os.path.join(home.plugin, "parts", "coordinator", "text", "question_guard.md"))
+    with given("LOBBY is live with an inbox, WEB runs, and the listing shows both"):
         lobby = chats.start("LOBBY", title="LOBBY", live=True, inbox=True)
         chats.start("WEB", title="WEB")
         chats.set_listing([chats.row("LOBBY", pid=lobby.pid), chats.row("WEB", pid=os.getpid())])
-    with when("WEB opens a question dialog"):
-        asked = chats.tool("WEB", "AskUserQuestion", QUESTION)
-    with then("it is refused, and the reason names LOBBY's address and asks for the whole question"):
-        assert asked.refused
-        assert "uds:" + lobby.address in asked.reason
-        assert "whole question" in asked.reason
-        assert asked.reason == part_text(home, "question_guard.md").format(
-            name="LOBBY", address="uds:" + lobby.address, urgent="[urgent]")
-    with and_("LOBBY itself opens its dialog, and a subagent's dialog is left alone"):
-        assert chats.tool("LOBBY", "AskUserQuestion", QUESTION).ran
-        assert chats.tool("WEB", "AskUserQuestion", QUESTION, agent_id="agent-2").ran
-    with when("LOBBY's process ends"):
-        lobby.end()
-    with then("WEB's next dialog opens, though the listing still shows LOBBY"):
-        assert chats.tool("WEB", "AskUserQuestion", QUESTION).ran
-    with when("another process takes LOBBY's old pid in hub's record"):
-        stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        try:
-            record_path = os.path.join(home.state, "sessions", SESSIONS["LOBBY"] + ".json")
-            with open(record_path) as handle:
-                record = json.load(handle)
-            record["pid"] = stranger.pid
-            with open(record_path, "w") as handle:
-                json.dump(record, handle)
-            chats.set_listing([chats.row("LOBBY", pid=stranger.pid), chats.row("WEB", pid=os.getpid())])
-            reused = chats.tool("WEB", "AskUserQuestion", QUESTION)
-        finally:
-            stranger.kill()
-            stranger.wait()
-    with then("the reused pid does not count as LOBBY, and the dialog opens"):
-        assert reused.ran
+    with when("LOBBY edits a repo file, runs the tests and commits, and WEB opens a question dialog"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="fix it here")
+        calls = [chats.tool("LOBBY", "Edit", {"file_path": source, "old_string": "a", "new_string": "b"}),
+                 chats.tool("LOBBY", "Write", {"file_path": source, "content": "print(1)\n"}),
+                 chats.tool("LOBBY", "Bash", {"command": "cd work && python3 -m pytest -q tests"}),
+                 chats.tool("LOBBY", "Bash", {"command": "git -C work/demo commit -m 'Fix it'"}),
+                 chats.tool("WEB", "AskUserQuestion", QUESTION)]
+    with then("each call runs, with no refusal and no blocked signal"):
+        assert [call.ran for call in calls] == [True] * len(calls)
+        assert "blocked" not in json.dumps(home.signals())
+    with when("LOBBY appends to its ledger, one of the user's paths, and then reads a repo file"):
+        ledger = chats.tool("LOBBY", "Write", {"file_path": os.path.join(home.work, "ledger.md"), "content": "x"})
+        read = chats.tool("LOBBY", "Read", {"file_path": source})
+    with then("the ledger write carries no delegate line, and the repo read does"):
+        line = part_text(home, "delegate_nudge.md").format(name="LOBBY")
+        assert line not in ledger.context and line in read.context
 
 
-def test_a_lobby_that_started_before_hub_gets_questions_by_its_name_from_its_next_prompt(home, chats):
-    with given("LOBBY started before hub was on, so only the listing knows it"):
-        coordinator_on(home)
-        chats.start("WEB", title="WEB")
-        chats.set_listing([chats.row("LOBBY", pid=os.getpid()), chats.row("WEB", pid=os.getpid())])
-    with when("WEB opens a question dialog"):
-        early = chats.tool("WEB", "AskUserQuestion", QUESTION)
-    with then("the dialog opens, since the coordinator's hooks sleep while no chat they know has its name"):
-        assert early.ran and chats.listing_calls() == 0
-    with when("the user types in LOBBY, and WEB opens a question dialog"):
-        chats.send("LOBBY", "UserPromptSubmit", prompt="carry on", session_title="LOBBY")
-        asked = chats.tool("WEB", "AskUserQuestion", QUESTION)
-    with then("it is refused, and the address is LOBBY's name from the listing"):
-        assert asked.refused and "at address LOBBY." in asked.reason
-    with when("the listing shows LOBBY with no process, as a chat that has ended"):
-        chats.set_listing([chats.row("LOBBY"), chats.row("WEB", pid=os.getpid())])
-    with then("the dialog opens"):
-        assert chats.tool("WEB", "AskUserQuestion", QUESTION).ran
-
-
-@pytest.mark.parametrize("failure", ["slow", "error"])
-def test_a_slow_or_failing_listing_allows_the_dialog_with_one_line(home, chats, failure):
-    with given(f"the listing is {failure}, and LOBBY is live"):
-        coordinator_on(home)
-        lobby = chats.start("LOBBY", title="LOBBY", live=True, inbox=True)
-        rows = [chats.row("LOBBY", pid=lobby.pid)]
-        chats.set_listing(rows, delay=5 if failure == "slow" else 0, exit_code=0 if failure == "slow" else 3)
-    with when("WEB opens a question dialog twice"):
-        started = time.monotonic()
-        first = chats.tool("WEB", "AskUserQuestion", QUESTION)
-        took = time.monotonic() - started
-        second = chats.tool("WEB", "AskUserQuestion", QUESTION)
-    with then("both dialogs open, the first within the listing's time limit"):
-        assert first.ran and second.ran
-        assert took < 4
-    with and_("one line in the doctor log names the failed listing"):
-        lines = chats.doctor_log()
-        assert len(lines) == 1 and "claude agents --json" in lines[0]
-        assert chats.listing_calls() == 1
+def test_the_coordinator_is_on_by_default_until_turned_off_and_its_name_defaults_to_hub(home, chats):
+    nudge = None
+    with given("hub is installed with the coordinator at its default, and a chat named hub runs and is listed"):
+        home.install()
+        nudge = part_text(home, "start_nudge.md").format(name="HUB")
+        started = chats.start("HUB", title="hub")
+        chats.set_listing([chats.row("hub", pid=os.getpid(), session=SESSIONS["HUB"])])
+    with then("the chat named hub is told to load the coordinator skill, whatever the case of its name"):
+        assert nudge in started.context
+    with when("the user turns the coordinator off in /hub"):
+        home.step_from_mod("off", "coordinator")
+    with then("the chat gets no coordinator line"):
+        assert nudge not in chats.send("HUB", "UserPromptSubmit", prompt="carry on").context
+    with when("the user switches the coordinator on again and leaves its name alone"):
+        home.step("on", "coordinator")
+    with then("the chat named hub gets the line again"):
+        assert nudge in chats.send("HUB", "UserPromptSubmit", prompt="carry on").context
+    with when("WEB is renamed to HUB in the middle of its session"):
+        before = chats.start("WEB", title="WEB")
+        renamed = chats.send("WEB", "UserPromptSubmit", prompt="carry on", session_title="HUB")
+    with then("its next prompt gets the line, and its start did not"):
+        assert nudge not in before.context and nudge in renamed.context
+    with when("a chat that started before hub has no record, and the listing names it HUB"):
+        chats.set_listing([chats.row("hub", pid=os.getpid(), session=SESSIONS["HUB"]),
+                           chats.row("HUB", pid=os.getpid(), session=SESSIONS["API"])])
+        api = chats.send("API", "UserPromptSubmit", prompt="carry on")
+    with then("it gets the line too, from the listing"):
+        assert nudge in api.context
 
 
 def test_the_coordinator_loads_its_skill_and_is_reminded_to_delegate(home, chats):

@@ -896,10 +896,10 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "waits_for": []
             },
             {
-              "id": "coordinator.work_guard",
-              "name": "work_guard",
+              "id": "coordinator.delegate_nudge",
+              "name": "delegate_nudge",
               "depth": 1,
-              "does": "Refuses topic edits, test runs and commits in the coordinator. Its subagents and other chats pass.",
+              "does": "Adds one line that asks whether to delegate, after every few tool calls on one prompt.",
               "value": "on",
               "effective": "on",
               "runs": true,
@@ -907,7 +907,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "scope": "shipped",
               "relevant": true,
               "hidden_because": null,
-              "cost": "none",
+              "cost": "per use",
               "next_session": false,
               "stage": null,
               "kind": "behavior",
@@ -919,10 +919,10 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "waits_for": []
             },
             {
-              "id": "coordinator.work_guard.allowed",
-              "name": "work_guard.allowed",
+              "id": "coordinator.delegate_nudge.allowed",
+              "name": "delegate_nudge.allowed",
               "depth": 2,
-              "does": "Paths the coordinator may still write, as globs. {state} is hub's state folder.",
+              "does": "Paths the coordinator keeps its own notes in, as globs, so work on them is not counted. {state} is hub's state folder.",
               "value": [
                 "*/live_notes.md",
                 "~/.claude/projects/*/memory/*",

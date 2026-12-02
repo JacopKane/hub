@@ -100,11 +100,13 @@ def check(data, path):
 
 
 def without_dropped_flags(data):
-    """The settings without the flags hub no longer has, so no step reports or keeps them."""
+    """The settings without the flags hub no longer has, so no step reports or keeps them.
+
+    A moved flag's value goes to its new id."""
     flags = data.get("flags", {})
     if not any(files.is_dropped_flag(name) for name in flags):
         return data
-    return dict(data, flags={name: entry for name, entry in flags.items() if not files.is_dropped_flag(name)})
+    return dict(data, flags=files.without_dropped_flags(flags))
 
 
 def migrate(data):

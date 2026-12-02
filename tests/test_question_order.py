@@ -46,7 +46,7 @@ def test_question_check_refuses_a_thin_dialog_before_away_guard_notes_or_logs_it
         assert not result.refused and "may answer late" in result.context
 
 
-def test_the_coordinators_refusal_comes_before_the_question_parts(home, chats):
+def test_a_live_coordinator_leaves_dialogs_to_the_question_parts(home, chats):
     with given("the coordinator named LOBBY, question_check and away_guard are on, LOBBY is live, and Alex is away"):
         home.install()
         for part in ("coordinator", "question_check", "away_guard"):
@@ -58,7 +58,10 @@ def test_the_coordinators_refusal_comes_before_the_question_parts(home, chats):
         away(home)
     with when("WEB opens a dialog without context while LOBBY is live"):
         result = ask(home, [question("Ship it?", BARE)], session=SESSIONS["WEB"])
-    with then("the coordinator's refusal comes first, and the other two parts do not run"):
-        assert result.refused and "coordinator" in result.reason
-        assert "question_check" not in result.reason and "may answer late" not in result.context
+    with then("question_check refuses it, and the coordinator adds nothing"):
+        assert result.refused and "question_check" in result.reason and "LOBBY" not in result.reason
+    with when("WEB sends the full dialog"):
+        result = ask(home, [question()], session=SESSIONS["WEB"])
+    with then("it opens in WEB, and away_guard adds its note that he may answer late"):
+        assert not result.refused and "may answer late" in result.context
 

@@ -268,7 +268,7 @@ test('instructions sit behind one row per part, and value lines are not buttons'
   expect(name?.text).toBe('  name  HUB')
   expect((await ui.find({ type: 'Text', text: /set coordinator\.name/ }))?.text).toBe('/hub set coordinator.name <value>')
   expect(await ui.find({ key: 'row:coordinator.name' })).toBeUndefined()
-  expect(await ui.find({ key: 'row:coordinator.work_guard.allowed' })).toBeUndefined()
+  expect(await ui.find({ key: 'row:coordinator.delegate_nudge.allowed' })).toBeUndefined()
   await ui.unmount()
 })
 

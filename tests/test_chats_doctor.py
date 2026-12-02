@@ -79,7 +79,7 @@ def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, cha
     with when("the user typed in LOBBY, so the hooks wake, and a hook logged a failed listing"):
         chats.send("LOBBY", "UserPromptSubmit", prompt="carry on", session_title="LOBBY")
         chats.set_listing([], exit_code=3)
-        chats.tool("WEB", "AskUserQuestion", {"questions": []})
+        chats.send("API", "UserPromptSubmit", prompt="carry on")
         logged = chats.doctor_log()
         lines = doctor(home)
     with then("the doctor names the log, how many lines it has, and the last one"):
