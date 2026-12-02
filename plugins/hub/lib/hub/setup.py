@@ -10,7 +10,7 @@ Setup keeps only what the tree has: an unknown flag or a bad value is
 dropped, then an option with nothing left, then a question with no option,
 and questions past tuner.setup.questions. Setup also drops a flag change
 that would weaken a protected flag (see protect.py) or turn on a beta flag,
-since only the user turns one on. Every question gets
+since only a direct switch turns one on. Every question gets
 Skip as its last option and an id of hub's own. The agent's id stays as the
 question's topic.
 
@@ -77,7 +77,7 @@ def valid_flags(tree, wanted, flags):
         except changes.ChangeError:
             continue
         if node.stage == tree_module.BETA and resolve.is_on(node, value):
-            continue  # only the user turns a beta flag on, so setup never offers it
+            continue  # only a direct switch turns a beta flag on, so setup never offers it
         if not weakens_protected(node, value, flags):
             kept[flag_id] = value
     return kept
