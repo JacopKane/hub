@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Restart the running chats, each in its own terminal, and the calling chat last.
 
-    restart.py plan [--only A,B] [--skip C] [--upgrade] [--caller S] [--leave-caller] [--json]
-    restart.py run  [the same] [--wait MINUTES]
+    restart.py plan [--only A,B] [--skip C] [--upgrade] [--auto] [--caller S] [--leave-caller] [--json]
+    restart.py plan --shutdown [the same, without --upgrade and --auto]
+    restart.py run  [the plan's options] [--wait MINUTES]
+    restart.py shutdown [the same, without --upgrade and --auto]
     restart.py ready [--jobs-may-stop] [--session S]
     restart.py hold <why> [--session S]
 
@@ -12,7 +14,8 @@ outlives the chat that started it, prints where its log and report go, and
 writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 (the chats stopped and not yet back, with the command that resumes each),
 <name>-screen.txt (a chat's screen before its stop) and, last,
-result.json. ready and hold are a chat's answer to "may I restart you?".
+result.json. ready and hold are a chat's answer to "may I restart you?" or
+"may I shut you down?".
 They are kept in <state>/restart/answers/, count for 15 minutes, and are
 used up when a run starts.
 
@@ -32,6 +35,19 @@ looks at the chats it stopped: a closed tab, or a chat that exited by hand,
 gets its resume command in the log and report.md at once, and a chat already
 resumed by hand is left alone.
 
+With --auto, every chat comes back with --permission-mode auto, in place of
+any permission mode or skip-permissions flag it had. It never gives a chat
+bypassPermissions or dontAsk.
+
+shutdown stops the chats the same safe way, the calling chat last, and
+resumes none. It never upgrades, so --upgrade and --auto are refused before
+anything is typed. Its run folder ends in -shutdown. After a chat exits on
+the run's own /exit, its pane or tab is closed, but only while it is still
+the one the plan saw and only a shell is in front in it, which is waited on
+for up to HUB_RESTART_CLOSE_WAIT seconds. A held chat, one that exited by
+hand, one still running after /exit and a background chat keep their tabs,
+and a restart never closes one.
+
 The calling chat is checked each time one of its turns ends. While the run
 waits for it, restart/pending/<session>.json in the state folder asks hub's
 Stop hook check to write restart/pending/<session>.turn_end. After a turn
@@ -47,7 +63,7 @@ The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
 HUB_RESTART_RESUME_WAIT, HUB_RESTART_STILL, HUB_RESTART_CALLER_WAIT,
 HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
-HUB_RESTART_RECHECK.
+HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT.
 """
 import argparse
 import json
@@ -89,6 +105,7 @@ RENAME_WAIT = timing("HUB_RESTART_RENAME_WAIT", 10)  # how long a chat that came
 SETTLE = timing("HUB_RESTART_SETTLE", 15)  # how long the calling chat must stay safe after a turn end
 WATCH = timing("HUB_RESTART_WATCH", 10)  # how often a wait looks at the chats it stopped
 RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this often even with no turn end
+CLOSE_WAIT = timing("HUB_RESTART_CLOSE_WAIT", 5)  # after a shutdown stop, how long a tab may take to show only its shell
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 TYPED = "text is typed in its input box"
@@ -110,6 +127,10 @@ VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--add-dir
 BOOL_FLAGS = {"--chrome", "--no-chrome", "--dangerously-skip-permissions",
               "--allow-dangerously-skip-permissions", "--brief"}
 SHELLS = sessions.SHELLS | {"tcsh", "csh"}
+AUTO = ["--permission-mode", "auto"]
+# The flags --auto replaces. It never gives a chat bypassPermissions, dontAsk or a skip-permissions flag.
+MODE_FLAGS = {"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
+TO_DO = ("restart", "stop")  # the plan actions that stop a chat: restart in a run, stop in a shutdown
 RULE_START = "─"
 PROMPT = "❯"
 DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
@@ -313,6 +334,19 @@ def kept_flags(args):
     return keep
 
 
+def auto_flags(flags):
+    """The flags with any permission mode or skip-permissions flag swapped for --permission-mode auto."""
+    words, keep, index = list(flags), [], 0
+    while index < len(words):
+        if words[index] == "--permission-mode":
+            index += 2
+            continue
+        if words[index].split("=", 1)[0] not in MODE_FLAGS:
+            keep.append(words[index])
+        index += 1
+    return keep + AUTO
+
+
 def started_from_shell(pid):
     info = sessions.process_info(pid)
     parent = sessions.process_info(info["ppid"]) if info else None
@@ -340,6 +374,7 @@ def plan(options, values, rows=None):
     kinds = kinds_for(values.get(f"{PART}.terminal"))
     server = os.environ.get("HUB_TMUX_SERVER") or None
     ask_first = values.get(f"{PART}.ask_first") == "on"
+    shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
     plan_rows = []
     for row in rows:
         if not isinstance(row, dict) or not row.get("sessionId"):
@@ -359,6 +394,8 @@ def plan(options, values, rows=None):
             entry["location"] = terminal.locate(data, server, kinds) if data else None
             entry["terminal"] = entry["location"]["kind"] if entry["location"] else "plain"
             entry["shell"] = started_from_shell(entry["pid"])
+        if auto:
+            entry["flags"] = auto_flags(entry["flags"])  # a background chat gets the mode too
         answered = given.get(session)
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         if entry["caller"] and (options.leave_caller or (only and not selected(entry["name"], only))):
@@ -367,7 +404,7 @@ def plan(options, values, rows=None):
             entry["action"], entry["why"] = "leave", "not selected"
         elif answered and answered["answer"] == "hold":
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
-        elif ask_first and not entry["caller"] and not answered and (given or options.verb == "run"):
+        elif ask_first and not entry["caller"] and not answered and (given or options.verb in ("run", "shutdown")):
             # A plan before any answer shows who will be asked; a run never stops a chat that did not answer.
             entry["action"], entry["why"] = "leave", "it did not answer ready"
         elif kind == "interactive" and data is None:
@@ -375,7 +412,7 @@ def plan(options, values, rows=None):
         elif kind == "interactive" and entry["location"] is None:
             entry["action"], entry["why"] = "leave", NOT_TYPABLE
         else:
-            entry["action"] = "restart"
+            entry["action"] = "stop" if shutdown else "restart"
             entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
         plan_rows.append(entry)
     plan_rows.sort(key=lambda entry: (entry["caller"], entry["name"].lower()))
@@ -383,7 +420,11 @@ def plan(options, values, rows=None):
 
 
 def print_plan(rows, options):
-    log(f"plan, {'with' if options.upgrade else 'no'} Claude Code upgrade")
+    if getattr(options, "shutdown", False):
+        log("shutdown plan: the chats are stopped and none is resumed, with no upgrade")
+    else:
+        log(f"plan, {'with' if options.upgrade else 'no'} Claude Code upgrade"
+            f"{', every chat back in auto mode' if getattr(options, 'auto', False) else ''}")
     for row in rows:
         flags = f", flags {' '.join(row['flags'])}" if row["flags"] else ""
         last = ", the calling chat (last)" if row["caller"] else ""
@@ -396,7 +437,7 @@ def print_plan(rows, options):
 def resume_command(row, prompt=None):
     """The shell line that brings a chat back in its own mode and under its own name."""
     if row["kind"] == "background":
-        words = ["claude", "--bg", "--resume", row["session"]]
+        words = ["claude", "--bg", "--resume", row["session"], *row["flags"]]
     else:
         words = ["claude", "--resume", row["session"], "-n", row["name"], *row["flags"]]
     line = " ".join(shlex.quote(word) for word in words + ([prompt] if prompt else []))
@@ -479,6 +520,8 @@ class Run:
     def __init__(self, options, folder):
         self.options = options
         self.folder = folder
+        self.shutdown = getattr(options, "shutdown", False)
+        self.verb = "stopped" if self.shutdown else "restarted"  # for the HELD lines
         self.results = {}
         self.stopped = {}
         self.problems = []
@@ -653,7 +696,7 @@ class Run:
         row["by_hand"] = True
         self.stopped[row["session"]] = row
         self.journal()
-        self.results[row["name"]] = ("it exited by hand before its stop, so nothing was typed. "
+        self.results[row["name"]] = (f"it exited by hand before its stop, so nothing was typed{self.kept_tab()}. "
                                      f"Resume it with: {resume_command(row)}")
         log(f"{row['name']}: exited by hand. Resume it with: {resume_command(row)}")
         self.report(self.rows)
@@ -661,8 +704,8 @@ class Run:
 
     def watch_stopped(self):
         """About every WATCH seconds, look at each chat that is down: a closed tab, or a chat back by hand, shows now."""
-        if time.time() < self.watched + WATCH:
-            return
+        if self.shutdown or time.time() < self.watched + WATCH:
+            return  # in a shutdown a chat stays down, and its tab may be closed on purpose
         self.watched = time.time()
         down = [row for row in self.stopped.values() if row["kind"] == "interactive" and not row["caller"]
                 and not row.get("resume_failed") and not runs(row["pid"])]
@@ -681,6 +724,33 @@ class Run:
                 changed = True
         if changed:
             self.report(self.rows)
+
+    def kept_tab(self):
+        return ", not resumed, and its tab was left open" if self.shutdown else ""
+
+    def close_tab(self, row):
+        """Shutdown only: close the tab of a chat that exited on the run's own /exit. Returns the report's note.
+
+        The tab is closed only while it is still the one the plan saw, and only
+        once a shell alone is in front in it. Anything else leaves it open.
+        """
+        if row["kind"] != "interactive":
+            return ""
+        end = time.time() + CLOSE_WAIT
+        busy = program_in_front(row)
+        while busy and time.time() < end:
+            time.sleep(min(0.5, POLL))
+            busy = program_in_front(row)
+        if busy:
+            note = f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
+        elif self.where_now(row) != row["location"]:
+            note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
+        elif terminal.close(row["location"], row.get("tty")):
+            note = "its tab was closed"
+        else:
+            note = "its tab was left open, because it changed or did not answer the close"
+        log(f"{row['name']}: {note}")
+        return "; " + note
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
@@ -727,7 +797,8 @@ class Run:
         prompt = self.prompt(row, note)
         log(f"{row['name']}: resuming")
         if row["kind"] == "background":
-            code, output = call(["claude", "--bg", "--resume", row["session"], prompt], cwd=row["cwd"])
+            code, output = call(["claude", "--bg", "--resume", row["session"], *row["flags"], prompt],
+                                cwd=row["cwd"])
             if code != 0:
                 log(f"{row['name']}: the background resume exited {code}: {output.strip()[:200]}")
         else:
@@ -809,13 +880,32 @@ class Run:
             else:
                 self.results[row["name"]] = "exited late, " + self.resume(row, note)
 
+    def stop_late(self):
+        """Shutdown: a chat that exited after its exit wait is marked stopped, and its tab is closed."""
+        late = [row for row in self.stopped.values() if not row["caller"] and not row.get("by_hand")
+                and self.results.get(row["name"], "").startswith("HELD")]
+        end = time.time() + EXIT_WAIT
+        while late and any(runs(row["pid"]) for row in late) and time.time() < end:
+            time.sleep(min(1, POLL))
+        for row in late:
+            if runs(row["pid"]):
+                self.problems.append(row["name"])  # it got /exit and still runs, so the caller stays up
+            else:
+                self.results[row["name"]] = "stopped (it exited late), not resumed" + self.close_tab(row)
+
     def report(self, rows):
-        lines = [f"# Restart {os.path.basename(self.folder)}", ""]
+        lines = [f"# {'Shutdown' if self.shutdown else 'Restart'} {os.path.basename(self.folder)}", ""]
+        if self.shutdown:
+            lines.append("Shutdown: no chat was resumed, and Claude Code was not upgraded.")
         if self.upgrade_line:
             lines.append(f"{self.upgrade_line} (log: {self.path('upgrade.log')})")
         for row in rows:
             lines.append(f"- {row['name']} ({row['kind']}): {self.results.get(row['name'], row.get('why') or 'left alone')}")
-        if self.stopped:
+        if self.stopped and self.shutdown:
+            lines.append(f"\nThese chats got the stop ({self.path('stopped.json')}). "
+                         "To bring one back after it has exited, run its command:")
+            lines += [f"- {row['name']}: {resume_command(row)}" for row in self.stopped.values()]
+        elif self.stopped:
             lines.append(f"\nThese chats were stopped and are not back yet ({self.path('stopped.json')}). "
                          "Once one has exited, resume it with its command:")
             lines += [f"- {row['name']}: {resume_command(row)}" for row in self.stopped.values()]
@@ -823,9 +913,9 @@ class Run:
 
     def go(self, rows):
         self.rows = rows
-        todo = [row for row in rows if row["action"] == "restart"]
+        todo = [row for row in rows if row["action"] in TO_DO]
         for row in rows:
-            if row["action"] != "restart":
+            if row["action"] not in TO_DO:
                 self.results[row["name"]] = row["why"]
         note = ""
         try:
@@ -834,8 +924,11 @@ class Run:
                 if row.get("by_hand"):
                     continue
                 if why:
-                    self.results[row["name"]] = f"HELD, not restarted: {why}"
+                    self.results[row["name"]] = f"HELD, not {self.verb}: {why}"
                     log(f"{row['name']}: held, {why}")
+                elif self.shutdown:
+                    log(f"{row['name']}: stopped, not resumed")
+                    self.results[row["name"]] = "stopped, not resumed" + self.close_tab(row)
                 elif not self.options.upgrade:
                     self.results[row["name"]] = self.resume(row, note)
             if self.options.upgrade:
@@ -845,10 +938,13 @@ class Run:
             self.problems.append(f"error {type(error).__name__}")
         finally:
             # Each chat on its own: resume() never raises, and a failed one is named NOT BACK in the report.
-            for row in [row for row in self.stopped.values() if not row["caller"] and not row.get("resume_failed")
-                        and not row.get("by_hand") and not runs(row["pid"])]:
+            for row in [row for row in self.stopped.values() if not self.shutdown and not row["caller"]
+                        and not row.get("resume_failed") and not row.get("by_hand") and not runs(row["pid"])]:
                 self.results[row["name"]] = self.resume(row, note)
-        self.resume_late(note)
+        if self.shutdown:
+            self.stop_late()
+        else:
+            self.resume_late(note)
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.report(rows)
@@ -857,10 +953,11 @@ class Run:
         name = row["name"]
         if runs(row["pid"]):
             if self.problems:
-                self.results[name] = (f"HELD, not restarted: an earlier step failed ({', '.join(self.problems)}), "
+                self.results[name] = (f"HELD, not {self.verb}: an earlier step failed ({', '.join(self.problems)}), "
                                       "so this chat stays up to deal with it")
                 return
-            self.results[name] = "restarted last (the calling chat)"
+            self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
+                "restarted last (the calling chat)"
             self.report(self.rows)
             why = self.caller_turns(row)
             if why and row["session"] in self.stopped:
@@ -869,9 +966,12 @@ class Run:
                     time.sleep(min(1, POLL))
                 why = None if not runs(row["pid"]) else why
             if why and runs(row["pid"]):
-                self.results[name] = "HELD, not restarted: " + (
+                self.results[name] = f"HELD, not {self.verb}: " + (
                     "it left the chat listing, so it could not be checked" if why == "gone" else why)
                 return
+        if self.shutdown:
+            self.caller_down(row)
+            return
         if row["session"] not in self.stopped:  # it exited by hand
             now = self.row_now(row)
             if now and now.get("pid") != row["pid"]:
@@ -890,6 +990,25 @@ class Run:
             self.stopped[row["session"]] = row
             self.journal()
         self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
+
+    def caller_down(self, row):
+        """Shutdown: the calling chat has exited. Its tab is closed only when the run's own /exit stopped it."""
+        name = row["name"]
+        if row["session"] in self.stopped:
+            log(f"{name}: stopped last, not resumed")
+            self.results[name] = "stopped last (the calling chat), not resumed" + self.close_tab(row)
+            return
+        now = self.row_now(row)
+        if now and now.get("pid") != row["pid"]:
+            self.results[name] = "running again, resumed by hand (the calling chat), so it was left alone"
+            log(f"{name}: running again, resumed by hand")
+            return
+        # Someone exited it by hand and may be using that shell, so its tab stays.
+        self.stopped[row["session"]] = row
+        self.journal()
+        log(f"{name}: exited by hand, not resumed, its tab left open")
+        self.results[name] = ("stopped (the calling chat exited by hand), not resumed, and its tab was left open. "
+                              f"To bring it back: {resume_command(row)}")
 
     def caller_turns(self, row):
         """Stop the calling chat at a safe turn end. None when it exited, else why it was held, or "gone".
@@ -980,18 +1099,20 @@ def run(options, values, rows):
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     clear_answers()
-    run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    shutdown = getattr(options, "shutdown", False)
+    run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+                                      f"{'-shutdown' if shutdown else ''}")
     os.makedirs(run_folder)
     log_file = os.path.join(run_folder, "restart.log")
-    print(f"The restart runs on its own now. Log: {log_file}  Report: {os.path.join(run_folder, 'report.md')}",
-          flush=True)
+    print(f"The {'shutdown' if shutdown else 'restart'} runs on its own now. Log: {log_file}  "
+          f"Report: {os.path.join(run_folder, 'report.md')}", flush=True)
     detach(log_file)
     files.write_text(lock, str(os.getpid()))
     if shutil.which("caffeinate"):  # keeps a Mac awake until this run ends
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     restart = Run(options, run_folder)
-    callers = [row["session"] for row in rows if row["caller"] and row["action"] == "restart"]
+    callers = [row["session"] for row in rows if row["caller"] and row["action"] in TO_DO]
     try:
         # Each chat may be waited on for the full wait, so the mark lasts that long at most.
         for session in callers:
@@ -1045,8 +1166,12 @@ def last_run_lines(rows):
     if not run_folders:
         return []
     newest = os.path.join(folder, run_folders[-1])
+    kind = "shutdown" if newest.endswith("-shutdown") else "restart"
     if lock.isdigit() and runs(int(lock)):
-        return [("note", f"a restart runs now (pid {lock}). Its report goes to {os.path.join(newest, 'report.md')}.")]
+        return [("note", f"a {kind} runs now (pid {lock}). Its report goes to {os.path.join(newest, 'report.md')}.")]
+    if kind == "shutdown":  # a shutdown leaves its chats down on purpose
+        ended = "ended" if os.path.exists(os.path.join(newest, "result.json")) else "was cut off before its end"
+        return [("note", f"the last shutdown {ended}. Its report is {os.path.join(newest, 'report.md')}.")]
     live = {row.get("name") for row in rows if isinstance(row, dict) and runs(row.get("pid"))}
     stopped = files.read_json(os.path.join(newest, "stopped.json"))
     down = sorted(name for name in stopped if name not in live) if isinstance(stopped, dict) else []
@@ -1079,11 +1204,14 @@ def answer(options):
 def parser():
     top = argparse.ArgumentParser(prog="restart.py", description=__doc__.splitlines()[0])
     verbs = top.add_subparsers(dest="verb", required=True)
-    for verb in ("plan", "run"):
+    for verb in ("plan", "run", "shutdown"):
         each = verbs.add_parser(verb)
         each.add_argument("--only")
         each.add_argument("--skip")
         each.add_argument("--upgrade", action="store_true")
+        each.add_argument("--auto", action="store_true")
+        if verb == "plan":
+            each.add_argument("--shutdown", action="store_true")
         each.add_argument("--caller")
         each.add_argument("--leave-caller", action="store_true")
         each.add_argument("--json", action="store_true")
@@ -1101,6 +1229,11 @@ def main(argv):
     options = parser().parse_args(argv)
     if options.verb in ("ready", "hold"):
         return answer(options)
+    options.shutdown = options.verb == "shutdown" or getattr(options, "shutdown", False)
+    if options.shutdown and (options.upgrade or options.auto):
+        print(f"A shutdown resumes no chat, so it takes no {'--upgrade' if options.upgrade else '--auto'}. "
+              "Nothing was done.", file=sys.stderr)
+        return 1
     values = flag_values(os.getcwd())
     if values[PART] != "on":
         print("The restart part is off. Say \"turn on restart\" to turn it on.", file=sys.stderr)

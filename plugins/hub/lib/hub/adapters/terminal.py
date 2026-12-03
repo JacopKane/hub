@@ -6,6 +6,7 @@
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
     focus(location)             brings that pane or tab to the front
+    close(location, tty)        closes that pane or tab, only while it still holds that tty
     processes_on(tty)           [(pid, words)] of every process in that terminal now
                                 (foreground=True: only its foreground process group)
 
@@ -251,4 +252,31 @@ def focus(location):
         return bool(window) and bool(chosen) and window.returncode == 0 and chosen.returncode == 0
     if location["kind"] == "iterm":
         return _iterm(location["session"], "select each_session")
+    return False
+
+
+def close(location, tty):
+    """Close the pane or tab at the location, only while it still holds tty. Returns whether it closed.
+
+    Both aim at the pane or session id the plan saw, and ids are never
+    reused, so another tab is never closed. iTerm checks the tty and closes
+    in one script, so no other tab can take the tty in between.
+    """
+    if not location or not tty:
+        return False
+    if location["kind"] == "tmux":
+        server, pane = location.get("server"), location["pane"]
+        found = _tmux(server, "display-message", "-p", "-t", pane, "#{pane_id}\t#{pane_tty}")
+        if found is None or found.returncode != 0:
+            return False
+        pane_id, _, pane_tty = found.stdout.strip().partition("\t")
+        if pane_id != pane or not same_tty(tty, pane_tty):
+            return False
+        closed = _tmux(server, "kill-pane", "-t", pane)
+        return bool(closed) and closed.returncode == 0
+    if location["kind"] == "iterm":
+        name, number = _device(tty)
+        wanted = "/dev/" + name if name else number
+        return _iterm(location["session"], f'if tty of each_session is not {_applescript_string(wanted)} then '
+                                           f'return "CHANGED"\n    close each_session')
     return False

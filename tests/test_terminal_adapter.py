@@ -139,3 +139,42 @@ def test_a_plain_terminal_has_no_location_so_nothing_is_typed(fakes):
         assert terminal.focus(None) is False
     with and_("a record without a tty is never matched"):
         assert terminal.locate({"session": "API", "tty": ""}) is None
+
+
+def test_a_close_shuts_only_the_pane_or_tab_that_still_holds_the_chats_terminal(fakes, tmux_server):
+    with given("two shells run in panes of a private tmux server"):
+        tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "sh")
+        tmux(tmux_server, "split-window", "sh")
+        panes = dict(line.split() for line in tmux(tmux_server, "list-panes", "-F", "#{pane_id} #{pane_tty}")
+                     .splitlines())
+        (first, first_tty), (second, second_tty) = sorted(panes.items())
+    with when("a close names the first pane with the second pane's terminal"):
+        closed = terminal.close({"kind": "tmux", "server": tmux_server, "pane": first}, second_tty)
+    with then("nothing is closed"):
+        assert closed is False
+        assert sorted(tmux(tmux_server, "list-panes", "-F", "#{pane_id}").split()) == sorted(panes)
+    with when("it names the first pane with its own terminal"):
+        closed = terminal.close({"kind": "tmux", "server": tmux_server, "pane": first}, first_tty)
+    with then("only that pane is gone"):
+        assert closed is True
+        assert tmux(tmux_server, "list-panes", "-F", "#{pane_id}").split() == [second]
+
+    with given("iTerm has two sessions"):
+        fakes["iterm"]([["A1B2-WEB", "/dev/ttys004"], ["C3D4-DOCS", "/dev/ttys007"]])
+    with when("a close names a session id iTerm does not have, or DOCS's id with WEB's terminal"):
+        unknown = terminal.close({"kind": "iterm", "session": "E5F6-GONE"}, "ttys007")
+        moved = terminal.close({"kind": "iterm", "session": "C3D4-DOCS"}, "ttys004")
+    with then("neither closes a tab"):
+        assert unknown is False and moved is False
+        assert "C3D4-DOCS" in (fakes["calls"]("osascript")[-1]["args"][-1])
+    with when("it names DOCS's id with DOCS's terminal"):
+        assert terminal.close({"kind": "iterm", "session": "C3D4-DOCS"}, "ttys007") is True
+    with then("one script found the session by its id, checked its terminal and closed it, all in one call"):
+        script = fakes["calls"]("osascript")[-1]["args"][-1]
+        assert script.index('if id of each_session is "C3D4-DOCS" then') < \
+            script.index('if tty of each_session is not "/dev/ttys007" then return "CHANGED"') < \
+            script.index("close each_session")
+        assert terminal.locate({"session": "DOCS", "tty": "ttys007"}, kinds=("iterm",)) is None
+    with and_("a close with no location or no terminal does nothing"):
+        assert terminal.close(None, "ttys004") is False
+        assert terminal.close({"kind": "iterm", "session": "A1B2-WEB"}, "") is False
