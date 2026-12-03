@@ -9,7 +9,8 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.state     a background chat's state: working, blocked, done (the
                             default), failed or stopped
     status/<name>.typed     text that sits in the chat's input box at its start
-    status/<name>.jobs      the chat's footer says a shell still runs
+    status/<name>.jobs      the chat's footer says a shell still runs; its text, when
+                            there is any, replaces "1 shell" in the footer
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
     events.jsonl            start, resume, stop, sent, upgrade, in the order they happened
@@ -22,7 +23,9 @@ An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 -n NAME ...`) runs in its own terminal, the way Claude Code does: it runs
 its SessionStart hook as a child through sh, draws an input box, reads keys
 in raw mode, and exits when the box reads exactly /exit and Return comes.
-`/rename NAME` and Return renames it.
+`/rename NAME` and Return renames it. When its status leaves busy, its turn has
+ended, and it runs hub's Stop hook (pre_check.sh, beside the dispatcher) the
+way Claude Code runs it, and logs a turn-end event.
 `claude --bg ...` starts a background chat with a short id (the last 8
 characters of its session, so test sessions differ), which
 `claude stop <id>` ends. `claude agents --json` lists the rows whose
@@ -134,11 +137,20 @@ def draw(name, text):
         lines += [RULE, f"{PROMPT} {text}", RULE]
         footer = "✻ Working (esc to interrupt)" if status == "busy" else "? for shortcuts"
         if os.path.exists(os.path.join(FOLDER, "status", name + ".jobs")):
-            footer += " · 1 shell still running"
+            footer += f" · {read(name + '.jobs') or '1 shell'} still running"
         lines.append(footer)
     sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
     sys.stdout.flush()
     return status
+
+
+def turn_end(session, name):
+    """Run hub's Stop hook as Claude Code does at the end of a reply."""
+    data = {"session_id": session, "hook_event_name": "Stop", "stop_hook_active": False, "cwd": os.getcwd()}
+    hook = os.path.join(os.path.dirname(os.environ["HUB_FAKE_DISPATCH"]), "pre_check.sh")
+    subprocess.run(["sh", hook, "Stop"], input=json.dumps(data), text=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    event("turn-end", name=name, session=session)
 
 
 def interactive(words):
@@ -160,8 +172,11 @@ def interactive(words):
     tty.setraw(descriptor)
     try:
         while True:
+            was = row["status"]
             row["status"] = draw(name, text)
             write_row(row)
+            if was == "busy" and row["status"] != "busy":
+                turn_end(session, name)
             ready, _, _ = select.select([descriptor], [], [], 0.2)
             if not ready:
                 continue

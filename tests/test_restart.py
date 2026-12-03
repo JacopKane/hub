@@ -28,7 +28,8 @@ from steps import and_, given, then, when
 FAKES = os.path.join(REPO, "tests", "fakes")
 REAL_TMUX = shutil.which("tmux")
 TIMINGS = {"HUB_RESTART_POLL": "0.2", "HUB_RESTART_EXIT_WAIT": "8", "HUB_RESTART_RESUME_WAIT": "15",
-           "HUB_RESTART_STILL": "1", "HUB_RESTART_CALLER_WAIT": "8", "HUB_RESTART_RENAME_WAIT": "3"}
+           "HUB_RESTART_STILL": "1", "HUB_RESTART_CALLER_WAIT": "8", "HUB_RESTART_RENAME_WAIT": "3",
+           "HUB_RESTART_SETTLE": "2", "HUB_RESTART_WATCH": "0.5", "HUB_RESTART_RECHECK": "60"}
 
 
 def wait_for(check, what, seconds=30):
@@ -98,10 +99,22 @@ class World:
         server, pane, _tty = self.panes[name]
         return self.tmux(server, "capture-pane", "-p", "-t", pane)
 
-    def type(self, name, text):
+    def type(self, name, text, enter=True):
         server, pane, _tty = self.panes[name]
         self.tmux(server, "send-keys", "-t", pane, "-l", text)
-        self.tmux(server, "send-keys", "-t", pane, "Enter")
+        if enter:
+            self.tmux(server, "send-keys", "-t", pane, "Enter")
+
+    def erase(self, name, count):
+        server, pane, _tty = self.panes[name]
+        self.tmux(server, "send-keys", "-t", pane, *["BSpace"] * count)
+
+    def close_tab(self, name):
+        server, pane, _tty = self.panes[name]
+        self.tmux(server, "kill-pane", "-t", pane)
+
+    def box(self, name):
+        return [line for line in self.screen(name).splitlines() if line.startswith("❯")]
 
     # chats
 
@@ -165,9 +178,16 @@ class World:
         return self.restart(*words, "--session", SESSIONS[name])
 
     def run_to_end(self, *words):
+        return self.finish(self.begin(*words))
+
+    def begin(self, *words):
+        """Start a run and return (start time, its report path) at once, while it goes on by itself."""
         started = time.time()
         printed = self.restart("run", *words).stdout
-        report = printed.split("Report: ", 1)[1].split()[0]
+        return started, printed.split("Report: ", 1)[1].split()[0]
+
+    def finish(self, begun):
+        started, report = begun
         result = os.path.join(os.path.dirname(report), "result.json")
         wait_for(lambda: os.path.exists(result), "the run to end", seconds=120)
         # result.json comes last, so a restart started as soon as it appears is not refused as a second run
@@ -561,3 +581,187 @@ def test_the_doctor_says_what_a_restart_would_do_and_names_the_chats_a_cut_off_r
         lines = restart_lines(world)
         assert not [line for line in lines if line.startswith("warning: ") or "cut off" in line]
         assert [line for line in lines if "the last restart ended" in line and "report.md" in line]
+
+
+def run_log(begun):
+    with open(os.path.join(os.path.dirname(begun[1]), "restart.log")) as handle:
+        return handle.read()
+
+
+def set_busy(world, name):
+    world.status(name, "busy")
+    wait_for(lambda: (world.row(name) or {}).get("status") == "busy", f"{name} to be busy")
+
+
+def end_turn(world, name):
+    """Let the chat's turn end, which runs hub's Stop hook check in it. Returns when the hook has run."""
+    since = time.time()
+    world.status(name, "idle")
+    wait_for(lambda: [line for line in world.events(since) if line["event"] == "turn-end" and line["name"] == name],
+             f"{name}'s turn to end")
+    return time.time()
+
+
+def touched(world, name):
+    """The stop, sent and resume events of a chat."""
+    return [line["event"] for line in world.events() if line["event"] in ("stop", "sent", "resume")
+            and line.get("name") == name]
+
+
+def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(world):
+    pending = os.path.join(world.home.state, "restart", "pending")
+    with given("HUB runs busy in tmux, and an earlier run that died left a turn-end mark and a waiting file"):
+        world.start("HUB", "tmux")
+        set_busy(world, "HUB")
+        os.makedirs(pending)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with open(os.path.join(pending, "old-session.json"), "w") as handle:
+            json.dump({"pid": dead.pid, "session": "old-session", "started": 1}, handle)
+        stale = os.path.join(pending, SESSIONS["HUB"] + ".turn_end")
+        open(stale, "w").close()
+        os.utime(stale, (time.time() - 600, time.time() - 600))
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB starts a restart of itself"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
+    with then("the old marks are gone, the run waits for HUB's turn, and nothing reached HUB"):
+        assert sorted(os.listdir(pending)) == [SESSIONS["HUB"] + ".json"]
+        with open(os.path.join(pending, SESSIONS["HUB"] + ".json")) as handle:
+            assert handle.read().count('"pid"') == 1
+        assert touched(world, "HUB") == []
+
+    with when("HUB's turn ends, and another hook wakes it within the settle window"):
+        end_turn(world, "HUB")
+        set_busy(world, "HUB")
+        time.sleep(3)
+    with then("the turn end was marked, but HUB woke up, so no key reached it"):
+        assert os.path.exists(stale)
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+        assert "it is checked again when its turn ends" in run_log(begun)
+
+    with when("the user types a draft into HUB's box, and its turn ends with the draft still there"):
+        world.type("HUB", "draft words", enter=False)
+        end_turn(world, "HUB")
+        wait_for(lambda: "taken back" in run_log(begun), "the /exit check to find real text")
+        time.sleep(1)
+    with then("the draft stays in the box with no /exit after it, and HUB still runs"):
+        assert world.box("HUB") == ["❯ draft words"]
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+    with when("the user clears the box, and HUB's next turn ends with the box empty"):
+        world.erase("HUB", len("draft words"))
+        set_busy(world, "HUB")
+        end_turn(world, "HUB")
+        started, report, results = world.finish(begun)
+    with then("HUB exits and comes back in its pane, and the waiting file is gone"):
+        assert touched(world, "HUB") == ["stop", "resume"]
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+        assert os.listdir(pending) == []
+
+    with given("HUB, back, is busy, and a shell it started runs the tests"):
+        world.status("HUB", "npm test", ".jobs")
+        set_busy(world, "HUB")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself again, and its turn ends"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
+        ended = end_turn(world, "HUB")
+        started, report, results = world.finish(begun)
+    with then("HUB is held at once, with its background work named, and nothing reached it"):
+        assert time.time() - ended < 15
+        assert results["HUB"].startswith("HELD") and "npm test still running" in results["HUB"]
+        assert touched(world, "HUB") == ["stop", "resume"] and world.record("HUB")["pid"] == hub_pid
+
+
+def test_a_turn_end_marks_a_waiting_restart_without_starting_python(home):
+    from test_dispatch_order import EveryToolGroup
+    with given("restart is on, and a run waits for HUB's turn to end"):
+        home.install()
+        home.step("on", "restart")
+        group = EveryToolGroup(home, "Stop", 0)
+        pending = os.path.join(home.state, "restart", "pending")
+        os.makedirs(pending)
+        open(os.path.join(pending, SESSIONS["HUB"] + ".json"), "w").close()
+        stop = load_fixture("claude_code", "Stop.json")
+        stop.update(cwd=home.work, stop_hook_active=False)
+    with when("a reply ends in HUB, and one in WEB"):
+        for name in ("HUB", "WEB"):
+            result, _seconds = group.send(dict(stop, session_id=SESSIONS[name]))
+            assert result.output == {}
+    with then("only HUB's turn end is marked, and only the shell and cat started"):
+        assert sorted(os.listdir(pending)) == [SESSIONS["HUB"] + ".json", SESSIONS["HUB"] + ".turn_end"]
+        assert group.python_starts() == 0 and group.fast_path()
+
+
+def test_a_dialog_or_text_being_typed_holds_a_chat_at_once_so_the_others_come_back_soon(world):
+    with given("API has a question open, DOCS has text in its box, WEB is idle, and HUB has a dialog open"):
+        world.status("DOCS", "half", ".typed")
+        for name in ("API", "DOCS", "WEB", "HUB"):
+            world.start(name, "tmux")
+        world.status("API", "waiting")
+        world.status("HUB", "waiting")
+        for name in ("API", "DOCS", "WEB"):
+            world.answer(name, "ready")
+        pids = {name: world.record(name)["pid"] for name in ("API", "DOCS", "HUB")}
+    with when("HUB runs a restart with an upgrade and a one-minute wait, while the user goes on typing in DOCS"):
+        begun = world.begin("--upgrade", "--caller", SESSIONS["HUB"], "--wait", "1")
+        for _ in range(15):
+            world.type("DOCS", "x", enter=False)
+            time.sleep(0.2)
+    with then("WEB is back within 20 seconds, as API and DOCS were held at once"):
+        resumed = wait_for(lambda: [line for line in world.events(begun[0])
+                                    if line["event"] == "resume" and line["name"] == "WEB"], "WEB to come back")
+        assert resumed[0]["time"] - begun[0] < 20
+    with and_("HUB's own dialog does not hold it: it waits, and restarts once the dialog closes"):
+        wait_for(lambda: "HUB: not now, a question dialog is open" in run_log(begun), "the run to wait on HUB")
+        world.status("HUB", "idle")
+        started, report, results = world.finish(begun)
+        assert results["HUB"] == "restarted last (the calling chat): back"
+    with and_("API and DOCS were not touched, and the report names each with its reason"):
+        assert "a question dialog is open" in results["API"] and results["API"].startswith("HELD")
+        assert "text is being typed in its input box" in results["DOCS"]
+        assert touched(world, "API") == [] and touched(world, "DOCS") == []
+        assert all(world.record(name)["pid"] == pids[name] for name in ("API", "DOCS"))
+        assert "/exit" not in world.screen("DOCS")
+        assert results["WEB"] == "back"
+
+
+def test_a_chat_that_is_down_shows_its_command_at_once_and_one_back_by_hand_is_left_alone(world):
+    with given("DOCS and LOBBY are idle, WEB is busy, and HUB runs the restart, each in tmux"):
+        for name in ("DOCS", "LOBBY", "WEB", "HUB"):
+            world.start(name, "tmux")
+        set_busy(world, "WEB")
+        for name in ("DOCS", "LOBBY", "WEB"):
+            world.answer(name, "ready")
+        hub_pid = world.record("HUB")["pid"]
+    with when("the restart with an upgrade has stopped DOCS and LOBBY and waits on busy WEB"):
+        begun = world.begin("--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        assert touched(world, "DOCS") == ["stop"] and touched(world, "LOBBY") == ["stop"]
+    with and_("the user closes LOBBY's tab"):
+        world.close_tab("LOBBY")
+    with then("the log and report.md give LOBBY's resume command before the run ends"):
+        command = f"claude --resume {SESSIONS['LOBBY']} -n LOBBY"
+        wait_for(lambda: os.path.exists(begun[1]) and command in open(begun[1]).read(), "LOBBY's command")
+        assert "LOBBY: not back, its tab was closed" in run_log(begun)
+        assert not os.path.exists(os.path.join(os.path.dirname(begun[1]), "result.json"))
+    with when("the user resumes DOCS by hand in its pane, exits HUB by hand, and then WEB too"):
+        world.type("DOCS", f"cd {world.home.work} && claude --resume {SESSIONS['DOCS']} -n DOCS")
+        wait_for(lambda: "DOCS: back, resumed by hand" in run_log(begun), "the run to see DOCS back")
+        world.type("HUB", "/exit")
+        world.type("WEB", "/exit")
+        started, report, results = world.finish(begun)
+    with then("DOCS is left as it is, with no second copy started"):
+        assert results["DOCS"] == "back, resumed by hand"
+        assert touched(world, "DOCS") == ["stop", "resume"]
+    with and_("WEB's command is in the report, with nothing typed for it"):
+        assert results["WEB"].startswith("it exited by hand") and \
+            f"claude --resume {SESSIONS['WEB']} -n WEB" in results["WEB"]
+        assert touched(world, "WEB") == ["stop"]
+    with and_("LOBBY is named NOT BACK with its command"):
+        assert results["LOBBY"].startswith("NOT BACK, its tab was closed") and command in results["LOBBY"]
+    with and_("HUB, which exited by hand, is resumed in its pane although a step failed"):
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid

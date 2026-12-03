@@ -25,14 +25,29 @@ exactly /exit; anything else is taken back. Each stopped chat comes back in
 its own pane or tab, or in the background, under its own name and flags.
 A chat that comes back under another name gets /rename, but only at an
 idle prompt, since Return in a dialog would pick its default. Every other chat is held untouched, and the report names it with its
-reason. With --upgrade, Claude Code is upgraded once, between the last stop
-and the first resume. When any step failed, the calling chat is held, so it
-stays up to deal with the failure.
+reason. A chat with a dialog open, or with text that changes in its box, is
+held at once instead of waited on. With --upgrade, Claude Code is upgraded
+once, between the last stop and the first resume. While the run waits, it
+looks at the chats it stopped: a closed tab, or a chat that exited by hand,
+gets its resume command in the log and report.md at once, and a chat already
+resumed by hand is left alone.
+
+The calling chat is checked each time one of its turns ends. While the run
+waits for it, restart/pending/<session>.json in the state folder asks hub's
+Stop hook check to write restart/pending/<session>.turn_end. After a turn
+end, the chat must stay safe to stop for HUB_RESTART_SETTLE seconds, since a
+hook can wake it at once. Busy, a dialog or typed text means not now, and it
+is tried again at its next turn end. Background work of its own holds it at
+once. Until its first turn end it is checked the old way, every poll, and
+after that also when no turn has ended for HUB_RESTART_RECHECK seconds. When
+any step failed, the calling chat is held, so it stays up to deal with the
+failure; if it exited by hand, it is resumed in its tab all the same.
 
 The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
 HUB_RESTART_RESUME_WAIT, HUB_RESTART_STILL, HUB_RESTART_CALLER_WAIT,
-HUB_RESTART_RENAME_WAIT.
+HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
+HUB_RESTART_RECHECK.
 """
 import argparse
 import json
@@ -55,6 +70,7 @@ PART = "restart"
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
 ANSWERS = os.path.join(FOLDER, "answers")
+PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
 
 
 def timing(name, default):
@@ -70,15 +86,24 @@ RESUME_WAIT = timing("HUB_RESTART_RESUME_WAIT", 90)
 STILL = timing("HUB_RESTART_STILL", 30)  # typed text that stays this long is not being typed
 CALLER_WAIT = timing("HUB_RESTART_CALLER_WAIT", 600)
 RENAME_WAIT = timing("HUB_RESTART_RENAME_WAIT", 10)  # how long a chat that came back may take to reach its prompt
+SETTLE = timing("HUB_RESTART_SETTLE", 15)  # how long the calling chat must stay safe after a turn end
+WATCH = timing("HUB_RESTART_WATCH", 10)  # how often a wait looks at the chats it stopped
+RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this often even with no turn end
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 TYPED = "text is typed in its input box"
+TYPING = "text is being typed in its input box"
+KEPT = "its input box still holds the text that was there at the last try"
 DIALOG_OPEN = "a question dialog is open"
+DIALOG_SCREEN = "a dialog is open"
+JOBS_RUN = "background work is running and the chat did not say it may stop"
 NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 # Reasons that end a wait at once, because waiting longer can not make them go.
 FINAL = ("its process changed", "its tab changed", NOT_SHELL)
+# Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING)
 
 VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--add-dir", "--settings", "--mcp-config",
                "--autocompact"}
@@ -222,6 +247,53 @@ def screen_state(screen):
     if JOBS.search(footer):
         return "jobs"
     return "idle"
+
+
+def jobs_named(screen):
+    """The footer's words about the background work, such as "2 shells still running"."""
+    parts = [part.strip() for line in tail(screen, 3) for part in line.split("·")]
+    return next((part for part in reversed(parts) if JOBS.search(part)), "")
+
+
+# the calling chat's turn ends
+
+def pending_path(session, suffix):
+    return files.state_path(os.path.join(PENDING, sessions.SAFE_ID.sub("", str(session)) + suffix))
+
+
+def turn_end_time(session):
+    """When the chat's turn last ended, as hub's Stop hook check marked it, or None."""
+    try:
+        return os.path.getmtime(pending_path(session, ".turn_end"))
+    except OSError:
+        return None
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def mark_pending(session, started, expires):
+    """Ask the Stop hook check to mark this chat's turn ends, after clearing marks no live run uses."""
+    folder = files.state_path(PENDING)
+    os.makedirs(folder, exist_ok=True)
+    for name in os.listdir(folder):
+        data = files.read_json(os.path.join(folder, name)) if name.endswith(".json") else None
+        if name.endswith(".json") and not (isinstance(data, dict) and isinstance(data.get("pid"), int)
+                                           and runs(data["pid"])):
+            remove(os.path.join(folder, name))
+            remove(os.path.join(folder, name[:-5] + ".turn_end"))
+    remove(pending_path(session, ".turn_end"))
+    files.write_json(pending_path(session, ".json"),
+                     {"pid": os.getpid(), "session": session, "started": started, "expires": expires})
+
+
+def clear_pending(session):
+    remove(pending_path(session, ".json"))
+    remove(pending_path(session, ".turn_end"))
 
 
 # the plan
@@ -402,6 +474,8 @@ class Run:
         self.upgrade_line = ""
         self.server = os.environ.get("HUB_TMUX_SERVER") or None
         self.rows = []
+        self.started = time.time()
+        self.watched = time.time()
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -439,8 +513,10 @@ class Run:
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
+        if state != "typed-text":
+            row.pop("box_text", None)  # so a change is text that differs between two looks in a row
         if state in ("dialog", "exit-dialog"):
-            return "a dialog is open"
+            return DIALOG_SCREEN
         if state == "busy":
             return "busy"
         if state == "typed-text":
@@ -448,26 +524,29 @@ class Run:
             typed, seen = input_text(screen), row.get("box_text")
             if not seen or seen[0] != typed:
                 row["box_text"] = [typed, time.time()]
-            elif time.time() - seen[1] >= STILL:
+                return TYPING if seen else TYPED
+            if time.time() - seen[1] >= STILL:
                 return None
             return TYPED
         if state == "draft":
             return "it has an unsent feedback draft, and /exit would ask to send or discard it"
         if state == "jobs" and not row["jobs_may_stop"]:
-            return "background work is running and the chat did not say it may stop"
+            return JOBS_RUN
         return None
 
     def wait_safe(self, row, end):
+        """None when a chat other than the caller may be stopped now, else why not, once waiting can not help."""
         last = None
         while True:
             why = self.why_not_safe(row)
-            if why is None or why == "gone" or why.startswith(FINAL):
+            if why is None or why == "gone" or why.startswith(FINAL) or why in AT_ONCE:
                 return why
             if why != last:
                 log(f"{row['name']}: waiting, {why}")
                 last = why
             if time.time() >= end:
                 return why
+            self.watch_stopped()
             time.sleep(POLL)
 
     def save(self, row):
@@ -494,15 +573,22 @@ class Run:
         while True:
             why = self.wait_safe(row, end)
             if why == "gone":
-                return "it exited before the restart"
+                return self.exited_by_hand(row)
             if why:
                 return why
-            self.save(row)
-            why = self.why_not_safe(row)  # saving takes a moment, and the chat may have woken up
+            why = self.save_and_check(row)
             if why is None:
                 break
             if time.time() >= end:
                 return why
+        return self.stop_now(row)
+
+    def save_and_check(self, row):
+        self.save(row)
+        return self.why_not_safe(row)  # saving takes a moment, and the chat may have woken up
+
+    def stop_now(self, row):
+        """Stop a chat that was just found safe. None when it exited, else why it was held."""
         log(f"{row['name']}: stopping")
         self.stopped[row["session"]] = row
         self.journal()
@@ -523,7 +609,7 @@ class Run:
             return "its tab did not take the keys, so nothing was sent"
         box = self.box(row, "/exit")
         again = self.why_not_safe(row) if box == "/exit" else None
-        if box == "/exit" and (not again or again == TYPED):
+        if box == "/exit" and (not again or again in (TYPED, TYPING)):
             row["sent"] = True
             terminal.press(location, "enter")
             return None
@@ -537,6 +623,7 @@ class Run:
             terminal.press(location, "backspace")
         left = self.box(row, box[:len(box) - len(typed)]) if typed else box
         if left and left == (row.get("box_text") or [None])[0]:
+            row["kept_text"] = left
             return f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back"
         if left:
             return f"it changed just before the stop ({why}); its input box still holds {left!r}, check it by hand"
@@ -545,6 +632,40 @@ class Run:
     def forget(self, row):
         self.stopped.pop(row["session"], None)
         self.journal()
+
+    def exited_by_hand(self, row):
+        """A chat that left while the run waited on it. Nothing is typed; its command goes to the log and report."""
+        if runs(row["pid"]):
+            return "it left the chat listing before the restart"
+        row["by_hand"] = True
+        self.stopped[row["session"]] = row
+        self.journal()
+        self.results[row["name"]] = ("it exited by hand before its stop, so nothing was typed. "
+                                     f"Resume it with: {resume_command(row)}")
+        log(f"{row['name']}: exited by hand. Resume it with: {resume_command(row)}")
+        self.report(self.rows)
+        return self.results[row["name"]]
+
+    def watch_stopped(self):
+        """About every WATCH seconds, look at each chat that is down: a closed tab, or a chat back by hand, shows now."""
+        if time.time() < self.watched + WATCH:
+            return
+        self.watched = time.time()
+        down = [row for row in self.stopped.values() if row["kind"] == "interactive" and not row["caller"]
+                and not row.get("resume_failed") and not runs(row["pid"])]
+        changed = False
+        for row in down:
+            now = self.row_now(row)
+            if now and now.get("pid") != row["pid"]:
+                self.forget(row)
+                self.results[row["name"]] = "back, resumed by hand"
+                log(f"{row['name']}: back, resumed by hand")
+                changed = True
+            elif self.where_now(row) is None:
+                self.results[row["name"]] = self.not_back(row, "its tab was closed")
+                changed = True
+        if changed:
+            self.report(self.rows)
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
@@ -661,9 +782,11 @@ class Run:
 
     def resume_late(self, note):
         """A chat that exited after its exit wait gets one more wait, and is resumed once it is down."""
-        late = [row for row in self.stopped.values() if not row["caller"] and not row.get("resume_failed")]
+        late = [row for row in self.stopped.values() if not row["caller"] and not row.get("resume_failed")
+                and not row.get("by_hand")]
         end = time.time() + EXIT_WAIT
         while late and any(runs(row["pid"]) for row in late) and time.time() < end:
+            self.watch_stopped()
             time.sleep(min(1, POLL))
         for row in late:
             if runs(row["pid"]):
@@ -693,6 +816,8 @@ class Run:
         try:
             for row in [row for row in todo if not row["caller"]]:
                 why = self.stop_chat(row)
+                if row.get("by_hand"):
+                    continue
                 if why:
                     self.results[row["name"]] = f"HELD, not restarted: {why}"
                     log(f"{row['name']}: held, {why}")
@@ -705,8 +830,8 @@ class Run:
             self.problems.append(f"error {type(error).__name__}")
         finally:
             # Each chat on its own: resume() never raises, and a failed one is named NOT BACK in the report.
-            for row in [row for row in self.stopped.values()
-                        if not row["caller"] and not row.get("resume_failed") and not runs(row["pid"])]:
+            for row in [row for row in self.stopped.values() if not row["caller"] and not row.get("resume_failed")
+                        and not row.get("by_hand") and not runs(row["pid"])]:
                 self.results[row["name"]] = self.resume(row, note)
         self.resume_late(note)
         for row in [row for row in todo if row["caller"]]:
@@ -714,22 +839,99 @@ class Run:
         self.report(rows)
 
     def stop_caller(self, row, note):
-        if self.problems:
-            self.results[row["name"]] = (f"HELD, not restarted: an earlier step failed ({', '.join(self.problems)}), "
-                                         "so this chat stays up to deal with it")
-            return
-        self.results[row["name"]] = "restarted last (the calling chat)"
-        self.report(self.rows)
-        why = self.stop_chat(row)
-        if why and row["session"] in self.stopped:
-            end = time.time() + CALLER_WAIT  # it got /exit, and no one else is left to resume it
-            while runs(row["pid"]) and time.time() < end:
-                time.sleep(min(1, POLL))
-            why = None if not runs(row["pid"]) else why
-        if why:
-            self.results[row["name"]] = f"HELD, not restarted: {why}"
-        else:
-            self.results[row["name"]] = "restarted last (the calling chat): " + self.resume(row, note)
+        name = row["name"]
+        if runs(row["pid"]):
+            if self.problems:
+                self.results[name] = (f"HELD, not restarted: an earlier step failed ({', '.join(self.problems)}), "
+                                      "so this chat stays up to deal with it")
+                return
+            self.results[name] = "restarted last (the calling chat)"
+            self.report(self.rows)
+            why = self.caller_turns(row)
+            if why and row["session"] in self.stopped:
+                end = time.time() + CALLER_WAIT  # it got /exit, and no one else is left to resume it
+                while runs(row["pid"]) and time.time() < end:
+                    time.sleep(min(1, POLL))
+                why = None if not runs(row["pid"]) else why
+            if why and runs(row["pid"]):
+                self.results[name] = "HELD, not restarted: " + (
+                    "it left the chat listing, so it could not be checked" if why == "gone" else why)
+                return
+        if row["session"] not in self.stopped:  # it exited by hand
+            now = self.row_now(row)
+            if now and now.get("pid") != row["pid"]:
+                self.results[name] = "back, resumed by hand (the calling chat)"
+                log(f"{name}: back, resumed by hand")
+                return
+            log(f"{name}: exited by hand, so it is resumed in its tab")
+            self.stopped[row["session"]] = row
+            self.journal()
+        self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
+
+    def caller_turns(self, row):
+        """Stop the calling chat at a safe turn end. None when it exited, else why it was held, or "gone".
+
+        Until its first turn end since the run started, it is checked every poll,
+        as hub's older Stop hook check wrote no mark. After that it is checked at
+        each turn end, and when no turn has ended for RECHECK seconds.
+        """
+        end = time.time() + self.options.wait * 60
+        handled = checked = self.started
+        why, last = "it was not safe to stop at any check while the restart waited", None
+        while time.time() < end:
+            self.watch_stopped()
+            if not runs(row["pid"]):
+                return "gone"
+            mark = turn_end_time(row["session"])
+            polling = mark is None or mark <= self.started
+            turn = not polling and mark > handled
+            if polling or turn or time.time() - checked >= RECHECK:
+                handled, checked = (mark if turn else handled), time.time()
+                why = self.caller_why(row) if polling else self.settle(row)
+                if why is None:
+                    why = self.save_and_check(row)
+                    why = KEPT if why is None and self.kept(row) else why
+                if why is None:
+                    why = self.stop_now(row)
+                    if why is None or row["session"] in self.stopped or not why.endswith("taken back"):
+                        return why
+                if why == "gone" or why.startswith(FINAL):
+                    return why
+                if why == JOBS_RUN:
+                    named = jobs_named(terminal.screen(row["location"]))
+                    return f"background work runs ({named or 'named in its footer'}), and the calling chat is " \
+                           "not stopped while it does"
+                if why != last:
+                    log(f"{row['name']}: not now, {why}; it is checked again when its turn ends")
+                    last = why
+            time.sleep(POLL if polling else min(0.5, POLL))
+        return why
+
+    def kept(self, row):
+        """Whether the box still holds the text that a /exit check already found real."""
+        return bool(row.get("kept_text")) and (row.get("box_text") or [None])[0] == row["kept_text"]
+
+    def caller_why(self, row):
+        why = self.why_not_safe(row)
+        return KEPT if why in (None, TYPED) and self.kept(row) else why
+
+    def settle(self, row):
+        """None when the calling chat stays safe for SETTLE seconds after a turn end, else why not now.
+
+        Another Stop hook can wake a chat right after its turn ends, so one
+        look is not enough. Text that stays may be a grey suggestion, so the
+        look goes on until the STILL check has run.
+        """
+        start = time.time()
+        while True:
+            why = self.caller_why(row)
+            if why not in (None, TYPED):
+                return why
+            if why is None and time.time() - start >= SETTLE:
+                return None
+            if time.time() - start >= SETTLE + STILL + 1:
+                return why
+            time.sleep(min(0.5, POLL))
 
 
 def detach(log_file):
@@ -766,13 +968,19 @@ def run(options, values, rows):
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     restart = Run(options, run_folder)
+    callers = [row["session"] for row in rows if row["caller"] and row["action"] == "restart"]
     try:
+        # Each chat may be waited on for the full wait, so the mark lasts that long at most.
+        for session in callers:
+            mark_pending(session, restart.started, restart.started + options.wait * 60 * (len(rows) + 1) + CALLER_WAIT)
         print_plan(rows, options)
         restart.go(rows)
     except Exception as error:  # the report and result must still be written
         log(f"error: {error!r}")
         restart.report(rows)
     finally:
+        for session in callers:
+            clear_pending(session)
         clear_answers()
         try:
             os.unlink(lock)

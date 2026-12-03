@@ -22,6 +22,9 @@
 # and while the settings folder still has its old name, so the move happens.
 # A state folder under its old name has no markers_done under the new one,
 # so the dispatcher starts and moves it too.
+# While a restart run waits for a chat, it leaves restart/pending/<session>.json,
+# and at Stop this check writes restart/pending/<session>.turn_end beside it, with
+# no Python. The run checks that chat's screen when the file is newer than its start.
 # The coordinator is on by default, but it has nothing to do while no chat
 # has its name. So a marker that names only the coordinator starts the
 # dispatcher only while a chat in coordinator_chats may run: one whose pid
@@ -63,25 +66,43 @@ asleep() {  # whether the marker $1 names only the coordinator, and no chat with
   return 0
 }
 
+input_session() {  # reads the hook input once and sets session to its session_id; fails when that is not sure
+  if [ -z "$piped" ]; then
+    input=$(cat)
+    piped=1
+  fi
+  session=
+  rest=${input#*'"session_id"'}
+  [ "$rest" = "$input" ] && return 1
+  case $rest in *'"session_id"'*) return 1 ;; esac
+  gap=${rest%%'"'*}
+  [ "$gap" = "$rest" ] && return 1
+  case $gap in *:*) ;; *) return 1 ;; esac
+  case $gap in *[!\ :]*) return 1 ;; esac
+  rest=${rest#*'"'}
+  session=${rest%%'"'*}
+  case $session in ''|*[!A-Za-z0-9_-]*) session=; return 1 ;; esac
+  return 0
+}
+
 own_notice() {  # starts the dispatcher when a notice waits for this chat's session
   for notice in "$state"/chat_notices/*.jsonl; do
     [ -e "$notice" ] || return 0
     break
   done
-  input=$(cat)
-  piped=1
-  rest=${input#*'"session_id"'}
-  [ "$rest" = "$input" ] && dispatch
-  case $rest in *'"session_id"'*) dispatch ;; esac
-  gap=${rest%%'"'*}
-  [ "$gap" = "$rest" ] && dispatch
-  case $gap in *:*) ;; *) dispatch ;; esac
-  case $gap in *[!\ :]*) dispatch ;; esac
-  rest=${rest#*'"'}
-  session=${rest%%'"'*}
-  case $session in ''|*[!A-Za-z0-9_-]*) dispatch ;; esac
+  input_session || dispatch
   [ -e "$state/chat_notices/$session.jsonl" ] && dispatch
   return 0
+}
+
+mark_turn_end() {  # a restart run that waits for this chat learns that its turn has ended
+  for pending in "$state"/restart/pending/*.json; do
+    [ -e "$pending" ] || return 0
+    break
+  done
+  input_session || return 0
+  [ -e "$state/restart/pending/$session.json" ] || return 0
+  printf '%s\n' "$$" 2>/dev/null > "$state/restart/pending/$session.turn_end" || :
 }
 
 named_tool() {  # starts the dispatcher unless the call's tool surely has no marker in the folder $1
@@ -104,6 +125,7 @@ named_tool() {  # starts the dispatcher unless the call's tool surely has no mar
   fi
 }
 
+[ "$event" = Stop ] && mark_turn_end
 done_mark="$state/markers_done"
 [ -f "$done_mark" ] && [ -r "$done_mark" ] || dispatch
 [ "$done_mark" -ot "$state/resolved.json" ] && dispatch
