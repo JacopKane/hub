@@ -20,6 +20,12 @@ Before each step and after it, show the user where things are. Never leave them 
 Keep the block short, and never skip it, even for a small step. Before you report done, do every step in scope that you can do yourself, tests and checks included. The report lists only what needs the user or is blocked.
 <!-- hub:end -->
 
+<!-- hub:section hub_style.topic_badges -->
+## One badge per topic
+
+When a reply covers more than one topic, such as several chats or jobs, open each topic's row, heading or paragraph with its badge and its name in bold, such as 🟦 **WEB**. A badge is a colored square, or a square with a small emoji when the squares run out. Each topic has its own badge, and it stays the same in every reply. In the coordinator chat, take the badge from the hub-coordinator skill. A badge is an addition, so bold, tables and code blocks stay as they are. Leave badges out of code and of text that the user will copy or that other people will read.
+<!-- hub:end -->
+
 <!-- hub:section hub_style.short_replies -->
 ## Short replies
 

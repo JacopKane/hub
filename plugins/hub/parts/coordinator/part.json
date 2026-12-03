@@ -13,6 +13,9 @@
     "PreToolUse": {"tools": ["Bash", "Edit", "Glob", "Grep", "Read", "Write"]},
     "PostToolUse": {"tools": ["Skill"]}
   },
+  "commands": {
+    "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"}
+  },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
   "children": [
     {"id": "name", "kind": "option", "type": "text", "default": "HUB",
@@ -48,6 +51,10 @@
          "does": "Relay questions to the user and bring the user's answer and yes back."},
         {"id": "follow_through", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Follow each job to its outcome and keep every chat aware of the others."},
+        {"id": "keep_topics", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Every status keeps a row for each open topic, even a finished one-off job, until the user closes it. When the coordinator is unsure about a topic with no news for three days, it asks whether the topic is finished."},
+        {"id": "topic_badges", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Each open topic has its own badge, such as a colored square, which stays the same in every status."},
         {"id": "topic_chat", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Every topic chat reports to the coordinator when it starts, ends or is blocked."},
         {"id": "read_board", "kind": "instruction", "default": "on", "needs": ["chat_board"], "cost": "per use",
