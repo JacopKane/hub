@@ -6,6 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
+import { keptAfterFailure } from '../register'
 import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
@@ -639,19 +640,21 @@ test('turn ends that come while the step is still reading share one more read', 
   const late = { ms: 0, screen: DAY9 }
   const { clock, screens } = await startSlow($, on, late)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await clock.settle()
+  // Past the two late reads after a start, so only the turn ends read below.
+  await clock.advance(60000)
+  expect(screens).toHaveLength(3)
 
   late.ms = 3000
   for (const turnId of ['t1', 't2', 't3', 't4']) {
     await $.turn.complete({ ...TURN, turnId })
     await clock.settle()
   }
-  expect(screens).toHaveLength(2)
+  expect(screens).toHaveLength(4)
 
   await clock.advance(3000)
-  expect(screens).toHaveLength(3)
+  expect(screens).toHaveLength(5)
   await clock.advance(3000)
-  expect(screens).toHaveLength(3)
+  expect(screens).toHaveLength(5)
 })
 
 test('a session start does not wait for a step that never answers', async ($, on) => {
@@ -1185,7 +1188,7 @@ function screenReads(calls: string[][]) {
 }
 
 // Like start, with main and subagent turns, and the clock handed back.
-async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Answer) {
+async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Answer, isInteractive = true) {
   const calls: string[][] = []
   const clock = mock.clock(on, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -1196,7 +1199,7 @@ async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Ans
     calls.push([...e.argv])
     return { value: answer(e.argv.slice(3)) }
   })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
   await clock.settle()
   return { calls, clock }
 }
@@ -1206,51 +1209,342 @@ test('the coordinator chat rereads the board every 2 seconds while it is idle, a
   const { calls, clock } = await startWithTurns($, on, () => (fake.fails ? { exitCode: 1, stdout: '', stderr: 'the step broke' } : json(fake.screen)))
   expect(screenReads(calls)).toBe(1)
 
+  // Three board reads, and the late read for the phone's name 5 seconds after the start.
   await clock.advance(6000)
-  expect(screenReads(calls)).toBe(4)
+  expect(screenReads(calls)).toBe(5)
 
   await $.turn.start({ text: 'go on', turnId: 't1' })
   await clock.advance(6000)
-  expect(screenReads(calls)).toBe(4)
+  expect(screenReads(calls)).toBe(5)
 
   await $.turn.start({ text: 'read the docs', turnId: 'a0t1', agentId: 'a0' })
   await $.turn.complete({ ...TURN, turnId: 'a0t1', agentId: 'a0' })
   await clock.settle()
-  expect(screenReads(calls)).toBe(5)
+  expect(screenReads(calls)).toBe(6)
   await clock.advance(6000)
-  expect(screenReads(calls)).toBe(5)
+  expect(screenReads(calls)).toBe(6)
 
   await $.turn.complete({ ...TURN, turnId: 't1' })
   await clock.settle()
-  expect(screenReads(calls)).toBe(6)
-  await clock.advance(2000)
   expect(screenReads(calls)).toBe(7)
+  await clock.advance(2000)
+  expect(screenReads(calls)).toBe(8)
 
   fake.fails = true
   await clock.advance(4000)
-  expect(screenReads(calls)).toBe(9)
+  expect(screenReads(calls)).toBe(10)
 
   fake.fails = false
   fake.screen = asCoordinator(withBoard(null), false)
   await clock.advance(2000)
-  expect(screenReads(calls)).toBe(10)
+  expect(screenReads(calls)).toBe(11)
   await clock.advance(10000)
-  expect(screenReads(calls)).toBe(10)
+  expect(screenReads(calls)).toBe(11)
 })
 
-test('any other chat rereads the board only at its start and after each turn', async ($, on) => {
+test('any other chat rereads the board only at its start, in two late reads after it, and after each turn', async ($, on) => {
   const { calls, clock } = await startWithTurns($, on, () => json(withBoard(ZONE)))
 
-  await clock.advance(10000)
+  await clock.advance(4000)
   expect(screenReads(calls)).toBe(1)
+  await clock.advance(6000)
+  expect(screenReads(calls)).toBe(2)
 
   await $.turn.start({ text: 'go on', turnId: 't1' })
   await $.turn.complete({ ...TURN, turnId: 't1' })
   await clock.settle()
-  expect(screenReads(calls)).toBe(2)
+  expect(screenReads(calls)).toBe(3)
 
-  await clock.advance(10000)
-  expect(screenReads(calls)).toBe(2)
+  await clock.advance(49000)
+  expect(screenReads(calls)).toBe(3)
+  await clock.advance(1000)
+  expect(screenReads(calls)).toBe(4)
+  await clock.advance(600000)
+  expect(screenReads(calls)).toBe(4)
+})
+
+// Phone names: the mod runs /rename with the chat's own name once per Remote Control connection, so
+// the phone shows it. The screen's phone_name is made up here, and tests/test_phone_names.py checks the
+// real one. The command.run hook stands for Claude Code's own /rename.
+const RENAME_STOPPED = 'the session was stopped and nobody has sent input since'
+const RENAME_DROPPED = 'the command was removed from the queue before it ran'
+
+type Phone = HubScreen['phone_name']
+
+function phoneOf(name: string, session: string, connection: string): Phone {
+  return { name, session, connection }
+}
+
+function broken(call: string): never {
+  throw new Error(`${call} broke`)
+}
+
+// Claude Code's own commands that can open another conversation. Each stays open until the test ends it,
+// as the /resume picker does until a pick or Esc.
+const SWAPS = ['resume', 'clear', 'branch', 'btw', 'teleport']
+
+function openSwaps(on: On) {
+  const ends: ((failure?: Error) => void)[] = []
+  on('command.run', { command: SWAPS }, () =>
+    new Promise((resolve, reject) => {
+      ends.push(failure => (failure === undefined ? resolve({}) : reject(failure)))
+    }),
+  )
+  return ends
+}
+
+async function startPhone($: Engine, on: On, first: Phone) {
+  const chat = {
+    phone: first,
+    session: 'web-session',
+    draft: '',
+    refuses: false,
+    renames: [] as string[],
+    readFails: false,
+    sessionFails: false,
+    boxFails: false,
+    boxRead: () => {},
+  }
+  on('session.id', () => (chat.sessionFails ? broken('session.id') : { value: chat.session }))
+  on('prompt.read', () => {
+    chat.boxRead()
+    return chat.boxFails ? broken('prompt.read') : { value: { text: chat.draft, cursor: chat.draft.length } }
+  })
+  on('command.run', { command: 'rename' }, (_, e, next) => {
+    chat.renames.push(e.args)
+    // With next the call reaches Claude Code, which the test kit does not have, so it is refused.
+    return chat.refuses ? next(e) : {}
+  })
+  const { calls, clock } = await startWithTurns($, on, () =>
+    chat.readFails ? { exitCode: 1, stdout: '', stderr: 'the step broke' } : json({ ...DAY9, phone_name: chat.phone }),
+  )
+  let turns = 0
+  const turn = async () => {
+    turns += 1
+    await $.turn.start({ text: 'go on', turnId: `p${turns}` })
+    await $.turn.complete({ ...TURN, turnId: `p${turns}` })
+    await clock.settle()
+  }
+  return { chat, calls, clock, turn }
+}
+
+test('the phone gets the name once per connection, and never while the user types', async ($, on) => {
+  const { chat, clock, turn } = await startPhone($, on, null)
+  // A chat that starts with no connection sends nothing.
+  expect(chat.renames).toEqual([])
+
+  // A late read finds the connection, and the name goes out exactly as it is.
+  chat.phone = phoneOf('WEB "v2" & more', 'web-session', 'one')
+  await clock.advance(4000)
+  expect(chat.renames).toEqual([])
+  await clock.advance(2000)
+  expect(chat.renames).toEqual(['WEB "v2" & more'])
+
+  // More reads, more turns and a new name by the user send nothing more on that connection.
+  await clock.advance(120000)
+  await turn()
+  chat.phone = phoneOf('WEB 3', 'web-session', 'one')
+  await turn()
+  expect(chat.renames).toEqual(['WEB "v2" & more'])
+
+  // A new connection waits while the box holds text, and goes out after a later turn with an empty box.
+  chat.phone = phoneOf('WEB 3', 'web-session', 'two')
+  chat.draft = 'half a sentence'
+  await turn()
+  await clock.advance(120000)
+  expect(chat.renames).toHaveLength(1)
+  chat.draft = ''
+  await turn()
+  await turn()
+  expect(chat.renames.slice(1)).toEqual(['WEB 3'])
+
+  // An error that is no stop error ends the tries on that connection, and the next connection starts again.
+  chat.phone = phoneOf('WEB 3', 'web-session', 'three')
+  chat.refuses = true
+  await turn()
+  await turn()
+  expect(chat.renames).toHaveLength(3)
+  chat.refuses = false
+  await turn()
+  expect(chat.renames).toHaveLength(3)
+  chat.phone = phoneOf('WEB 3', 'web-session', 'four')
+  await turn()
+  expect(chat.renames).toHaveLength(4)
+
+  // Remote Control off and on again starts no chat, so only the read at the next turn end finds the new connection.
+  chat.phone = null
+  await turn()
+  chat.phone = phoneOf('WEB 3', 'web-session', 'five')
+  await clock.advance(120000)
+  expect(chat.renames).toHaveLength(4)
+  await turn()
+  expect(chat.renames.slice(4)).toEqual(['WEB 3'])
+
+  // Another conversation and back sends each name again. A name read for a conversation the
+  // chat is not in stays unsent.
+  chat.phone = phoneOf('DOCS', 'docs-session', 'six')
+  await turn()
+  expect(chat.renames).toHaveLength(5)
+  chat.session = 'docs-session'
+  await turn()
+  chat.session = 'web-session'
+  chat.phone = phoneOf('WEB 3', 'web-session', 'five')
+  await turn()
+  expect(chat.renames.slice(5)).toEqual(['DOCS', 'WEB 3'])
+
+  // Off, the screen holds no name. A read that fails holds none either.
+  chat.phone = null
+  await turn()
+  chat.phone = phoneOf('WEB 3', 'web-session', 'seven')
+  chat.readFails = true
+  await turn()
+  expect(chat.renames).toHaveLength(7)
+})
+
+// The test kit gives a refused command its own error text, so the two texts Claude Code gives are checked here.
+test('a name that a stopped session dropped is sent again, and one refused for another reason is not', () => {
+  expect(keptAfterFailure('one', 'one', `HooksError: /rename was not run: ${RENAME_STOPPED}`)).toBe('')
+  expect(keptAfterFailure('one', 'one', `HooksError: ${RENAME_DROPPED}`)).toBe('')
+  expect(keptAfterFailure('one', 'one', 'HooksError: there is no command named rename')).toBe('one')
+  // A newer connection that was named meanwhile stays named.
+  expect(keptAfterFailure('two', 'one', RENAME_DROPPED)).toBe('two')
+})
+
+test('a connection that is there at the start gets the name at once, and one that comes late gets it within a minute', async ($, on) => {
+  const { chat, calls, clock } = await startPhone($, on, phoneOf('WEB', 'web-session', 'one'))
+  expect(chat.renames).toEqual(['WEB'])
+
+  await clock.advance(30000)
+  chat.phone = phoneOf('WEB', 'web-session', 'two')
+  await clock.advance(40000)
+  expect(chat.renames).toEqual(['WEB', 'WEB'])
+
+  // The start adds two late reads and no more.
+  expect(screenReads(calls)).toBe(3)
+  await clock.advance(600000)
+  expect(screenReads(calls)).toBe(3)
+})
+
+test('no name goes out while a main turn runs, and a subagent turn end sends none', async ($, on) => {
+  const { chat, clock, turn } = await startPhone($, on, null)
+  chat.phone = phoneOf('WEB', 'web-session', 'one')
+  await $.turn.start({ text: 'go on', turnId: 'long' })
+  await clock.advance(120000)
+  await $.turn.start({ text: 'read the docs', turnId: 'a0t1', agentId: 'a0' })
+  await $.turn.complete({ ...TURN, turnId: 'a0t1', agentId: 'a0' })
+  await clock.settle()
+  expect(chat.renames).toEqual([])
+
+  await $.turn.complete({ ...TURN, turnId: 'long' })
+  await clock.settle()
+  expect(chat.renames).toEqual(['WEB'])
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+})
+
+test('a chat whose id or prompt box can not be read gets no name, and the next turn end tries again', async ($, on) => {
+  const { chat, turn } = await startPhone($, on, null)
+  chat.phone = phoneOf('WEB', 'web-session', 'one')
+  chat.sessionFails = true
+  await turn()
+  chat.sessionFails = false
+  chat.boxFails = true
+  await turn()
+  expect(chat.renames).toEqual([])
+
+  chat.boxFails = false
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+})
+
+test('/resume to a conversation without a name sends nothing, and the way back sends the name again', async ($, on) => {
+  const { chat, turn } = await startPhone($, on, phoneOf('WEB', 'web-session', 'one'))
+  expect(chat.renames).toEqual(['WEB'])
+
+  // The connection is the same, and the screen holds no name for the other conversation.
+  chat.session = 'unnamed-session'
+  chat.phone = null
+  await turn()
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+
+  // Once the user names that conversation, its own name goes out.
+  chat.phone = phoneOf('NOTES', 'unnamed-session', 'two')
+  await turn()
+  chat.session = 'web-session'
+  chat.phone = phoneOf('WEB', 'web-session', 'one')
+  await turn()
+  expect(chat.renames).toEqual(['WEB', 'NOTES', 'WEB'])
+})
+
+test('no name goes out while /resume or another command that can change the conversation is open, and Esc lets it go', async ($, on) => {
+  const ends = openSwaps(on)
+  const { chat, clock, turn } = await startPhone($, on, null)
+
+  // Enter on the command lands between hub's read and its call, the last moment hub can still wait.
+  for (const [place, command] of SWAPS.entries()) {
+    chat.phone = phoneOf('WEB', 'web-session', `${command} closed with Esc`)
+    let typed: Promise<unknown> = Promise.resolve()
+    chat.boxRead = () => {
+      chat.boxRead = () => {}
+      typed = $.command.run({ command, args: '' })
+    }
+    await turn()
+    expect(ends).toHaveLength(place + 1)
+    await turn()
+    expect(chat.renames).toHaveLength(place)
+
+    // Esc leaves the chat in its conversation, and the next turn end sends the name.
+    ends[place]()
+    await typed
+    await clock.settle()
+    expect(chat.renames).toHaveLength(place)
+    await turn()
+    expect(chat.renames).toHaveLength(place + 1)
+  }
+
+  // A command that fails counts as closed too.
+  chat.phone = phoneOf('WEB', 'web-session', 'a failed /resume')
+  const failing = $.command.run({ command: 'resume', args: '' }).catch(() => null)
+  await clock.settle()
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length)
+  ends[SWAPS.length](new Error('resume broke'))
+  await failing
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length + 1)
+
+  // A pick changes the conversation, and the name read for the one before it stays unsent.
+  chat.phone = phoneOf('WEB', 'web-session', 'a pick')
+  const picking = $.command.run({ command: 'resume', args: '' })
+  await clock.settle()
+  await turn()
+  chat.session = 'picked-session'
+  ends[SWAPS.length + 1]()
+  await picking
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length + 1)
+})
+
+test('/teleport holds names while it is open, like /resume', async ($, on) => {
+  const ends = openSwaps(on)
+  const { chat, clock, turn } = await startPhone($, on, null)
+  chat.phone = phoneOf('WEB', 'web-session', 'teleport')
+  const teleporting = $.command.run({ command: 'teleport', args: '' })
+  await clock.settle()
+  await turn()
+  expect(chat.renames).toEqual([])
+  ends[0]()
+  await teleporting
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+})
+
+test('a start without a terminal user adds no late reads', async ($, on) => {
+  const { calls, clock } = await startWithTurns($, on, () => json(DAY9), false)
+  expect(screenReads(calls)).toBe(1)
+  await clock.advance(120000)
+  expect(screenReads(calls)).toBe(1)
 })
 
 // The permission relay: the coordinator shows other chats' waiting prompts. The hooks below
@@ -1328,11 +1622,11 @@ type Asked = { question: string; options: string[]; reply: (label: string | null
 // Starts a session that answers as Claude Code would: its id, the prompt box's draft, and each
 // AskUserQuestion dialog, which waits until the test replies with a label, typed text or null
 // for a dismiss.
-async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '' }) {
+async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '', fails: false }) {
   const asked: Asked[] = []
   const toasts: string[] = []
   on('session.id', () => ({ value: HUB_SESSION }))
-  on('prompt.read', () => ({ value: { text: box.draft, cursor: box.draft.length } }))
+  on('prompt.read', () => (box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -1412,8 +1706,34 @@ test('a chat where the relay is off never asks it', async ($, on) => {
 
   await $.turn.complete(TURN)
   await clock.advance(10000)
-  expect(stepArgs(calls)).toEqual(['screen --json --band', 'screen --json --band'])
+  // The start, the turn end and the late read 5 seconds after the start.
+  expect(stepArgs(calls)).toEqual(['screen --json --band', 'screen --json --band', 'screen --json --band'])
   expect(asked).toEqual([])
+})
+
+test('a prompt box that can not be read stops the phone name and not the relay', async ($, on) => {
+  const { fake, answer } = relayFake([])
+  fake.hub = false
+  fake.screen = { ...fake.screen, phone_name: phoneOf('WEB', HUB_SESSION, 'one') }
+  const renames: string[] = []
+  on('command.run', { command: 'rename' }, (_, e) => {
+    renames.push(e.args)
+    return {}
+  })
+  const box = { draft: '', fails: true }
+  const { calls, clock } = await startRelay($, on, answer, box)
+  // The start asks the relay, and so does each main turn end.
+  expect(relayCalls(calls)).toEqual([NEXT])
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(relayCalls(calls)).toEqual([NEXT, NEXT])
+  expect(renames).toEqual([])
+
+  box.fails = false
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(renames).toEqual(['WEB'])
+  expect(relayCalls(calls)).toEqual([NEXT, NEXT, NEXT])
 })
 
 test('/hub relay in a chat where the relay is off points to /hub on, not to a terminal command', async ($, on) => {
@@ -1448,10 +1768,11 @@ test('a chat that is not the coordinator asks the relay once per main turn end a
   expect(asked).toEqual([])
 })
 
-test('no dialog opens while the user types, a main turn runs or another question is open', async ($, on) => {
+test('no dialog opens while the user types, a main turn runs, or a question or the /resume picker is open', async ($, on) => {
   const { answer } = relayFake([WEB])
-  const box = { draft: 'half a sentence' }
-  const { asked, clock } = await startRelay($, on, answer, box)
+  const ends = openSwaps(on)
+  const box = { draft: 'half a sentence', fails: false }
+  const { asked, calls, clock } = await startRelay($, on, answer, box)
 
   await clock.advance(4000)
   expect(asked).toEqual([])
@@ -1476,8 +1797,18 @@ test('no dialog opens while the user types, a main turn runs or another question
   await clock.advance(4000)
   expect(asked.map(one => one.question)).toEqual(['Which branch?'])
 
+  // The relay goes on asking its step while the picker is open, and the dialog opens once Esc closes it.
+  const picker = $.command.run({ command: 'resume', args: '' })
+  await clock.settle()
   asked[0].reply('main')
   await model
+  const before = relayCalls(calls).length
+  await clock.advance(4000)
+  expect(relayCalls(calls)).toHaveLength(before + 2)
+  expect(asked.map(one => one.question)).toEqual(['Which branch?'])
+
+  ends[0]()
+  await picker
   await clock.advance(2000)
   expect(asked.map(one => one.question)).toEqual(['Which branch?', WEB.text])
 })

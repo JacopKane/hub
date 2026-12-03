@@ -77,6 +77,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "coordinator": false
   },
   "relay": false,
+  "phone_name": null,
   "families": [
     {
       "family": "setup",

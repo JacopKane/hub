@@ -84,6 +84,7 @@ export const DAY9: HubScreen = /* json */ {
     "coordinator": false
   },
   "relay": false,
+  "phone_name": null,
   "families": [
     {
       "family": "setup",

@@ -71,6 +71,9 @@ export type HubScreen = {
   command_clash: HubCommandClash | null
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
   relay: boolean
+  // The name the user gave this chat, its session, and a key for its Remote Control connection. Null while
+  // the chat is not connected, its conversation does not hold the name, or remote_control.phone_names does not run.
+  phone_name: { session: string; name: string; connection: string } | null
   // How many tuner candidates wait, since when, and whether the mod's side call decides them.
   tuner: { pending: number; since: string; side_call: boolean }
 }

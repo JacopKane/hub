@@ -642,7 +642,46 @@ async function startRead($: EngineInterface, got: HubCommand) {
   // A first read that failed can not tell an old clash from a new one, so the line shows.
   await update($, clashNew, isNew => isNew ?? true)
   await tellStep($, got, (await read($, band)).screen)
+  await keepPhoneName($)
   await askRelay($)
+}
+
+// Phone names: /rename with the chat's own name, once per Remote Control connection, so the phone
+// shows that name. Each call follows a screen read that just ended, so a rename by the user wins.
+// A connection can come after the start, so an interactive start adds these late reads.
+const LATE_READS = [5000, 60000]
+// Claude Code's two errors for a stopped session. After one of them, a later read makes the call again.
+const STOP_ERRORS = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran']
+let namedConnection = ''
+
+// A failed check sends nothing and never throws, so the relay after it still runs.
+async function keepPhoneName($: EngineInterface) {
+  try {
+    await sendPhoneName($)
+  } catch {
+    // The session id or the prompt box could not be read. The next main turn end tries again.
+  }
+}
+
+async function sendPhoneName($: EngineInterface) {
+  const phone = (await read($, band)).screen?.phone_name ?? null
+  if (phone === null || (await $.session.id()) !== phone.session || !(await idle($))) {
+    return
+  }
+  if (phone.connection === namedConnection) {
+    return
+  }
+  // Kept before the call, so a read that ends meanwhile sends no second one.
+  namedConnection = phone.connection
+  // Not awaited. The call can wait for a turn to end, and the relay goes on meanwhile.
+  void $.command.run({ command: 'rename', args: phone.name }).catch((error: unknown) => {
+    namedConnection = keptAfterFailure(namedConnection, phone.connection, String(error))
+  })
+}
+
+// The connection that counts as named after a /rename on `failed` did not run.
+export function keptAfterFailure(named: string, failed: string, error: string) {
+  return named === failed && STOP_ERRORS.some(text => error.includes(text)) ? '' : named
 }
 
 // The permission relay runs in the coordinator chat only. The step keeps the prompts that wait in
@@ -656,6 +695,12 @@ let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
 let questionsOpen = 0
+// Claude Code's commands that can open another conversation. /continue is /resume, and /new and /reset
+// are /clear. Claude Code queues a call made meanwhile and runs it in the conversation that comes after.
+// /btw opens no other conversation. It stays here because names and the relay should wait while its side
+// panel is open. /teleport resumes a cloud session in this one.
+const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw', 'teleport']
+let swapsOpen = 0
 
 // Asks the step what waits, when the last screen read says the relay runs here.
 async function askRelay($: EngineInterface) {
@@ -720,7 +765,8 @@ async function relayNext($: EngineInterface, session: string): Promise<HubRelayN
 }
 
 async function idle($: EngineInterface) {
-  return !mainTurn && questionsOpen === 0 && !dialogOpen && (await $.prompt.read()).text === ''
+  // The open commands come last, since the user can press Enter on one while the prompt box is read.
+  return !mainTurn && questionsOpen === 0 && !dialogOpen && (await $.prompt.read()).text === '' && swapsOpen === 0
 }
 
 async function offer($: EngineInterface, session: string, dialog: HubRelayDialog) {
@@ -840,6 +886,11 @@ export const register: Register = on => {
     $.clock.after(0, () => {
       void startRead($, got)
     })
+    for (const wait of e.isInteractive ? LATE_READS : []) {
+      $.clock.after(wait, () => {
+        void refresh($).then(() => keepPhoneName($))
+      })
+    }
     $.clock.every(TICK, () => {
       void tick($)
     })
@@ -860,7 +911,12 @@ export const register: Register = on => {
       mainTurn = false
     }
     $.clock.after(0, () => {
-      void refresh($).then(() => (main ? askRelay($) : undefined))
+      void refresh($).then(async () => {
+        if (main) {
+          await keepPhoneName($)
+          await askRelay($)
+        }
+      })
     })
     return result
   })
@@ -872,6 +928,25 @@ export const register: Register = on => {
       return await next(e)
     } finally {
       questionsOpen -= 1
+    }
+  })
+
+  // Open from Enter until the command ends, for /resume with a pick or with Esc.
+  on('command.run', { command: SWAP_COMMANDS }, async ($, e, next) => {
+    swapsOpen += 1
+    // An abandoned dispatch may never settle, so its abort closes the count too, once.
+    let open = true
+    const close = () => {
+      if (open) {
+        open = false
+        swapsOpen -= 1
+      }
+    }
+    next.signal.addEventListener('abort', close, { once: true })
+    try {
+      return await next(e)
+    } finally {
+      close()
     }
   })
 
