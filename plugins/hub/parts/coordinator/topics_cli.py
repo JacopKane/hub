@@ -10,8 +10,12 @@ first free colored square, and after the nine squares a square with a small
 emoji. A closed topic keeps its badge for a day and gets it back when it opens
 again in that time.
 
-The list holds names and badges only. What a topic is doing comes from its
-chat and the chat board.
+`topics open` also notes news of a topic that is already open. While
+keep_topics runs, `topics` shows a topic with no news for three days as quiet,
+so the coordinator can ask whether it is finished. The step never closes one.
+
+The list holds names, badges and times only. What a topic is doing comes from
+its chat and the chat board.
 """
 import argparse
 import os
@@ -26,12 +30,14 @@ from hub import board, files, resolve, sessions  # noqa: E402
 
 TOPICS = "topics.json"
 BADGES_FLAG = "coordinator.instructions.topic_badges"
+KEEP_FLAG = "coordinator.instructions.keep_topics"
 SQUARES = ["🟦", "🟩", "🟧", "🟪", "🟨", "🟫", "🟥", "⬜", "⬛"]
 MARKS = ["⭐", "🔔", "🔑", "🌙", "🍀", "🎈", "⚓", "🧩", "🌊"]
 BADGES = SQUARES + [square + mark for mark in MARKS for square in SQUARES]
 BADGE_CELLS = 6  # at most three emoji
 JOINERS = "\u200d\ufe0f"  # invisible characters inside some emoji
 HOLD_HOURS = 24  # hours a closed topic keeps its badge
+QUIET_DAYS = 3  # days without news before a topic shows as quiet, which is longer than a weekend
 
 
 class TopicError(ValueError):
@@ -40,17 +46,20 @@ class TopicError(ValueError):
 
 def is_topic(item):
     return isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("badge"), str) and \
-        (item.get("closed") is None or board.is_number(item["closed"]))
+        (item.get("closed") is None or board.is_number(item["closed"])) and board.is_number(item.get("active", 0))
 
 
 def read_topics(at):
-    """The open topics, and the closed ones that still hold their badge."""
+    """The open topics, and the closed ones that still hold their badge.
+
+    An entry with no last active time counts as active now, and the next change to the list saves that time.
+    """
     path = files.state_path(TOPICS)
     try:
         data = files.read_json(path, {"topics": []})
         if not all(is_topic(item) for item in data["topics"]):
             raise ValueError("an entry is not a topic")
-        topics = [{"closed": None, **item} for item in data["topics"]]
+        topics = [{"closed": None, "active": at, **item} for item in data["topics"]]
     except (ValueError, KeyError, TypeError) as error:
         raise TopicError(f"{path} could not be read, so hub left it as it is ({error}). "
                          "Repair it, or move it away to start a new list.") from None
@@ -91,10 +100,11 @@ def badge_for(topics, found, wanted):
     return free
 
 
-def opened(topics, name, wanted=None):
-    """(topics with name open, the opened topic)"""
+def opened(topics, name, at, wanted=None):
+    """(topics with name open and active now, the opened topic)"""
     found = named(topics, name)
-    topic = {"name": found["name"] if found else name, "badge": badge_for(topics, found, wanted), "closed": None}
+    topic = {"name": found["name"] if found else name, "badge": badge_for(topics, found, wanted), "closed": None,
+             "active": at}
     return [topic if item is found else item for item in topics] + ([] if found else [topic]), topic
 
 
@@ -107,13 +117,18 @@ def closed(topics, name, at):
     return [topic if item is found else item for item in topics], topic
 
 
-def badges_run():
+def flags_run(*flag_ids):
     flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
-    return bool(flags.get(BADGES_FLAG, {}).get("runs"))
+    return [bool(flags.get(flag_id, {}).get("runs")) for flag_id in flag_ids]
 
 
 def label(topic, with_badge):
     return f"{topic['badge']} {topic['name']}" if with_badge else topic["name"]
+
+
+def quiet_mark(topic, at):
+    days = int((at - topic["active"]) // 86400)
+    return f" (quiet for {days} days)" if days >= QUIET_DAYS else ""
 
 
 def main(argv):
@@ -126,10 +141,11 @@ def main(argv):
             command.add_argument("--badge")
     args = parser.parse_args(argv)
     at = board.now()
-    with_badge = badges_run()
+    with_badge, with_quiet = flags_run(BADGES_FLAG, KEEP_FLAG)
     try:
         if args.verb is None:
-            shown = [label(item, with_badge) for item in read_topics(at) if item["closed"] is None]
+            shown = [label(item, with_badge) + (quiet_mark(item, at) if with_quiet else "")
+                     for item in read_topics(at) if item["closed"] is None]
             print("\n".join(shown) or "No open topics.")
             return 0
         name = board.clean(" ".join(args.name), cell_limit=board.NAME_CELLS)
@@ -142,7 +158,7 @@ def main(argv):
             return 2
         with files.locked("topics.lock"):
             topics = read_topics(at)
-            changed, topic = closed(topics, name, at) if args.verb == "close" else opened(topics, name, wanted)
+            changed, topic = closed(topics, name, at) if args.verb == "close" else opened(topics, name, at, wanted)
             if changed != topics:
                 files.write_json(files.state_path(TOPICS), {"topics": changed})
     except TopicError as error:

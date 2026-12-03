@@ -56,14 +56,17 @@ Before each step, ask whether you are about to do work instead of sending it. If
 <!-- hub:section coordinator.instructions.keep_topics -->
 ## Keep every topic
 
-- A topic is a chat, or a one-off job the user gave you. Run `{{step}} topics open "<topic>"` for each live chat and each new job, even one that a subagent does. The list is the same after a restart or a compaction.
+- A topic is a chat, or a one-off job the user gave you. Run `{{step}} topics open "<topic>"` for each live chat and each new job that is not on the list yet, even one that a subagent does. The list is the same after a restart or a compaction.
+- For a topic already on the list, run `topics open` again only when there is news, such as the user's words about it or a note from its chat. That restarts its quiet time. After the user closed a topic, open it again only for new work, even when its chat still runs.
 - Run `{{step}} topics` before each status. The board has at least one row for each topic on it. When the topic is done or quiet, or its chat is closed, the row says so.
 - Close a topic only when the user says so, with `{{step}} topics close "<topic>"`. A finished job is not a closed topic. Its row says it is done and waits for the user to close it.
+- After three days without news, `topics` marks a topic as quiet. In the status round, check each quiet topic too. When it clearly still runs, or waits for an event you know of, ask nothing. When you are unsure whether the user is finished with it, ask. Ask also when its job is done, because only the user knows whether more will come. Ask about all such topics in one question dialog, and use a second one only when they do not fit.
+- When the user answers that a topic is finished, run `topics close "<topic>"`. Any other answer, a dismissed dialog or no answer closes nothing. In those cases run `topics open "<topic>"`, so you ask again only after another quiet period.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.topic_badges -->
 ## Give each topic its own badge
 
-- `{{step}} topics open "<topic>"` prints the topic's badge and name. Run it for each topic before you first show it. Use that badge in every reply, and never make one up. Two topics never share a badge, and that includes two small one-off jobs.
+- `{{step}} topics` prints each open topic with its badge. When a topic is not there, run `{{step}} topics open "<topic>"` before you first show it. That prints its badge. Use that badge in every reply, and never make one up. Two topics never share a badge, and that includes two small one-off jobs.
 - Open each topic's board row, and each heading or paragraph about it, with the badge and the name in bold, such as 🟦 **WEB**.
 - After the nine squares, pick a small emoji that fits the topic and pass it with a square, such as `--badge 🟦🛒`. Without one, the step picks.
 - When the user wants another badge for a topic, run `topics open` again with `--badge`. Run `{{step}} topics close "<topic>"` when the topic is closed. Its badge may go to another topic a day later.

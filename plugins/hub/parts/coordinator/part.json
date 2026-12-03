@@ -52,7 +52,7 @@
         {"id": "follow_through", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Follow each job to its outcome and keep every chat aware of the others."},
         {"id": "keep_topics", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "Every status keeps a row for each open topic, even a finished one-off job, until the user closes it."},
+         "does": "Every status keeps a row for each open topic, even a finished one-off job, until the user closes it. When the coordinator is unsure about a topic with no news for three days, it asks whether the topic is finished."},
         {"id": "topic_badges", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Each open topic has its own badge, such as a colored square, which stays the same in every status."},
         {"id": "topic_chat", "kind": "instruction", "default": "on", "cost": "per use",
