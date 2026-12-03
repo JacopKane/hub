@@ -697,7 +697,9 @@ let dialogOpen = false
 let questionsOpen = 0
 // Claude Code's commands that can open another conversation. /continue is /resume, and /new and /reset
 // are /clear. Claude Code queues a call made meanwhile and runs it in the conversation that comes after.
-const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw']
+// /btw opens no other conversation. It stays here because names and the relay should wait while its side
+// panel is open. /teleport resumes a cloud session in this one.
+const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw', 'teleport']
 let swapsOpen = 0
 
 // Asks the step what waits, when the last screen read says the relay runs here.
@@ -932,10 +934,19 @@ export const register: Register = on => {
   // Open from Enter until the command ends, for /resume with a pick or with Esc.
   on('command.run', { command: SWAP_COMMANDS }, async ($, e, next) => {
     swapsOpen += 1
+    // An abandoned dispatch may never settle, so its abort closes the count too, once.
+    let open = true
+    const close = () => {
+      if (open) {
+        open = false
+        swapsOpen -= 1
+      }
+    }
+    next.signal.addEventListener('abort', close, { once: true })
     try {
       return await next(e)
     } finally {
-      swapsOpen -= 1
+      close()
     }
   })
 

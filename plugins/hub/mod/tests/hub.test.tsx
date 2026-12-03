@@ -1281,7 +1281,7 @@ function broken(call: string): never {
 
 // Claude Code's own commands that can open another conversation. Each stays open until the test ends it,
 // as the /resume picker does until a pick or Esc.
-const SWAPS = ['resume', 'clear', 'branch', 'btw']
+const SWAPS = ['resume', 'clear', 'branch', 'btw', 'teleport']
 
 function openSwaps(on: On) {
   const ends: ((failure?: Error) => void)[] = []
@@ -1524,6 +1524,20 @@ test('no name goes out while /resume or another command that can change the conv
   await picking
   await turn()
   expect(chat.renames).toHaveLength(SWAPS.length + 1)
+})
+
+test('/teleport holds names while it is open, like /resume', async ($, on) => {
+  const ends = openSwaps(on)
+  const { chat, clock, turn } = await startPhone($, on, null)
+  chat.phone = phoneOf('WEB', 'web-session', 'teleport')
+  const teleporting = $.command.run({ command: 'teleport', args: '' })
+  await clock.settle()
+  await turn()
+  expect(chat.renames).toEqual([])
+  ends[0]()
+  await teleporting
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
 })
 
 test('a start without a terminal user adds no late reads', async ($, on) => {
