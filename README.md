@@ -2,90 +2,125 @@
 
 [![CI](https://github.com/JacopKane/hub/actions/workflows/ci.yml/badge.svg)](https://github.com/JacopKane/hub/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-hub - a multi-agent system Claude plugin
+You talk to one chat, and hub brings back only what needs you.
 
-hub turns Claude Code into a small team that you run from one chat. Each kind of job goes to an agent on a fitting model, so a simple search need not run on the most expensive one. Steps that other people would see, such as a push or a comment, wait for your order. You turn on one part at a time, and every change has an undo. hub is open source under the MIT license.
-
-The coordinator chat is the main purpose of hub, so it is on by default in Claude Code. It waits until you name one chat HUB with /rename HUB. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With one chat, nothing changes.
-
-hub is at version 0.20.29. It is early software, so expect changes that break things.
-
-## What works today and what is planned
-
-- Working today are the settings file and its switches, a first-run setup, the status band, agent tiers, writing rules, and the coordinator chat with a chat board.
-- Still planned is a sandbox command.
-
-## What you get
-
-### The right model for each job
-
-hub comes with seven agents. Each one has its own model and effort, so a job runs on the model that fits it.
-
-- scout (Haiku) does one mechanical job, such as a count or a search.
-- worker and researcher (Sonnet, medium effort) carry out an exact plan or read docs, pages and code.
-- builder, reviewer, planner and critic (Opus, high effort) handle judgement work, code and text review, plans, and reviews where a miss is expensive.
-
-More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells the main chat which tier fits a job, and to do a quick check itself instead of starting an agent. scout is on from the start, and you turn on the others when you want them.
-
-Claude Code's own agent teams, still experimental, run teammates in parallel inside one session. hub does less in parallel. It adds ready model tiers and one coordinator across all the chats you run.
-
-### One chat you talk to
-
-The coordinator passes your words to the chat that owns each topic. It brings their questions back to you and follows each job to its end. It does no topic work itself. The status band above the prompt shows your other chats. The chat board, which starts off, shows each chat as busy, idle, offline or needs you.
-
-### Nothing public without your yes
-
-The PR rules are on by default. They tell Claude to hold every step other people can see, such as a push, a new PR, a body edit, a comment or a review, until you order it. Claude gathers these steps into one list, so one answer sends them all and people get one round of notifications. New PRs open as drafts. By default the steps also wait from 22:00 to 07:00, and you can change those hours or turn the hold off. The agents that build, plan and review are told never to do a public step themselves. They send back the exact text or command, and you decide.
-
-### Adopt one part at a time
-
-Only 9 parts start on. On the first run, hub reads your setup on your own machine. Then a small Haiku agent asks at most three questions in one dialog and turns on a small starting set. After that you switch parts in plain words, and each change shows in one line with an undo. Say "uninstall hub", and hub removes its links and puts back the settings keys it changed.
-
-### Cheap context
-
-Each step of a chat reads its whole context again, so a small context saves on every step.
-
-- Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file, so they cost nothing until then.
-- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
-
-Both start off, and you turn them on when you need them.
-
-## Quick start
-
-1. Install hub. You need Claude Code and Python 3.11 or newer, on macOS or Linux.
-
-   ```
-   claude plugin marketplace add JacopKane/hub
-   claude plugin install hub@hub
-   ```
-
-2. Start a new chat. hub offers its setup there and turns on a small starting set.
-3. Name the chat you will talk to with /rename HUB. Open one more chat for each topic.
-4. Ask "what does hub have on?" to see the parts, and "undo that" to take back a change.
-
-## Install
-
-You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On other versions, hub's setup check shows a warning.
+hub is an open source plugin for Claude Code. It is for people who run several Claude Code chats at once. The coordinator chat is the main purpose of hub. It is on by default and waits until you name one chat HUB with `/rename HUB`. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With only one chat, the coordinator changes nothing for you.
 
 ```
 claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-Then start a new chat, because hub's agents and parts show only from the next chat. hub offers its setup there. A small Haiku agent reads your setup, asks a few questions in one dialog, and turns on a small starting set. Ask Claude "what does hub have on?" to see what it turned on. To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings keys it changed. Your settings file stays, so you can install hub again later.
+hub is at version 0.20.29. It is early software for macOS and Linux, and an update can break things.
 
-To update hub, run these two commands and then start a new chat:
+## What works today and what is planned
+
+- You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
+- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+
+## What you get
+
+One request runs through the first five parts below. The web shop in it is invented. It has three chats, named SHOP, API and DOCS. API has the code that sends the order emails, DOCS has the help page, and SHOP has the order page.
+
+### One chat you talk to
+
+You write to HUB, "Order emails show the wrong currency. Fix it, and update the help page." HUB splits the request by topic and sends each part, in your words, to the chat that owns it.
+
+```mermaid
+flowchart LR
+    You -->|"your request"| HUB
+    HUB -->|"Order emails show the wrong currency. Fix it"| API
+    HUB -->|"update the help page"| DOCS
+    API -->|"a question or a result"| HUB
+    DOCS -->|"a question or a result"| HUB
+    HUB -->|"only what needs you"| You
+```
+
+HUB is told to do none of the topic work itself, so it stays free for your next message. A short job with no chat of its own goes to a subagent, a helper that HUB starts for that one job.
+
+### Questions come back to the same chat
+
+API finds that old orders were saved without a currency, and it needs a decision from you. HUB shows the whole question, with each option, what it leads to and what API recommends. Your answer goes back to API.
+
+### Public steps wait for your yes
+
+API is ready to push the fix and open a draft pull request, and DOCS is ready to push the help page. HUB shows these steps in one list. You say "send all three", and people get one round of notifications.
+
+hub's pull request rules are on by default. They tell Claude to hold pushes, new pull requests, comments and reviews until you order them. They are instructions that Claude follows, not a lock. New pull requests open as drafts. By default these steps also wait from 22:00 to 07:00. You can change the hours or turn the wait off.
+
+### A closed chat still gets its message
+
+SHOP needs to know about the fix, but it is closed. API leaves a note, and SHOP hears about it when it starts. A running chat gets a notice and finishes its current step first. Scripts can leave notes too, such as a nightly check. A note never counts as your yes.
+
+### One status covers every job
+
+Ask HUB how things are going. You get one table, and each row names the task, its chat, its state and what comes next.
+
+| Task | Chat | State | Next step |
+|---|---|---|---|
+| Currency in order emails | API | Waiting on you | Your yes to mark the pull request ready |
+| Help page update | DOCS | Done | None |
+| Currency on the order page | SHOP | Running | Try it with an old order |
+
+HUB also looks at jobs that have been open for a day or more, and tells you about the stuck ones. It is told to call a job that builds something for you done only when it was checked on real data and the result reached you.
+
+### Your other chats stay in view
+
+The status band is a few rows above the prompt. At first it shows your unread notes and the newest change or offer. Say "turn on the chat board", and it also shows your other chats, their questions and their tasks.
+
+The rows below the top one fold away after three minutes. If you turn on the away guard, they stay while you are away.
+
+### Each job can go to a model that fits it
+
+A simple search does not need the most expensive model. hub has seven agents.
+
+| Model | Agents | How they start |
+|---|---|---|
+| Haiku | scout counts and searches | On |
+| Sonnet | researcher reads, and worker carries out an exact plan | Off |
+| Opus | builder, reviewer, planner and critic do the work that needs judgement | Off |
+
+More agents is not always better. For work that goes step by step, one chat often does best. The tier rule, which starts off, tells Claude which agent fits which job.
+
+## Start small
+
+Nine parts start on, and the rest wait for you. The nine are the coordinator, mail, the status band, the pull request rules, GIFs for pull requests, scout, setup and tuning, remote control, and core, which holds the settings. hub's own list leaves core out of its count.
+
+On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn on more parts. After that, the tuner may turn off what you keep going past and offer a part you may need. It never turns a part on by itself.
+
+Two parts that start off keep a chat's context small. This helps because each step of a chat reads its whole context again.
+
+- Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file.
+- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
+
+## Install
+
+You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On another version, its setup check shows a warning.
+
+1. Install the plugin.
+
+   ```
+   claude plugin marketplace add JacopKane/hub
+   claude plugin install hub@hub
+   ```
+
+2. Start a new chat and answer the setup questions. hub's parts show only in chats you start after the install.
+3. Type `/rename HUB`.
+4. Open one more chat for each topic. Two topics are enough to start.
+5. Send your next request only to HUB.
+
+To update hub, run these two commands and then start a new chat.
 
 ```
 claude plugin marketplace update hub
 claude plugin update hub@hub
 ```
 
+To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings it changed. Your hub settings file stays, so you can install hub again later.
+
 ## Switch parts on and off
 
-![Tell Claude in plain words to turn a part off, and hub switches it. Say "undo that", and the part comes back.](docs/media/switch-parts.gif)
-
-Tell Claude what to change in plain words. For example:
+Tell Claude what to change in plain words.
 
 ```
 "what does hub have on?"      list the parts and their flags
@@ -97,88 +132,32 @@ Tell Claude what to change in plain words. For example:
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. Setup and the tuner never lower a protection or change a value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. Setup and the tuner never lower a protection or change a hub value you set yourself.
 
-Known limits:
+## Known limits
 
-- `/hub` and the status band are optional extras. They work where Claude Code loads plugin mods. Without the mod, plain words still switch parts and uninstall hub.
-- Restarting chats from hub works only in iTerm2 or tmux.
+- Permission prompts still need you in their own window.
+- The status band and the `/hub` menu need a Claude Code that loads plugin mods, which are add-ons that can change its screen. Without them, plain words still switch parts and uninstall hub.
+- Restarting chats from hub needs iTerm2 or tmux.
 
 ## How hub compares
 
-This chart places hub 0.14 and 22 other tools by the marks on hub's comparison page, checked on 2026-11-09. Each axis covers six columns of that page. A Yes counts 1 and a Part counts a half. The hub point shows its plan, because some of its marks are still being built.
+hub runs inside Claude Code as a plugin, with one of your own chats as the coordinator. These tools also help you run several coding agents. Each description follows the tool's own page, read on 2026-12-02.
 
-```mermaid
-quadrantChart
-    title Features by group, from the comparison marks
-    x-axis Less chats and approvals --> More
-    y-axis Less setup and safety --> More
-    quadrant-1 Both
-    quadrant-2 Setup first
-    quadrant-3 Less of both
-    quadrant-4 Chats first
-    hub 0.14 plan: [0.90, 0.92]
-    Claude Code native: [0.55, 0.61]
-    Warp Oz and Factories: [0.61, 0.55]
-    T3 Code: [0.75, 0.58]
-    cmux: [0.83, 0.33]
-    GitHub Agent HQ: [0.54, 0.50]
-    Herdr: [0.58, 0.42]
-    Vibe Kanban: [0.55, 0.29]
-    Conductor: [0.61, 0.25]
-    Happy: [0.58, 0.20]
-    CloudCLI: [0.47, 0.25]
-    Synapse A2A: [0.47, 0.15]
-    A2A protocol: [0.42, 0.03]
-    CCManager: [0.22, 0.36]
-    MCP Agent Mail: [0.36, 0.31]
-    EggAI: [0.25, 0.17]
-    eggai-clutch: [0.27, 0.06]
-    ECC: [0.08, 0.70]
-    nono: [0.08, 0.64]
-    sandbox-runtime: [0.08, 0.57]
-    CC Switch: [0.06, 0.50]
-    wshobson agents: [0.10, 0.42]
-    attested-delivery: [0.10, 0.13]
-```
-
-The x axis counts the coordinator chat, the board of chats, approvals in one place, remote approval, notifications and messages between chats. The y axis counts setup and tuning, switches and presets, sandbox, safety gates, protection of its own config and cheap-model routing. Some points are moved a little, so that names do not overlap or run off the edge. A few marks rest on a blog, a PR text or code that was not read. The table marks those as unverified.
-
-<details>
-<summary>The tools in the chart</summary>
-
-| Tool | What it is | License or price | Overlap with Claude Code |
-|---|---|---|---|
-| hub 0.14 | An open-source Claude Code plugin, still being built | MIT, free | High (board, messaging, first relay layer) |
-| Claude Code native | Anthropic's own agent, with agent view, Remote Control, Channels and messages between sessions | Paid plans, Pro $17 to Ultra $200 a month | Itself |
-| Vibe Kanban | A kanban board where each issue runs a coding agent | Apache-2.0, free | Some |
-| Conductor | A closed Mac app that runs agents in parallel workspaces. Its remote approval details are unverified | Free locally, paid cloud (prices unverified) | Some |
-| CCManager | A terminal app that lists worktrees and their sessions | MIT, free | Some |
-| Happy | A phone, web and desktop client for Claude Code. Its coordinator and board marks are unverified | MIT, voice is paid | High |
-| CloudCLI | A self-hosted web and mobile interface for Claude Code | AGPL-3.0, cloud from EUR 7 a month | Some |
-| cmux | A Mac terminal with an agent sidebar and a feed of waiting prompts. Its remote approval mark is unverified | GPL-3.0 app, BUSL-1.1 web, paid tiers | High |
-| GitHub Agent HQ | GitHub's view that assigns cloud agents per repo | Copilot plans (billing unverified) | Some |
-| Warp Oz and Factories | Warp's cloud agent runs, with a router and factory files | Client AGPL-3.0, Factories from $20 | Low |
-| ECC | A very large plugin of skills, hooks and profiles. Its messaging and routing marks are unverified | MIT, free | Some |
-| wshobson/agents | A plugin marketplace of agents in four model tiers | MIT, free | Some |
-| CC Switch | A desktop app that switches providers and configs | MIT, free | Low |
-| MCP Agent Mail | An MCP server with inboxes and file leases on one machine | MIT with an OpenAI and Anthropic rider | Some |
-| A2A protocol | An open standard for agents to send each other tasks | Apache-2.0, free | Low |
-| Synapse A2A | A Python wrapper that lets terminal agents message each other | MIT | High |
-| sandbox-runtime | Anthropic's process sandbox, behind Claude Code's /sandbox | Apache-2.0 | Same |
-| nono | A Rust sandbox that also signs instruction files | Apache-2.0 | Some |
-| attested-delivery | A plugin marketplace repo that pins plugins and signs its catalog | Apache-2.0 | Some |
-| T3 Code | Desktop, web and phone apps that run coding agents in threads | MIT, free | High |
-| Herdr | A terminal workspace that shows which agents need you | Apache-2.0, the name is not licensed | High |
-| EggAI | A Python SDK for agents on a Kafka or Redis message bus | MIT | None |
-| eggai-clutch | A small Python library for agent pipelines on EggAI | MIT | None |
-
-</details>
+| Tool | What it says it is | License |
+|---|---|---|
+| [Claude Code agent view](https://code.claude.com/docs/en/agent-view) | One screen that shows what every session is doing and which ones need you | Part of Claude Code |
+| [Claude Code agent teams](https://code.claude.com/docs/en/agent-teams) | Several Claude Code instances that work as a team. Experimental and off by default | Part of Claude Code |
+| [cmux](https://github.com/manaflow-ai/cmux) | A macOS terminal with vertical tabs and notifications for coding agents | See its repo |
+| [CCManager](https://github.com/kbwo/ccmanager) | A session manager for Claude Code and other coding agents | MIT |
+| [Happy](https://github.com/slopus/happy) | One app to run Claude, Codex and Grok | MIT |
+| [T3 Code](https://github.com/pingdotgg/t3code) | Control of Claude Code, Codex and more from a computer or phone | MIT |
+| [CloudCLI](https://github.com/siteboon/claudecodeui) | Claude Code and other agents on mobile and web | AGPL-3.0 |
 
 ## Feature flags
 
 <details>
-<summary>Core and all 30 parts, and how they start</summary>
+<summary>Core, 29 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -204,23 +183,29 @@ The x axis counts the coordinator chat, the board of chats, approvals in one pla
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
-| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | Turn it off in `/hub` |
+| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | "turn off the coordinator" |
 | chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
 | task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
-| permission_relay | Shows the coordinator the permission prompts waiting in other chats. It approves nothing | off | "turn on the permission relay" |
+| permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | off | "turn on the permission relay" |
 | restart | Restarts the running chats, each under its own name | off | "turn on restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |
 
-Each part also has smaller switches inside it, such as an agent's model and effort. They switch the same way.
+own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
+
+Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 
 </details>
 
 ## Help and privacy
 
-Report a bug or ask a question in [GitHub issues](https://github.com/JacopKane/hub/issues). Report a security problem as [SECURITY.md](SECURITY.md) says. hub sends no telemetry and opens no network connection of its own. Its first-run setup reads your setup on your own machine. The remote_control part is on by default and turns on Claude Code's Remote Control. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
+Report a bug or ask a question in [GitHub issues](https://github.com/JacopKane/hub/issues). Report a security problem as [SECURITY.md](SECURITY.md) says.
+
+hub sends no telemetry and opens no network connection of its own. Its first-run setup reads your setup on your own machine, and the setup agent runs in Claude Code like any other chat.
+
+The remote_control part is on by default and turns on Claude Code's Remote Control, so you can follow new chats from claude.ai or the Claude app, also on a phone. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you do not want it, pick Off in setup or say "turn off remote control". Skipping that setup question counts as On. If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
 
 ## License
 
