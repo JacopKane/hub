@@ -1279,6 +1279,20 @@ function broken(call: string): never {
   throw new Error(`${call} broke`)
 }
 
+// Claude Code's own commands that can open another conversation. Each stays open until the test ends it,
+// as the /resume picker does until a pick or Esc.
+const SWAPS = ['resume', 'clear', 'branch', 'btw']
+
+function openSwaps(on: On) {
+  const ends: ((failure?: Error) => void)[] = []
+  on('command.run', { command: SWAPS }, () =>
+    new Promise((resolve, reject) => {
+      ends.push(failure => (failure === undefined ? resolve({}) : reject(failure)))
+    }),
+  )
+  return ends
+}
+
 async function startPhone($: Engine, on: On, first: Phone) {
   const chat = {
     phone: first,
@@ -1289,9 +1303,13 @@ async function startPhone($: Engine, on: On, first: Phone) {
     readFails: false,
     sessionFails: false,
     boxFails: false,
+    boxRead: () => {},
   }
   on('session.id', () => (chat.sessionFails ? broken('session.id') : { value: chat.session }))
-  on('prompt.read', () => (chat.boxFails ? broken('prompt.read') : { value: { text: chat.draft, cursor: chat.draft.length } }))
+  on('prompt.read', () => {
+    chat.boxRead()
+    return chat.boxFails ? broken('prompt.read') : { value: { text: chat.draft, cursor: chat.draft.length } }
+  })
   on('command.run', { command: 'rename' }, (_, e, next) => {
     chat.renames.push(e.args)
     // With next the call reaches Claude Code, which the test kit does not have, so it is refused.
@@ -1457,6 +1475,55 @@ test('/resume to a conversation without a name sends nothing, and the way back s
   chat.phone = phoneOf('WEB', 'web-session', 'one')
   await turn()
   expect(chat.renames).toEqual(['WEB', 'NOTES', 'WEB'])
+})
+
+test('no name goes out while /resume or another command that can change the conversation is open, and Esc lets it go', async ($, on) => {
+  const ends = openSwaps(on)
+  const { chat, clock, turn } = await startPhone($, on, null)
+
+  // Enter on the command lands between hub's read and its call, the last moment hub can still wait.
+  for (const [place, command] of SWAPS.entries()) {
+    chat.phone = phoneOf('WEB', 'web-session', `${command} closed with Esc`)
+    let typed: Promise<unknown> = Promise.resolve()
+    chat.boxRead = () => {
+      chat.boxRead = () => {}
+      typed = $.command.run({ command, args: '' })
+    }
+    await turn()
+    expect(ends).toHaveLength(place + 1)
+    await turn()
+    expect(chat.renames).toHaveLength(place)
+
+    // Esc leaves the chat in its conversation, and the next turn end sends the name.
+    ends[place]()
+    await typed
+    await clock.settle()
+    expect(chat.renames).toHaveLength(place)
+    await turn()
+    expect(chat.renames).toHaveLength(place + 1)
+  }
+
+  // A command that fails counts as closed too.
+  chat.phone = phoneOf('WEB', 'web-session', 'a failed /resume')
+  const failing = $.command.run({ command: 'resume', args: '' }).catch(() => null)
+  await clock.settle()
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length)
+  ends[SWAPS.length](new Error('resume broke'))
+  await failing
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length + 1)
+
+  // A pick changes the conversation, and the name read for the one before it stays unsent.
+  chat.phone = phoneOf('WEB', 'web-session', 'a pick')
+  const picking = $.command.run({ command: 'resume', args: '' })
+  await clock.settle()
+  await turn()
+  chat.session = 'picked-session'
+  ends[SWAPS.length + 1]()
+  await picking
+  await turn()
+  expect(chat.renames).toHaveLength(SWAPS.length + 1)
 })
 
 test('a start without a terminal user adds no late reads', async ($, on) => {
@@ -1687,10 +1754,11 @@ test('a chat that is not the coordinator asks the relay once per main turn end a
   expect(asked).toEqual([])
 })
 
-test('no dialog opens while the user types, a main turn runs or another question is open', async ($, on) => {
+test('no dialog opens while the user types, a main turn runs, or a question or the /resume picker is open', async ($, on) => {
   const { answer } = relayFake([WEB])
+  const ends = openSwaps(on)
   const box = { draft: 'half a sentence', fails: false }
-  const { asked, clock } = await startRelay($, on, answer, box)
+  const { asked, calls, clock } = await startRelay($, on, answer, box)
 
   await clock.advance(4000)
   expect(asked).toEqual([])
@@ -1715,8 +1783,18 @@ test('no dialog opens while the user types, a main turn runs or another question
   await clock.advance(4000)
   expect(asked.map(one => one.question)).toEqual(['Which branch?'])
 
+  // The relay goes on asking its step while the picker is open, and the dialog opens once Esc closes it.
+  const picker = $.command.run({ command: 'resume', args: '' })
+  await clock.settle()
   asked[0].reply('main')
   await model
+  const before = relayCalls(calls).length
+  await clock.advance(4000)
+  expect(relayCalls(calls)).toHaveLength(before + 2)
+  expect(asked.map(one => one.question)).toEqual(['Which branch?'])
+
+  ends[0]()
+  await picker
   await clock.advance(2000)
   expect(asked.map(one => one.question)).toEqual(['Which branch?', WEB.text])
 })

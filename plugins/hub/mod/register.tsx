@@ -695,6 +695,10 @@ let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
 let questionsOpen = 0
+// Claude Code's commands that can open another conversation. /continue is /resume, and /new and /reset
+// are /clear. Claude Code queues a call made meanwhile and runs it in the conversation that comes after.
+const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw']
+let swapsOpen = 0
 
 // Asks the step what waits, when the last screen read says the relay runs here.
 async function askRelay($: EngineInterface) {
@@ -759,7 +763,8 @@ async function relayNext($: EngineInterface, session: string): Promise<HubRelayN
 }
 
 async function idle($: EngineInterface) {
-  return !mainTurn && questionsOpen === 0 && !dialogOpen && (await $.prompt.read()).text === ''
+  // The open commands come last, since the user can press Enter on one while the prompt box is read.
+  return !mainTurn && questionsOpen === 0 && !dialogOpen && (await $.prompt.read()).text === '' && swapsOpen === 0
 }
 
 async function offer($: EngineInterface, session: string, dialog: HubRelayDialog) {
@@ -921,6 +926,16 @@ export const register: Register = on => {
       return await next(e)
     } finally {
       questionsOpen -= 1
+    }
+  })
+
+  // Open from Enter until the command ends, for /resume with a pick or with Esc.
+  on('command.run', { command: SWAP_COMMANDS }, async ($, e, next) => {
+    swapsOpen += 1
+    try {
+      return await next(e)
+    } finally {
+      swapsOpen -= 1
     }
   })
 
