@@ -191,7 +191,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | off | "turn on the permission relay" |
 | restart | Restarts the running chats, each under its own name | off | "turn on restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
-| remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. See Help and privacy | on | "turn off remote control" |
+| remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 
 own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
 
@@ -205,7 +205,7 @@ Report a bug or ask a question in [GitHub issues](https://github.com/JacopKane/h
 
 hub sends no telemetry and opens no network connection of its own. Its first-run setup reads your setup on your own machine, and the setup agent runs in Claude Code like any other chat.
 
-The remote_control part is on by default and turns on Claude Code's Remote Control, so you can follow new chats from claude.ai or the Claude app, also on a phone. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you do not want it, pick Off in setup or say "turn off remote control". Skipping that setup question counts as On. If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
+The remote_control part is on by default and turns on Claude Code's Remote Control, so you can follow new chats from claude.ai or the Claude app, also on a phone. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you do not want it, pick Off in setup or say "turn off remote control". hub also sends the name you gave a chat to claude.ai, so your phone can show it. "turn off phone names" stops only that. Skipping that setup question counts as On. If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
 
 ## License
 

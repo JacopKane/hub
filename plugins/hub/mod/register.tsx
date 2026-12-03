@@ -642,7 +642,45 @@ async function startRead($: EngineInterface, got: HubCommand) {
   // A first read that failed can not tell an old clash from a new one, so the line shows.
   await update($, clashNew, isNew => isNew ?? true)
   await tellStep($, got, (await read($, band)).screen)
+  await keepPhoneName($)
   await askRelay($)
+}
+
+// Phone names: /rename with the chat's own name, once per Remote Control connection, so the phone
+// shows that name. Each call follows a screen read that just ended, so a rename by the user wins.
+// A connection can come after the start, so a start adds these late reads.
+const LATE_READS = [5000, 60000]
+// Claude Code's two errors for a stopped session. After one of them, a later read makes the call again.
+const STOP_ERRORS = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran']
+let namedConnection = ''
+
+async function keepPhoneName($: EngineInterface) {
+  const phone = (await read($, band)).screen?.phone_name ?? null
+  if (phone === null || !(await isThisSession($, phone.session)) || !(await idle($))) {
+    return
+  }
+  if (phone.connection === namedConnection) {
+    return
+  }
+  // Kept before the call, so a read that ends meanwhile sends no second one.
+  namedConnection = phone.connection
+  // Not awaited. The call can wait for a turn to end, and the relay goes on meanwhile.
+  void $.command.run({ command: 'rename', args: phone.name }).catch((error: unknown) => {
+    namedConnection = keptAfterFailure(namedConnection, phone.connection, String(error))
+  })
+}
+
+// The connection that counts as named after a /rename on `failed` did not run.
+export function keptAfterFailure(named: string, failed: string, error: string) {
+  return named === failed && STOP_ERRORS.some(text => error.includes(text)) ? '' : named
+}
+
+async function isThisSession($: EngineInterface, session: string) {
+  try {
+    return (await $.session.id()) === session
+  } catch {
+    return false
+  }
 }
 
 // The permission relay runs in the coordinator chat only. The step keeps the prompts that wait in
@@ -840,6 +878,11 @@ export const register: Register = on => {
     $.clock.after(0, () => {
       void startRead($, got)
     })
+    for (const wait of LATE_READS) {
+      $.clock.after(wait, () => {
+        void refresh($).then(() => keepPhoneName($))
+      })
+    }
     $.clock.every(TICK, () => {
       void tick($)
     })
@@ -860,7 +903,12 @@ export const register: Register = on => {
       mainTurn = false
     }
     $.clock.after(0, () => {
-      void refresh($).then(() => (main ? askRelay($) : undefined))
+      void refresh($).then(async () => {
+        if (main) {
+          await keepPhoneName($)
+          await askRelay($)
+        }
+      })
     })
     return result
   })
