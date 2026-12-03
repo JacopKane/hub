@@ -276,7 +276,7 @@ def remove(path):
         pass
 
 
-def mark_pending(session, started, expires):
+def mark_pending(session, started):
     """Ask the Stop hook check to mark this chat's turn ends, after clearing marks no live run uses."""
     folder = files.state_path(PENDING)
     os.makedirs(folder, exist_ok=True)
@@ -288,7 +288,7 @@ def mark_pending(session, started, expires):
             remove(os.path.join(folder, name[:-5] + ".turn_end"))
     remove(pending_path(session, ".turn_end"))
     files.write_json(pending_path(session, ".json"),
-                     {"pid": os.getpid(), "session": session, "started": started, "expires": expires})
+                     {"pid": os.getpid(), "session": session, "started": started})
 
 
 def clear_pending(session):
@@ -513,6 +513,8 @@ class Run:
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
+        if state == "typed-text" and not row["jobs_may_stop"] and JOBS.search("\n".join(tail(screen, 3))):
+            return JOBS_RUN  # typed or grey suggestion text must not hide a running shell
         if state != "typed-text":
             row.pop("box_text", None)  # so a change is text that differs between two looks in a row
         if state in ("dialog", "exit-dialog"):
@@ -662,7 +664,9 @@ class Run:
                 log(f"{row['name']}: back, resumed by hand")
                 changed = True
             elif self.where_now(row) is None:
-                self.results[row["name"]] = self.not_back(row, "its tab was closed")
+                # a failed lookup (osascript error or timeout) looks like a closed tab, so only note it
+                log(f"{row['name']}: its tab was not found this time. Resume by hand if needed: {resume_command(row)}")
+                self.results[row["name"]] = f"its tab was not found at the last look. Resume it by hand if it stays down: {resume_command(row)}"
                 changed = True
         if changed:
             self.report(self.rows)
@@ -866,6 +870,13 @@ class Run:
             log(f"{name}: exited by hand, so it is resumed in its tab")
             self.stopped[row["session"]] = row
             self.journal()
+        busy = [words for pid, words in terminal.processes_on(row.get("tty"))
+                if pid != row["pid"] and os.path.basename(words[0]).lstrip("-") not in SHELLS]
+        if busy:
+            log(f"{name}: not typed, {' '.join(busy[0])[:80]} runs in its tab. Resume by hand: {resume_command(row)}")
+            self.results[name] = f"NOT RESUMED, something else runs in its tab, so nothing was typed. Resume it by hand: {resume_command(row)}"
+            self.problems.append(name)
+            return
         self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
 
     def caller_turns(self, row):
@@ -972,7 +983,7 @@ def run(options, values, rows):
     try:
         # Each chat may be waited on for the full wait, so the mark lasts that long at most.
         for session in callers:
-            mark_pending(session, restart.started, restart.started + options.wait * 60 * (len(rows) + 1) + CALLER_WAIT)
+            mark_pending(session, restart.started)
         print_plan(rows, options)
         restart.go(rows)
     except Exception as error:  # the report and result must still be written
