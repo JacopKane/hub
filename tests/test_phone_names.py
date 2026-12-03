@@ -166,6 +166,9 @@ def test_nothing_is_sent_when_hub_is_not_sure(home, chats):
 
 def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
     web_session, long_message = SESSIONS["WEB"], message("x" * 300_000)
+    # With the title's line before it, this message fills the 256 KB that hub reads.
+    title_line, empty_message = json.dumps(title("WEB")) + "\n", json.dumps(message("")) + "\n"
+    filling_message = message("x" * (256 * 1024 - len(title_line) - len(empty_message)))
     with given("a chat named WEB that has no transcript yet, because nobody has sent a prompt"):
         web = running_chat(home, chats)
         claude_writes(home, web)
@@ -180,6 +183,7 @@ def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
         "a tool's answer after it holds another title record": [
             title("WEB"), {**message("done"), "toolUseResult": title("DOCS")}],
         "a longer message comes before it": [long_message, title("WEB")],
+        "it is the first line of a transcript that hub reads whole": [title("WEB"), filling_message],
         "Claude Code is still writing the last line": [title("WEB"), '{"type": "custom-title", "customTi'],
     }
     for reason, records in with_the_name.items():
@@ -197,6 +201,8 @@ def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
         "only a tool's answer holds a title record": [{**message("done"), "toolUseResult": title("WEB")}],
         "only another conversation's title is in it": [title("WEB", SESSIONS["DOCS"])],
         "the last title comes before the part hub reads": [title("WEB"), long_message],
+        "the part hub reads starts at a title inside a line that was never finished": [
+            '{"toolUseResult": ' + json.dumps(title("WEB")), filling_message],
         "a title line is no record": ['["custom-title"]', '"custom-title"', '{"custom-title": ' + "[" * 60_000],
     }
     for reason, records in without_the_name.items():
@@ -208,13 +214,30 @@ def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
         claude_keeps(home, web_session, title("WEB"), long_message, title("WEB"))
     with then("the name is back"):
         assert mod_reads(home, web) == sure
+    projects = os.path.join(home.root, ".claude", "projects")
+    with and_("a file beside the project folders changes nothing"):
+        open(os.path.join(projects, ".DS_Store"), "w").close()
+        assert mod_reads(home, web) == sure
     with when("a second project folder holds the same conversation under another title"):
         second = claude_keeps(home, web_session, title("DOCS"), folder="other")
     with then("the screen holds no name, because hub can not tell which one is right"):
         assert mod_reads(home, web)["phone_name"] is None
         os.unlink(second)
+    for folder in (projects, os.path.join(projects, "demo")):
+        with when(f"hub cannot look into the folder {os.path.basename(folder)}"):
+            os.chmod(folder, 0)
+            try:
+                unseen = mod_reads(home, web)
+            finally:
+                os.chmod(folder, 0o700)
+        with then("the screen holds no name, because the transcript may hold another one"):
+            assert unseen == {**sure, "phone_name": None}, folder
     with when("the session id is a pattern that would match the transcript"):
         claude_keeps(home, web_session, title("DOCS"))
         claude_writes(home, web, sessionId="*")
     with then("the pattern finds no transcript"):
         assert mod_reads(home, web)["phone_name"]["session"] == "*"
+    with when("the session id is one that no file can have"):
+        claude_writes(home, web, sessionId="WEB\0")
+    with then("the screen holds no name, and the rest of it is as before"):
+        assert mod_reads(home, web) == {**sure, "phone_name": None}

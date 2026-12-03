@@ -12,7 +12,6 @@ After /resume to a conversation without a name, that file keeps the name of the
 conversation before it. So the name counts only when the conversation's own
 transcript holds it as its last title.
 """
-import glob
 import hashlib
 import json
 import os
@@ -68,9 +67,21 @@ def phone_name(found):
     return {"session": session, "name": name, "connection": connection}
 
 
+def is_there(path):
+    """Whether the path exists. Raises OSError when hub cannot look."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def transcripts(session):
-    projects = os.path.join(glob.escape(links.claude_dir()), "projects")
-    return glob.glob(os.path.join(projects, "*", glob.escape(session) + ".jsonl"))
+    """The conversation's transcripts, one per project folder. Raises OSError when hub cannot look."""
+    projects = os.path.join(links.claude_dir(), "projects")
+    folders = os.listdir(projects) if is_there(projects) else []
+    paths = [os.path.join(projects, folder, session + ".jsonl") for folder in folders]
+    return [path for path in paths if is_there(path)]
 
 
 def title_record(line, session):
@@ -86,11 +97,12 @@ def title_record(line, session):
 
 
 def last_title(path, session):
-    """The last title in the transcript's last TAIL_BYTES, or None."""
+    """The last title in the transcript's last TAIL_BYTES, or None. A first line that can be cut does not count."""
     try:
         with open(path, "rb") as handle:
-            handle.seek(max(0, os.path.getsize(path) - TAIL_BYTES))
-            lines = handle.read().split(b"\n")
+            start = max(0, os.path.getsize(path) - TAIL_BYTES)
+            handle.seek(start)
+            lines = handle.read().split(b"\n")[1 if start else 0:]
     except OSError:
         return None
     records = (title_record(line, session) for line in reversed(lines))
@@ -99,7 +111,10 @@ def last_title(path, session):
 
 def holds_name(session, name):
     """Whether the conversation has this name itself. A new chat has no transcript before its first prompt."""
-    return all(last_title(path, session) == name for path in transcripts(session))
+    try:
+        return all(last_title(path, session) == name for path in transcripts(session))
+    except (OSError, ValueError):  # ValueError is a session id that no file can have
+        return False
 
 
 def own():
