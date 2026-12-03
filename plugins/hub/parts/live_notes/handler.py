@@ -55,7 +55,7 @@ FIRST_WARNING = 30 * 1024
 WARNING_STEP = 20 * 1024
 WARNED = "live_notes"  # state folder of the size warnings, one small file per notes file
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
-ARCHIVE_ABOVE = 56320  # bytes, the shipped default of archive.above_bytes
+ARCHIVE_ABOVE = 24576  # bytes, the shipped default of archive.above_bytes
 KEEP_NEWEST = 20 * 1024
 TEST_STEPS = "HUB_TEST_ARCHIVE_STEPS"  # tests stop (exit) or pause (sleep:SECONDS) a move at a named step
 

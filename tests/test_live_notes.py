@@ -337,10 +337,10 @@ def test_older_dated_lines_move_to_an_archive_named_after_the_notes_file(home, c
     notes = notes_path(home, "WEB")
     archive = notes[:-len(".md")] + "-archive.md"
     stay = moves = None
-    with given("live_notes is on at its default path, and the notes are 54 KB, just under the 55 KB limit"):
+    with given("live_notes is on at its default path, and the notes are 22 KB, just under the 24 KB limit"):
         home.install()
         home.step("on", "live_notes")
-        notes_of(notes, 54)
+        notes_of(notes, 22)
         original = read(notes)
     with when("the chat starts an agent"):
         under = agent_call(home, chats, notes)
@@ -353,7 +353,7 @@ def test_older_dated_lines_move_to_an_archive_named_after_the_notes_file(home, c
         moved = agent_call(home, chats, notes)
     with then("the archive is made beside the notes, named after them"):
         assert moved.returncode == 0 and os.path.basename(archive) == "live_notes-archive.md"
-        assert os.path.isfile(archive) and len(read(notes)) < 55 * 1024
+        assert os.path.isfile(archive) and len(read(notes)) < 24 * 1024
     with and_("every line is in the notes or the archive, once, unchanged and in order"):
         split_once(original, read(notes), archive)
     with and_("rules, facts, undated lines and near misses stay, and dated lines move with their continuations"):
@@ -394,12 +394,52 @@ def test_older_dated_lines_move_to_an_archive_named_after_the_notes_file(home, c
         agent_call(home, chats, notes)
         assert read(notes) == original and not os.path.exists(archive)
     with when("the limit is back at its default and the user turns live_notes.archive off"):
-        home.step("set", "live_notes.archive.above_bytes", "56320")
+        home.step("set", "live_notes.archive.above_bytes", "24576")
         home.step("off", "live_notes.archive")
         agent_call(home, chats, notes)
     with then("still nothing moves"):
         assert read(notes) == original and not os.path.exists(archive)
     assert home.errors() == ""
+
+
+def test_a_72_kb_notes_file_gets_under_the_24_kb_default_in_one_pass(home, chats):
+    notes = notes_path(home, "WEB")
+    archive = notes[:-len(".md")] + "-archive.md"
+    with given("live_notes is on at its defaults and the notes are 72 KB of dated lines"):
+        home.install()
+        home.step("on", "live_notes")
+        notes_of(notes, 72)
+        original = read(notes)
+    with when("the chat starts one agent"):
+        moved = agent_call(home, chats, notes)
+    with then("one pass leaves the notes under 24 KB, and every line is in the notes or the archive"):
+        assert moved.returncode == 0 and len(read(notes).encode()) < 24 * 1024
+        split_once(original, read(notes), archive)
+        assert no_leftovers(notes)
+    with given("a 40 KB file, over the new default and under the old one"):
+        os.remove(archive)
+        notes_of(notes, 40)
+        original = read(notes)
+    with when("the chat starts another agent"):
+        agent_call(home, chats, notes)
+    with then("older lines move and the notes end under 24 KB"):
+        assert len(read(notes).encode()) < 24 * 1024
+        split_once(original, read(notes), archive)
+
+
+def test_a_user_who_set_a_higher_archive_limit_keeps_it(home, chats):
+    notes = notes_path(home, "WEB")
+    archive = notes[:-len(".md")] + "-archive.md"
+    with given("the user set the limit to 56320 and the notes are 40 KB"):
+        home.install()
+        home.step("on", "live_notes")
+        home.step("set", "live_notes.archive.above_bytes", "56320")
+        notes_of(notes, 40)
+        original = read(notes)
+    with when("the chat starts an agent"):
+        agent_call(home, chats, notes)
+    with then("nothing moves"):
+        assert read(notes) == original and not os.path.exists(archive)
 
 
 def test_a_move_cut_short_or_raced_loses_no_line(home, chats):
