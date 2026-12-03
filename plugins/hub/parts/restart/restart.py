@@ -413,6 +413,17 @@ def runs_claude(words):
     return any(os.path.basename(word) == "claude" for word in words[:2])
 
 
+def program_in_front(row):
+    """The command line of a program other than a shell in front in the chat's tab, or None.
+
+    Only the tab's foreground process group counts. login, and jobs left in
+    the background such as MCP servers that outlived the chat, are always
+    on the tty and do not mean the user runs something there.
+    """
+    return next((words for pid, words in terminal.processes_on(row.get("tty"), foreground=True)
+                 if pid != row["pid"] and os.path.basename(words[0]).lstrip("-") not in SHELLS), None)
+
+
 def other_chat_in_tab(row):
     """Another live chat on the same tty, or None: one hub recorded, or any Claude program ps shows there."""
     for data in sessions.records():
@@ -867,16 +878,17 @@ class Run:
                 self.results[name] = "back, resumed by hand (the calling chat)"
                 log(f"{name}: back, resumed by hand")
                 return
+            busy = program_in_front(row)
+            if busy:
+                log(f"{name}: exited by hand, not typed, {' '.join(busy)[:80]} runs in its tab. "
+                    f"Resume by hand: {resume_command(row)}")
+                self.results[name] = ("NOT RESUMED, it exited by hand and something else runs in its tab, "
+                                      f"so nothing was typed. Resume it by hand: {resume_command(row)}")
+                self.problems.append(name)
+                return
             log(f"{name}: exited by hand, so it is resumed in its tab")
             self.stopped[row["session"]] = row
             self.journal()
-        busy = [words for pid, words in terminal.processes_on(row.get("tty"))
-                if pid != row["pid"] and os.path.basename(words[0]).lstrip("-") not in SHELLS]
-        if busy:
-            log(f"{name}: not typed, {' '.join(busy[0])[:80]} runs in its tab. Resume by hand: {resume_command(row)}")
-            self.results[name] = f"NOT RESUMED, something else runs in its tab, so nothing was typed. Resume it by hand: {resume_command(row)}"
-            self.problems.append(name)
-            return
         self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
 
     def caller_turns(self, row):

@@ -72,6 +72,10 @@ class World:
                         PATH=tool_bin + os.pathsep + home.env["PATH"])
         self.panes = {}
         self.iterm = []
+        # a link named login to sleep: ps shows it as login, like the login program on every iTerm tab
+        self.login = os.path.join(tool_bin, "login")
+        os.symlink(shutil.which("sleep"), self.login)
+        self.leftover_pids = str(tmp_path / "leftover-pids")
 
     # terminals
 
@@ -122,14 +126,17 @@ class World:
         with open(os.path.join(self.chats, "status", name + suffix), "w") as handle:
             handle.write(value)
 
-    def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None):
+    def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None, leftovers=False):
+        """leftovers: a program named login and a sleep run in the background of the tab first, as in iTerm."""
         session = SESSIONS[name]
         if where == "background":
             self.home.run(["claude", "--bg", "--session-id", session, "-n", name], cwd=cwd)
         else:
             self.open_pane(name, where)
             words = ["claude", "--session-id", session, "-n", name, *flags]
-            self.type(name, f"cd {self.home.work} && " + " ".join(words))
+            before = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
+                             for program in (self.login, "sleep")) if leftovers else ""
+            self.type(name, before + f"cd {self.home.work} && " + " ".join(words))
         wait_for(lambda: self.row(name) and (where == "background" or self.record(name)), f"{name} to run")
         return session
 
@@ -197,9 +204,22 @@ class World:
         with open(result) as handle:
             return started, text, json.load(handle)["results"]
 
+    def leftovers_on(self, name):
+        """The command lines of the background programs start(leftovers=True) left in the chat's tab."""
+        pids = open(self.leftover_pids).read().split() if os.path.exists(self.leftover_pids) else []
+        tty = self.panes[name][2]
+        listed = subprocess.run(["ps", "-ww", "-t", os.path.basename(tty), "-o", "pid=,stat=,command="],
+                                capture_output=True, text=True).stdout.splitlines()
+        return [line.split(None, 2)[1:] for line in listed if line.split()[0] in pids]
+
     def close(self):
         for server in self.servers.values():
             subprocess.run([REAL_TMUX, "-L", server, "kill-server"], capture_output=True)
+        for pid in open(self.leftover_pids).read().split() if os.path.exists(self.leftover_pids) else []:
+            try:
+                os.kill(int(pid), 15)
+            except OSError:
+                pass
         for name in os.listdir(os.path.join(self.chats, "rows")) if os.path.isdir(
                 os.path.join(self.chats, "rows")) else []:
             try:
@@ -820,7 +840,48 @@ def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(
         world.status("WEB", "idle")
     with when("the run ends"):
         started, report, results = world.finish(begun)
-    with then("nothing was typed after the command, and the report gives the resume line"):
+    with then("nothing was typed after the command, and report.md gives the resume line"):
         assert results["HUB"].startswith("NOT RESUMED") and f"claude --resume {SESSIONS['HUB']}" in results["HUB"]
+        assert results["HUB"] in report
         assert "claude --resume" not in world.screen("HUB")
         assert "resume" not in touched(world, "HUB")
+
+
+def test_the_calling_chat_comes_back_after_its_own_exit_although_login_and_old_jobs_share_its_tab(world):
+    with given("HUB runs in an iTerm tab that also holds login and a job left in the background, and DOCS is idle"):
+        world.start("DOCS", "tmux")
+        world.answer("DOCS", "ready")
+        world.start("HUB", "iterm", leftovers=True)
+        hub_pid = world.record("HUB")["pid"]
+        left = wait_for(lambda: len(world.leftovers_on("HUB")) == 2 and world.leftovers_on("HUB"), "the leftovers")
+        assert sorted(os.path.basename(words.split()[0]) for _state, words in left) == ["login", "sleep"]
+        assert not [state for state, _words in left if "+" in state]
+    with when("HUB restarts itself"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.3")
+    with then("the run's own /exit stops HUB, and HUB is resumed in its tab although those programs still run"):
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert touched(world, "HUB") == ["stop", "resume"]
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+        assert len(world.leftovers_on("HUB")) == 2
+        assert results["DOCS"] == "back"
+
+
+def test_the_calling_chat_exited_by_hand_is_resumed_when_only_a_shell_is_in_front(world):
+    with given("WEB is busy, HUB runs the restart in a tab that also holds login and an old background job"):
+        world.start("WEB", "tmux")
+        world.start("HUB", "tmux", leftovers=True)
+        wait_for(lambda: len(world.leftovers_on("HUB")) == 2, "the leftovers")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready")
+        hub_pid = world.record("HUB")["pid"]
+    with when("the user exits HUB by hand while the run waits on WEB, and leaves the shell prompt in front"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.5")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    with then("HUB is resumed in its tab, as the shell in front is not something else running"):
+        assert "HUB: exited by hand, so it is resumed in its tab" in run_log(begun)
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
