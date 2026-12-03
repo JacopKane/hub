@@ -10,6 +10,8 @@
   "children": [
     {"id": "status_block", "kind": "instruction", "default": "on", "cost": "start text",
      "does": "Shows what is done, what is next, what was assumed and what the user must decide, before and after each step."},
+    {"id": "topic_badges", "kind": "instruction", "default": "on", "cost": "start text",
+     "does": "In a reply about more than one topic, opens each topic's part with its own badge and name."},
     {"id": "short_replies", "kind": "instruction", "default": "on", "cost": "start text",
      "does": "Keeps each reply short enough to read in 30 seconds."},
     {"id": "narrate_steps", "kind": "instruction", "default": "on", "cost": "start text",

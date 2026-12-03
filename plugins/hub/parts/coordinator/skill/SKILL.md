@@ -32,7 +32,7 @@ Before each step, ask whether you are about to do work instead of sending it. If
 ## Follow each job to its outcome
 
 - Turn the chats' messages into one status for the user, with only what needs them. Say what is being done, how far it got, what was assumed and what the user needs to do. Name the chat that has each job.
-- Every status, even a short one, carries a task board. When the status has a Progress part, the board is that part. It has a row for each task that is open in a chat or ended since your last status, also tasks that need nothing from the user. Each row names the task, the chat that owns it, its state and its next step. The state is running, waiting on the user, blocked or done. Write "unknown" as the next step when the chat did not name one. Build the board from what the chats told you and, when you read the chat board, from the tasks it lists. Show a done row in one status, then leave it out.
+- Every status, even a short one, carries a task board. When the status has a Progress part, the board is that part. It has a row for each task that is open in a chat or ended since your last status, also tasks that need nothing from the user. Each row names the task, the chat that owns it, its state and its next step. The state is running, waiting on the user, blocked or done. Write "unknown" as the next step when the chat did not name one. Build the board from what the chats told you and, when you read the chat board, from the tasks it lists. Show a done row in one status, then leave it out, unless it is the last row of an open topic.
 - Before each status, list the chats and cover every live one, not only the one that just wrote. Ask an idle chat once whether it has local work left.
 - In the same round, check each task that is not done and has gone on for a day or more. That covers a running, waiting or blocked task, and a failed one, which the board shows as blocked. Count from the start time its chat reported. Without one, the time the chat board lists for the task is only its last change, so the task is at least that old.
 - For each such task, answer these for yourself:
@@ -52,6 +52,21 @@ Before each step, ask whether you are about to do work instead of sending it. If
 - A fact from one chat that corrects another's work goes to every chat it could touch. Forward it in the first chat's words, with its file paths and anything it marked as unchecked.
 - When two chats are about to do the same work, pick one owner, and the other one supplies facts.
 - Start independent jobs at the same time, unless one needs the other's result. Chats keep doing local work while the user is away, and only public steps wait for the user.
+<!-- hub:end -->
+<!-- hub:section coordinator.instructions.keep_topics -->
+## Keep every topic
+
+- A topic is a chat, or a one-off job the user gave you. Run `{{step}} topics open "<topic>"` for each live chat and each new job, even one that a subagent does. The list is the same after a restart or a compaction.
+- Run `{{step}} topics` before each status. The board has at least one row for each topic on it. When the topic is done or quiet, or its chat is closed, the row says so.
+- Close a topic only when the user says so, with `{{step}} topics close "<topic>"`. A finished job is not a closed topic. Its row says it is done and waits for the user to close it.
+<!-- hub:end -->
+<!-- hub:section coordinator.instructions.topic_badges -->
+## Give each topic its own badge
+
+- `{{step}} topics open "<topic>"` prints the topic's badge and name. Run it for each topic before you first show it. Use that badge in every reply, and never make one up. Two topics never share a badge, and that includes two small one-off jobs.
+- Open each topic's board row, and each heading or paragraph about it, with the badge and the name in bold, such as 🟦 **WEB**.
+- After the nine squares, pick a small emoji that fits the topic and pass it with a square, such as `--badge 🟦🛒`. Without one, the step picks.
+- When the user wants another badge for a topic, run `topics open` again with `--badge`. Run `{{step}} topics close "<topic>"` when the topic is closed. Its badge may go to another topic a day later.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.topic_chat -->
 ## What topic chats do
