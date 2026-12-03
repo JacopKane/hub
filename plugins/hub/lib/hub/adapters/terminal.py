@@ -7,6 +7,7 @@
     screen(location)            the text on that pane or tab now, or None
     focus(location)             brings that pane or tab to the front
     processes_on(tty)           [(pid, words)] of every process in that terminal now
+                                (foreground=True: only its foreground process group)
 
 tmux inside iTerm counts as tmux, because the pane is what a restart reopens.
 locate() matches the tty in a chat's session record (sessions.note writes
@@ -81,7 +82,7 @@ def _linux_tty(tty_nr):
     return f"{(tty_nr >> 8) & 0xfff}:{(tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00)}"
 
 
-def _processes_from_proc(tty):
+def _processes_from_proc(tty, foreground=False):
     found = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -94,33 +95,35 @@ def _processes_from_proc(tty):
         except (OSError, IndexError):
             continue
         number = _linux_tty(int(fields[4])) if len(fields) > 4 and fields[4].lstrip("-").isdigit() else None
+        if foreground and (len(fields) < 6 or fields[2] != fields[5]):
+            continue  # its process group (field 2) is not the terminal's foreground group (field 5)
         if number and words and same_tty(number, tty):
             found.append((int(name), words))
     return found
 
 
-def processes_on(tty):
+def processes_on(tty, foreground=False):
     """[(pid, words)] of every process whose terminal is tty, read from /proc or else from ps.
 
     words is the command line. From ps it is split on spaces, so a path with
     a space in it comes back in pieces. An unreadable listing gives [].
+    With foreground=True only the terminal's foreground process group counts,
+    which ps marks with a "+" in its state. login and jobs left in the
+    background, such as MCP servers that outlived a chat, are left out.
     """
     name, _number = _device(tty)
     if not name and not _number:
         return []
     if os.path.isdir("/proc/self"):
-        return _processes_from_proc(tty)
+        return _processes_from_proc(tty, foreground)
     if not name:
         return []
-    result = _run(["ps", "-ww", "-t", name, "-o", "pid=,command="])
+    result = _run(["ps", "-ww", "-t", name, "-o", "pid=,stat=,command="])
     if result is None or result.returncode != 0:
         return []
-    found = []
-    for line in result.stdout.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if pid.isdigit() and command.split():
-            found.append((int(pid), command.split()))
-    return found
+    rows = [line.split() for line in result.stdout.splitlines()]
+    return [(int(fields[0]), fields[2:]) for fields in rows
+            if len(fields) > 2 and fields[0].isdigit() and (not foreground or "+" in fields[1])]
 
 
 def _locate_tmux(tty, server):
