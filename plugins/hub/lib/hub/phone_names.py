@@ -58,6 +58,10 @@ def phone_name(found):
     session, name, bridge = (found.get(key) for key in ("sessionId", "name", "bridgeSessionId"))
     if any(found.get(key) != value for key, value in NAMED_BY_THE_USER.items()):
         return None
+    # A /rename sent while a dialog is open waits. With the /resume picker, it would then name
+    # the conversation that the user picks.
+    if found.get("status") == "waiting":
+        return None
     if not (is_text(session) and is_text(bridge) and is_text(name)):
         return None
     if len(name) > NAME_CHARACTERS or not name.isprintable():

@@ -36,7 +36,8 @@ def claude_file(home, chat):
 def claude_writes(home, chat, text=None, **changes):
     """Write the chat's session file as Claude Code does, with a user's name and a connection, then the changes."""
     record = {"pid": chat.pid, "sessionId": chat.session, "cwd": home.work, "kind": "interactive",
-              "entrypoint": "cli", "name": "WEB", "nameSource": "user", "bridgeSessionId": "bridge-one", **changes}
+              "entrypoint": "cli", "name": "WEB", "nameSource": "user", "bridgeSessionId": "bridge-one", "status": "idle",
+              **changes}
     os.makedirs(os.path.dirname(claude_file(home, chat)), exist_ok=True)
     with open(claude_file(home, chat), "w") as handle:
         handle.write(json.dumps({key: value for key, value in record.items() if value is not None})
@@ -126,6 +127,7 @@ def test_nothing_is_sent_when_hub_is_not_sure(home, chats):
         "nothing says who gave the name": {"nameSource": None},
         "the chat runs in the background": {"kind": "bg"},
         "the chat runs in an editor": {"entrypoint": "claude-vscode"},
+        "a dialog is open, such as the /resume picker": {"status": "waiting"},
         "no session is named": {"sessionId": None},
         "there is no name": {"name": None},
         "the name is empty": {"name": ""},
