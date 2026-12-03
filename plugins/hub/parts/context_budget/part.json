@@ -57,7 +57,7 @@
       "default": "on",
       "does": "Lets an agent's brief move its first reminder with a line such as \"Hand-back point: 180k\".",
       "children": [
-        {"id": "max", "kind": "option", "type": "number", "default": 200000,
+        {"id": "max", "kind": "option", "type": "number", "default": 150000,
          "does": "The highest point a brief may set, in tokens."}
       ]
     },
