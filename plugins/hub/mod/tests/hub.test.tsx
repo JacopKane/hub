@@ -1188,7 +1188,7 @@ function screenReads(calls: string[][]) {
 }
 
 // Like start, with main and subagent turns, and the clock handed back.
-async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Answer) {
+async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Answer, isInteractive = true) {
   const calls: string[][] = []
   const clock = mock.clock(on, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -1199,7 +1199,7 @@ async function startWithTurns($: Engine, on: On, answer: (args: string[]) => Ans
     calls.push([...e.argv])
     return { value: answer(e.argv.slice(3)) }
   })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
   await clock.settle()
   return { calls, clock }
 }
@@ -1275,10 +1275,23 @@ function phoneOf(name: string, session: string, connection: string): Phone {
   return { name, session, connection }
 }
 
+function broken(call: string): never {
+  throw new Error(`${call} broke`)
+}
+
 async function startPhone($: Engine, on: On, first: Phone) {
-  const chat = { phone: first, session: 'web-session', draft: '', refuses: false, renames: [] as string[], readFails: false }
-  on('session.id', () => ({ value: chat.session }))
-  on('prompt.read', () => ({ value: { text: chat.draft, cursor: chat.draft.length } }))
+  const chat = {
+    phone: first,
+    session: 'web-session',
+    draft: '',
+    refuses: false,
+    renames: [] as string[],
+    readFails: false,
+    sessionFails: false,
+    boxFails: false,
+  }
+  on('session.id', () => (chat.sessionFails ? broken('session.id') : { value: chat.session }))
+  on('prompt.read', () => (chat.boxFails ? broken('prompt.read') : { value: { text: chat.draft, cursor: chat.draft.length } }))
   on('command.run', { command: 'rename' }, (_, e, next) => {
     chat.renames.push(e.args)
     // With next the call reaches Claude Code, which the test kit does not have, so it is refused.
@@ -1411,6 +1424,48 @@ test('no name goes out while a main turn runs, and a subagent turn end sends non
   expect(chat.renames).toEqual(['WEB'])
 })
 
+test('a chat whose id or prompt box can not be read gets no name, and the next turn end tries again', async ($, on) => {
+  const { chat, turn } = await startPhone($, on, null)
+  chat.phone = phoneOf('WEB', 'web-session', 'one')
+  chat.sessionFails = true
+  await turn()
+  chat.sessionFails = false
+  chat.boxFails = true
+  await turn()
+  expect(chat.renames).toEqual([])
+
+  chat.boxFails = false
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+})
+
+test('/resume to a conversation without a name sends nothing, and the way back sends the name again', async ($, on) => {
+  const { chat, turn } = await startPhone($, on, phoneOf('WEB', 'web-session', 'one'))
+  expect(chat.renames).toEqual(['WEB'])
+
+  // The connection is the same, and the screen holds no name for the other conversation.
+  chat.session = 'unnamed-session'
+  chat.phone = null
+  await turn()
+  await turn()
+  expect(chat.renames).toEqual(['WEB'])
+
+  // Once the user names that conversation, its own name goes out.
+  chat.phone = phoneOf('NOTES', 'unnamed-session', 'two')
+  await turn()
+  chat.session = 'web-session'
+  chat.phone = phoneOf('WEB', 'web-session', 'one')
+  await turn()
+  expect(chat.renames).toEqual(['WEB', 'NOTES', 'WEB'])
+})
+
+test('a start without a terminal user adds no late reads', async ($, on) => {
+  const { calls, clock } = await startWithTurns($, on, () => json(DAY9), false)
+  expect(screenReads(calls)).toBe(1)
+  await clock.advance(120000)
+  expect(screenReads(calls)).toBe(1)
+})
+
 // The permission relay: the coordinator shows other chats' waiting prompts. The hooks below
 // stand for `hub relay`, which keeps the prompts, the marks a pick leaves and the lock.
 const HUB_SESSION = 'hub-session-1'
@@ -1486,11 +1541,11 @@ type Asked = { question: string; options: string[]; reply: (label: string | null
 // Starts a session that answers as Claude Code would: its id, the prompt box's draft, and each
 // AskUserQuestion dialog, which waits until the test replies with a label, typed text or null
 // for a dismiss.
-async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '' }) {
+async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '', fails: false }) {
   const asked: Asked[] = []
   const toasts: string[] = []
   on('session.id', () => ({ value: HUB_SESSION }))
-  on('prompt.read', () => ({ value: { text: box.draft, cursor: box.draft.length } }))
+  on('prompt.read', () => (box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -1575,6 +1630,31 @@ test('a chat where the relay is off never asks it', async ($, on) => {
   expect(asked).toEqual([])
 })
 
+test('a prompt box that can not be read stops the phone name and not the relay', async ($, on) => {
+  const { fake, answer } = relayFake([])
+  fake.hub = false
+  fake.screen = { ...fake.screen, phone_name: phoneOf('WEB', HUB_SESSION, 'one') }
+  const renames: string[] = []
+  on('command.run', { command: 'rename' }, (_, e) => {
+    renames.push(e.args)
+    return {}
+  })
+  const box = { draft: '', fails: true }
+  const { calls, clock } = await startRelay($, on, answer, box)
+  // The start asks the relay, and so does each main turn end.
+  expect(relayCalls(calls)).toEqual([NEXT])
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(relayCalls(calls)).toEqual([NEXT, NEXT])
+  expect(renames).toEqual([])
+
+  box.fails = false
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(renames).toEqual(['WEB'])
+  expect(relayCalls(calls)).toEqual([NEXT, NEXT, NEXT])
+})
+
 test('/hub relay in a chat where the relay is off points to /hub on, not to a terminal command', async ($, on) => {
   const { fake, answer } = relayFake([WEB])
   fake.screen = DAY9
@@ -1609,7 +1689,7 @@ test('a chat that is not the coordinator asks the relay once per main turn end a
 
 test('no dialog opens while the user types, a main turn runs or another question is open', async ($, on) => {
   const { answer } = relayFake([WEB])
-  const box = { draft: 'half a sentence' }
+  const box = { draft: 'half a sentence', fails: false }
   const { asked, clock } = await startRelay($, on, answer, box)
 
   await clock.advance(4000)

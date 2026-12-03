@@ -1,8 +1,8 @@
 """Phone names: the name and the Remote Control connection that the mod sends with /rename.
 
 The mod reads the screen model as a child of its chat, so each chat here is a
-small process that runs the real step the same way. Only the file Claude Code
-keeps for a running chat is made up. The mod's side, which is when /rename
+small process that runs the real step the same way. Only the session file and
+the transcript, which Claude Code writes, are made up. The mod's side, which is when /rename
 runs, is in plugins/hub/mod/tests/hub.test.tsx.
 """
 import json
@@ -41,6 +41,23 @@ def claude_writes(home, chat, text=None, **changes):
     with open(claude_file(home, chat), "w") as handle:
         handle.write(json.dumps({key: value for key, value in record.items() if value is not None})
                      if text is None else text)
+
+
+def title(text, session=SESSIONS["WEB"]):
+    return {"type": "custom-title", "customTitle": text, "sessionId": session}
+
+
+def message(text):
+    return {"type": "user", "sessionId": SESSIONS["WEB"], "message": {"role": "user", "content": text}}
+
+
+def claude_keeps(home, session, *records, folder="demo"):
+    """Write a conversation's transcript as Claude Code does, one record a line. A text is written as it is."""
+    path = os.path.join(home.root, ".claude", "projects", folder, f"{session}.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write("".join((record if isinstance(record, str) else json.dumps(record)) + "\n" for record in records))
+    return path
 
 
 def mod_reads(home, chat, through_shell=False):
@@ -145,3 +162,59 @@ def test_nothing_is_sent_when_hub_is_not_sure(home, chats):
         claude_writes(home, web, name="W" * 200)
     with then("the screen holds it"):
         assert mod_reads(home, web)["phone_name"]["name"] == "W" * 200
+
+
+def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
+    web_session, long_message = SESSIONS["WEB"], message("x" * 300_000)
+    with given("a chat named WEB that has no transcript yet, because nobody has sent a prompt"):
+        web = running_chat(home, chats)
+        claude_writes(home, web)
+        sure = mod_reads(home, web)
+    with then("the screen holds the name"):
+        assert sure["phone_name"]["name"] == "WEB"
+    with_the_name = {
+        "the conversation holds that title": [message("hello"), title("WEB"), message("more")],
+        "it had another title before": [title("OLD"), title("WEB")],
+        "another conversation's title comes after it": [title("WEB"), title("DOCS", SESSIONS["DOCS"])],
+        "a message after it quotes a title record": [title("WEB"), message(json.dumps(title("DOCS")))],
+        "a tool's answer after it holds another title record": [
+            title("WEB"), {**message("done"), "toolUseResult": title("DOCS")}],
+        "a longer message comes before it": [long_message, title("WEB")],
+        "Claude Code is still writing the last line": [title("WEB"), '{"type": "custom-title", "customTi'],
+    }
+    for reason, records in with_the_name.items():
+        with when(reason):
+            claude_keeps(home, web_session, *records)
+        with then("the screen holds the name"):
+            assert mod_reads(home, web) == sure, reason
+    # After /resume to a conversation without a name, Claude Code's session file keeps the old chat's name.
+    without_the_name = {
+        "the conversation has no title": [message("hello")],
+        "its transcript is empty": [],
+        "it has another title": [title("WEB"), title("DOCS")],
+        "its title was emptied": [title("WEB"), title(None)],
+        "only a message quotes a title record": [message(json.dumps(title("WEB")))],
+        "only a tool's answer holds a title record": [{**message("done"), "toolUseResult": title("WEB")}],
+        "only another conversation's title is in it": [title("WEB", SESSIONS["DOCS"])],
+        "the last title comes before the part hub reads": [title("WEB"), long_message],
+        "a title line is no record": ['["custom-title"]', '"custom-title"', '{"custom-title": ' + "[" * 60_000],
+    }
+    for reason, records in without_the_name.items():
+        with when(reason):
+            claude_keeps(home, web_session, *records)
+        with then("the screen holds no name, and the rest of it is as before"):
+            assert mod_reads(home, web) == {**sure, "phone_name": None}, reason
+    with when("Claude Code writes the title again after the long message"):
+        claude_keeps(home, web_session, title("WEB"), long_message, title("WEB"))
+    with then("the name is back"):
+        assert mod_reads(home, web) == sure
+    with when("a second project folder holds the same conversation under another title"):
+        second = claude_keeps(home, web_session, title("DOCS"), folder="other")
+    with then("the screen holds no name, because hub can not tell which one is right"):
+        assert mod_reads(home, web)["phone_name"] is None
+        os.unlink(second)
+    with when("the session id is a pattern that would match the transcript"):
+        claude_keeps(home, web_session, title("DOCS"))
+        claude_writes(home, web, sessionId="*")
+    with then("the pattern finds no transcript"):
+        assert mod_reads(home, web)["phone_name"]["session"] == "*"

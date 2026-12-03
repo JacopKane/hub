@@ -648,15 +648,24 @@ async function startRead($: EngineInterface, got: HubCommand) {
 
 // Phone names: /rename with the chat's own name, once per Remote Control connection, so the phone
 // shows that name. Each call follows a screen read that just ended, so a rename by the user wins.
-// A connection can come after the start, so a start adds these late reads.
+// A connection can come after the start, so an interactive start adds these late reads.
 const LATE_READS = [5000, 60000]
 // Claude Code's two errors for a stopped session. After one of them, a later read makes the call again.
 const STOP_ERRORS = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran']
 let namedConnection = ''
 
+// A failed check sends nothing and never throws, so the relay after it still runs.
 async function keepPhoneName($: EngineInterface) {
+  try {
+    await sendPhoneName($)
+  } catch {
+    // The session id or the prompt box could not be read. The next main turn end tries again.
+  }
+}
+
+async function sendPhoneName($: EngineInterface) {
   const phone = (await read($, band)).screen?.phone_name ?? null
-  if (phone === null || !(await isThisSession($, phone.session)) || !(await idle($))) {
+  if (phone === null || (await $.session.id()) !== phone.session || !(await idle($))) {
     return
   }
   if (phone.connection === namedConnection) {
@@ -673,14 +682,6 @@ async function keepPhoneName($: EngineInterface) {
 // The connection that counts as named after a /rename on `failed` did not run.
 export function keptAfterFailure(named: string, failed: string, error: string) {
   return named === failed && STOP_ERRORS.some(text => error.includes(text)) ? '' : named
-}
-
-async function isThisSession($: EngineInterface, session: string) {
-  try {
-    return (await $.session.id()) === session
-  } catch {
-    return false
-  }
 }
 
 // The permission relay runs in the coordinator chat only. The step keeps the prompts that wait in
@@ -878,7 +879,7 @@ export const register: Register = on => {
     $.clock.after(0, () => {
       void startRead($, got)
     })
-    for (const wait of LATE_READS) {
+    for (const wait of e.isInteractive ? LATE_READS : []) {
       $.clock.after(wait, () => {
         void refresh($).then(() => keepPhoneName($))
       })

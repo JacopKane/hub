@@ -8,7 +8,7 @@
   "runs_in": ["claude_code"],
   "does": "Starts every new Claude Code chat with Remote Control on, so you can follow and steer it from claude.ai or the Claude app. It sets remoteControlAtStartup to true in your Claude Code settings, and attribution.sessionUrl to false, so your commits and pull requests get no claude.ai chat link. Setup turns it on, and you can pick Off there. It stays off while DO_NOT_TRACK or DISABLE_TELEMETRY is set. After setup, an update keeps a false you set yourself. Turning the part off puts back what both keys held before.",
   "children": [
-    {"id": "phone_names", "kind": "behavior", "default": "on", "cost": "none",
+    {"id": "phone_names", "kind": "behavior", "default": "on", "cost": "per use",
      "does": "Runs /rename with the chat's own name once per Remote Control connection, so claude.ai and the Claude app show that name and not a device label. Only in a terminal chat that you named, while it is idle and its prompt box is empty."}
   ]
 }

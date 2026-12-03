@@ -7,7 +7,12 @@ connection. hub cannot see the title on claude.ai.
 Claude Code keeps sessions/<pid>.json for each running chat. No docs describe
 bridgeSessionId (the connection) and nameSource in it, so only this file reads
 them. Anything unexpected in the file answers None, and then nothing is sent.
+
+After /resume to a conversation without a name, that file keeps the name of the
+conversation before it. So the name counts only when the conversation's own
+transcript holds it as its last title.
 """
+import glob
 import hashlib
 import json
 import os
@@ -16,6 +21,7 @@ from . import links, sessions
 
 FILE_CHARACTERS = 64 * 1024
 NAME_CHARACTERS = 200
+TAIL_BYTES = 256 * 1024  # Claude Code writes the title again at almost every turn, so the end holds it
 PARENTS = 4  # the chat's process, or up to three processes between it and this one
 NAMED_BY_THE_USER = {"kind": "interactive", "entrypoint": "cli", "nameSource": "user"}
 
@@ -62,7 +68,46 @@ def phone_name(found):
     return {"session": session, "name": name, "connection": connection}
 
 
+def transcripts(session):
+    projects = os.path.join(glob.escape(links.claude_dir()), "projects")
+    return glob.glob(os.path.join(projects, "*", glob.escape(session) + ".jsonl"))
+
+
+def title_record(line, session):
+    """The title record in this transcript line, or None. A message that quotes one is another type of record."""
+    if b'"custom-title"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    is_title = isinstance(record, dict) and record.get("type") == "custom-title" and record.get("sessionId") == session
+    return record if is_title else None
+
+
+def last_title(path, session):
+    """The last title in the transcript's last TAIL_BYTES, or None."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(max(0, os.path.getsize(path) - TAIL_BYTES))
+            lines = handle.read().split(b"\n")
+    except OSError:
+        return None
+    records = (title_record(line, session) for line in reversed(lines))
+    return next((record.get("customTitle") for record in records if record), None)
+
+
+def holds_name(session, name):
+    """Whether the conversation has this name itself. A new chat has no transcript before its first prompt."""
+    return all(last_title(path, session) == name for path in transcripts(session))
+
+
 def own():
-    """This chat's phone name. The mod compares its session with the one Claude Code gives it."""
+    """This chat's phone name. The mod compares its session with the one Claude Code gives it.
+
+    Every screen read calls this, and the coordinator's idle chat reads every 2 seconds. So the
+    transcript comes last, and only for a connected chat that the user named.
+    """
     path = session_file()
-    return phone_name(read_file(path)) if path else None
+    found = phone_name(read_file(path)) if path else None
+    return found if found and holds_name(found["session"], found["name"]) else None
