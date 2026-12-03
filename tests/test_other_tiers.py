@@ -300,20 +300,27 @@ def test_a_brief_can_move_the_first_reminder_up_to_a_cap(home):
         transcript = agent_transcript(home, brief="Read the docs.\nHand-back point: 180k\nThen report.")
         transcript.step(135000)
         at_135 = tool_call(home)
-        transcript.step(182000)
-        at_182 = tool_call(home)
-    with then("130k passes without a word and 180k reminds it"):
+        transcript.step(152000)
+        at_152 = tool_call(home)
+    with then("130k passes without a word and the default 150k cap reminds it, not 180k"):
         assert not at_135.context
-        assert "182k context" in at_182.context
+        assert "152k context" in at_152.context
     with given("another agent whose brief asks for 300,000, a close spelling over the cap"):
         other = agent_transcript(home, agent_id="a0000000000000003",
                                  brief=[{"type": "text", "text": "Handback point: 300,000"}])
         other.step(190000)
         at_190 = tool_call(home, agent_id="a0000000000000003")
-        other.step(205000)
-        at_205 = tool_call(home, agent_id="a0000000000000003")
-    with then("the point is held at the 200k cap"):
-        assert not at_190.context and "205k context" in at_205.context
+    with then("the point is held at the 150k default cap"):
+        assert "190k context" in at_190.context
+    with when("the user raises the cap to 250k and a fourth agent's brief asks for 180k"):
+        home.step("set", "context_budget.brief_point.max", "250000")
+        fourth = agent_transcript(home, agent_id="a0000000000000005", brief="Hand-back point: 180k")
+        fourth.step(160000)
+        at_160 = tool_call(home, agent_id="a0000000000000005")
+        fourth.step(185000)
+        at_185 = tool_call(home, agent_id="a0000000000000005")
+    with then("the user's own cap is kept and the brief's 180k holds"):
+        assert not at_160.context and "185k context" in at_185.context
     with when("the user switches brief points off and a third agent's brief sets 180k"):
         home.step("off", "context_budget.brief_point")
         third = agent_transcript(home, agent_id="a0000000000000004", brief="Hand back point: 180k")
