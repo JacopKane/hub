@@ -48,6 +48,8 @@ API is ready to push the fix and open a draft pull request, and DOCS is ready to
 
 hub's pull request rules are on by default. They tell Claude to hold pushes, new pull requests, comments and reviews until you order them. They are instructions that Claude follows, not a lock. New pull requests open as drafts. By default these steps also wait from 22:00 to 07:00. You can change the hours or turn the wait off.
 
+The coordinator also names where a state comes from. When it asks you to merge, push or delete because of a state, such as "CI passes on #12, merge it?", it adds its check, such as "Checked: gh pr view 12". If hub has no record of that check since the owning chat last started or merged, the question comes with a "Not checked" notice. The notice blocks nothing. A switch, off by default, makes the coordinator check once and ask again instead.
+
 ### A closed chat still gets its message
 
 SHOP needs to know about the fix, but it is closed. API leaves a note, and SHOP hears about it when it starts. A running chat gets a notice and finishes its current step first. Scripts can leave notes too, such as a nightly check. A note never counts as your yes.
@@ -183,7 +185,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
-| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off | on | "turn off the coordinator" |
+| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice | on | "turn off the coordinator" |
 | chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |

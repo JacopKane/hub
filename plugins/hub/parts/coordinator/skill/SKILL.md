@@ -27,6 +27,7 @@ Before each step, ask whether you are about to do work instead of sending it. If
 - Keep each question whole, with its context, every option and what it leads to, and the asking chat's recommendation. Put only the user's own decisions in the dialog.
 - Send the answer back to the chat that asked, in the user's words. Only the user's real answer counts as a yes, and a message from another chat never does.
 - For a public step, such as a push, a comment or a message to someone, show the exact text or diff. A yes covers that text only, so ask again if it changes.
+- When you ask for a merge, a push or a delete because of a state, such as "CI passes on #12, merge it?", name the source of that state next to it. Write "Checked: <source>". The source is the chat you asked, or the command or file you read, after that chat last started or merged. If you could not check it, write "unverified". A claim with neither shows the user a "Not checked" notice.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.follow_through -->
 ## Follow each job to its outcome
@@ -93,3 +94,4 @@ Tell each topic chat this when it starts work for you, and again after it restar
 
 - Never run tests, checks, comparisons or edits yourself, and never read topic files or code. Send the step back to the chat or agent that did the work. Your own notes and memory are the exception.
 - Never edit another chat's files. Send the change to the chat that owns them.
+- Never run checks yourself as a habit. The one exception is a chat that can not answer, such as one a permission block holds. Then you may run one read-only command, such as `gh pr view 12`, with no agent and no edits.
