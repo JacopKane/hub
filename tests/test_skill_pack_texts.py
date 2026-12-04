@@ -129,7 +129,7 @@ def test_setup_texts_fill_the_turn_off_doubles_and_summary_values():
                 assert one_line(text), name
     with then("the turn-off question says skipping keeps everything on and how to turn a part off later"):
         turn_off = read(PARTS, "tuner", "text", "turn_off_question.md")
-        assert "Everything stays on if you skip" in turn_off and "/hub-flags" in turn_off
+        assert "Everything stays on if you skip" in turn_off and "open /hub." in turn_off
     with then("the doubles question asks first, then offers keep yours before keep both"):
         first, *rest = read(PARTS, "tuner", "text", "doubles_question.md").splitlines()
         assert first.endswith("?") and set(VALUE.findall(first)) == {"yours", "hub_skill"}
@@ -139,7 +139,7 @@ def test_setup_texts_fill_the_turn_off_doubles_and_summary_values():
         summary = read(PARTS, "tuner", "text", "setup_summary.md")
         for line in summary.splitlines():
             assert len(VALUE.findall(line)) <= 2 and ("{ledger" not in line or "{notes" not in line), line
-        assert summary.rstrip().endswith('say "turn off <name>", or open /hub-flags.')
+        assert summary.rstrip().endswith('say "turn off <name>", or open /hub.')
 
 
 def test_the_learn_skill_checks_the_zone_before_each_write_and_marks_only_its_three_switchable_sections():
