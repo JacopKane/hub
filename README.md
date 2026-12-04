@@ -11,7 +11,7 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-hub is at version 0.20.37. It is early software for macOS and Linux, and an update can break things.
+hub is at version 0.20.38. It is early software for macOS and Linux, and an update can break things.
 
 ## What works today and what is planned
 
