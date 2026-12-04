@@ -141,6 +141,7 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 - Permission prompts still need you in their own window.
 - The status band and the `/hub` menu need a Claude Code that loads plugin mods, which are add-ons that can change its screen. Without them, plain words still switch parts and uninstall hub.
 - Restarting chats from hub needs iTerm2 or tmux.
+- In auto mode, no part may change a message or an agent call, because auto mode may then give no verdict. If one does, hub refuses the call and names the part to turn off.
 
 ## How hub compares
 

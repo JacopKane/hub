@@ -36,6 +36,8 @@ ZONE_TEXTS = {
     ("coordinator", "ledger.md"): set(),
     ("coordinator", "ledger_line.md"): {"path"},
 }
+# Other core texts, which their own scenarios pin, such as the relay input guard's refusal.
+OTHER_CORE_TEXTS = ["kept_as_written_refusal.md"]
 # Each setup text and the values setup passes to it.
 SETUP_TEXTS = {
     "turn_off_question.md": {"menu"},
@@ -80,8 +82,8 @@ def plain(name, text):
 def test_the_zone_share_leak_and_ledger_texts_fill_the_values_their_logic_passes():
     with given("the new core text folder"):
         shipped = sorted(os.listdir(CORE_TEXT))
-    with then("it holds exactly the planned zone and share texts"):
-        assert shipped == sorted(name for part, name in ZONE_TEXTS if part == "core")
+    with then("it holds exactly the planned zone and share texts, and the other core texts"):
+        assert shipped == sorted([name for part, name in ZONE_TEXTS if part == "core"] + OTHER_CORE_TEXTS)
     for (part, name), values in ZONE_TEXTS.items():
         with when(f"{part}'s {name} is read"):
             text = read(PARTS, part, "text", name)

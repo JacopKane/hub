@@ -1,0 +1,1 @@
+hub refused this call because its part {part} changed the input. In auto mode, a SendMessage or Agent call with a changed input can end with no verdict, so the call did not run. Sending it again gets the same refusal. This holds until the part is turned off (the user can say "turn off {part}" or open /hub) or the chat leaves auto mode.
