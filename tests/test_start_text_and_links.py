@@ -134,6 +134,53 @@ def test_turning_off_one_tier_rule_sentence_removes_only_that_sentence_from_the_
         assert edited == home.show()["start_text"]
 
 
+def test_risky_steps_get_their_own_small_call_and_the_coordinator_relays_only_the_users_words(home):
+    link = os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")
+    with given("the user turned builder, the tier rule and the coordinator on"):
+        home.switch_on("builder", "tier_rule", "coordinator")
+        home.install()
+    with when("a chat starts"):
+        text, _ = session_start(home)
+    with then("its start text gives each delete, teardown, push or merge its own small tool call"):
+        rule = text_of(home, "tier_rule", "risky_steps.md")
+        assert rule in text
+        assert "delete, teardown, push or merge in its own small tool call" in rule
+        assert "agent call" not in rule
+        assert "one literal target" in rule and "every agent brief" in rule
+    with and_("a public step stays with the main chat, and an order it needs is quoted with its time"):
+        assert "public step" in rule and "stays with the main chat" in rule
+        assert "when it needs the user's order, that order is quoted with its time" in rule
+        delete = [sentence for sentence in rule.split(". ") if sentence.startswith("Delete")]
+        assert delete == ["Delete by one absolute path, with no variable, glob, ../ or cd in the same call"]
+    with and_("it says how to write and stop, so a safety check can read the step"):
+        assert "Write tool, not a heredoc" in rule
+        assert "by their PID, never with pkill -f" in rule
+    with and_("only a missing verdict from Claude Code's check is sent again, and a refusal stops and goes up"):
+        assert "Only when Claude Code's permission check gives no verdict, send the same call once more, unchanged" in rule
+        assert "A refusal is not a missing verdict" in rule
+        assert "After that check refuses one of these steps, never send it again, in the same or new words" in rule
+        assert "send the exact step to the coordinator, or to the user when no coordinator runs" in rule
+        assert "An agent sends it to its main chat" in rule
+        assert rule.index("no verdict") < rule.index("After that check refuses")
+        refusal_sentences = [sentence for sentence in rule.split(". ") if "refus" in sentence]
+        assert refusal_sentences and not [sentence for sentence in refusal_sentences
+                                          if "once more" in sentence or "send the same" in sentence]
+        assert text.index(text_of(home, "tier_rule", "public_needs_yes.md")) < text.index(rule)
+    with and_("it names no person"):
+        assert not {"his", "him", "HUB", "SETUP", "OSS"} & set(rule.replace(".", " ").replace(",", " ").split())
+    with and_("the coordinator skill sends its own notes apart from the user's words, and never rewords a refused relay"):
+        forward = read(link).split("## Forward the user's words")[1].split("## ")[0]
+        assert '"From the user (<time it arrived>): <their words unchanged>"' in forward
+        assert "in a separate message" in forward
+        assert "never send it again in new words" in forward
+    with when('the user runs "hub off tier_rule.risky_steps"'):
+        home.step("off", "tier_rule.risky_steps")
+        after, _ = session_start(home)
+    with then("only that rule leaves the start text"):
+        assert rule not in after
+        assert all(sentence in after for sentence in tier_texts(home).values())
+
+
 def test_tier_rows_follow_the_agents_that_run(home):
     with given("scout runs, and the user turned builder and the tier rule on"):
         home.switch_on("builder", "tier_rule")

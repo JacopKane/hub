@@ -43,6 +43,9 @@
      "cost": "start text", "does": "A cheaper agent's claim is checked before anything is built on it."},
     {"id": "public_needs_yes", "kind": "instruction", "default": "on", "text": "text/public_needs_yes.md",
      "cost": "start text", "does": "An agent sends back anything public as the exact text, for the user to decide."},
+    {"id": "risky_steps", "kind": "instruction", "default": "on", "text": "text/risky_steps.md",
+     "cost": "start text",
+     "does": "Gives each delete, teardown, push or merge its own small tool call, written so Claude Code's permission checks can read it, and stops at a refusal."},
     {"id": "description_prefix", "kind": "instruction", "default": "on", "runs_in": ["claude_code"],
      "text": "text/description_prefix.md", "cost": "start text",
      "does": "An agent's description starts with its model in brackets, so the task list shows the tier."}
