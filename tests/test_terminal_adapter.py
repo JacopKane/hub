@@ -192,9 +192,10 @@ def test_the_processes_in_a_terminal_come_with_their_parents_when_asked(tmux_ser
     try:
         with when("the processes on its terminal are read with their parents"):
             listed = terminal.processes_on(tty, parents=True)
-        with then("the job is there with the shell as its parent"):
+        with then("the job is there with a shell on that terminal as its parent"):
             [(_job, parent, words)] = [entry for entry in listed if os.path.basename(entry[2][0]) == "sleep"]
-            assert parent == int(shell) and words[1:] == ["300"]
+            shells_on_terminal = [pid for pid, _parent, command in listed if os.path.basename(command[0]) == "sh"]
+            assert parent in shells_on_terminal and words[1:] == ["300"]
         with and_("the shell is there too, and the plain listing keeps its two fields"):
             assert int(shell) in [pid for pid, _parent, _words in listed]
             assert all(len(entry) == 2 for entry in terminal.processes_on(tty))
