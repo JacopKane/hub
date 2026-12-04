@@ -9,9 +9,11 @@ tool, in tree order with the gates last, and prints one joined answer in Claude 
 imports a handler only when its part runs. The first refusal wins, then the first ask (Claude
 Code asks the user before the call runs), warnings
 and context are joined, a rewrite passes to the next handler, and signals are
-logged. An event with no running handler exits at once with no output,
-except for notices kept for the chat (chat_notices). Those go at its next
-SessionStart or UserPromptSubmit, whichever parts run.
+logged. In auto mode, a SendMessage or Agent call that a part rewrote is
+refused instead, unless another part already refused it. An event with no
+running handler exits at once with no output, except for notices kept for the
+chat (chat_notices). Those go at its next SessionStart or UserPromptSubmit,
+whichever parts run.
 
 A second run of the same tool call (the same session, event and call id), as
 when two copies of the plugin load, waits for the first, returns its stored
@@ -39,6 +41,13 @@ from hub import chat_notices, files, resolve, signals, uninstall  # noqa: E402
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
 CALL_LOCK_WAIT = 5  # seconds, so a lock that stays held ends in an error well inside the 15 s hook time
+# In auto mode, a SendMessage or Agent call whose input a hook changed can get no verdict. So no part
+# may change these calls in auto mode. If a part tries, hub refuses the call rather than pass it on changed.
+KEPT_AS_WRITTEN = ("SendMessage", "Agent")
+KEPT_AS_WRITTEN_TEXT = os.path.join(files.PARTS_DIR, "core", "text", "kept_as_written_refusal.md")
+# The reason when that text cannot be read, so the call is still refused.
+KEPT_AS_WRITTEN_FALLBACK = ("hub refused this call because its part {part} changed the input, "
+                            "which auto mode may not judge.")
 
 
 class Flags:
@@ -171,15 +180,39 @@ def prune_calls(folder):
             pass
 
 
+def input_kept_as_written(event, hook_input):
+    """Whether parts must leave this call's input as written, which holds for a send or agent call in auto mode."""
+    return (event == "PreToolUse" and hook_input.get("tool_name") in KEPT_AS_WRITTEN
+            and hook_input.get("permission_mode") == "auto")
+
+
+def kept_as_written_refusal(part):
+    """The reason hub gives when it refuses a send or agent call that the part changed in auto mode."""
+    try:
+        with open(KEPT_AS_WRITTEN_TEXT, encoding="utf-8") as handle:
+            text = files.fill_step(handle.read().strip())
+    except OSError:
+        text = KEPT_AS_WRITTEN_FALLBACK
+    return text.format(part=part)
+
+
 def handle_all(event, hook_input, parts, flags):
     answer = Answer()
     current_input = hook_input
+    changed_by = []
     for part in parts:
+        before = answer.updated_input
         load_handler(part).handle(event, current_input, flags, answer)
+        if answer.updated_input is not before:
+            changed_by.append(part)
         if answer.refusal is not None:
             break
         if answer.updated_input is not None:
             current_input = dict(current_input, tool_input=answer.updated_input)
+    if changed_by and input_kept_as_written(event, hook_input):
+        answer.updated_input = None
+        if answer.refusal is None:  # another part's refusal stands, and its text is not read at all
+            answer.refuse(kept_as_written_refusal(changed_by[0]))
     for callback in answer.callbacks:
         callback(answer)
     for flag_id, name in answer.signals:
