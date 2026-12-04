@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from chats import Chats
+from chats import SESSIONS, Chats
 from conftest import PLUGIN, HookResult, load_fixture
 from steps import and_, given, then, when
 from test_other_tiers import agent_transcript, agent_transcript_path, main_transcript
@@ -227,13 +227,26 @@ def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_p
         stop_input = load_fixture("claude_code", "Stop.json")
         stop_input.update(cwd=home.work, last_assistant_message="Done, see #123.", stop_hook_active=False)
         inputs = {"PostToolUse": read_input, "Stop": stop_input}
-    with then("apply leaves no marker for either group"):
-        assert [marker(home, name) for name in EVENT_MARKERS.values()] == [None, None]
+    with then("apply marks the reply end for the coordinator alone, and leaves no marker after a read"):
+        assert [marker(home, name) for name in EVENT_MARKERS.values()] == [None, ["coordinator"]]
     with when("a file is read and a reply ends, through each group"):
         results = {event: group.send(inputs[event])[0] for event, group in groups.items()}
-    with then("each group ends with no answer, and Python never starts"):
+    with then("each group ends with no answer, and Python never starts, since the coordinator's hooks sleep"):
         assert [result.output for result in results.values()] == [{}, {}]
         assert [group.python_starts() for group in groups.values()] == [0, 0]
+
+    with when("a chat named HUB starts, and both this chat's reply and HUB's reply end"):
+        chats = Chats(home)
+        try:
+            chats.start("HUB", title="HUB")
+        finally:
+            chats.close()
+        topic_end, _seconds = groups["Stop"].send(inputs["Stop"])
+        topic_starts = groups["Stop"].python_starts()
+        groups["Stop"].send(dict(inputs["Stop"], session_id=SESSIONS["HUB"]))
+    with then("only HUB's reply end starts the dispatcher, since the coordinator checks no other chat's reply"):
+        assert topic_end.output == {} and topic_starts == 0
+        assert groups["Stop"].python_starts() == 1
 
     with when("the user switches path_rules and chat_board on"):
         home.step("on", "path_rules")
@@ -243,18 +256,18 @@ def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_p
     with then("apply marks each part for its group, each group starts the dispatcher, "
               "and chat_board lets the reply end"):
         assert marker(home, EVENT_MARKERS["PostToolUse"]) == ["path_rules"]
-        assert marker(home, EVENT_MARKERS["Stop"]) == ["chat_board"]
-        assert [group.python_starts() for group in groups.values()] == [1, 1]
+        assert sorted(marker(home, EVENT_MARKERS["Stop"])) == ["chat_board", "coordinator"]
+        assert [group.python_starts() for group in groups.values()] == [1, 2]
         assert stopped.output.get("decision") is None
 
     with when("the user switches both off again"):
         home.step("off", "path_rules")
         home.step("off", "chat_board")
         results = {event: group.send(inputs[event])[0] for event, group in groups.items()}
-    with then("both markers are gone, and Python does not start again"):
-        assert [marker(home, name) for name in EVENT_MARKERS.values()] == [None, None]
+    with then("both parts' marks are gone, and Python does not start again"):
+        assert [marker(home, name) for name in EVENT_MARKERS.values()] == [None, ["coordinator"]]
         assert [result.output for result in results.values()] == [{}, {}]
-        assert [group.python_starts() for group in groups.values()] == [1, 1]
+        assert [group.python_starts() for group in groups.values()] == [1, 2]
 
 
 def test_the_prompt_group_starts_python_for_one_of_its_parts_or_a_notice_that_waits_for_a_chat(home):
@@ -312,9 +325,9 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
                "the coordinator's name"):
         home.install()
         group = EveryToolGroup(home, "PreToolUse", 1)
-    with then("apply marks only the coordinator's tools, and Agent and SendMessage not at all"):
+    with then("apply marks only the coordinator's tools, and Agent not at all"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
-            "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "Write"]
+            "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]
         assert tool_marker(home, "Read") == ["coordinator"]
     with when("the main chat reads, greps, globs, edits, writes, edits a notebook, asks and sends through the group"):
         calls = [("Read", None), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}), ("Edit", None),

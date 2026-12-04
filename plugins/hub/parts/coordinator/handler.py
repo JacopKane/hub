@@ -14,11 +14,20 @@
   names them, read from the task ledgers. A new set of due tasks gets the
   line at once, the same set every ten prompts, and a compaction starts
   over. The judgement stays in the skill.
+- verify_claims: when a coordinator question dialog or reply end asks for a
+  merge, push or delete because of a state, such as "CI passes", and no
+  "Checked: <source>" tag matches a Read, Bash or SendMessage call recorded
+  after the named chats last started, merged or pushed, the user sees a Not
+  checked notice. Each chat's record keeps its last start and its last merge
+  or push, and the coordinator's record its newest checks. The rules are in
+  lib/hub/claims.py. With block_once on, the first miss in a user prompt is
+  refused instead. Topic chats are never checked.
 
 Calls from a subagent carry agent_id and are left alone. The question
-guard is the one step that refuses a call. Any error lets the call run (the
-dispatcher logs it). A slow or failing chat listing lets the dialog open and
-leaves one line in the doctor log.
+guard refuses a topic chat's dialog, and verify_claims.block_once, when
+on, refuses the coordinator's first unchecked claim in a user prompt. Any
+error lets the call run (the dispatcher logs it). A slow or failing chat
+listing lets the dialog open and leaves one line in the doctor log.
 
 The part is on by default, so its hooks sleep while no chat has the
 coordinator's name. Each chat that has it gets a mark, a file named for its
@@ -43,13 +52,16 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, files, sessions  # noqa: E402
+from hub import board, claims, clock, files, sessions  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
 COUNTED = {"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
 URGENT = "[urgent]"  # the mark that tells the coordinator the user is waiting
 MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
+VERIFY = f"{PART}.verify_claims"
+COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
+CLAIM_CHARS = 80  # of a claim in the notice and the refusal
 SWEEP_HOURS = 24  # the skill's "a day or more"
 SWEEP_NAMED = 5  # tasks the sweep line names, the oldest first
 SWEEP_TASK_CHARS = 60
@@ -188,7 +200,7 @@ def delegate_nudge(hook_input, flags, answer):
         target = tool_input.get("file_path") or tool_input.get("path")
         if isinstance(target, str) and target and bookkeeping(target, cwd, flags):
             return
-    with files.locked(os.path.join(sessions.FOLDER, "counts.lock")):
+    with files.locked(COUNTS_LOCK):
         data = sessions.record(session) or {}
         count = int(data.get("prompt_calls") or 0) + 1
         sessions.update(session, prompt_calls=count)
@@ -207,6 +219,118 @@ def question_guard(hook_input, flags, answer):
         return
     answer.signal(f"{PART}.question_guard", "blocked")
     answer.refuse(text(flags, "question_guard", name=name, address=live["address"], urgent=URGENT))
+
+
+# verify_claims: a claim that asks for a step needs a recorded check after its chats last changed
+
+def part_text(file_name, **values):
+    """A text from the part's own folder, for the texts that belong to no flag of their own."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", file_name), encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip()).format(**values)
+
+
+def title_for_address(target):
+    """The title of the chat whose inbox address or session is target, so a message's key names the chat."""
+    for data in sessions.records():
+        if target in (data.get("address"), data.get("session")):
+            return data.get("title")
+    return None
+
+
+def note_call(hook_input, flags):
+    """Keep a merge or push from any chat, and each coordinator Read, Bash or SendMessage as a check."""
+    if not flags.runs(VERIFY):
+        return
+    session, tool = hook_input.get("session_id"), hook_input.get("tool_name")
+    tool_input = hook_input.get("tool_input") or {}
+    now = clock.epoch()
+    kind = claims.change_kind(tool_input.get("command")) if tool == "Bash" else None
+    data = sessions.record(session)
+    coordinator = bool(data and data.get("coordinator"))
+    key = claims.check_key(tool, tool_input, title_for_address) if coordinator else None
+    if not kind and not key:
+        return
+    with files.locked(COUNTS_LOCK):
+        data = sessions.record(session)
+        if data is None:
+            return
+        values = {"last_change": {"time": now, "kind": kind}} if kind else {}
+        if key:
+            values["checks"] = claims.with_check(data.get("checks"), {"time": now, "tool": tool, "key": key})
+        sessions.update(session, **values)
+
+
+def latest(times):
+    """The latest (time, phrase) of the changes that make older checks stale, or (0, None)."""
+    found = [(at, phrase) for at, phrase in times if isinstance(at, (int, float))]
+    return max(found, key=lambda item: item[0]) if found else (0, None)
+
+
+def changes(name, data):
+    start = data.get("last_start") if isinstance(data.get("last_start"), dict) else {}
+    change = data.get("last_change") if isinstance(data.get("last_change"), dict) else {}
+    return [(start.get("time"), f"{name} started"), (change.get("time"), f"{name} ran a {change.get('kind')}")]
+
+
+def misses(session, data, found):
+    """(claim, since) for each claim that no fresh recorded check backs."""
+    others = {item.get("title"): item for item in sessions.records()
+              if item.get("session") != session and isinstance(item.get("title"), str) and item.get("title")}
+    missed = []
+    for claim, scope in found:
+        if claims.unverified(scope):
+            continue
+        sources = claims.tags(scope)
+        times = changes("this chat", data)[:1]
+        for name in claims.named(" ".join([claim, *sources]), others):
+            times += changes(name, others[name])
+        after, phrase = latest(times)
+        if not claims.backed(sources, data.get("checks"), after):
+            since = f"{phrase} at {clock.hour_minute(after)}" if phrase else "this chat started"
+            missed.append((claim, since))
+    return missed
+
+
+def short(claim):
+    claim = " ".join(claim.split())
+    return claim if len(claim) <= CLAIM_CHARS else claim[:CLAIM_CHARS - 3].rstrip() + "..."
+
+
+def verify(hook_input, flags, answer, found, refusal_text):
+    """Label the first claim no fresh check backs, or with block_once refuse once per user prompt."""
+    if not found or not flags.runs(VERIFY):
+        return
+    session = hook_input.get("session_id")
+    data = sessions.record(session)
+    if not data or not data.get("coordinator"):  # topic chats, and an unreadable record, pass
+        return
+    missed = misses(session, data, found)
+    if not missed:
+        return
+    claim, since = short(missed[0][0]), missed[0][1]
+    once = flags.runs(f"{VERIFY}.block_once") and not hook_input.get("stop_hook_active")
+    if once:
+        with files.locked(COUNTS_LOCK):
+            data = sessions.record(session) or {}
+            once = not data.get("verify_refused") and sessions.update(session, verify_refused=True) is not None
+    if once:
+        answer.refuse(part_text(refusal_text, claim=claim, since=since))
+    else:
+        answer.notify(text(flags, "verify_claims", claim=claim, since=since))
+
+
+def verify_claims(event, hook_input, flags, answer):
+    """The claim check on a coordinator question dialog or reply end. A bad record or text lets the call run."""
+    try:
+        if event == "Stop":
+            found = claims.reply_claims(str(hook_input.get("last_assistant_message") or ""))
+            verify(hook_input, flags, answer, found, "verify_stop.md")
+        elif event == "PreToolUse" and hook_input.get("tool_name") == "AskUserQuestion":
+            verify(hook_input, flags, answer, claims.dialog_claims(hook_input.get("tool_input")), "verify_refusal.md")
+        elif event == "PreToolUse":
+            note_call(hook_input, flags)
+    except (OSError, ValueError, TypeError, KeyError):
+        return
 
 
 def start_nudge(event, hook_input, flags, answer, data):
@@ -309,8 +433,9 @@ def handle(event, hook_input, flags, answer):
         if data is None:
             return
         coordinator = is_coordinator(hook_input, flags, use_listing=awake())
-        values = {"coordinator": coordinator, "prompt_calls": 0}
+        values = {"coordinator": coordinator, "prompt_calls": 0, "verify_refused": False}
         if event == "SessionStart":
+            values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))
         elif typed_skill(hook_input.get("prompt")):
             values["skill_loaded"] = True
@@ -333,12 +458,13 @@ def handle(event, hook_input, flags, answer):
         if tool == "Skill" and skill in (SKILL, "hub:" + PART):
             sessions.update(session, skill_loaded=True)
         return
-    if event != "PreToolUse":
+    if event not in ("PreToolUse", "Stop"):
         return
-    if tool == "AskUserQuestion":
+    if event == "PreToolUse" and tool == "AskUserQuestion":
         question_guard(hook_input, flags, answer)
-        return
-    delegate_nudge(hook_input, flags, answer)
+    verify_claims(event, hook_input, flags, answer)
+    if event == "PreToolUse" and tool != "AskUserQuestion":
+        delegate_nudge(hook_input, flags, answer)
 
 
 def doctor(flags):
