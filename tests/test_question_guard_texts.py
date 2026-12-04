@@ -24,7 +24,9 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 COORDINATOR_ROW = ("| coordinator | One chat you talk to, which forwards work and relays questions. It starts when "
                    "you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and "
                    "open no dialog of their own. Say \"turn off the question guard\" to stop that. An update turns "
-                   "it on too, unless you had turned it off | on | \"turn off the coordinator\" |")
+                   "it on too, unless you had turned it off. When it asks you to merge, push or delete because of "
+                   "a result such as passing checks, it names its check, or the question shows a \"Not checked\" "
+                   "notice | on | \"turn off the coordinator\" |")
 
 
 def read(path):
