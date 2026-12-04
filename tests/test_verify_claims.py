@@ -140,6 +140,22 @@ def test_a_check_older_than_a_restart_a_push_or_the_coordinators_own_start_is_st
         assert shown(compacted) == notice(home, DELETE_CLAIM, "this chat started at 14:40")
 
 
+def test_a_message_to_a_chat_by_its_socket_address_counts_as_a_check_on_that_chat(home, chats):
+    with given("LOBBY coordinates from 14:00, and API runs as a topic chat with its own inbox socket"):
+        home.install()
+        home.step("set", "coordinator.name", "LOBBY")
+        at(home, "14:00")
+        chats.start("LOBBY", title="LOBBY")
+        api = chats.start("API", title="API", live=True, inbox=True, socket_name="inbox-7")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="how is the fix going?")
+    with when("LOBBY messages API at its uds address, then asks to delete API's worktree"):
+        at(home, "14:05")
+        chats.tool("LOBBY", "SendMessage", {"to": "uds:" + api.address, "message": "Is the worktree still needed?"})
+        asked = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: API"))
+    with then("the message counts as the check, so the dialog opens with no notice"):
+        assert shown(asked) == ""
+
+
 def test_with_block_once_on_the_first_miss_each_prompt_is_held_back_and_a_reply_end_is_never_blocked_twice(
         home, chats):
     with given("LOBBY coordinates, and the user turns block_once on"):

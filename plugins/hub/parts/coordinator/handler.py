@@ -230,7 +230,14 @@ def part_text(file_name, **values):
 
 
 def title_for_address(target):
-    """The title of the chat whose inbox address or session is target, so a message's key names the chat."""
+    """The title of the chat whose inbox address or session is target, so a message's key names the chat.
+
+    A target may be a "uds:" address, while records keep the bare socket path.
+    """
+    if target.startswith("uds:"):
+        title = sessions.chat_at(target)
+        if title:
+            return title
     for data in sessions.records():
         if target in (data.get("address"), data.get("session")):
             return data.get("title")
@@ -433,7 +440,9 @@ def handle(event, hook_input, flags, answer):
         if data is None:
             return
         coordinator = is_coordinator(hook_input, flags, use_listing=awake())
-        values = {"coordinator": coordinator, "prompt_calls": 0, "verify_refused": False}
+        values = {"coordinator": coordinator, "prompt_calls": 0}
+        if event == "UserPromptSubmit":
+            values["verify_refused"] = False
         if event == "SessionStart":
             values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))
