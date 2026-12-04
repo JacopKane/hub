@@ -5,7 +5,7 @@
     restart.py plan --shutdown [the same, without --upgrade and --auto]
     restart.py run  [the plan's options] [--wait MINUTES]
     restart.py shutdown [the same, without --upgrade and --auto]
-    restart.py ready [--jobs-may-stop] [--session S]
+    restart.py ready [--for restart|shutdown] [--jobs-may-stop] [--session S]
     restart.py hold <why> [--session S]
 
 plan reads only. It lists every chat with what will happen to it and why,
@@ -17,7 +17,8 @@ writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 result.json. ready and hold are a chat's answer to "may I restart you?" or
 "may I shut you down?".
 They are kept in <state>/restart/answers/, count for 15 minutes, and are
-used up when a run starts.
+used up when a run starts. A ready counts only for the kind it names with
+--for, or for a restart when it names none. A hold counts for both.
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. A chat is stopped only when it is idle with nothing to
@@ -173,13 +174,21 @@ def answer_path(session):
     return files.state_path(os.path.join(ANSWERS, session + ".json")) if session else None
 
 
-def answers():
-    """{session: answer} of the answers given in this round. An older one belongs to a round that never ran."""
+def counts_for(data, kind):
+    """Whether an answer counts for a run of this kind. ready counts only for the kind it was given for,
+    a restart when it names none, and hold counts for both, as it only ever keeps a chat up."""
+    return data.get("answer") == "hold" or data.get("for", "restart") == kind
+
+
+def answers(kind="restart"):
+    """{session: answer} of the answers given in this round for this kind of run. An older one belongs to a
+    round that never ran."""
     folder = files.state_path(ANSWERS)
     found = {}
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         data = files.read_json(os.path.join(folder, name)) if name.endswith(".json") else None
-        if isinstance(data, dict) and data.get("answer") in ("ready", "hold") and fresh(data.get("time")):
+        if isinstance(data, dict) and data.get("answer") in ("ready", "hold") and fresh(data.get("time")) \
+                and counts_for(data, kind):
             found[name[:-5]] = data
     return found
 
@@ -370,11 +379,11 @@ def plan(options, values, rows=None):
     rows = (sessions.listing(max_age=0) if rows is None else rows) or []
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
-    given = answers()
+    shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
+    given = answers("shutdown" if shutdown else "restart")
     kinds = kinds_for(values.get(f"{PART}.terminal"))
     server = os.environ.get("HUB_TMUX_SERVER") or None
     ask_first = values.get(f"{PART}.ask_first") == "on"
-    shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
     plan_rows = []
     for row in rows:
         if not isinstance(row, dict) or not row.get("sessionId"):
@@ -463,6 +472,20 @@ def program_in_front(row):
     """
     return next((words for pid, words in terminal.processes_on(row.get("tty"), foreground=True)
                  if pid != row["pid"] and os.path.basename(words[0]).lstrip("-") not in SHELLS), None)
+
+
+def shell_job_in_tab(row):
+    """The command line of a job a shell in the chat's tab started and that still runs, or None.
+
+    A job such as `npm run dev &` started before the chat sits in the
+    background, so program_in_front does not see it, and closing the tab
+    would end it. The chat itself, and shells started from a shell, do not count.
+    """
+    listed = terminal.processes_on(row.get("tty"), parents=True)
+    shells = {pid for pid, _parent, words in listed if os.path.basename(words[0]).lstrip("-") in SHELLS}
+    return next((words for pid, parent, words in listed
+                 if parent in shells and pid != row["pid"]
+                 and os.path.basename(words[0]).lstrip("-") not in SHELLS), None)
 
 
 def other_chat_in_tab(row):
@@ -743,6 +766,9 @@ class Run:
             busy = program_in_front(row)
         if busy:
             note = f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
+        elif job := shell_job_in_tab(row):
+            note = ("its tab was left open, because a job started from its shell still runs there "
+                    f"({os.path.basename(job[0])})")
         elif self.where_now(row) != row["location"]:
             note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
         elif terminal.close(row["location"], row.get("tty")):
@@ -880,6 +906,17 @@ class Run:
             else:
                 self.results[row["name"]] = "exited late, " + self.resume(row, note)
 
+    def name_unreported_stops(self):
+        """Shutdown: a chat that got /exit before an error ended the loop has no result yet. Name it, tab left open.
+
+        A chat that still runs is not marked HELD, so stop_late does not close its tab outside the error's reach.
+        """
+        for row in [row for row in self.stopped.values() if not row["caller"] and row["name"] not in self.results]:
+            self.results[row["name"]] = "stopped, not resumed, and its tab was left open" if not runs(row["pid"]) \
+                else ("it got the stop, but the run hit an error before it exited, so it may still run; "
+                      "its tab was left open")
+            log(f"{row['name']}: {self.results[row['name']]}")
+
     def stop_late(self):
         """Shutdown: a chat that exited after its exit wait is marked stopped, and its tab is closed."""
         late = [row for row in self.stopped.values() if not row["caller"] and not row.get("by_hand")
@@ -934,7 +971,7 @@ class Run:
             if self.options.upgrade:
                 note = self.upgrade()
         except Exception as error:  # every stopped chat must still come back
-            log(f"error: {error!r}; resuming every stopped chat")
+            log(f"error: {error!r}" + ("" if self.shutdown else "; resuming every stopped chat"))
             self.problems.append(f"error {type(error).__name__}")
         finally:
             # Each chat on its own: resume() never raises, and a failed one is named NOT BACK in the report.
@@ -942,6 +979,7 @@ class Run:
                         and not row.get("resume_failed") and not row.get("by_hand") and not runs(row["pid"])]:
                 self.results[row["name"]] = self.resume(row, note)
         if self.shutdown:
+            self.name_unreported_stops()
             self.stop_late()
         else:
             self.resume_late(note)
@@ -1193,11 +1231,11 @@ def answer(options):
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
         return 1
     if options.verb == "ready":
-        data = {"answer": "ready", "jobs_may_stop": options.jobs_may_stop, "time": time.time()}
+        data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "time": time.time()}
     else:
         data = {"answer": "hold", "why": " ".join(options.why).strip(), "time": time.time()}
     files.write_json(path, data)
-    print(f"Answered {options.verb}.")
+    print(f"Answered {options.verb}" + (f" for a {options.kind}." if options.verb == "ready" else "."))
     return 0
 
 
@@ -1218,6 +1256,7 @@ def parser():
         each.add_argument("--wait", type=float)
     ready = verbs.add_parser("ready")
     ready.add_argument("--jobs-may-stop", action="store_true")
+    ready.add_argument("--for", dest="kind", choices=("restart", "shutdown"), default="restart")
     ready.add_argument("--session")
     hold = verbs.add_parser("hold")
     hold.add_argument("why", nargs="+")

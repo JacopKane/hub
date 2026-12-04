@@ -178,3 +178,27 @@ def test_a_close_shuts_only_the_pane_or_tab_that_still_holds_the_chats_terminal(
     with and_("a close with no location or no terminal does nothing"):
         assert terminal.close(None, "ttys004") is False
         assert terminal.close({"kind": "iterm", "session": "A1B2-WEB"}, "") is False
+
+
+def test_the_processes_in_a_terminal_come_with_their_parents_when_asked(tmux_server):
+    with given("a shell in a tmux pane started a job in the background"):
+        tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "sh")
+        shell, tty = tmux(tmux_server, "display-message", "-p", "#{pane_pid} #{pane_tty}").split()
+        tmux(tmux_server, "send-keys", "sleep 300 &", "Enter")
+        deadline = time.time() + 10
+        while time.time() < deadline and not [words for _pid, words in terminal.processes_on(tty)
+                                               if os.path.basename(words[0]) == "sleep"]:
+            time.sleep(0.1)
+    try:
+        with when("the processes on its terminal are read with their parents"):
+            listed = terminal.processes_on(tty, parents=True)
+        with then("the job is there with the shell as its parent"):
+            [(_job, parent, words)] = [entry for entry in listed if os.path.basename(entry[2][0]) == "sleep"]
+            assert parent == int(shell) and words[1:] == ["300"]
+        with and_("the shell is there too, and the plain listing keeps its two fields"):
+            assert int(shell) in [pid for pid, _parent, _words in listed]
+            assert all(len(entry) == 2 for entry in terminal.processes_on(tty))
+    finally:
+        for pid, words in terminal.processes_on(tty):
+            if os.path.basename(words[0]) == "sleep":
+                os.kill(pid, 15)
