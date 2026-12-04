@@ -11,7 +11,9 @@ what is still loaded. It never reaches a real job runner, terminal or app.
 osascript answers from $HUB_FAKE_TOOLS/iterm.json, a list of [session id, tty]
 for each iTerm session, when the script asks for ttys. A script for one
 session answers OK only when that session exists, and a row may add a pane
-of a private tmux server that stands in for the tab. tmux always says no
+of a private tmux server that stands in for the tab. A close script closes
+that session, killing its pane, only while it still holds the tty the script
+names, and answers CHANGED otherwise. tmux always says no
 server runs, for tests that must not reach a real tmux.
 """
 import json
@@ -87,7 +89,7 @@ if TOOL == "osascript":
     import re
     import subprocess
     script = " ".join(ARGS) + stdin
-    if "tty of" in script:
+    if "tty of" in script and "close each_session" not in script:
         for session, tty, *_ in load("iterm.json", []):
             print(f"{session}\t{tty}")
         sys.exit(0)
@@ -110,6 +112,28 @@ if TOOL == "osascript":
             return subprocess.run([real, "-L", pane["tmux"], *words], capture_output=True, text=True).stdout
         return ""
 
+    closing = re.search(r'if tty of each_session is not "((?:[^"\\]|\\.)*)" then return "CHANGED"', script)
+    if closing and "close each_session" in script:
+        # Close only when the session still holds that tty, as iTerm checks it in the same script.
+        def device(tty):
+            if ":" in tty and tty.replace(":", "").isdigit():
+                return tty
+            try:
+                number = os.stat(tty).st_rdev
+            except OSError:
+                return tty
+            return f"{os.major(number)}:{os.minor(number)}"
+        held = {row[0]: row[1] for row in load("iterm.json", [])}[wanted.group(1)]
+        if device(closing.group(1)) != device(held):
+            print("CHANGED")
+            sys.exit(0)
+        if pane:
+            tmux("kill-pane", "-t", pane["pane"])
+        left = [row for row in load("iterm.json", []) if row[0] != wanted.group(1)]
+        with open(os.path.join(FOLDER, "iterm.json"), "w") as handle:
+            json.dump(left, handle)
+        print("OK")
+        sys.exit(0)
     text = re.search(r'write text "((?:[^"\\]|\\.)*)"( newline NO)?', script)
     key = re.search(r"write text \(character id (\d+)\) newline NO", script)
     if "contents of each_session" in script:

@@ -6,8 +6,10 @@
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
     focus(location)             brings that pane or tab to the front
+    close(location, tty)        closes that pane or tab, only while it still holds that tty
     processes_on(tty)           [(pid, words)] of every process in that terminal now
-                                (foreground=True: only its foreground process group)
+                                (foreground=True: only its foreground process group,
+                                parents=True: [(pid, parent pid, words)])
 
 tmux inside iTerm counts as tmux, because the pane is what a restart reopens.
 locate() matches the tty in a chat's session record (sessions.note writes
@@ -82,7 +84,7 @@ def _linux_tty(tty_nr):
     return f"{(tty_nr >> 8) & 0xfff}:{(tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00)}"
 
 
-def _processes_from_proc(tty, foreground=False):
+def _processes_from_proc(tty, foreground=False, parents=False):
     found = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -98,11 +100,14 @@ def _processes_from_proc(tty, foreground=False):
         if foreground and (len(fields) < 6 or fields[2] != fields[5]):
             continue  # its process group (field 2) is not the terminal's foreground group (field 5)
         if number and words and same_tty(number, tty):
-            found.append((int(name), words))
+            if parents:
+                found.append((int(name), int(fields[1]), words))  # field 1 is the parent pid
+            else:
+                found.append((int(name), words))
     return found
 
 
-def processes_on(tty, foreground=False):
+def processes_on(tty, foreground=False, parents=False):
     """[(pid, words)] of every process whose terminal is tty, read from /proc or else from ps.
 
     words is the command line. From ps it is split on spaces, so a path with
@@ -110,20 +115,22 @@ def processes_on(tty, foreground=False):
     With foreground=True only the terminal's foreground process group counts,
     which ps marks with a "+" in its state. login and jobs left in the
     background, such as MCP servers that outlived a chat, are left out.
+    With parents=True each entry is (pid, parent pid, words).
     """
     name, _number = _device(tty)
     if not name and not _number:
         return []
     if os.path.isdir("/proc/self"):
-        return _processes_from_proc(tty, foreground)
+        return _processes_from_proc(tty, foreground, parents)
     if not name:
         return []
-    result = _run(["ps", "-ww", "-t", name, "-o", "pid=,stat=,command="])
+    result = _run(["ps", "-ww", "-t", name, "-o", "pid=,ppid=,stat=,command="])
     if result is None or result.returncode != 0:
         return []
     rows = [line.split() for line in result.stdout.splitlines()]
-    return [(int(fields[0]), fields[2:]) for fields in rows
-            if len(fields) > 2 and fields[0].isdigit() and (not foreground or "+" in fields[1])]
+    return [(int(fields[0]), int(fields[1]), fields[3:]) if parents else (int(fields[0]), fields[3:])
+            for fields in rows if len(fields) > 3 and fields[0].isdigit() and fields[1].isdigit()
+            and (not foreground or "+" in fields[2])]
 
 
 def _locate_tmux(tty, server):
@@ -251,4 +258,32 @@ def focus(location):
         return bool(window) and bool(chosen) and window.returncode == 0 and chosen.returncode == 0
     if location["kind"] == "iterm":
         return _iterm(location["session"], "select each_session")
+    return False
+
+
+def close(location, tty):
+    """Close the pane or tab at the location, only while it still holds tty. Returns whether it closed.
+
+    Both aim at the pane or session id the plan saw. tmux starts pane ids
+    again at %0 after its server restarts, so the tty check guards against a
+    reused id. iTerm checks the tty and closes in one script, so no other tab
+    can take the tty in between.
+    """
+    if not location or not tty:
+        return False
+    if location["kind"] == "tmux":
+        server, pane = location.get("server"), location["pane"]
+        found = _tmux(server, "display-message", "-p", "-t", pane, "#{pane_id}\t#{pane_tty}")
+        if found is None or found.returncode != 0:
+            return False
+        pane_id, _, pane_tty = found.stdout.strip().partition("\t")
+        if pane_id != pane or not same_tty(tty, pane_tty):
+            return False
+        closed = _tmux(server, "kill-pane", "-t", pane)
+        return bool(closed) and closed.returncode == 0
+    if location["kind"] == "iterm":
+        name, number = _device(tty)
+        wanted = "/dev/" + name if name else number
+        return _iterm(location["session"], f'if tty of each_session is not {_applescript_string(wanted)} then '
+                                           f'return "CHANGED"\n    close each_session')
     return False

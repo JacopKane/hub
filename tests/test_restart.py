@@ -29,7 +29,8 @@ FAKES = os.path.join(REPO, "tests", "fakes")
 REAL_TMUX = shutil.which("tmux")
 TIMINGS = {"HUB_RESTART_POLL": "0.2", "HUB_RESTART_EXIT_WAIT": "8", "HUB_RESTART_RESUME_WAIT": "15",
            "HUB_RESTART_STILL": "1", "HUB_RESTART_CALLER_WAIT": "8", "HUB_RESTART_RENAME_WAIT": "3",
-           "HUB_RESTART_SETTLE": "2", "HUB_RESTART_WATCH": "0.5", "HUB_RESTART_RECHECK": "60"}
+           "HUB_RESTART_SETTLE": "2", "HUB_RESTART_WATCH": "0.5", "HUB_RESTART_RECHECK": "60",
+           "HUB_RESTART_CLOSE_WAIT": "1"}
 
 
 def wait_for(check, what, seconds=30):
@@ -117,6 +118,14 @@ class World:
         server, pane, _tty = self.panes[name]
         self.tmux(server, "kill-pane", "-t", pane)
 
+    def tab_open(self, name):
+        """Whether the chat's pane, or the pane that stands in for its iTerm tab, still exists."""
+        server, pane, _tty = self.panes[name]
+        try:
+            return pane in self.tmux(server, "list-panes", "-a", "-F", "#{pane_id}").split()
+        except subprocess.CalledProcessError:  # its server ended with its last pane
+            return False
+
     def box(self, name):
         return [line for line in self.screen(name).splitlines() if line.startswith("❯")]
 
@@ -126,17 +135,22 @@ class World:
         with open(os.path.join(self.chats, "status", name + suffix), "w") as handle:
             handle.write(value)
 
-    def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None, leftovers=False):
-        """leftovers: a program named login and a sleep run in the background of the tab first, as in iTerm."""
+    def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None, leftovers=False,
+              before="", after=""):
+        """leftovers: a program named login and a sleep run in the background of the tab first, as in iTerm.
+
+        before: shell words typed before the chat's command, such as a job its shell starts in the background.
+        after: shell words typed after the chat's command, which run in front in its tab once the chat exits.
+        """
         session = SESSIONS[name]
         if where == "background":
             self.home.run(["claude", "--bg", "--session-id", session, "-n", name], cwd=cwd)
         else:
             self.open_pane(name, where)
             words = ["claude", "--session-id", session, "-n", name, *flags]
-            before = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
-                             for program in (self.login, "sleep")) if leftovers else ""
-            self.type(name, before + f"cd {self.home.work} && " + " ".join(words))
+            left = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
+                           for program in (self.login, "sleep")) if leftovers else ""
+            self.type(name, left + before + f"cd {self.home.work} && " + " ".join(words) + after)
         wait_for(lambda: self.row(name) and (where == "background" or self.record(name)), f"{name} to run")
         return session
 
@@ -184,13 +198,13 @@ class World:
     def answer(self, name, *words):
         return self.restart(*words, "--session", SESSIONS[name])
 
-    def run_to_end(self, *words):
-        return self.finish(self.begin(*words))
+    def run_to_end(self, *words, verb="run"):
+        return self.finish(self.begin(*words, verb=verb))
 
-    def begin(self, *words):
-        """Start a run and return (start time, its report path) at once, while it goes on by itself."""
+    def begin(self, *words, verb="run"):
+        """Start a run, or a shutdown, and return (start time, its report path) at once, while it goes on by itself."""
         started = time.time()
-        printed = self.restart("run", *words).stdout
+        printed = self.restart(verb, *words).stdout
         return started, printed.split("Report: ", 1)[1].split()[0]
 
     def finish(self, begun):
@@ -885,3 +899,255 @@ def test_the_calling_chat_exited_by_hand_is_resumed_when_only_a_shell_is_in_fron
         assert "HUB: exited by hand, so it is resumed in its tab" in run_log(begun)
         assert results["HUB"] == "restarted last (the calling chat): back"
         assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+
+
+# shutdown: the chats are stopped the same safe way, none comes back, and a tab is closed only when that is safe
+
+def closes(world):
+    """The iTerm close scripts osascript got."""
+    return [call for call in world.osascript_calls() if "close each_session" in call]
+
+
+def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_closes_their_tabs(world):
+    with given("WEB and HUB run in tmux panes, DOCS in an iTerm tab, LOBBY in the background, and API has a question"):
+        for name, where in (("WEB", "tmux"), ("DOCS", "iterm"), ("API", "tmux"), ("LOBBY", "background"),
+                            ("HUB", "tmux")):
+            world.start(name, where)
+        world.status("LOBBY", "idle")
+        wait_for(lambda: world.row("LOBBY").get("status") == "idle", "LOBBY's row to show a status")
+        world.status("API", "waiting")
+        for name in ("WEB", "DOCS", "API", "LOBBY"):
+            world.answer(name, "ready", "--for", "shutdown")
+        api_pid = world.record("API")["pid"]
+    with when("HUB plans the shutdown"):
+        plan = json.loads(world.restart("plan", "--shutdown", "--json", "--caller", SESSIONS["HUB"]).stdout)
+    with then("every chat is to be stopped, HUB last, and planning typed nothing and left the answers"):
+        assert [(row["name"], row["action"]) for row in plan] == [
+            ("API", "stop"), ("DOCS", "stop"), ("LOBBY", "stop"), ("WEB", "stop"), ("HUB", "stop")]
+        assert not [line for line in world.events() if line["event"] in ("stop", "sent")]
+        assert len(os.listdir(os.path.join(world.home.state, "restart", "answers"))) == 4
+    with when("a shutdown is asked for with --upgrade, or with --auto"):
+        refused = [world.restart("shutdown", flag, "--caller", SESSIONS["HUB"], check=False) for flag in
+                   ("--upgrade", "--auto")]
+    with then("each is refused before anything is typed, and no run folder is made"):
+        assert [result.returncode for result in refused] == [1, 1]
+        assert "--upgrade" in refused[0].stderr and "--auto" in refused[1].stderr
+        assert all("Nothing was done" in result.stderr for result in refused)
+        assert not [line for line in world.events() if line["event"] in ("stop", "sent", "upgrade")]
+        assert not [name for name in os.listdir(os.path.join(world.home.state, "restart")) if name[:1].isdigit()]
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1", verb="shutdown")
+    with then("each safe chat gets the stop, HUB last, and none comes back and nothing upgrades"):
+        assert steps_of(world.events(started), {"WEB", "DOCS", "API", "LOBBY", "HUB"}) == [
+            ("stop", "DOCS"), ("stop", "LOBBY"), ("stop", "WEB"), ("stop", "HUB")]
+        for name in ("WEB", "DOCS", "LOBBY", "HUB"):
+            assert not world.row(name)
+    with and_("WEB's pane, DOCS's iTerm tab and HUB's pane are closed, each by its own id"):
+        assert results["WEB"] == results["DOCS"] == "stopped, not resumed; its tab was closed"
+        assert results["HUB"] == "stopped last (the calling chat), not resumed; its tab was closed"
+        assert not any(world.tab_open(name) for name in ("WEB", "DOCS", "HUB"))
+        [close] = closes(world)
+        assert 'if id of each_session is "ITERM-DOCS"' in close and "if tty of each_session is not" in close
+    with and_("LOBBY, in the background, has no tab to close"):
+        assert results["LOBBY"] == "stopped, not resumed"
+    with and_("API is held untouched, in its open tab, and named with its reason"):
+        assert results["API"] == "HELD, not stopped: a question dialog is open"
+        assert world.record("API")["pid"] == api_pid and world.tab_open("API")
+        assert "/exit" not in world.screen("API")
+    with and_("the report says it was a shutdown and gives each command to bring a chat back"):
+        assert report.startswith("# Shutdown ") and report.splitlines()[0].endswith("-shutdown")
+        assert "no chat was resumed" in report
+        assert "To bring one back after it has exited, run its command:" in report
+        assert f"- WEB: cd {world.home.work} && claude --resume {SESSIONS['WEB']} -n WEB" in report
+    with and_("the doctor notes the last shutdown, with no warning that its chats are down"):
+        lines = restart_lines(world)
+        assert not [line for line in lines if line.startswith("warning: ")]
+        assert [line for line in lines if "the last shutdown ended" in line]
+
+
+def test_a_shutdown_leaves_a_tab_open_when_something_else_runs_in_front_or_the_tab_changed(world):
+    listing = os.path.join(world.tools, "iterm.json")
+    changed = os.path.join(world.tools, "iterm-changed.json")
+    with given("WEB's tab runs a command after the chat, and DOCS's iTerm tab gives its terminal to a new tab "
+               "as soon as DOCS exits"):
+        world.start("WEB", "tmux", after="; sleep 60")
+        world.start("DOCS", "iterm", after=f"; cp {changed} {listing}")
+        with open(listing) as handle:
+            tabs = json.load(handle)
+        with open(changed, "w") as handle:
+            json.dump([["ITERM-OTHER", world.panes["DOCS"][2]]] + tabs, handle)
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready", "--for", "shutdown")
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("both chats are stopped and neither comes back"):
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [("stop", "DOCS"), ("stop", "WEB")]
+    with and_("WEB's tab is left open, as the command after it runs in front"):
+        assert results["WEB"] == "stopped, not resumed; its tab was left open, because sleep runs in front in it"
+        assert world.tab_open("WEB")
+    with and_("DOCS's tab is left open, as its terminal is in another tab now, and no close was sent"):
+        assert results["DOCS"] == ("stopped, not resumed; its tab was left open, because its tab changed since "
+                                   "the plan, or it could not be found again")
+        assert world.tab_open("DOCS") and closes(world) == []
+
+
+def test_a_caller_exited_by_hand_keeps_its_tab_in_a_shutdown(world):
+    with given("WEB is busy, and HUB starts a shutdown"):
+        for name in ("WEB", "HUB"):
+            world.start(name, "tmux")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready", "--for", "shutdown")
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.5", verb="shutdown")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+    with when("the user exits HUB by hand while the run waits, and then WEB's turn ends"):
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    with then("WEB is stopped and its tab closed"):
+        assert results["WEB"] == "stopped, not resumed; its tab was closed" and not world.tab_open("WEB")
+    with and_("HUB is not resumed, and its tab stays open with the command to bring it back"):
+        assert results["HUB"].startswith("stopped (the calling chat exited by hand), not resumed, and its tab was "
+                                         "left open")
+        assert f"claude --resume {SESSIONS['HUB']}" in results["HUB"]
+        assert world.tab_open("HUB") and "HUB: stopping" not in run_log(begun)
+        assert "sent" not in touched(world, "HUB") and "resume" not in touched(world, "HUB")
+        assert "claude --resume" not in world.screen("HUB")
+
+
+def leftover_pids(world, count):
+    """The pids the shell lines in a test wrote to the leftover list, once there are count of them."""
+    def listed():
+        found = open(world.leftover_pids).read().split() if os.path.exists(world.leftover_pids) else []
+        return len(found) == count and [int(pid) for pid in found]
+    return wait_for(listed, f"{count} background jobs to start")
+
+
+def test_a_shutdown_keeps_a_tab_open_while_a_job_its_shell_started_still_runs_there(world):
+    with given("WEB's shell started a dev server in the background before the chat, and DOCS's shell left a job "
+               "whose parent shell is gone, as an MCP server that outlived its chat would be"):
+        world.start("WEB", "tmux", before=f"sleep 300 & echo $! >> {world.leftover_pids}; ")
+        [server] = leftover_pids(world, 1)
+        world.start("DOCS", "tmux", before=f"(sleep 300 & echo $! >> {world.leftover_pids}); ")
+        leftover_pids(world, 2)
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready", "--for", "shutdown")
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("both chats get the stop and neither comes back"):
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [("stop", "DOCS"), ("stop", "WEB")]
+        assert not world.row("WEB") and not world.row("DOCS")
+    with and_("WEB's tab is left open, so the job its shell started keeps running"):
+        assert results["WEB"] == ("stopped, not resumed; its tab was left open, because a job started from its "
+                                  "shell still runs there (sleep)")
+        assert world.tab_open("WEB") and not has_ended(server)
+    with and_("DOCS's tab is closed, as a job whose parent is not a shell in that tab does not hold it"):
+        assert results["DOCS"] == "stopped, not resumed; its tab was closed"
+        assert not world.tab_open("DOCS")
+
+
+def test_a_ready_given_for_a_restart_does_not_let_a_shutdown_stop_a_chat(world):
+    with given("WEB answered ready for a restart, DOCS answered ready for a shutdown, and API answered hold "
+               "for a restart"):
+        for name in ("WEB", "DOCS", "API"):
+            world.start(name, "tmux")
+        web_pid = world.record("WEB")["pid"]
+        world.answer("WEB", "ready")
+        world.answer("DOCS", "ready", "--for", "shutdown")
+        world.answer("API", "hold", "the tests still run")
+    with when("a shutdown and a restart are planned"):
+        shutdown = {row["name"]: row for row in json.loads(world.restart("plan", "--shutdown", "--json").stdout)}
+        restart = {row["name"]: row for row in json.loads(world.restart("plan", "--json").stdout)}
+    with then("each plan counts only the ready given for its own kind, and the hold counts for both"):
+        assert (shutdown["WEB"]["action"], shutdown["WEB"]["why"]) == ("leave", "it did not answer ready")
+        assert (shutdown["DOCS"]["action"], shutdown["DOCS"]["why"]) == ("stop", "")
+        assert (restart["WEB"]["action"], restart["WEB"]["why"]) == ("restart", "")
+        assert (restart["DOCS"]["action"], restart["DOCS"]["why"]) == ("leave", "it did not answer ready")
+        assert shutdown["API"]["why"] == restart["API"]["why"] == "it answered hold: the tests still run"
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("only DOCS is stopped, and WEB keeps running in its open tab, as it was never asked about a shutdown"):
+        assert steps_of(world.events(started), {"WEB", "DOCS", "API"}) == [("stop", "DOCS")]
+        assert results["WEB"] == "it did not answer ready"
+        assert world.record("WEB")["pid"] == web_pid and world.tab_open("WEB")
+        assert results["DOCS"] == "stopped, not resumed; its tab was closed"
+    with and_("the skill tells each chat to answer a shutdown with the shutdown kind"):
+        with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
+            ask = handle.read().split("## When you shut the chats down", 1)[1].split("\n2. ", 1)[1].split("\n", 1)[0]
+        assert ask.split('"', 2)[1].startswith("[urgent] May I shut you down?")
+        assert "restart.py ready --for shutdown`" in ask
+
+
+# Runs restart.py with the terminal adapter's close failing, as when the terminal app stops answering mid-run.
+BROKEN_CLOSE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import restart
+
+
+def close(location, tty):
+    raise OSError("the terminal app stopped answering")
+
+
+restart.terminal.close = close
+sys.exit(restart.main(sys.argv[2:]))
+"""
+
+
+def test_a_chat_stopped_before_a_shutdown_error_is_reported_as_stopped_with_its_tab_open(world, tmp_path):
+    with given("DOCS and WEB answered ready for a shutdown, and closing a tab fails with an error"):
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+            world.answer(name, "ready", "--for", "shutdown")
+        web_pid = world.record("WEB")["pid"]
+        driver = tmp_path / "broken_close.py"
+        driver.write_text(BROKEN_CLOSE)
+    with when("the shutdown runs, and the error comes right after DOCS has exited on its /exit"):
+        started = time.time()
+        printed = world.home.run([sys.executable, "-I", str(driver),
+                                  os.path.join(world.home.plugin, "parts", "restart"),
+                                  "shutdown", "--wait", "0.1"]).stdout
+        begun = (started, printed.split("Report: ", 1)[1].split()[0])
+        started, report, results = world.finish(begun)
+    with then("the run stops at the error, so DOCS is the only chat that got the stop"):
+        assert "error: OSError('the terminal app stopped answering')" in run_log(begun)
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [("stop", "DOCS")]
+    with and_("DOCS is reported as stopped and not resumed, with its tab open, not as left alone"):
+        assert results["DOCS"] == "stopped, not resumed, and its tab was left open"
+        assert "- DOCS (interactive): stopped, not resumed, and its tab was left open" in report
+        assert not world.row("DOCS") and world.tab_open("DOCS")
+    with and_("WEB, never reached, still runs in its open tab"):
+        assert world.record("WEB")["pid"] == web_pid and world.tab_open("WEB")
+
+
+def test_auto_brings_every_chat_back_in_auto_mode_and_a_restart_never_closes_a_tab(world):
+    with given("WEB runs in plan mode, DOCS in iTerm skips permissions, and LOBBY runs in the background"):
+        world.start("WEB", "tmux", flags=("--model", "opus", "--permission-mode", "plan"))
+        world.start("DOCS", "iterm", flags=("--effort", "high", "--dangerously-skip-permissions"))
+        world.start("LOBBY", "background")
+        world.status("LOBBY", "idle")
+        wait_for(lambda: world.row("LOBBY").get("status") == "idle", "LOBBY's row to show a status")
+        for name in ("WEB", "DOCS", "LOBBY"):
+            world.answer(name, "ready")
+    with when("the plan is made with --auto"):
+        plan = {row["name"]: row for row in json.loads(world.restart("plan", "--auto", "--json").stdout)}
+    with then("each chat's flags have auto mode in place of the mode it had"):
+        assert plan["WEB"]["flags"] == ["--model", "opus", "--permission-mode", "auto"]
+        assert plan["DOCS"]["flags"] == ["--effort", "high", "--permission-mode", "auto"]
+        assert plan["LOBBY"]["flags"] == ["--permission-mode", "auto"]
+    with when("the restart runs with --auto"):
+        started, report, results = world.run_to_end("--auto", "--wait", "0.1")
+    with then("every chat is back, in auto mode, and none got a bypass or dontAsk mode"):
+        assert results == {"WEB": "back", "DOCS": "back", "LOBBY": "back"}
+        resumed = {line["name"]: line["args"] for line in world.events(started) if line["event"] == "resume"}
+        assert resumed["WEB"][:8] == ["--resume", SESSIONS["WEB"], "-n", "WEB", "--model", "opus",
+                                      "--permission-mode", "auto"]
+        assert resumed["DOCS"][:8] == ["--resume", SESSIONS["DOCS"], "-n", "DOCS", "--effort", "high",
+                                       "--permission-mode", "auto"]
+        assert ["--permission-mode", "auto"] == [word for word in resumed["LOBBY"] if word.startswith("--perm")
+                                                 or word == "auto"]
+        every_word = " ".join(word for args in resumed.values() for word in args)
+        assert "dangerously" not in every_word and "bypassPermissions" not in every_word
+        assert "dontAsk" not in every_word
+    with and_("a restart closed no tab"):
+        assert world.tab_open("WEB") and world.tab_open("DOCS") and closes(world) == []
