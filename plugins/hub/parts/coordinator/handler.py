@@ -1,19 +1,24 @@
-"""The coordinator's skill nudge, delegate nudge and sweep line, in Claude Code.
+"""The coordinator's skill nudge, delegate nudge, question guard and sweep line, in Claude Code.
 
 - start_nudge: the chat with the coordinator's name is told to load the
   hub-coordinator skill, at session start and on each prompt, until a Skill
   call or a typed /hub-coordinator loads it. A compaction starts over.
 - delegate_nudge: in the coordinator, every few Read, Grep, Glob, Bash, Edit
   or Write calls on one prompt carry one line that asks whether to delegate.
+- question_guard: while a live chat with the coordinator's name runs, a
+  question dialog in any other chat is refused, and the reason gives the
+  coordinator's address and asks for the whole question. The coordinator's
+  own dialogs pass.
 - task_sweep: while board tasks are not done and have not changed for a
   day, a coordinator prompt gets one line that asks for the task sweep and
   names them, read from the task ledgers. A new set of due tasks gets the
   line at once, the same set every ten prompts, and a compaction starts
   over. The judgement stays in the skill.
 
-Calls from a subagent carry agent_id and are left alone. The part never
-refuses a call. Any error lets the call run (the dispatcher logs it). A slow
-or failing chat listing leaves one line in the doctor log.
+Calls from a subagent carry agent_id and are left alone. The question
+guard is the one step that refuses a call. Any error lets the call run (the
+dispatcher logs it). A slow or failing chat listing lets the dialog open and
+leaves one line in the doctor log.
 
 The part is on by default, so its hooks sleep while no chat has the
 coordinator's name. Each chat that has it gets a mark, a file named for its
@@ -43,6 +48,7 @@ from hub import board, files, sessions  # noqa: E402
 PART = "coordinator"
 SKILL = "hub-coordinator"
 COUNTED = {"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
+URGENT = "[urgent]"  # the mark that tells the coordinator the user is waiting
 MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
 SWEEP_HOURS = 24  # the skill's "a day or more"
 SWEEP_NAMED = 5  # tasks the sweep line names, the oldest first
@@ -190,6 +196,19 @@ def delegate_nudge(hook_input, flags, answer):
         answer.add_context(text(flags, "delegate_nudge", name=coordinator_name(flags)))
 
 
+def question_guard(hook_input, flags, answer):
+    if not flags.runs(f"{PART}.question_guard"):
+        return
+    if is_coordinator(hook_input, flags):  # the coordinator's own dialogs reach the user
+        return
+    name = coordinator_name(flags)
+    live = sessions.find_live(name, sessions.listing(), exclude=hook_input.get("session_id"))
+    if live is None:  # none runs, or the listing failed
+        return
+    answer.signal(f"{PART}.question_guard", "blocked")
+    answer.refuse(text(flags, "question_guard", name=name, address=live["address"], urgent=URGENT))
+
+
 def start_nudge(event, hook_input, flags, answer, data):
     if not data or not data.get("coordinator") or data.get("skill_loaded"):
         return
@@ -316,6 +335,9 @@ def handle(event, hook_input, flags, answer):
         return
     if event != "PreToolUse":
         return
+    if tool == "AskUserQuestion":
+        question_guard(hook_input, flags, answer)
+        return
     delegate_nudge(hook_input, flags, answer)
 
 
@@ -323,8 +345,10 @@ def doctor(flags):
     """What the step's doctor says: who the coordinator is, and whether it runs now."""
     name = coordinator_name(flags)
     rows, problem = sessions.run_listing()
+    guard_off = "" if flags.runs(f"{PART}.question_guard") else (
+        " The question guard is off, so question dialogs in other chats open as usual.")
     if problem:
         return [("warning", f"the chat listing (claude agents --json) failed, {problem}, so hub can not tell "
-                            f"whether {name} runs.")]
+                            f"whether {name} runs, and question dialogs in other chats open as usual.")]
     running = "it runs now" if sessions.live_chats(name, rows) else f"no chat named {name} runs now"
-    return [("note", f"the chat listing works. The coordinator is the chat named {name}, and {running}.")]
+    return [("note", f"the chat listing works. The coordinator is the chat named {name}, and {running}.{guard_off}")]

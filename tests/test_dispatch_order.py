@@ -314,7 +314,7 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
         group = EveryToolGroup(home, "PreToolUse", 1)
     with then("apply marks only the coordinator's tools, and Agent and SendMessage not at all"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
-            "Bash", "Edit", "Glob", "Grep", "Read", "Write"]
+            "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "Write"]
         assert tool_marker(home, "Read") == ["coordinator"]
     with when("the main chat reads, greps, globs, edits, writes, edits a notebook, asks and sends through the group"):
         calls = [("Read", None), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}), ("Edit", None),

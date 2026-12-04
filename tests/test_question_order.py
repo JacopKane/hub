@@ -49,7 +49,7 @@ def test_while_alex_is_away_every_dialog_reaches_him_with_the_note_a_thin_one_to
         assert len(noted) == 3, noted
 
 
-def test_a_live_coordinator_leaves_dialogs_to_the_question_parts(home, chats):
+def test_a_live_coordinator_refuses_a_dialog_in_another_chat_before_away_guard_notes_it(home, chats):
     with given("the coordinator named LOBBY and away_guard are on, LOBBY is live, and Alex is away"):
         home.install()
         for part in ("coordinator", "away_guard"):
@@ -61,6 +61,7 @@ def test_a_live_coordinator_leaves_dialogs_to_the_question_parts(home, chats):
         away(home)
     with when("WEB opens a dialog without context while LOBBY is live"):
         result = ask(home, [question("Ship it?", BARE)], session=SESSIONS["WEB"])
-    with then("it opens in WEB, the coordinator adds nothing, and away_guard adds its note that he may answer late"):
-        assert result.ran and "LOBBY" not in result.reason and "may answer late" in result.context
+    with then("the coordinator refuses it first and sends it to LOBBY, and away_guard adds nothing"):
+        assert result.refused and "LOBBY" in result.reason
+        assert "may answer late" not in result.context
 

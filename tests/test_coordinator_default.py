@@ -130,8 +130,8 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
             with open(record_path(home, "WEB"), "w") as handle:
                 handle.write("{not json")
             asked = groups.tool("WEB", "AskUserQuestion", QUESTION)
-        with then("the question opens, since hub sends no dialog to the coordinator"):
-            assert asked.ran
+        with then("the record reads as missing, so the question is refused, and the reason gives HUB's address"):
+            assert asked.refused and "uds:" + hub.address in asked.reason
         with and_("WEB still edits its own files, and its next prompt writes the record again"):
             assert groups.tool("WEB", "Edit", topic_work(home)[3][1]).ran
             assert groups.type("WEB", "carry on").ran

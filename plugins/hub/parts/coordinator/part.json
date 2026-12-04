@@ -10,7 +10,7 @@
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},
     "SessionEnd": {"tools": []},
-    "PreToolUse": {"tools": ["Bash", "Edit", "Glob", "Grep", "Read", "Write"]},
+    "PreToolUse": {"tools": ["AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "Write"]},
     "PostToolUse": {"tools": ["Skill"]}
   },
   "commands": {
@@ -40,6 +40,8 @@
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
      "does": "While board tasks are not done and have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts."},
+    {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
+     "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {
       "id": "instructions",
       "kind": "group",
