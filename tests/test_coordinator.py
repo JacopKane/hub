@@ -69,7 +69,6 @@ def test_the_removed_guards_leave_no_trace_and_their_old_settings_load_clean(hom
         assert not [flag for flag in flags if flag.startswith(OLD_GUARDS)]
         assert flags["coordinator.delegate_nudge.allowed"] == {"value": HIS_PATHS, "by": "model"}
         assert not os.path.exists(os.path.join(home.plugin, "parts", "coordinator", "text", "work_guard.md"))
-        assert not os.path.exists(os.path.join(home.plugin, "parts", "coordinator", "text", "question_guard.md"))
     with given("LOBBY is live with an inbox, WEB runs, and the listing shows both"):
         lobby = chats.start("LOBBY", title="LOBBY", live=True, inbox=True)
         chats.start("WEB", title="WEB")

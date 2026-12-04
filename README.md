@@ -183,7 +183,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
-| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. An update turns it on too, unless you had turned it off | on | "turn off the coordinator" |
+| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off | on | "turn off the coordinator" |
 | chat_board | Shows every chat as busy, idle, offline or needs you | off | "turn on the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
