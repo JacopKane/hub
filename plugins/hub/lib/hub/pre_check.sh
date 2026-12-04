@@ -31,8 +31,9 @@
 # runs as this user. A mark with no pid counts as gone, and kill -0 fails on
 # another user's pid, which only a reused pid can be. On UserPromptSubmit a
 # hook input with a session_title starts it too, so a /rename in a running
-# chat is seen. The coordinator's handler writes and prunes
-# coordinator_chats.
+# chat is seen. At Stop, such a marker starts it only for a chat that has
+# its own mark there, since the coordinator checks no other chat's reply end.
+# The coordinator's handler writes and prunes coordinator_chats.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -64,6 +65,15 @@ asleep() {  # whether the marker $1 names only the coordinator, and no chat with
     kill -0 "$pid" 2>/dev/null && return 1
   done
   return 0
+}
+
+other_chat() {  # whether the marker $1 names only the coordinator, and this chat has no mark of its name
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  first= second=
+  { read -r first; read -r second; } < "$1" || :
+  [ "$first" = coordinator ] && [ -z "$second" ] || return 1
+  input_session || return 1
+  [ ! -e "$state/coordinator_chats/$session" ]
 }
 
 input_session() {  # reads the hook input once and sets session to its session_id; fails when that is not sure
@@ -151,7 +161,11 @@ case "$1" in
   *) dispatch ;;
 esac
 if [ -e "$state/$marker" ]; then
-  asleep "$state/$marker" || dispatch
+  if [ "$1" = Stop ]; then
+    asleep "$state/$marker" || other_chat "$state/$marker" || dispatch
+  else
+    asleep "$state/$marker" || dispatch
+  fi
   if [ "$1" = UserPromptSubmit ]; then
     [ -n "$piped" ] || input=$(cat)
     piped=1
