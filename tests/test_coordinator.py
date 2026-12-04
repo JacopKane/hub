@@ -47,10 +47,10 @@ QUESTION = {"questions": [{"question": "Which colour?", "header": "Colour", "mul
 
 HIS_PATHS = ["*/live-notes.md", "*/ledger.md", "*/findings.md", "~/.claude/mailbox/*",
              "~/.claude/projects/*/memory/*", "{state}/*"]
-OLD_GUARDS = ("coordinator.work_guard", "coordinator.question_guard")
+OLD_GUARDS = ("coordinator.work_guard",)
 
 
-def test_the_removed_guards_leave_no_trace_and_their_old_settings_load_clean(home, chats):
+def test_the_removed_work_guard_leaves_no_trace_and_its_old_settings_load_clean(home, chats):
     source = os.path.join(home.work, "app.py")
     with given("settings from an older hub that set both coordinator guards, with the user's own bookkeeping paths"):
         coordinator_on(home)
@@ -80,9 +80,12 @@ def test_the_removed_guards_leave_no_trace_and_their_old_settings_load_clean(hom
                  chats.tool("LOBBY", "Bash", {"command": "cd work && python3 -m pytest -q tests"}),
                  chats.tool("LOBBY", "Bash", {"command": "git -C work/demo commit -m 'Fix it'"}),
                  chats.tool("WEB", "AskUserQuestion", QUESTION)]
-    with then("each call runs, with no refusal and no blocked signal"):
-        assert [call.ran for call in calls] == [True] * len(calls)
-        assert "blocked" not in json.dumps(home.signals())
+    with then("LOBBY's calls run, and only WEB's dialog is refused, by the question guard the old file kept on"):
+        assert [call.ran for call in calls] == [True] * (len(calls) - 1) + [False]
+        assert "LOBBY" in calls[-1].reason
+        assert [line["flag"] for line in home.signals() if line.get("signal") == "blocked"] == [
+            "coordinator.question_guard"]
+        assert home.settings()["flags"]["coordinator.question_guard"] == {"value": "on", "by": "user"}
     with when("LOBBY appends to its ledger, one of the user's paths, and then reads a repo file"):
         ledger = chats.tool("LOBBY", "Write", {"file_path": os.path.join(home.work, "ledger.md"), "content": "x"})
         read = chats.tool("LOBBY", "Read", {"file_path": source})

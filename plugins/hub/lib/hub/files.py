@@ -29,8 +29,8 @@ OLD_STATE_NAME = "hubctl"
 # now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
 # serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), the
 # permission relay's guard, which refused calls that named the relay's folder, the coordinator's work
-# guard and question guard, which only refused calls, the tier guard, and the live notes brief check,
-# whose two children now sit under live_notes itself.
+# guard, which only refused calls, the tier guard, and the live notes brief check, whose two children now
+# sit under live_notes itself.
 # Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
@@ -38,8 +38,8 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "cursor_link.agent_copies.effort_map", "cursor_link.style_as_rule",
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
                  "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
-                 "coordinator.work_guard", "coordinator.work_guard.allowed", "coordinator.question_guard",
-                 "tier_rule.guard", "tier_rule.guard.allowed", "live_notes.brief_names_file",
+                 "coordinator.work_guard", "coordinator.work_guard.allowed", "tier_rule.guard",
+                 "tier_rule.guard.allowed", "live_notes.brief_names_file",
                  "live_notes.brief_names_file.create_file", "live_notes.brief_names_file.size_warning")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
