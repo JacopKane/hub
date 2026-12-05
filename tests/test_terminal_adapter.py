@@ -10,6 +10,7 @@ must not reach a tmux server.
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -125,6 +126,58 @@ def test_a_chat_in_an_iterm_tab_is_found_and_typed_into_through_osascript_only(f
         assert terminal.focus(location) is True
     with then("the script selects that session"):
         assert "select" in " ".join(fakes["calls"]("osascript")[-1]["args"])
+
+
+def test_a_new_tmux_window_opens_next_to_a_pane_and_gets_the_line_typed(tmux_server):
+    with given("a private tmux server whose windows run cat, so a typed line is shown and never run"):
+        tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "cat")
+        tmux(tmux_server, "set-option", "-g", "default-command", "cat")
+        pane = tmux(tmux_server, "display-message", "-p", "#{pane_id}")
+    with when("a tab is opened next to that pane with a line"):
+        assert terminal.open_tab({"kind": "tmux", "server": tmux_server, "pane": pane}, "claude --resume WEB") is True
+    with then("a second window exists and shows the line"):
+        windows = tmux(tmux_server, "list-windows", "-F", "#{window_id}").split()
+        assert len(windows) == 2
+        deadline = time.time() + 10
+        shown = ""
+        while time.time() < deadline and "claude --resume WEB" not in shown:
+            shown = tmux(tmux_server, "capture-pane", "-p", "-t", windows[-1])
+            time.sleep(0.05)
+        assert "claude --resume WEB" in shown
+    with and_("no location opens nothing"):
+        assert terminal.open_tab(None, "claude") is False
+
+
+def test_a_new_window_whose_shell_reads_one_key_first_still_runs_the_whole_line(tmp_path, tmux_server):
+    with given("a private tmux server whose new windows read one key before the shell starts, as a start-up question does"):
+        tmux(tmux_server, "new-session", "-d", "-x", "200", "-y", "20", "cat")
+        tmux(tmux_server, "set-option", "-g", "default-command",
+             "dd bs=1 count=1 >/dev/null 2>&1; exec sh")
+        pane = tmux(tmux_server, "display-message", "-p", "#{pane_id}")
+        folder, written = tmp_path / "chat folder", tmp_path / "where.txt"
+        folder.mkdir()
+    with when("a tab is opened with a line that moves to the chat's folder and writes where it runs"):
+        line = f"cd {shlex.quote(str(folder))} && pwd > {shlex.quote(str(written))}"
+        assert terminal.open_tab({"kind": "tmux", "server": tmux_server, "pane": pane}, line) is True
+    with then("the line ran whole, in the chat's folder, and not as d instead of cd"):
+        deadline = time.time() + 10
+        while time.time() < deadline and not written.exists():
+            time.sleep(0.05)
+        assert written.read_text().strip() == str(folder)
+
+
+def test_a_new_iterm_tab_opens_next_to_a_session_through_osascript(fakes):
+    with given("iTerm has one session"):
+        fakes["iterm"]([["C3D4-DOCS", "/dev/ttys007"]])
+    with when("a tab is opened next to it with a line holding quotes"):
+        assert terminal.open_tab({"kind": "iterm", "session": "C3D4-DOCS"}, 'claude --resume "DOCS"') is True
+    with then("one script creates the tab and writes the escaped line, aimed at that session's window"):
+        script = fakes["calls"]("osascript")[-1]["args"][-1]
+        assert 'if id of each_session is "C3D4-DOCS" then' in script
+        assert "create tab with default profile" in script
+        assert 'write text " claude --resume \\"DOCS\\""' in script
+    with and_("a session iTerm does not have opens nothing"):
+        assert terminal.open_tab({"kind": "iterm", "session": "E5F6-GONE"}, "claude") is False
 
 
 def test_a_plain_terminal_has_no_location_so_nothing_is_typed(fakes):

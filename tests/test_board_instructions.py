@@ -130,7 +130,7 @@ def test_the_coordinator_reads_the_board_only_while_the_board_runs(home):
     with and_("the coordinator's skill text leaves the read_board section out and keeps the others"):
         copy = skill_text(home)
         assert wanted not in copy
-        assert section(shipped, "coordinator.instructions.forward") in copy
+        assert section(shipped, "coordinator.instructions.forward").replace("{{step}}", step_words(home)) in copy
         assert "<!-- hub:" not in copy
     with when("the user turns chat_board on"):
         home.step("on", "chat_board")
