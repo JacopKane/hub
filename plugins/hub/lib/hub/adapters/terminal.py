@@ -5,6 +5,7 @@
     type_into(location, text)   types text and Enter there (enter=False: no Enter)
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
+    open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there
     focus(location)             brings that pane or tab to the front
     close(location, tty)        closes that pane or tab, only while it still holds that tty
     processes_on(tty)           [(pid, words)] of every process in that terminal now
@@ -216,6 +217,27 @@ def type_into(location, text, enter=True):
     if location["kind"] == "iterm":
         ending = "" if enter else " newline NO"
         return _iterm(location["session"], f"tell each_session to write text {_applescript_string(text)}{ending}")
+    return False
+
+
+def open_tab(next_to, line):
+    """Open a new tab (iTerm) or window (tmux) next to the location and type line there. Returns whether it was typed."""
+    if not next_to:
+        return False
+    # A new shell can read one key before its prompt, as oh-my-zsh's update question does, and turn "cd" into "d".
+    # The leading space gives it that key. A shell that reads no key just skips the space.
+    typed = " " + line
+    if next_to["kind"] == "tmux":
+        server = next_to.get("server")
+        window = _tmux(server, "display-message", "-p", "-t", next_to["pane"], "#{window_id}")  # new-window takes no pane
+        if window is None or window.returncode != 0 or not window.stdout.strip():
+            return False
+        made = _tmux(server, "new-window", "-a", "-t", window.stdout.strip(), "-P", "-F", "#{pane_id}")
+        pane = made.stdout.strip() if made is not None and made.returncode == 0 else ""
+        return bool(pane) and type_into({"kind": "tmux", "server": server, "pane": pane}, typed)
+    if next_to["kind"] == "iterm":
+        return _iterm(next_to["session"], 'tell each_window to set new_tab to (create tab with default profile)\n'
+                                          f'    tell current session of new_tab to write text {_applescript_string(typed)}')
     return False
 
 

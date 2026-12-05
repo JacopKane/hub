@@ -11,11 +11,12 @@
     "UserPromptSubmit": {"tools": []},
     "SessionEnd": {"tools": []},
     "Stop": {"tools": []},
-    "PreToolUse": {"tools": ["AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]},
+    "PreToolUse": {"tools": ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]},
     "PostToolUse": {"tools": ["Skill"]}
   },
   "commands": {
-    "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"}
+    "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
+    "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find and chats resume"}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
   "children": [
@@ -49,6 +50,20 @@
       "children": [
         {"id": "block_once", "kind": "option", "type": "switch", "default": "off", "privacy": "loosens",
          "does": "Instead of only the notice, the first such question or reply end in each user prompt is held back once, so the coordinator checks and asks again. A project file can turn it off but never on."}
+      ]
+    },
+    {
+      "id": "resume_first",
+      "kind": "behavior",
+      "default": "on",
+      "text": "text/resume_first_refusal.md",
+      "cost": "per use",
+      "does": "Before the coordinator starts a new work agent or chat, it checks the closed named chats that were active in the last 30 days by default, so the chat that owned the work comes back instead. The first new start in each user prompt is held back once with that list, unless the coordinator already ran chats find.",
+      "children": [
+        {"id": "days", "kind": "option", "type": "number", "default": 30,
+         "does": "How many days back a closed chat still counts."},
+        {"id": "owner_types", "kind": "option", "type": "list", "default": ["worker", "builder", "general-purpose", "claude"],
+         "does": "Agent types that can own a topic, so starting one counts as new work. An agent with no type counts too."}
       ]
     },
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",

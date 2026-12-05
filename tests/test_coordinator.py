@@ -195,7 +195,8 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
             return text.split(f"<!-- hub:section {flag_id} -->\n")[1].split("<!-- hub:end -->")[0].strip()
         assert os.readlink(link) != shipped
         assert section("coordinator.instructions.relay") not in copy
-        assert section("coordinator.instructions.forward") in copy
+        step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
+        assert section("coordinator.instructions.forward").replace("{{step}}", step_words) in copy
         assert "<!-- hub:" not in copy
     with when("the user turns it on again"):
         home.step("on", "coordinator.instructions.relay")
