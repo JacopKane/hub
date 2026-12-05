@@ -27,7 +27,9 @@ COORDINATOR_ROW = ("| coordinator | One chat you talk to, which forwards work an
                    "it on too, unless you had turned it off. When it asks you to merge, push or delete because of "
                    "a result such as passing checks, it names its check, or the question shows a \"Not checked\" "
                    "notice. When no live chat owns the work, it brings back the closed chat that owned it instead "
-                   "of starting a new one | on | \"turn off the coordinator\" |")
+                   "of starting a new one. It does not leave a chat it started or gave work to sitting idle. It "
+                   "gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "
+                   "\"turn off the idle sweep\" to stop that | on | \"turn off the coordinator\" |")
 
 
 def read(path):

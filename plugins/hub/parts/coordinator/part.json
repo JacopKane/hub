@@ -12,11 +12,11 @@
     "SessionEnd": {"tools": []},
     "Stop": {"tools": []},
     "PreToolUse": {"tools": ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]},
-    "PostToolUse": {"tools": ["Skill"]}
+    "PostToolUse": {"tools": ["Bash", "Skill"]}
   },
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
-    "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find and chats resume"}
+    "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find and chats resume, and chats dispose, which closes an idle chat safely"}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
   "children": [
@@ -69,6 +69,9 @@
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
      "does": "While board tasks are not done and have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts."},
+    {"id": "idle_sweep", "kind": "behavior", "default": "on", "text": "text/idle_sweep.md", "cost": "per use",
+     "needs": ["coordinator.instructions.follow_through"],
+     "does": "None of the coordinator's chats, the ones it started, brought back or gave work to, sits idle with no next step. A user prompt names the idle ones, the turn end is held once while one is left, and a send to one without the idle notice is held back once. The coordinator gives each a next step, asks the user in a dialog, or closes it safely with chats dispose."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {

@@ -29,6 +29,16 @@
   the work comes back instead. A `chats find` or `chats resume` the
   coordinator ran itself in that prompt lets every start run, and so does
   the resend. The rules are in lib/hub/closed_chats.py.
+- idle_sweep: the coordinator's chats are the ones it started with a
+  `claude -n` launch, brought back with chats resume, or sent work with the
+  idle notice. The coordinator is never one of them. A user prompt names
+  those that the listing shows idle with no open task and no open wait. If
+  one of them got no next step, dialog or dispose in this prompt, the turn
+  end is held once. A send to one without the idle notice is refused
+  once per chat in a prompt. A wait opens with a send that has the idle
+  notice and ends with the chat's message or notice, when the chat is seen
+  working, or five minutes later at the next check. Nothing runs on a timer.
+  The rules are in lib/hub/idle_chats.py.
 
 Calls from a subagent carry agent_id and are left alone, except a Bash
 launch of a new named chat by the coordinator's own agents, which
@@ -53,6 +63,7 @@ starts Python, so it never reads the chat listing while it sleeps. Each
 session start drops the marks of chats that are gone.
 """
 import fnmatch
+import functools
 import os
 import re
 import shlex
@@ -62,7 +73,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, claims, clock, closed_chats, files, sessions  # noqa: E402
+from hub import board, claims, clock, closed_chats, files, idle_chats, sessions  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -71,6 +82,7 @@ URGENT = "[urgent]"  # the mark that tells the coordinator the user is waiting
 MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
 VERIFY = f"{PART}.verify_claims"
 RESUME_FIRST = f"{PART}.resume_first"
+IDLE = f"{PART}.idle_sweep"
 OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
 LOOK = re.compile(r"hub_switch\.py['\"]?\s+chats\s+(?:find|resume)\b")  # the coordinator looked for a closed chat
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
@@ -502,6 +514,196 @@ def task_sweep(session, flags, answer):
         answer.add_context(line)
 
 
+# idle_sweep: none of the coordinator's chats sits idle with no next step
+
+def idle_state_path():
+    return files.state_path(idle_chats.STATE)
+
+
+def changed_idle_state(change):
+    """Read the state, apply change(state), which returns (new state, result), and write it. Returns the result."""
+    with files.locked(idle_chats.LOCK):
+        state = idle_chats.cleaned(files.read_json(idle_state_path()))
+        new_state, result = change(state)
+        files.write_json(idle_state_path(), new_state)
+    return result
+
+
+def coordinator_sessions():
+    return {data.get("session") for data in sessions.records() if data.get("coordinator")}
+
+
+def idle_rows(flags, max_age=sessions.LISTING_SECONDS):
+    """The rows the check may name, or None when the listing failed."""
+    rows = sessions.listing(max_age=max_age)
+    return None if rows is None else idle_chats.candidates(rows, coordinator_name(flags), coordinator_sessions())
+
+
+def busy_chats(flags):
+    if not flags.runs("task_list"):
+        return set()
+    from hub import tasks
+    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
+
+
+def close_clause(flags):
+    return " " + part_text("idle_close.md") if flags.runs("restart") else ""
+
+
+def idle_prompt(hook_input, flags, answer):
+    rows = idle_rows(flags)
+    now = clock.epoch()
+
+    def change(state):
+        new_state = idle_chats.begin_prompt(state, hook_input.get("prompt"), rows, now)
+        return new_state, [] if rows is None else idle_chats.due_at_prompt(new_state, rows, busy_chats(flags))
+
+    due = changed_idle_state(change)
+    if due:
+        answer.add_context(text(flags, "idle_sweep", name=coordinator_name(flags), chats=idle_chats.chats_text(due),
+                                close=close_clause(flags)))
+
+
+def idle_send_check(hook_input, flags, answer):
+    tool_input = hook_input.get("tool_input") or {}
+    if tool_input.get("notify_when_idle") is True:
+        return
+    rows = idle_rows(flags)
+    row = idle_chats.target_row(tool_input.get("to"), rows or [], title_for_address)
+    if row is None:
+        return
+    session = row["sessionId"]
+
+    def change(state):
+        if session not in state["chats"] or session in state["refused"]:
+            return state, False
+        return dict(state, refused=state["refused"] + [session]), True
+
+    if changed_idle_state(change):
+        answer.signal(IDLE, "blocked")
+        answer.refuse(part_text("idle_send_refusal.md", chat=row["name"], switch=IDLE))
+
+
+def send_change(tool_input, rows):
+    """A send that ran: with the idle notice it makes the chat the coordinator's and opens a wait."""
+    row = idle_chats.target_row(tool_input.get("to"), rows, title_for_address)
+    flagged = tool_input.get("notify_when_idle") is True
+    if row is None:
+        return None
+    now = clock.epoch()
+
+    def change(state):
+        if not flagged and row["sessionId"] not in state["chats"]:
+            return state, None
+        return idle_chats.acted(state, row["sessionId"], row["name"], "step", wait=now if flagged else None), None
+
+    return change
+
+
+def resumed_name(session):
+    chat = closed_chats.chat_by_session(closed_chats.projects_folder(), session)
+    return chat["name"] if chat else None
+
+
+def bash_change(tool_input, flags):
+    """A chats resume makes that chat the coordinator's at once. A `claude -n` launch waits until it ran."""
+    command = tool_input.get("command")
+    resumed = idle_chats.resumed_session(command)
+    name = idle_chats.launched_name(closed_chats.fresh_launch(command))
+    if resumed and resumed not in coordinator_sessions():
+        resumed_as = resumed_name(resumed)
+        return lambda state: (idle_chats.with_chat(state, resumed, name=resumed_as), None)
+    if name and not sessions.same_name(name, coordinator_name(flags)):
+        now = clock.epoch()
+        return lambda state: (idle_chats.launch_allowed(state, name, now), None)
+    return None
+
+
+def dialog_change(tool_input):
+    def change(state):
+        named = idle_chats.named_in_dialog(tool_input, state)
+        return functools.reduce(lambda done, session: idle_chats.acted(
+            done, session, done["chats"][session]["name"], "dialog"), sorted(named), state), None
+
+    return change
+
+
+def idle_marks(hook_input, flags, final):
+    """What a coordinator call that no part refused tells about its chats: a send, a resume, a launch or a dialog."""
+    if final.refusal is not None:
+        return
+    tool, tool_input = hook_input.get("tool_name"), hook_input.get("tool_input") or {}
+    if tool == "SendMessage":
+        change = send_change(tool_input, idle_rows(flags) or [])
+    elif tool == "Bash":
+        change = bash_change(tool_input, flags)
+    elif tool == "AskUserQuestion":
+        change = dialog_change(tool_input)
+    else:
+        change = None
+    if change is not None:
+        changed_idle_state(change)
+
+
+def idle_launch_ran(hook_input, flags, answer):
+    """A coordinator Bash call ran. A `claude -n` launch in it may now mark its chat."""
+    response = hook_input.get("tool_response") if isinstance(hook_input.get("tool_response"), dict) else {}
+    name = idle_chats.launched_name(closed_chats.fresh_launch((hook_input.get("tool_input") or {}).get("command")))
+    if name and not response.get("interrupted"):
+        changed_idle_state(lambda state: (idle_chats.launch_ran(state, name), None))
+
+
+def idle_turn_end(hook_input, flags, answer):
+    if hook_input.get("stop_hook_active") or answer.refusal is not None:
+        return
+    rows = idle_rows(flags, max_age=0)
+    if rows is None:
+        return
+    now = clock.epoch()
+
+    def change(state):
+        new_state = idle_chats.refreshed(state, rows, now)
+        due = [] if new_state["held"] else idle_chats.due_at_turn_end(new_state, rows, busy_chats(flags))
+        return (dict(new_state, held=True) if due else new_state), due
+
+    due = changed_idle_state(change)
+    if due:
+        answer.signal(IDLE, "blocked")
+        answer.refuse(part_text("idle_stop.md", chats=idle_chats.chats_text(due), close=close_clause(flags),
+                                switch=IDLE))
+
+
+def idle_logged(step, *args):
+    """Run one step of the idle check. Any error lets the call run, and its log line holds the error's type only."""
+    try:
+        step(*args)
+    except Exception as error:  # noqa: BLE001, the call runs whatever went wrong
+        try:
+            files.append_text(files.state_path("errors.log"), f"{clock.stamp()} {IDLE} {type(error).__name__}\n")
+        except OSError:
+            pass
+
+
+def idle_sweep(event, hook_input, flags, answer):
+    """The idle check on a coordinator prompt, call or turn end, while the switch is on and the coordinator runs."""
+    if not flags.runs(IDLE) or not awake():
+        return
+    if event == "UserPromptSubmit":
+        idle_logged(idle_prompt, hook_input, flags, answer)
+        return
+    data = sessions.record(hook_input.get("session_id")) or {}
+    if not data.get("coordinator"):
+        return
+    if event == "Stop":
+        idle_logged(idle_turn_end, hook_input, flags, answer)
+    elif event == "PostToolUse" and hook_input.get("tool_name") == "Bash":
+        idle_logged(idle_launch_ran, hook_input, flags, answer)
+    elif event == "PreToolUse" and hook_input.get("tool_name") in ("SendMessage", "Bash", "AskUserQuestion"):
+        if hook_input.get("tool_name") == "SendMessage":
+            idle_logged(idle_send_check, hook_input, flags, answer)
+        answer.after_all(lambda final: idle_logged(idle_marks, hook_input, flags, final))
+
+
 def typed_skill(prompt):
     return isinstance(prompt, str) and prompt.strip().split(" ", 1)[0] in ("/" + SKILL, "/hub:" + PART)
 
@@ -545,6 +747,7 @@ def handle(event, hook_input, flags, answer):
             forget_sweep()
         if event == "UserPromptSubmit" and coordinator:
             task_sweep(session, flags, answer)
+            idle_sweep(event, hook_input, flags, answer)
         return
     if not awake():  # asleep, as pre_check.sh is, since no chat with the coordinator's name runs
         return
@@ -553,6 +756,7 @@ def handle(event, hook_input, flags, answer):
         skill = (hook_input.get("tool_input") or {}).get("skill")
         if tool == "Skill" and skill in (SKILL, "hub:" + PART):
             sessions.update(session, skill_loaded=True)
+        idle_sweep(event, hook_input, flags, answer)
         return
     if event not in ("PreToolUse", "Stop"):
         return
@@ -561,6 +765,7 @@ def handle(event, hook_input, flags, answer):
     verify_claims(event, hook_input, flags, answer)
     if event == "PreToolUse" and tool != "AskUserQuestion":
         delegate_nudge(hook_input, flags, answer)
+    idle_sweep(event, hook_input, flags, answer)
 
 
 def doctor(flags):

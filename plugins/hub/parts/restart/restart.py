@@ -136,7 +136,8 @@ PROMPT = "❯"
 DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
-JOBS = re.compile(r"\b\d+ (shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
+# A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
+JOBS = re.compile(r"(?<!← )\b\d+ (shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 
 
