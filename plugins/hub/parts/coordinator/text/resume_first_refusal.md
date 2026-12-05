@@ -1,0 +1,1 @@
+This is a routing check, not a safety refusal. These closed chats may own this work: {chats}. If one of them does, bring it back with `{{step}} chats resume <session>` and send it the work without asking the user. If none does, send the same call again unchanged and it runs. This check comes once per user prompt. The user can turn it off by saying "turn off {switch}" or in /hub.
