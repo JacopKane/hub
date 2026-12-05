@@ -70,7 +70,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -443,14 +442,7 @@ def print_plan(rows, options):
 
 # the run
 
-def resume_command(row, prompt=None):
-    """The shell line that brings a chat back in its own mode and under its own name."""
-    if row["kind"] == "background":
-        words = ["claude", "--bg", "--resume", row["session"], *row["flags"]]
-    else:
-        words = ["claude", "--resume", row["session"], "-n", row["name"], *row["flags"]]
-    line = " ".join(shlex.quote(word) for word in words + ([prompt] if prompt else []))
-    return f"cd {shlex.quote(row['cwd'])} && {line}"
+resume_command = sessions.resume_command
 
 
 def text(name, **values):

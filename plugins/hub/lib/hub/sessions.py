@@ -19,6 +19,7 @@ doctor log, and callers then go on without it.
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -331,3 +332,13 @@ def chat_at(address):
         if data.get("address") and "uds:" + data["address"] == address:
             return data.get("title")
     return None
+
+
+def resume_command(row, prompt=None):
+    """The shell line that brings a chat back in its own mode and under its own name."""
+    if row["kind"] == "background":
+        words = ["claude", "--bg", "--resume", row["session"], *row["flags"]]
+    else:
+        words = ["claude", "--resume", row["session"], "-n", row["name"], *row["flags"]]
+    line = " ".join(shlex.quote(word) for word in words + ([prompt] if prompt else []))
+    return f"cd {shlex.quote(row['cwd'])} && {line}"

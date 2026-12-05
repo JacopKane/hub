@@ -1,0 +1,399 @@
+"""The coordinator brings back a closed chat that owned the work before it starts a fresh one.
+
+LOBBY coordinates. Closed chats are transcripts in a fake config folder,
+written the way Claude Code writes them, with made-up names and ids. The
+chat listing is the fake `claude agents --json`, and osascript is the
+recording fake, so no real terminal, chat or transcript is touched. Every
+transcript also holds sentinel words in its messages and titles, which must
+never show up in anything hub prints or logs.
+"""
+import calendar
+import importlib
+import importlib.util
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+import pytest
+
+from chats import Chats
+from conftest import PLUGIN
+from steps import and_, given, then, when
+
+NOW = "2026-03-02T14:00:00Z"
+NOW_EPOCH = calendar.timegm(time.strptime(NOW, "%Y-%m-%dT%H:%M:%SZ"))
+HOUR, DAY = 3600, 86400
+ORDERS = "00000000-0000-4000-8000-0000000000b1"
+ORDERS_OLDER = "00000000-0000-4000-8000-0000000000b2"
+SHOP = "00000000-0000-4000-8000-0000000000b3"
+WEB = "00000000-0000-4000-8000-0000000000b4"
+UNNAMED = "00000000-0000-4000-8000-0000000000b5"
+BILLING = "00000000-0000-4000-8000-0000000000b6"
+BROKEN = "00000000-0000-4000-8000-0000000000b7"
+ITERM_TAB = "00000000-0000-4000-8000-0000000000c1"
+MODEL = "claude-opus-4-5"
+SENTINELS = ["zebracorn", "quokkafern", "marmotlilac", "ibexplume", "okapimint"]
+SWITCH = "coordinator.resume_first"
+WORKER = {"description": "[sonnet] Place the order for acme", "subagent_type": "worker",
+          "prompt": "Order the parts for acme and report."}
+
+
+@pytest.fixture
+def chats(home):
+    chats = Chats(home)
+    yield chats
+    chats.close()
+
+
+# transcripts, written the way Claude Code writes them
+
+def user(session, cwd, mode="auto"):
+    return {"type": "user", "sessionId": session, "cwd": cwd, "permissionMode": mode,
+            "message": {"role": "user", "content": f"please {SENTINELS[0]}"}}
+
+
+def assistant(session, cwd, model=MODEL):
+    return {"type": "assistant", "sessionId": session, "cwd": cwd,
+            "message": {"role": "assistant", "model": model, "content": [{"type": "text", "text": SENTINELS[1]}]}}
+
+
+def title(session, name):
+    return {"type": "custom-title", "customTitle": name, "sessionId": session}
+
+
+def ai_title(session):
+    return {"type": "ai-title", "aiTitle": SENTINELS[2], "sessionId": session}
+
+
+def last_prompt(session):
+    return {"type": "last-prompt", "lastPrompt": SENTINELS[3], "sessionId": session}
+
+
+def folder_of(home, name):
+    path = os.path.join(home.root, "work", name)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def dashed(path):
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def transcript_path(home, cwd, session):
+    folder = os.path.join(home.root, ".claude", "projects", dashed(cwd))
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, session + ".jsonl")
+
+
+def seed(home, cwd, session, records, age):
+    """A transcript in cwd's project folder, last written age seconds before NOW."""
+    path = transcript_path(home, cwd, session)
+    with open(path, "w") as handle:
+        handle.write("".join(json.dumps(record) + "\n" for record in records))
+    os.utime(path, (NOW_EPOCH - age, NOW_EPOCH - age))
+    return path
+
+
+def size_text(path):
+    size = os.path.getsize(path)
+    return f"{size / 1048576:.1f} MB" if size >= 1048576 else f"{max(1, round(size / 1024))} KB"
+
+
+def closed_chats(home, chats):
+    """ORDERS closed an hour ago, an older ORDERS, BILLING with no model, SHOP live, WEB too old, one unnamed."""
+    shop, elsewhere, billing = folder_of(home, "shop"), folder_of(home, "elsewhere"), folder_of(home, "billing")
+    orders = seed(home, shop, ORDERS, [
+        user(ORDERS, shop), assistant(ORDERS, shop), title(ORDERS, "ORDERS"), ai_title(ORDERS),
+        # The chat moved on to another folder at the end, and its last answer was a synthetic one.
+        user(ORDERS, elsewhere), assistant(ORDERS, elsewhere, "<synthetic>"), title(ORDERS, "ORDERS"),
+        last_prompt(ORDERS)], HOUR)
+    seed(home, shop, ORDERS_OLDER, [user(ORDERS_OLDER, shop), assistant(ORDERS_OLDER, shop),
+                                    title(ORDERS_OLDER, "ORDERS")], 2 * DAY)
+    seed(home, shop, SHOP, [user(SHOP, shop), assistant(SHOP, shop), title(SHOP, "SHOP")], 2 * HOUR)
+    seed(home, shop, WEB, [user(WEB, shop), assistant(WEB, shop), title(WEB, "WEB")], 40 * DAY)
+    seed(home, shop, UNNAMED, [user(UNNAMED, shop), assistant(UNNAMED, shop), ai_title(UNNAMED)], HOUR)
+    # BILLING's folder is only in its first lines, its last 256 KB name another one, and it has no answer at all.
+    filler = [user(BILLING, elsewhere, mode="default")] * 1500
+    seed(home, billing, BILLING, [user(BILLING, billing), *filler, title(BILLING, "BILLING"), last_prompt(BILLING)],
+         3 * HOUR)
+    # A subagent's transcript sits in a folder of its own and is never a chat.
+    helper = os.path.join(os.path.dirname(orders), ORDERS, "subagents", "agent-1.jsonl")
+    os.makedirs(os.path.dirname(helper))
+    with open(helper, "w") as handle:
+        handle.write(json.dumps(title(ORDERS, "HELPER")) + "\n")
+    chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP)])
+    return {"orders": orders, "shop": shop, "billing": billing}
+
+
+def lobby_coordinates(home, chats):
+    home.install()
+    home.step("set", "coordinator.name", "LOBBY")
+    home.env.update(HUB_TEST_NOW=NOW, TZ="UTC")
+    chats.start("LOBBY", title="LOBBY")
+    chats.send("LOBBY", "UserPromptSubmit", prompt="reorder the parts for acme")
+
+
+def step_path(home):
+    return os.path.join(home.plugin, "lib", "hub_switch.py")
+
+
+def updated(result):
+    return result.output.get("hookSpecificOutput", {}).get("updatedInput")
+
+
+def os_calls(home):
+    path = os.path.join(home.env["HUB_FAKE_TOOLS"], "calls.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [json.loads(line) for line in handle]
+
+
+def resume_while_it_comes_back(home, chats, session, name, launched, env):
+    """Run `chats resume`, and once its launch shows, let the listing show the chat live, as Claude Code would."""
+    process = subprocess.Popen([sys.executable, step_path(home), "chats", "resume", session], cwd=home.work,
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.time() + 30
+    while time.time() < end and not launched() and process.poll() is None:
+        time.sleep(0.1)
+    chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP),
+                       chats.row(name, pid=os.getpid(), session=session)])
+    out, err = process.communicate(timeout=60)
+    return process.returncode, out, err
+
+
+def no_sentinel(*texts):
+    joined = "\n".join(texts)
+    return not any(word in joined for word in SENTINELS)
+
+
+def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
+    with given("ORDERS closed an hour ago, an older ORDERS, BILLING, SHOP live, WEB 40 days old and an unnamed chat"):
+        lobby_coordinates(home, chats)
+        seeded = closed_chats(home, chats)
+    with when("LOBBY, in auto mode, starts a worker to place the order"):
+        first = chats.tool("LOBBY", "Agent", WORKER, permission_mode="auto")
+    with then("it is refused once and its input is never rewritten"):
+        assert first.refused and updated(first) is None
+    with and_("the reason lists the newest ORDERS first, with its id, last activity, own folder and size"):
+        orders_row = (f"ORDERS (session {ORDERS}, active 1 hour ago, folder {seeded['shop']}, "
+                      f"{size_text(seeded['orders'])})")
+        assert orders_row in first.reason
+        assert first.reason.index("ORDERS") < first.reason.index("BILLING (session")
+        assert "not a safety refusal" in first.reason and "chats resume <session>" in first.reason
+        assert f"turn off {SWITCH}" in first.reason
+    with and_("SHOP, WEB, the unnamed chat, the older ORDERS and the subagent are left out"):
+        for absent in ("SHOP", "WEB", UNNAMED, ORDERS_OLDER, "HELPER"):
+            assert absent not in first.reason
+    with when("LOBBY sends the same call again"):
+        again = chats.tool("LOBBY", "Agent", WORKER, permission_mode="auto")
+    with then("it runs"):
+        assert again.ran and updated(again) is None
+    with when("LOBBY, in an iTerm tab, brings ORDERS back"):
+        with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json"), "w") as handle:
+            json.dump([[ITERM_TAB, "ttys099"]], handle)
+        env = dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID=f"w0t0p0:{ITERM_TAB}")
+
+        def tab_opened():
+            return any("create tab" in " ".join(call["args"]) for call in os_calls(home) if call["tool"] == "osascript")
+
+        code, out, err = resume_while_it_comes_back(home, chats, ORDERS, "ORDERS", tab_opened, env)
+    with then("a new tab beside LOBBY's moves to ORDERS' own folder and runs claude --resume there, under its name, mode and model"):
+        script = next(" ".join(call["args"]) for call in os_calls(home) if "create tab" in " ".join(call["args"]))
+        line = (f"cd {shlex.quote(seeded['shop'])} && claude --resume {ORDERS} -n ORDERS "
+                f"--permission-mode auto --model {MODEL}")
+        assert f'if id of each_session is "{ITERM_TAB}" then' in script
+        assert f'write text " {line}"' in script
+    with and_("it waited until the listing showed ORDERS, and prints where to send the work"):
+        assert code == 0, err
+        assert "ORDERS is back" in out and "SendMessage" in out
+    with when("in a plain terminal, LOBBY brings back BILLING, whose transcript holds no answer"):
+        launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+        env = {name: value for name, value in home.env.items() if name not in ("TERM_PROGRAM", "TMUX")}
+        code, out, err = resume_while_it_comes_back(home, chats, BILLING, "BILLING",
+                                                     lambda: os.path.exists(launches), env)
+    with then("it resumes in the background in BILLING's first folder, with no --model and no mode flag"):
+        assert code == 0, err
+        with open(launches) as handle:
+            launch = json.loads(handle.readline())
+        assert launch == {"args": ["--bg", "--resume", BILLING], "cwd": seeded["billing"]}
+        assert "BILLING is back" in out
+    with when("ORDERS closes again, and LOBBY brings it back from an iTerm tab where no new tab opens"):
+        env = dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID="w0t0p0:gone-tab")
+
+        def second_launch():
+            with open(launches) as handle:
+                return len(handle.readlines()) >= 2
+
+        code, out, err = resume_while_it_comes_back(home, chats, ORDERS, "ORDERS", second_launch, env)
+    with then("it resumes in the background instead, with its mode and model"):
+        assert code == 0, err
+        with open(launches) as handle:
+            launch = json.loads(handle.readlines()[1])
+        assert launch == {"args": ["--bg", "--resume", ORDERS, "--permission-mode", "auto", "--model", MODEL],
+                          "cwd": seeded["shop"]}
+        assert "ORDERS is back" in out
+
+
+def test_looking_first_means_no_stop(home, chats):
+    with given("LOBBY coordinates and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+        step = f"python3 -I {shlex.quote(step_path(home))}"
+    with when("LOBBY runs chats find for the topic, then starts a worker"):
+        found = home.step("chats", "find", "order")
+        looked = chats.tool("LOBBY", "Bash", {"command": f"{step} chats find order"})
+        worker = chats.tool("LOBBY", "Agent", WORKER)
+    with then("find lists ORDERS first, and the worker runs with no stop"):
+        assert found.stdout.splitlines()[0].startswith(f"ORDERS\t{ORDERS}\t")
+        assert looked.ran and worker.ran
+    with when("the next user prompt starts a worker with no look first"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="and the invoices")
+        next_prompt = chats.tool("LOBBY", "Agent", WORKER)
+    with then("the first fresh start is refused again"):
+        assert next_prompt.refused
+    launches = {
+        "a claude launch with a name": 'claude -n ORDERS "Place the order"',
+        "an osascript that types the launch into a new tab":
+            "osascript -e 'tell application \"iTerm2\" to tell current window to create tab with default profile' "
+            "-e 'tell current session of current window to write text \"cd x && claude -n ORDERS --model opus\"'",
+        "a tmux window that runs it": 'tmux new-window "claude --name ORDERS"',
+        "a full path to claude": "/opt/homebrew/bin/claude -n ORDERS",
+        "a backtick substitution": "echo `claude -n ORDERS`",
+        "a prompt that names other flags": 'claude -n ORDERS "Reorder, then print a summary with -p or -c"',
+        "a quoted name value": 'claude --name="ORDERS"',
+    }
+    for shape, command in launches.items():
+        with when(f"a new prompt, and LOBBY starts a chat with {shape}"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt="next one")
+            result = chats.tool("LOBBY", "Bash", {"command": command})
+        with then("it is refused with the closed chats"):
+            assert result.refused and "ORDERS (session" in result.reason
+    with when("a new prompt, and LOBBY resumes a chat, prints a summary, tails a file, greps and commits"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="other things")
+        plain = [chats.tool("LOBBY", "Bash", {"command": command}) for command in (
+            f"claude --resume {ORDERS} -n ORDERS", 'claude -p "Summarize the log" --name NOTES',
+            "tail -n 5 ~/.claude/x | grep -c ok", 'grep -rn "claude -n" .',
+            "git commit -m 'Stop at claude -n'")]
+        later = chats.tool("LOBBY", "Bash", {"command": "claude -n ORDERS"})
+    with then("those run, and they do not count as a look, so the next launch is still refused"):
+        assert all(result.ran for result in plain)
+        assert later.refused
+    with when("a new prompt, and LOBBY's own agent looks and then launches a chat"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="more")
+        agent_look = chats.tool("LOBBY", "Bash", {"command": f"{step} chats find order"}, agent_id="agent-1")
+        agent_launch = chats.tool("LOBBY", "Bash", {"command": "claude -n ORDERS"}, agent_id="agent-1")
+    with then("an agent's look does not count, and its launch is refused like the coordinator's"):
+        assert agent_look.ran and agent_launch.refused
+
+
+def test_nothing_to_bring_back_changes_nothing(home, chats):
+    with given("LOBBY coordinates, API is a topic chat, and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+        chats.start("API", title="API")
+    with when("LOBBY starts each read-only agent, and API starts a worker of its own"):
+        read_only = [chats.tool("LOBBY", "Agent", dict(WORKER, subagent_type=kind))
+                     for kind in ("scout", "researcher", "reviewer", "critic", "planner")]
+        topic = chats.tool("API", "Agent", WORKER)
+    with then("every call runs"):
+        assert all(result.ran for result in read_only) and topic.ran
+    with when("resume_first is off and LOBBY starts a worker"):
+        home.step("off", SWITCH)
+        switched_off = chats.tool("LOBBY", "Agent", WORKER)
+        home.step("on", SWITCH)
+    with then("it runs"):
+        assert switched_off.ran
+    with when("LOBBY is renamed, so no coordinator runs, and it starts a worker"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="hello", session_title="PLAIN")
+        asleep = chats.tool("LOBBY", "Agent", WORKER)
+        chats.send("LOBBY", "UserPromptSubmit", prompt="back", session_title="LOBBY")
+    with then("it runs"):
+        assert asleep.ran
+    with when("the only transcripts are 40 days old, unnamed, a folder in place of a file, or broken lines"):
+        projects = os.path.join(home.root, ".claude", "projects")
+        os.rename(projects, projects + "-away")
+        shop = folder_of(home, "shop")
+        seed(home, shop, WEB, [user(WEB, shop), title(WEB, "WEB")], 40 * DAY)
+        seed(home, shop, UNNAMED, [user(UNNAMED, shop)], HOUR)
+        os.makedirs(transcript_path(home, shop, BROKEN))
+        with open(transcript_path(home, shop, "00000000-0000-4000-8000-0000000000b8"), "wb") as handle:
+            handle.write(b'\xff\xfe{"type": "custom-title", "customTitle": ["x"]}\n{"type":"custom-title",\n')
+        nothing_named = chats.tool("LOBBY", "Agent", WORKER)
+    with then("it runs, and nothing is logged as an error"):
+        assert nothing_named.ran
+    with when("the projects folder is missing"):
+        os.rename(projects, projects + "-gone")
+        no_folder = chats.tool("LOBBY", "Agent", WORKER)
+    with then("it runs, and find prints that no closed chat was found"):
+        assert no_folder.ran
+        assert home.step("chats", "find").stdout.strip() == "No closed named chat was active in the last 30 days."
+
+
+def test_matching_reads_transcripts_but_prints_none_of_them(home, chats, monkeypatch, capsys):
+    with given("LOBBY coordinates, and every transcript holds sentinel words in its messages and titles"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+    with when("LOBBY runs find, find --json, is refused once, and brings ORDERS back"):
+        found = home.step("chats", "find", "order")
+        as_json = home.step("chats", "find", "--json")
+        refused = chats.tool("LOBBY", "Agent", WORKER)
+        env = {name: value for name, value in home.env.items() if name not in ("TERM_PROGRAM", "TMUX")}
+        launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+        code, out, err = resume_while_it_comes_back(home, chats, ORDERS, "ORDERS",
+                                                    lambda: os.path.exists(launches), env)
+    with then("each shows names, ids, times, folders and sizes, and no sentinel word"):
+        assert refused.refused and code == 0
+        rows = json.loads(as_json.stdout)
+        assert [row["name"] for row in rows] == ["ORDERS", "BILLING"]
+        assert set(rows[0]) == {"name", "session", "active", "folder", "size"}
+        assert no_sentinel(found.stdout, found.stderr, as_json.stdout, as_json.stderr, refused.reason, out, err,
+                           home.errors())
+    with when("a transcript makes the guard fail"):
+        for name, value in home.env.items():
+            monkeypatch.setenv(name, value)
+        spec = importlib.util.spec_from_file_location(
+            "coordinator_handler_under_test", os.path.join(PLUGIN, "parts", "coordinator", "handler.py"))
+        assert spec and spec.loader
+        handler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handler)
+
+        def broken(*args, **kwargs):
+            raise ValueError(f"a transcript line held {SENTINELS[4]}")
+
+        monkeypatch.setattr(handler.closed_chats, "closed_chats", broken)
+        chats.send("LOBBY", "UserPromptSubmit", prompt="again")
+        answer = handler_answer()
+        handler.resume_first(chats.input("LOBBY", "PreToolUse", "Agent", WORKER), flags_for(handler), answer)
+    with then("the call runs, and the error log holds one line with the error type and no sentinel"):
+        assert answer.refusal is None
+        printed = capsys.readouterr()
+        lines = home.errors().splitlines()
+        assert len(lines) == 1 and lines[0].endswith(f"{SWITCH} ValueError")
+        assert no_sentinel(home.errors(), printed.out, printed.err)
+
+
+def handler_answer():
+    return importlib.import_module("hub.dispatch").Answer()
+
+
+class flags_for:
+    """The flags the guard reads, at their defaults, with the refusal text from the part's own folder."""
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def runs(self, flag_id):
+        return True
+
+    def value(self, flag_id):
+        return {"coordinator.name": "LOBBY", f"{SWITCH}.days": 30,
+                f"{SWITCH}.owner_types": ["worker", "builder", "general-purpose", "claude"]}.get(flag_id)
+
+    def text(self, flag_id):
+        with open(os.path.join(PLUGIN, "parts", "coordinator", "text", "resume_first_refusal.md")) as handle:
+            return handle.read().strip()
