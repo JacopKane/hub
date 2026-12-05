@@ -11,6 +11,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.typed     text that sits in the chat's input box at its start
     status/<name>.jobs      the chat's footer says a shell still runs; its text, when
                             there is any, replaces "1 shell" in the footer
+    status/<name>.footer    more footer words, such as "← 1 agent" or "7 agents"
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
     events.jsonl            start, resume, stop, sent, upgrade, in the order they happened
@@ -136,6 +137,8 @@ def draw(name, text):
     else:
         lines += [RULE, f"{PROMPT} {text}", RULE]
         footer = "✻ Working (esc to interrupt)" if status == "busy" else "? for shortcuts"
+        if read(name + ".footer"):
+            footer += f" · {read(name + '.footer')}"
         if os.path.exists(os.path.join(FOLDER, "status", name + ".jobs")):
             footer += f" · {read(name + '.jobs') or '1 shell'} still running"
         lines.append(footer)

@@ -965,6 +965,37 @@ def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_
         assert [line for line in lines if "the last shutdown ended" in line]
 
 
+# Agent view's footer counts (https://code.claude.com/docs/en/agent-view.md) show background chats that wait on
+# the user or just finished. They are about other chats, never the chat that shows them.
+AGENT_VIEW_FOOTERS = {"WEB": "← 1 agent", "API": "← 12 agents"}
+# Footers that also show the chat's own work, which still holds it.
+OWN_WORK_FOOTERS = {"DOCS": "7 agents", "LOBBY": "← 1 agent · 2 shells"}
+
+
+def test_the_footer_count_of_other_chats_waiting_on_the_user_is_not_this_chats_background_work(world):
+    with given("WEB and API show agent view's counts of other background chats in their footers, "
+               "DOCS's footer shows its own 7 agents, LOBBY's shows that count beside its own 2 shells, "
+               "and each answered ready for a shutdown without --jobs-may-stop"):
+        all_footers = {**AGENT_VIEW_FOOTERS, **OWN_WORK_FOOTERS}
+        for name, words in all_footers.items():
+            world.status(name, words, ".footer")
+        for name in all_footers:
+            world.start(name, "tmux")
+            world.answer(name, "ready", "--for", "shutdown")
+        own_work_pids = {name: world.record(name)["pid"] for name in OWN_WORK_FOOTERS}
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("WEB and API are stopped, since those counts are about other chats, not their own work"):
+        for name in AGENT_VIEW_FOOTERS:
+            assert results[name] == "stopped, not resumed; its tab was closed", name
+            assert not world.row(name)
+    with and_("DOCS and LOBBY are held untouched, since their own work still runs and they did not say it may stop"):
+        for name, pid in own_work_pids.items():
+            assert results[name] == "HELD, not stopped: background work is running and the chat did not say it may stop", name
+            assert ("stop", name) not in steps_of(world.events(started), set(all_footers)), name
+            assert world.record(name)["pid"] == pid and world.tab_open(name), name
+
+
 def test_a_shutdown_leaves_a_tab_open_when_something_else_runs_in_front_or_the_tab_changed(world):
     listing = os.path.join(world.tools, "iterm.json")
     changed = os.path.join(world.tools, "iterm-changed.json")

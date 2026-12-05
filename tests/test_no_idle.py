@@ -378,7 +378,9 @@ def test_dispose_stops_a_ready_idle_chat_through_restart_and_chats_find_can_brin
 
     world = World(home, tmp_path)
     try:
-        with given("HUB and API run in tmux panes, and HUB gave API work with the idle notice"):
+        with given("HUB and API run in tmux panes, API's footer counts another chat that waits on the user "
+                   "(← 1 agent), and HUB gave API work with the idle notice"):
+            world.status("API", "← 1 agent", ".footer")
             world.start("API", "tmux")
             world.start("HUB", "tmux")
             world.status("API", "idle")
