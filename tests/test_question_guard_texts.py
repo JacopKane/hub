@@ -26,7 +26,8 @@ COORDINATOR_ROW = ("| coordinator | One chat you talk to, which forwards work an
                    "open no dialog of their own. Say \"turn off the question guard\" to stop that. An update turns "
                    "it on too, unless you had turned it off. When it asks you to merge, push or delete because of "
                    "a result such as passing checks, it names its check, or the question shows a \"Not checked\" "
-                   "notice | on | \"turn off the coordinator\" |")
+                   "notice. When no live chat owns the work, it brings back the closed chat that owned it instead "
+                   "of starting a new one | on | \"turn off the coordinator\" |")
 
 
 def read(path):

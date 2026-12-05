@@ -325,9 +325,9 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
                "the coordinator's name"):
         home.install()
         group = EveryToolGroup(home, "PreToolUse", 1)
-    with then("apply marks only the coordinator's tools, and Agent not at all"):
+    with then("apply marks only the coordinator's tools"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
-            "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]
+            "Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]
         assert tool_marker(home, "Read") == ["coordinator"]
     with when("the main chat reads, greps, globs, edits, writes, edits a notebook, asks and sends through the group"):
         calls = [("Read", None), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}), ("Edit", None),
@@ -339,14 +339,14 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
         assert group.python_starts() == 0 and group.fast_path()
     with when("the main chat starts an agent"):
         named_call(group, "Agent", {"description": "Read the docs", "prompt": "Read them", "subagent_type": "worker"})
-    with then("Python does not start, because no running part names Agent"):
+    with then("Python does not start, because the coordinator sleeps and no other running part names Agent"):
         assert group.python_starts() == 0
     with when("the user switches live_notes on, which names Agent, and the main chat starts an agent"):
         home.step("set", "live_notes.path", "~/notes/{session}.md")
         home.step("on", "live_notes")
         named_call(group, "Agent", {"description": "Read the docs", "prompt": "Read them", "subagent_type": "worker"})
-    with then("apply marks Agent for live_notes, and the group starts the dispatcher for it"):
-        assert tool_marker(home, "Agent") == ["live_notes"]
+    with then("apply marks Agent for live_notes too, and the group starts the dispatcher for it"):
+        assert tool_marker(home, "Agent") == ["live_notes", "coordinator"]
         assert group.python_starts() == 1
 
     with when("a chat named HUB starts, which wakes the coordinator's hooks, and a read and a large Write come"):

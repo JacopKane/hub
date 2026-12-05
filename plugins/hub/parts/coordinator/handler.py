@@ -22,11 +22,21 @@
   or push, and the coordinator's record its newest checks. The rules are in
   lib/hub/claims.py. With block_once on, the first miss in a user prompt is
   refused instead. Topic chats are never checked.
+- resume_first: when the coordinator starts a work agent (a type in
+  owner_types, or none) or a new named chat with a `claude -n` launch in
+  Bash, and closed named chats were active in the last days, the first such
+  call in a user prompt is refused with those chats, so a chat that owned
+  the work comes back instead. A `chats find` or `chats resume` the
+  coordinator ran itself in that prompt lets every start run, and so does
+  the resend. The rules are in lib/hub/closed_chats.py.
 
-Calls from a subagent carry agent_id and are left alone. The question
-guard refuses a topic chat's dialog, and verify_claims.block_once, when
-on, refuses the coordinator's first unchecked claim in a user prompt. Any
-error lets the call run (the dispatcher logs it). A slow or failing chat
+Calls from a subagent carry agent_id and are left alone, except a Bash
+launch of a new named chat by the coordinator's own agents, which
+resume_first checks too. The question guard refuses a topic chat's dialog,
+verify_claims.block_once, when on, refuses the coordinator's first
+unchecked claim in a user prompt, and resume_first refuses its first fresh
+start. Any error lets the call run (the dispatcher logs it; resume_first
+logs only the error's type). A slow or failing chat
 listing lets the dialog open and leaves one line in the doctor log.
 
 The part is on by default, so its hooks sleep while no chat has the
@@ -52,7 +62,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, claims, clock, files, sessions  # noqa: E402
+from hub import board, claims, clock, closed_chats, files, sessions  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -60,6 +70,9 @@ COUNTED = {"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
 URGENT = "[urgent]"  # the mark that tells the coordinator the user is waiting
 MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
 VERIFY = f"{PART}.verify_claims"
+RESUME_FIRST = f"{PART}.resume_first"
+OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
+LOOK = re.compile(r"hub_switch\.py['\"]?\s+chats\s+(?:find|resume)\b")  # the coordinator looked for a closed chat
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
 CLAIM_CHARS = 80  # of a claim in the notice and the refusal
 SWEEP_HOURS = 24  # the skill's "a day or more"
@@ -72,7 +85,7 @@ SWEEP_DUE = (" On the chat board, these tasks are not done and have not changed 
 
 
 def coordinator_name(flags):
-    return flags.value(f"{PART}.name") or "HUB"
+    return flags.value(f"{PART}.name") or closed_chats.COORDINATOR_NAME
 
 
 def is_coordinator(hook_input, flags, use_listing=True):
@@ -340,6 +353,75 @@ def verify_claims(event, hook_input, flags, answer):
         return
 
 
+# resume_first: a closed chat that owned the work comes back before a fresh one starts
+
+def fresh_start(hook_input, flags):
+    """The words of a call that starts fresh work, or None: a work agent, or a Bash launch of a new named chat."""
+    tool_input = hook_input.get("tool_input") or {}
+    if hook_input.get("tool_name") == "Bash":
+        return closed_chats.fresh_launch(tool_input.get("command"))
+    if hook_input.get("tool_name") != "Agent" or hook_input.get("agent_id"):
+        return None
+    kind = tool_input.get("subagent_type")
+    owner_types = flags.value(f"{RESUME_FIRST}.owner_types")
+    if kind and kind not in (owner_types if isinstance(owner_types, list) else OWNER_TYPES):
+        return None
+    return " ".join(str(tool_input.get(key) or "") for key in ("description", "prompt"))
+
+
+def looked(hook_input):
+    """Whether this is the coordinator's own Bash call of chats find or chats resume."""
+    command = (hook_input.get("tool_input") or {}).get("command")
+    return hook_input.get("tool_name") == "Bash" and not hook_input.get("agent_id") and \
+        isinstance(command, str) and bool(LOOK.search(command))
+
+
+def pass_mark(session):
+    """Set the mark that lets fresh starts run for the rest of the prompt. True when this call set it."""
+    with files.locked(COUNTS_LOCK):
+        data = sessions.record(session) or {}
+        return not data.get("resume_first_passed") and sessions.update(session, resume_first_passed=True) is not None
+
+
+def check_resume_first(hook_input, flags, answer):
+    session = hook_input.get("session_id")
+    data = sessions.record(session)
+    if not data or not data.get("coordinator") or data.get("resume_first_passed"):
+        return
+    if looked(hook_input):
+        pass_mark(session)
+        return
+    words = fresh_start(hook_input, flags)
+    if words is None:
+        return
+    days = flags.value(f"{RESUME_FIRST}.days")
+    days = days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else closed_chats.DAYS
+    now = clock.epoch()
+    rows = closed_chats.closed_chats(closed_chats.projects_folder(), now, closed_chats.call_words(words),
+                                     closed_chats.live_names(sessions.listing()), days, coordinator_name(flags))
+    if not rows or not pass_mark(session):
+        return
+    answer.signal(RESUME_FIRST, "blocked")
+    answer.refuse(text(flags, "resume_first", chats="; ".join(closed_chats.row_line(row, now) for row in rows),
+                       switch=RESUME_FIRST))
+
+
+def resume_first(hook_input, flags, answer):
+    """The look-first check on a coordinator's Agent or Bash call. Any error lets the call run.
+
+    Its log line holds the error's type only, since a message could quote a transcript."""
+    if hook_input.get("tool_name") not in ("Agent", "Bash") or not flags.runs(RESUME_FIRST) or not awake():
+        return
+    try:
+        check_resume_first(hook_input, flags, answer)
+    except Exception as error:  # noqa: BLE001, the call runs whatever went wrong
+        try:
+            line = f"{clock.stamp()} {RESUME_FIRST} {type(error).__name__}\n"
+            files.append_text(files.state_path("errors.log"), line)
+        except OSError:
+            pass
+
+
 def start_nudge(event, hook_input, flags, answer, data):
     if not data or not data.get("coordinator") or data.get("skill_loaded"):
         return
@@ -425,6 +507,10 @@ def typed_skill(prompt):
 
 
 def handle(event, hook_input, flags, answer):
+    if event == "PreToolUse":
+        resume_first(hook_input, flags, answer)
+        if answer.refusal is not None:
+            return
     if hook_input.get("agent_id"):
         return
     session = hook_input.get("session_id")
@@ -443,6 +529,7 @@ def handle(event, hook_input, flags, answer):
         values = {"coordinator": coordinator, "prompt_calls": 0}
         if event == "UserPromptSubmit":
             values["verify_refused"] = False
+            values["resume_first_passed"] = False
         if event == "SessionStart":
             values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))

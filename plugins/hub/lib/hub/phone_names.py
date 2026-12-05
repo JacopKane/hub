@@ -16,11 +16,10 @@ import hashlib
 import json
 import os
 
-from . import links, sessions
+from . import closed_chats, links, sessions
 
 FILE_CHARACTERS = 64 * 1024
 NAME_CHARACTERS = 200
-TAIL_BYTES = 256 * 1024  # Claude Code writes the title again at almost every turn, so the end holds it
 PARENTS = 4  # the chat's process, or up to three processes between it and this one
 NAMED_BY_THE_USER = {"kind": "interactive", "entrypoint": "cli", "nameSource": "user"}
 
@@ -88,29 +87,19 @@ def transcripts(session):
     return [path for path in paths if is_there(path)]
 
 
-def title_record(line, session):
-    """The title record in this transcript line, or None. A message that quotes one is another type of record."""
-    if b'"custom-title"' not in line:
-        return None
-    try:
-        record = json.loads(line)
-    except (ValueError, RecursionError):
-        return None
-    is_title = isinstance(record, dict) and record.get("type") == "custom-title" and record.get("sessionId") == session
-    return record if is_title else None
+def is_title(record, session):
+    """Whether the record is this conversation's title. A message that quotes one is another type of record."""
+    return record.get("type") == "custom-title" and record.get("sessionId") == session
 
 
 def last_title(path, session):
-    """The last title in the transcript's last TAIL_BYTES, or None. A first line that can be cut does not count."""
+    """The last title in the transcript's last 256 KB, or None. Claude Code writes it again at almost every turn."""
     try:
-        with open(path, "rb") as handle:
-            start = max(0, os.path.getsize(path) - TAIL_BYTES)
-            handle.seek(start)
-            lines = handle.read().split(b"\n")[1 if start else 0:]
+        records = closed_chats.tail_records(path, [closed_chats.TITLE])
     except OSError:
         return None
-    records = (title_record(line, session) for line in reversed(lines))
-    return next((record.get("customTitle") for record in records if record), None)
+    titles = (record for record in reversed(records) if is_title(record, session))
+    return next((record.get("customTitle") for record in titles), None)
 
 
 def holds_name(session, name):
