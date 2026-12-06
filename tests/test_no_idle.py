@@ -489,3 +489,53 @@ def test_a_launch_makes_a_chat_the_coordinators_only_when_it_ran_and_only_for_th
     with then("the dialog counts for RES, so only PAIR holds the turn end"):
         assert held(stop) and stop.output["reason"] == stop_line(home, "PAIR")
         assert home.errors() == ""
+
+
+ONE = "00000000-0000-4000-8000-0000000000e1"
+TWO = "00000000-0000-4000-8000-0000000000e2"
+FULL = "00000000-0000-4000-8000-0000000000e3"
+HELD = "00000000-0000-4000-8000-0000000000e4"
+
+
+def test_a_chat_hub_brought_back_through_a_shell_variable_can_be_disposed(home, chats):
+    with given("HUB coordinates with restart on, and ONE, TWO, FULL and HELD are closed chats HUB never touched"):
+        hub_coordinates(home, chats)
+        for session, name in ((ONE, "ONE"), (TWO, "TWO"), (FULL, "FULL"), (HELD, "HELD")):
+            seed_transcript(home, session, name)
+        listing(chats)
+        prompt(chats)
+        script = os.path.join(home.plugin, "lib", "hub_switch.py")
+    with when("one of HUB's own agents puts hub's step in P and brings back HELD with python3 -I \"$P\""):
+        by_agent = chats.tool("HUB", "Bash", {"command": f'P={script}\npython3 -I "$P" chats resume {HELD}'},
+                              agent_id="agent-1")
+    with then("the call runs, and HELD is not HUB's chat, since only HUB's own calls count"):
+        assert by_agent.ran and HELD not in state(home).get("chats", {})
+    with when("HUB itself puts the step in P and brings back ONE and TWO in one call, with \"$P\" and \"${P}\""):
+        both = chats.tool("HUB", "Bash", {"command": f'P={script}\npython3 -I "$P" chats resume {ONE} && '
+                                                     f'python3 -I "${{P}}" chats resume {TWO}'})
+    with then("both are HUB's chats under their own names"):
+        assert both.ran
+        assert {session: state(home)["chats"][session]["name"] for session in (ONE, TWO)} == {ONE: "ONE", TWO: "TWO"}
+    with when("HUB brings back FULL by the step's quoted full path"):
+        chats.tool("HUB", "Bash", {"command": f'python3 -I "{script}" chats resume {FULL}'})
+    with and_("HUB runs a variable no step was put in, and a command that names no hub step at all"):
+        chats.tool("HUB", "Bash", {"command": f'Q=/opt/tools/other.py; P={script}; python3 -I "$Q" chats resume {HELD}'})
+        chats.tool("HUB", "Bash", {"command": f'python3 -I "$P" chats resume {HELD}'})
+    with then("FULL is HUB's chat, and neither of the other two claims HELD"):
+        assert state(home)["chats"][FULL]["name"] == "FULL"
+        assert HELD not in state(home)["chats"]
+    with when("all four are live and idle, and HUB asks to dispose each of them"):
+        listing(chats, *(idle(chats, name, session=session)
+                         for session, name in ((ONE, "ONE"), (TWO, "TWO"), (FULL, "FULL"), (HELD, "HELD"))))
+        prompt(chats)
+        asks = {name: dispose(home, session) for session, name in ((ONE, "ONE"), (TWO, "TWO"), (FULL, "FULL"))}
+        refused = dispose(home, HELD)
+    with then("ONE, TWO and FULL go on to the ready question and nothing is stopped"):
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+        sessions_by_name = {"ONE": ONE, "TWO": TWO, "FULL": FULL}
+        assert {name: (result.returncode, result.stdout.strip()) for name, result in asks.items()} == {
+            name: (0, text(home, "idle_dispose_ask.md", chat=name, restart=restart_py, session=session))
+            for name, session in sessions_by_name.items()}
+    with and_("HELD, which only an agent and a wrong variable named, is refused"):
+        assert refused.returncode == 1 and "started, brought back or gave work to" in refused.stderr
+        assert home.errors() == ""

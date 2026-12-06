@@ -166,6 +166,31 @@ def test_the_coordinator_loads_its_skill_and_is_reminded_to_delegate(home, chats
         assert line in chats.tool("LOBBY", "Bash", {"command": "ls"}).context
 
 
+def test_hubs_own_step_is_bookkeeping_in_every_shape_the_coordinator_writes_it(home, chats):
+    with given("the coordinator is on, named LOBBY, and is reminded to delegate on every call"):
+        coordinator_on(home)
+        home.step("set", "coordinator.delegate_nudge.every", "1")
+        chats.start("LOBBY", title="LOBBY")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="where are we?")
+        script = os.path.join(home.plugin, "lib", "hub_switch.py")
+        line = part_text(home, "delegate_nudge.md").format(name="LOBBY")
+    with when("LOBBY runs hub's step through P, through ${P}, by its full path and from its own folder"):
+        steps = [chats.tool("LOBBY", "Bash", {"command": command}) for command in (
+            f'P={script}\npython3 -I "$P" topics',
+            f'P="{script}"; python3 -I "${{P}}" board --json',
+            f"python3 -I {script} chats find order",
+            f"cd {os.path.dirname(script)} && python3 -I hub_switch.py topics")]
+    with then("none of them carries the line, since each is the coordinator's own bookkeeping"):
+        assert [line in call.context for call in steps] == [False] * 4
+    with when("LOBBY runs ls, a variable that holds another script, a read of the step's own file, "
+              "and a script whose name only ends in the step's name"):
+        others = [chats.tool("LOBBY", "Bash", {"command": command}) for command in (
+            "ls", f'P={script}; Q=/opt/tools/build.py; python3 -I "$Q" topics', f"grep -c topics {script}",
+            "python3 -I /opt/tools/old_hub_switch.py topics")]
+    with then("each of them carries the line"):
+        assert [line in call.context for call in others] == [True] * 4
+
+
 def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_off_alone(home):
     with given("the coordinator is on, and chat_board too, so every section of the skill runs"):
         coordinator_on(home)

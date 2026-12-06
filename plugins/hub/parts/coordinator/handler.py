@@ -65,7 +65,6 @@ session start drops the marks of chats that are gone.
 import fnmatch
 import functools
 import os
-import re
 import shlex
 import sys
 
@@ -73,7 +72,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, claims, clock, closed_chats, files, idle_chats, sessions  # noqa: E402
+from hub import board, claims, clock, closed_chats, files, idle_chats, sessions, step_calls  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -84,7 +83,6 @@ VERIFY = f"{PART}.verify_claims"
 RESUME_FIRST = f"{PART}.resume_first"
 IDLE = f"{PART}.idle_sweep"
 OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
-LOOK = re.compile(r"hub_switch\.py['\"]?\s+chats\s+(?:find|resume)\b")  # the coordinator looked for a closed chat
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
 CLAIM_CHARS = 80  # of a claim in the notice and the refusal
 SWEEP_HOURS = 24  # the skill's "a day or more"
@@ -197,14 +195,12 @@ def bookkeeping(path, cwd, flags):
 
 
 def bash_bookkeeping(command, cwd, flags):
+    if step_calls.runs_step(command):
+        return True
     try:
         words = shlex.split(command)
     except ValueError:
         return False
-    if len(words) > 1 and re.fullmatch(r"python[\d.]*", os.path.basename(words[0])):
-        script = next((word for word in words[1:] if not word.startswith("-")), "")
-        if os.path.basename(script) == "hub_switch.py":
-            return True
     return any(bookkeeping(word, cwd, flags) for word in words if os.sep in word)
 
 
@@ -384,8 +380,7 @@ def fresh_start(hook_input, flags):
 def looked(hook_input):
     """Whether this is the coordinator's own Bash call of chats find or chats resume."""
     command = (hook_input.get("tool_input") or {}).get("command")
-    return hook_input.get("tool_name") == "Bash" and not hook_input.get("agent_id") and \
-        isinstance(command, str) and bool(LOOK.search(command))
+    return hook_input.get("tool_name") == "Bash" and not hook_input.get("agent_id") and step_calls.looked(command)
 
 
 def pass_mark(session):
@@ -606,13 +601,15 @@ def resumed_name(session):
 
 
 def bash_change(tool_input, flags):
-    """A chats resume makes that chat the coordinator's at once. A `claude -n` launch waits until it ran."""
+    """Each chats resume makes that chat the coordinator's at once. A `claude -n` launch waits until it ran."""
     command = tool_input.get("command")
-    resumed = idle_chats.resumed_session(command)
+    sessions_back = step_calls.resumed_sessions(command)
+    own = coordinator_sessions() if sessions_back else set()
+    resumed = {session: resumed_name(session) for session in sessions_back if session not in own}
     name = idle_chats.launched_name(closed_chats.fresh_launch(command))
-    if resumed and resumed not in coordinator_sessions():
-        resumed_as = resumed_name(resumed)
-        return lambda state: (idle_chats.with_chat(state, resumed, name=resumed_as), None)
+    if resumed:
+        return lambda state: (functools.reduce(
+            lambda done, session: idle_chats.with_chat(done, session, name=resumed[session]), resumed, state), None)
     if name and not sessions.same_name(name, coordinator_name(flags)):
         now = clock.epoch()
         return lambda state: (idle_chats.launch_allowed(state, name, now), None)
