@@ -2,7 +2,8 @@
 """Restart the running chats, each in its own terminal, and the calling chat last.
 
     restart.py plan [--only A,B] [--skip C] [--upgrade] [--auto] [--caller S] [--leave-caller] [--json]
-    restart.py plan --shutdown [the same, without --upgrade and --auto]
+                    [--no-gap-steps]
+    restart.py plan --shutdown [the same, without --upgrade, --auto and --no-gap-steps]
     restart.py run  [the plan's options] [--wait MINUTES]
     restart.py shutdown [the same, without --upgrade and --auto]
     restart.py ready [--for restart|shutdown] [--jobs-may-stop] [--session S]
@@ -69,7 +70,23 @@ restart.progress_file, an absolute path, gets a progress record at each
 stage, written only while the file is missing or already holds one.
 restart.leftovers_command runs once at the end, without a shell, and only
 when permissions.allow in Claude Code's settings.json holds exactly
-Bash(<command>); the final report lists its output.
+Bash(<command>); the final report lists its output. That allow check is
+the one in gap_steps.py, loaded by its path.
+
+Gap steps. With restart.gap_steps on, a restart that brings the calling
+chat back first runs the gap steps armed for it in gap_steps.py, while it
+is down. A caller that exited by hand still gets its gap, one resumed by
+hand does not, and none runs after an earlier step failed. The plan names
+the steps and the wait, which is their time limits plus GAP_SLACK, never
+more than GAP_CAP seconds. --no-gap-steps or the switch off skips them, and
+the plan and the report say so. While they run, the caller's tab shows a
+line with the time it comes back, when only a shell is in front there.
+After the wait, gap_steps.py sweep kills what is left. The report and the
+resume prompt carry a line per step. When a process is left, the calling
+chat is not resumed: the report says NOT BACK with the groups and its
+resume command, and the NOT BACK alert runs. An error in the gap itself
+ends the same way. An armed step with a malformed file is skipped and
+logged, as gap_steps.py says, so it never runs.
 
 The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
@@ -78,6 +95,7 @@ HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
 HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -91,12 +109,26 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files, links, resolve, sessions  # noqa: E402
+from hub import files, resolve, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
+GAP_RUNNER = os.path.join(HERE, "gap_steps.py")
+GAP_SLACK = 60  # a gap waits for the armed steps' time limits plus this
+GAP_CAP = 900  # and never longer than this
+
+
+def load_gap_runner():
+    """gap_steps.py, beside this file, by its path. Its allow check is the one copy the leftovers command uses too."""
+    spec = importlib.util.spec_from_file_location("hub_part_restart_gap_steps", GAP_RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GAP = load_gap_runner()
 ANSWERS = os.path.join(FOLDER, "answers")
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
 
@@ -174,7 +206,8 @@ def call(args, timeout=60, **options):
 
 # flags and answers
 
-CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "alert", "progress_file", "leftovers_command")
+CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "alert", "progress_file", "leftovers_command",
+            "gap_steps")
 
 
 def flag_values(cwd=None):
@@ -441,6 +474,9 @@ def plan(options, values, rows=None):
         else:
             entry["action"] = "stop" if shutdown else "restart"
             entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
+        if entry["caller"] and entry["action"] == "restart":
+            entry["gap_steps"] = armed_for(entry["name"])
+            entry["gap_on"] = gap_on(values, options)
         plan_rows.append(entry)
     plan_rows.sort(key=lambda entry: (entry["caller"], entry["name"].lower()))
     return plan_rows
@@ -457,6 +493,8 @@ def print_plan(rows, options):
         last = ", the calling chat (last)" if row["caller"] else ""
         why = f" ({row['why']})" if row.get("why") else ""
         log(f"  {row['name']}: {row['action']}, {row['terminal']}, now {row['status']}{last}{flags}{why}")
+        if row.get("gap_steps"):
+            log("  " + gap_plan_line(row))
 
 
 # the run
@@ -501,21 +539,6 @@ def progress_path(value):
     return path if os.path.isabs(path) else None
 
 
-def allow_rule_in(settings, command):
-    """Whether Claude Code settings allow exactly Bash(<command>). Any other rule, wider or narrower, does not count."""
-    permissions = settings.get("permissions") if isinstance(settings, dict) else None
-    allow = permissions.get("allow") if isinstance(permissions, dict) else None
-    return isinstance(allow, list) and f"Bash({command})" in allow
-
-
-def claude_settings():
-    """Claude Code's own settings.json as a dict, or {} when it is missing or unreadable."""
-    try:
-        return files.read_json(os.path.join(links.claude_dir(), "settings.json"), {}) or {}
-    except (OSError, ValueError):
-        return {}
-
-
 def command_words(command):
     """The command split as a shell would, with a leading ~ expanded, or None when its quotes do not close."""
     try:
@@ -533,6 +556,76 @@ def leftover_lines(command, allowed, ran):
         return [text("leftovers_failed.md", code=code, command=command)]
     listed = [line.rstrip() for line in output.splitlines() if line.strip()]
     return [text("leftovers_heading.md"), *listed] if listed else []
+
+
+def armed_for(name):
+    """The gap steps armed for a chat, oldest arm first, as gap_steps.py list gives them.
+
+    [] when none can be read, for any reason, so no step runs and the plan still works.
+    """
+    try:
+        return [GAP.listed(record, step) for record, step in GAP.armed(name, on_skip=log)]
+    except Exception as error:  # noqa: BLE001  a step that can not be read never runs
+        log(f"gap steps for {name} could not be read ({error})")
+        return []
+
+
+def gap_on(values, options):
+    """Whether gap steps run: the restart.gap_steps switch is on and the run did not say --no-gap-steps."""
+    return values.get(f"{PART}.gap_steps") == "on" and not getattr(options, "no_gap_steps", False)
+
+
+def gap_wait(budget):
+    """How long a gap waits for its steps: their time limits plus GAP_SLACK, never more than GAP_CAP."""
+    return min(budget + GAP_SLACK, GAP_CAP)
+
+
+def gap_budget(steps):
+    """The sum of the steps' time limits. A limit that is not a positive whole number adds nothing."""
+    return sum(step["limit_seconds"] for step in steps if GAP.limit_ok(step.get("limit_seconds")))
+
+
+def gap_plan_line(row):
+    """The plan's line for the calling chat's armed gap steps: when they run, or that they are skipped."""
+    ids = ", ".join(step["id"] for step in row["gap_steps"])
+    if row["gap_on"]:
+        return text("gap_plan.md", name=row["name"], ids=ids, seconds=int(gap_wait(gap_budget(row["gap_steps"]))))
+    return text("gap_skipped.md", ids=ids, name=row["name"])
+
+
+def gap_result_line(step_id, result):
+    """One step's report line from its record in gap-result.json. A record of None means the gap ended first."""
+    if result is None:
+        return text("gap_failed.md", id=step_id, why="cut off, the gap ended before it finished")
+    if result.get("status") == "ok":
+        return text("gap_ok.md", id=step_id)
+    reason = result.get("reason") or "no reason given"
+    return text("gap_failed.md", id=step_id, why=f"refused because {reason}" if result.get("status") == "refused"
+                else reason)
+
+
+def gap_result_lines(armed_ids, result):
+    """A line per armed step, in arm order, from gap-result.json as read (None when missing), then any step it adds."""
+    steps = result.get("steps") if isinstance(result, dict) else None
+    by_id = {step["id"]: step for step in steps or [] if isinstance(step, dict) and isinstance(step.get("id"), str)}
+    ids = [*armed_ids, *(step_id for step_id in by_id if step_id not in armed_ids)]
+    return [gap_result_line(step_id, by_id.get(step_id)) for step_id in ids]
+
+
+def gap_note(note, lines):
+    """The resume note with the gap lines after it. The resume text adds the last full stop itself."""
+    if not lines:
+        return note
+    joined = " ".join(lines)
+    return note + ". " + (joined[:-1] if joined.endswith(".") else joined)
+
+
+def left_groups(code, output):
+    """The process groups a sweep left alive, from its exit code and output. Anything but a clean exit counts."""
+    if code == 0:
+        return []
+    found = re.search(r"^left: (.+)$", output or "", re.M)
+    return [found.group(1).strip() if found else f"unknown, the sweep exited {code}"]
 
 
 def runs_claude(words):
@@ -625,6 +718,7 @@ class Run:
         self.progress_file = self.progress_target()
         self.progress_kept = None  # a progress file that holds something else, left as it was
         self.leftovers = None  # the leftovers command's report lines, once it has run
+        self.gap_lines = []  # the gap steps' report lines, once the gap has run or was skipped
         self.todo = []
         self.shutdown = getattr(options, "shutdown", False)
         self.verb = "stopped" if self.shutdown else "restarted"  # for the HELD lines
@@ -766,7 +860,7 @@ class Run:
         command = (self.values.get(f"{PART}.leftovers_command") or "").strip()
         if not command or self.leftovers is not None:
             return
-        allowed = allow_rule_in(claude_settings(), command)
+        allowed = GAP.command_allowed(command)
         ran = None
         if allowed:
             words = command_words(command)
@@ -788,11 +882,82 @@ class Run:
             return
         if terminal.notify(ALERT_TITLE, text("not_back_alert.md", name=row["name"])):
             log(f"{row['name']}: NOT BACK alert shown")
-        if row["kind"] != "interactive" or other_chat_in_tab(row) or program_in_front(row):
-            return
-        line = ": " + shlex.quote(text("not_back_tab.md", name=row["name"], report=self.path("report.md")))
-        if terminal.type_into(row["location"], line):
+        if self.tab_line(row, text("not_back_tab.md", name=row["name"], report=self.path("report.md"))):
             log(f"{row['name']}: NOT BACK line typed in its tab")
+
+    @staticmethod
+    def tab_line(row, line):
+        """Type the no-op `: '<line>'` in the chat's tab, only when a lone shell is in front there. True when typed."""
+        if row["kind"] != "interactive" or other_chat_in_tab(row) or program_in_front(row):
+            return False
+        return terminal.type_into(row["location"], ": " + shlex.quote(line))
+
+    def gap(self, row):
+        """Run the gap steps armed for the calling chat while it is down. Never raises.
+
+        Returns (lines, left): the report lines, which the resume note also
+        carries, and the process groups still alive after the sweep. A chat
+        with groups left must not come back, since a step may still change
+        its files. Any error keeps the chat down the same way, with the error
+        in place of the groups, because then nothing proves that no step still runs.
+        """
+        try:
+            return self.run_gap(row)
+        except Exception as error:  # noqa: BLE001  the caller must still get its NOT BACK line and alert
+            log(f"{row.get('name')}: gap error {error!r}, so it is not resumed")
+            return self.gap_lines, [f"unknown, the gap failed ({type(error).__name__}: {error})"]
+
+    def run_gap(self, row):
+        """The gap itself, as gap() describes it. gap() turns an error here into a chat kept down."""
+        name = row["name"]
+        steps = armed_for(name)
+        ids = [step["id"] for step in steps]
+        if not ids:
+            return [], []
+        if not gap_on(self.values, self.options):
+            self.gap_lines = [text("gap_skipped.md", ids=", ".join(ids), name=name)]
+            log(f"{name}: {self.gap_lines[0]}")
+            return self.gap_lines, []
+        wait = gap_wait(gap_budget(steps))
+        since = time.time()
+        runner = None
+        log(f"{name}: gap steps {', '.join(ids)}, waiting up to {wait:.0f} s")
+        try:
+            self.progress("running", f"gap steps while {name} is down")
+            until = time.strftime("%H:%M", time.localtime(since + wait + 60))
+            if self.tab_line(row, text("gap_tab.md", name=name, time=until)):
+                log(f"{name}: gap line typed in its tab")
+            with open(self.path("gap-run.out"), "w") as output:
+                runner = subprocess.Popen([sys.executable, "-I", GAP_RUNNER, "run", "--stopped", name,
+                                           "--session", row["session"], "--out", self.folder],
+                                          stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                          start_new_session=True)
+            try:
+                runner.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                log(f"{name}: the gap ended after {wait:.0f} s with a step still running")
+        except Exception as error:  # the sweep and the resume must still happen
+            log(f"{name}: gap error {error!r}")
+        left = self.sweep_gap(since, runner)
+        self.gap_lines = gap_result_lines(ids, GAP.read_json(self.path("gap-result.json")))
+        log(f"{name}: " + " ".join(self.gap_lines) + (f" Groups left: {', '.join(left)}" if left else ""))
+        return self.gap_lines, left
+
+    def sweep_gap(self, since, runner):
+        """Kill what is left of the runner and of every step group it recorded. Returns the groups still alive.
+
+        No runner means no step started, so there is nothing to sweep.
+        """
+        if runner is None:
+            return []
+        code, output = call([sys.executable, "-I", GAP_RUNNER, "sweep", "--out", self.folder,
+                             "--since", f"{since:.3f}", "--runner", str(runner.pid)], timeout=90)
+        try:
+            runner.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        log(f"gap sweep: {output.strip() or 'exit ' + str(code)}")
+        return left_groups(code, output)
 
     def box(self, row, wanted, seconds=3):
         """The input box text, read until it equals wanted or the seconds pass, since a terminal may draw late."""
@@ -1107,6 +1272,8 @@ class Run:
             lines.append("\n" + text("popups_saved.md", path=self.path("popups.txt")))
         if self.progress_kept:
             lines.append("\n" + text("progress_kept.md", path=self.progress_kept))
+        if self.gap_lines:
+            lines.append("\n" + "\n".join(self.gap_lines))
         if self.leftovers:
             lines.append("\n" + "\n".join(self.leftovers))
         files.write_text(self.path("report.md"), "\n".join(lines) + "\n")
@@ -1201,7 +1368,15 @@ class Run:
             log(f"{name}: exited by hand, so it is resumed in its tab")
             self.stopped[row["session"]] = row
             self.journal()
-        self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
+        # The gap runs only on a clean run: after a failed step the chat comes back at once to deal with it
+        lines, left = ([], []) if self.problems else self.gap(row)
+        if left:
+            self.results[name] = text("gap_not_back.md", groups=", ".join(left), command=resume_command(row))
+            self.problems.append(name)
+            log(f"{name}: not resumed, a gap step left processes running")
+            self.alert_not_back(row)
+            return
+        self.results[name] = "restarted last (the calling chat): " + self.resume(row, gap_note(note, lines))
         if row.get("resume_failed"):
             self.alert_not_back(row)
 
@@ -1431,6 +1606,8 @@ def parser():
         each.add_argument("--leave-caller", action="store_true")
         each.add_argument("--json", action="store_true")
         each.add_argument("--wait", type=float)
+        if verb in ("plan", "run"):
+            each.add_argument("--no-gap-steps", action="store_true")
     ready = verbs.add_parser("ready")
     ready.add_argument("--jobs-may-stop", action="store_true")
     ready.add_argument("--for", dest="kind", choices=("restart", "shutdown"), default="restart")
