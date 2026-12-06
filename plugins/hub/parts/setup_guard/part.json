@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "setup_guard",
+  "family": "gates",
+  "kind": "hook",
+  "default": "on",
+  "never_offered": true,
+  "privacy": "guard",
+  "runs_in": ["claude_code"],
+  "handlers": {"PreToolUse": {"tools": ["Bash"], "needs": ["setup_guard.hub_repo", "setup_guard.check"]}},
+  "does": "For hub maintainers. Keeps a new hook, script, agent, command or shared skill out of the personal Claude config repo, so it lands in the hub plugin and every hub user gets it. Without hub_repo it does nothing.",
+  "children": [
+    {"id": "hub_repo", "kind": "option", "type": "text", "default": "",
+     "does": "The hub plugin repo that new features belong in, such as owner/hub. While it is empty, the guard does not load."},
+    {"id": "personal_skills", "kind": "option", "type": "list", "default": [],
+     "does": "Skill folders in the personal Claude config repo that stay personal, such as notes-*. Changes to them pass."},
+    {"id": "check", "kind": "behavior", "default": "on", "signals": ["refused", "unreadable"], "cost": "per use",
+     "does": "A commit or push to the personal Claude config repo that adds or changes a hook, script, agent, command or shared skill is stopped, unless a commit message says Personal-because: or Retires:. A command the guard can not read passes."},
+    {"id": "refused_commit", "kind": "instruction", "default": "on", "text": "text/refused_commit.md", "cost": "per use",
+     "does": "The refusal of a commit names the files and says how to mark a change as personal."},
+    {"id": "refused_push", "kind": "instruction", "default": "on", "text": "text/refused_push.md", "cost": "per use",
+     "does": "The refusal of a push names the files and says how to mark the commit that changes them."}
+  ]
+}

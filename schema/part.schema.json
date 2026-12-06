@@ -185,6 +185,13 @@
               ]
             },
             "description": "The tools the handler runs in, when fewer than the part's. Leave it out to run where the part runs."
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Flags that must run for the handler to load. A text or list flag runs only when it is not empty."
           }
         }
       }

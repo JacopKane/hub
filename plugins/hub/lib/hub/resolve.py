@@ -191,6 +191,9 @@ def resolve(tree, layer_list, profile, offers=()):
             for event, spec in part.handlers.items():
                 if not tree_module.handler_runs_in(spec, tool):
                     continue
+                # A handler can need flags its part does not, such as a child option that must be filled in.
+                if not all(runs(need) for need in spec.get("needs", [])):
+                    continue
                 handlers.setdefault(event, []).append({"part": part.id, "tools": spec.get("tools", [])})
         result[tool] = {"flags": records, "handlers": handlers}
     return result

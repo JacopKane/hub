@@ -1,0 +1,284 @@
+"""The setup guard: a commit or push to the personal Claude config repo that brings in a hook, script, agent,
+command or shared skill is stopped, unless a commit says why it is personal or what it retires.
+
+Each scenario runs real git: a bare remote, the config repo cloned where CLAUDE_CONFIG_DIR points, a second
+clone and a worktree of the config repo. A chat's Bash call goes through Claude Code's real Bash hook group.
+When the hook lets the call through, the scenario runs the call itself, so the next step sees what it did.
+"""
+import os
+
+from conftest import load_fixture
+from steps import and_, given, then, when
+from test_dispatch_order import EveryToolGroup, tool_marker
+
+CHECK = "setup_guard.check"
+HEREDOC_MESSAGE = "git commit -m \"$(cat <<'EOF'\nAdd a hook for my photo export\n\nPersonal-because: {why}\nEOF\n)\""
+
+
+class SetupRepos:
+    """The personal config repo, its remote, a second clone of it and a worktree, all in the test's HOME."""
+
+    def __init__(self, home):
+        self.home = home
+        top = os.path.join(home.root, "setup")
+        self.remote = os.path.join(top, "remote.git")
+        self.config = os.path.join(top, "config")
+        self.second = os.path.join(top, "second")
+        self.worktree = os.path.join(top, "worktree")
+        os.makedirs(top)
+        home.git("init", "-q", "--bare", "-b", "main", self.remote, cwd=top)
+        home.git("clone", "-q", self.remote, self.config, cwd=top)
+        self.write(self.config, "README.md", "My setup\n")
+        self.write(self.config, "hooks/old_check.sh", "echo old\n")
+        self.write(self.config, "scripts/backup.sh", "echo backup\n")
+        self.write(self.config, "skills/shared_tool/SKILL.md", "A skill\n")
+        home.git("add", "-A", cwd=self.config)
+        home.git("commit", "-q", "-m", "Start", cwd=self.config)
+        home.git("push", "-q", "origin", "HEAD:main", cwd=self.config)
+        home.git("clone", "-q", self.remote, self.second, cwd=top)
+        home.git("worktree", "add", "-q", "-b", "work", self.worktree, cwd=self.config)
+        self.group = EveryToolGroup(home, "PreToolUse", 0)
+        self.group.env["CLAUDE_CONFIG_DIR"] = self.config
+
+    @staticmethod
+    def write(repo, path, text):
+        full = os.path.join(repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as handle:
+            handle.write(text)
+
+    def checked(self, command, cwd):
+        """A chat's Bash call from the folder cwd, as the hook group sees it. Only the hook runs."""
+        self.group.calls += 1
+        data = load_fixture("claude_code", "PreToolUse.SubagentHandback.json")
+        for key in ("agent_id", "agent_type", "agent_transcript_path"):
+            data.pop(key, None)
+        data.update(cwd=cwd, tool_name="Bash", tool_use_id=f"toolu_setup_{self.group.calls:06d}",
+                    tool_input={"command": command, "description": "Run it"})
+        return self.group.send(data)[0]
+
+    def chat_runs(self, command, cwd):
+        """A chat's Bash call: the hook group checks it, and when the hook lets it through, it runs."""
+        result = self.checked(command, cwd)
+        if result.ran:
+            self.home.run(["/bin/sh", "-c", command], cwd=cwd)
+        return result
+
+    def signals(self):
+        return [record["signal"] for record in self.home.signals() if record["flag"] == CHECK]
+
+    def subjects(self, repo, range_text):
+        return self.home.git("log", "--format=%s", range_text, cwd=repo).stdout.split("\n")[:-1]
+
+
+def test_a_new_hook_is_refused_on_commit_and_on_push_until_a_commit_says_it_is_personal(home):
+    with given("a hub maintainer's setup: hub_repo is set, and the config repo has a second clone and a worktree"):
+        home.install()
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+        repos = SetupRepos(home)
+        repos.write(repos.second, "hooks/photo_export.sh", "echo export\n")
+
+    with when("a chat in the second clone adds the new hook and commits it in one call"):
+        result = repos.chat_runs("git add hooks/photo_export.sh && git commit -m 'Add the photo export hook'", repos.second)
+    with then("the call is refused, and the text names the file and the hub repo"):
+        assert result.refused
+        assert "hub's setup guard stopped this commit" in result.reason
+        assert "hooks/photo_export.sh" in result.reason and "example/hub" in result.reason
+        assert repos.signals() == ["refused"]
+    with and_("nothing was staged or committed, since the call never ran"):
+        assert home.git("status", "--porcelain", cwd=repos.second).stdout == "?? hooks/photo_export.sh\n"
+
+    with when("the chat stages everything with git add -A from another folder, through git -C"):
+        result = repos.chat_runs(f"git -C {repos.second} add -A && git -C {repos.second} commit -m 'Add it'",
+                                 home.work)
+    with then("the guard finds the repo through -C and the file through add -A, and refuses"):
+        assert result.refused and "hooks/photo_export.sh" in result.reason
+
+    with when("the chat moves into the repo with cd and commits a file it staged earlier"):
+        home.git("add", "hooks/photo_export.sh", cwd=repos.second)
+        result = repos.chat_runs(f"cd {repos.second} && git commit -m 'Add it'", home.work)
+    with then("the guard follows the cd and refuses"):
+        assert result.refused and "hooks/photo_export.sh" in result.reason
+
+    with when("the message says why the hook is personal, written in a heredoc as chats write it"):
+        result = repos.chat_runs(HEREDOC_MESSAGE.format(why="it reads my own photo folder"), repos.second)
+    with then("the commit passes and lands"):
+        assert result.ran
+        assert repos.subjects(repos.second, "-1") == ["Add a hook for my photo export"]
+
+    with when("another hook's message comes on stdin through git commit -F /dev/stdin and a heredoc"):
+        repos.write(repos.second, "hooks/photo_resize.sh", "echo resize\n")
+        home.git("add", "hooks/photo_resize.sh", cwd=repos.second)
+        result = repos.chat_runs("git commit -F /dev/stdin <<'EOF'\nAdd a hook to resize my photos\n\n"
+                                 "Personal-because: it reads my own photo folder\nEOF", repos.second)
+    with then("the guard reads the heredoc as the message, as it does for -F -, and the commit lands"):
+        assert result.ran
+        assert repos.subjects(repos.second, "-1") == ["Add a hook to resize my photos"]
+
+    with when("a commit with no reason is made while the guard is not looking, and the chat pushes it"):
+        repos.write(repos.second, "scripts/sync_notes.py", "print('sync')\n")
+        home.git("add", "scripts/sync_notes.py", cwd=repos.second)
+        home.git("commit", "-q", "-m", "Add the notes sync", cwd=repos.second)
+        result = repos.chat_runs("git push origin HEAD:main", repos.second)
+    with then("the push is refused, and it names only the file no commit gave a reason for"):
+        assert result.refused and "hub's setup guard stopped this push" in result.reason
+        assert "scripts/sync_notes.py" in result.reason and "hooks/photo_export.sh" not in result.reason
+        assert home.git("ls-remote", repos.remote, "main", cwd=repos.second).stdout.split()[0] == \
+            home.git("rev-parse", "origin/main", cwd=repos.second).stdout.strip()
+
+    with when("the chat amends that commit with a reason and pushes again"):
+        home.git("commit", "-q", "--amend", "-m", "Add the notes sync\n\nPersonal-because: my own notes folder",
+                 cwd=repos.second)
+        result = repos.chat_runs("git push origin HEAD:main", repos.second)
+    with then("the push passes and both commits reach the remote"):
+        assert result.ran
+        home.git("fetch", "-q", cwd=repos.config)
+        assert repos.subjects(repos.config, "origin/main") == [
+            "Add the notes sync", "Add a hook to resize my photos", "Add a hook for my photo export", "Start"]
+
+    with when("in a worktree of the config repo, a commit adds a new hook with only a Retires: line"):
+        repos.write(repos.worktree, "hooks/new_check.sh", "echo new\n")
+        result = repos.chat_runs(
+            f"git -C {repos.worktree} add hooks/new_check.sh && "
+            f"git -C {repos.worktree} commit -m 'Move the check' -m 'Retires: the old check'", home.work)
+    with then("Retires: never carries a new file in, so the commit is refused"):
+        assert result.refused and "hooks/new_check.sh" in result.reason
+
+    with when("the commit instead changes an existing hook and a shared skill, with a Retires: line"):
+        home.git("reset", "-q", cwd=repos.worktree)
+        os.remove(os.path.join(repos.worktree, "hooks", "new_check.sh"))
+        repos.write(repos.worktree, "hooks/old_check.sh", "exec hub-check\n")
+        repos.write(repos.worktree, "skills/shared_tool/SKILL.md", "Moved to the plugin\n")
+        result = repos.chat_runs("git commit -a -m 'Point the old check at hub' -m 'Retires: the old check'",
+                                 repos.worktree)
+    with then("it passes"):
+        assert result.ran and repos.subjects(repos.worktree, "-1") == ["Point the old check at hub"]
+
+    with when("in the config repo's scripts folder, a commit changes existing files with a Retires: line"):
+        home.git("merge", "-q", "--ff-only", "origin/main", cwd=repos.config)
+        repos.write(repos.config, "scripts/backup.sh", "exec hub-backup\n")
+        repos.write(repos.config, "hooks/old_check.sh", "exec hub-check\n")
+        scripts = os.path.join(repos.config, "scripts")
+        result = repos.chat_runs(f"cd {scripts} && git commit -am 'Point the backup at hub' -m 'Retires: the backup'",
+                                 home.work)
+    with then("the guard reads the files from the repo's top, sees they exist, and the commit passes"):
+        assert result.ran and repos.subjects(repos.config, "-1") == ["Point the backup at hub"]
+    with and_("a push of that commit from the same folder passes too"):
+        assert repos.chat_runs("git push -q origin HEAD:main", scripts).ran
+        assert home.git("rev-parse", "HEAD", cwd=repos.config).stdout == \
+            home.git("ls-remote", repos.remote, "main", cwd=repos.config).stdout.split()[0] + "\n"
+
+    with when("the next commit deletes the old hook and says nothing"):
+        result = repos.chat_runs("git rm -q hooks/old_check.sh && git commit -m 'Remove the old check'",
+                                 repos.worktree)
+    with then("a delete always passes, and so does a change outside the guarded folders"):
+        assert result.ran
+        repos.write(repos.worktree, "README.md", "My setup, now smaller\n")
+        assert repos.chat_runs("git commit -am 'Update the readme'", repos.worktree).ran
+        assert repos.signals() == ["refused"] * 5
+        assert not home.errors()
+
+
+def test_a_rebased_draft_passes_on_push_and_the_guard_leaves_other_repos_and_unreadable_calls_alone(home):
+    with given("a maintainer's setup with an open draft branch whose hook reached the remote before the guard"):
+        home.install()
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+        repos = SetupRepos(home)
+        home.git("checkout", "-q", "-b", "draft", cwd=repos.second)
+        repos.write(repos.second, "hooks/draft_hook.sh", "echo draft\n")
+        home.git("add", "hooks/draft_hook.sh", cwd=repos.second)
+        home.git("commit", "-q", "-m", "Add the draft hook", cwd=repos.second)
+        home.git("push", "-q", "-u", "origin", "draft", cwd=repos.second)
+    with and_("main moved on, and the draft was rebased onto it"):
+        repos.write(repos.config, "README.md", "My setup, rewritten\n")
+        home.git("commit", "-q", "-am", "Rewrite the readme", cwd=repos.config)
+        home.git("push", "-q", "origin", "HEAD:main", cwd=repos.config)
+        home.git("fetch", "-q", cwd=repos.second)
+        home.git("rebase", "-q", "origin/main", cwd=repos.second)
+
+    with when("the chat pushes the rebased draft"):
+        result = repos.chat_runs("git push -q --force-with-lease origin draft", repos.second)
+    with then("it passes, since the remote branch already had that hook"):
+        assert result.ran and repos.signals() == []
+        assert home.git("rev-parse", "origin/draft", cwd=repos.second).stdout == \
+            home.git("rev-parse", "HEAD", cwd=repos.second).stdout
+
+    with when("the draft then gets a new hook with no reason, and the chat opens a pull request for it"):
+        repos.write(repos.second, "hooks/second_hook.sh", "echo second\n")
+        home.git("add", "hooks/second_hook.sh", cwd=repos.second)
+        home.git("commit", "-q", "-m", "Add a second hook", cwd=repos.second)
+        result = repos.checked("gh pr create --draft --fill", repos.second)
+    with then("it is refused as a push, and it names only the new hook"):
+        assert result.refused and "hub's setup guard stopped this push" in result.reason
+        assert "hooks/second_hook.sh" in result.reason and "draft_hook.sh" not in result.reason
+
+    with when("a chat commits a new hook in a repo that is not the config repo"):
+        SetupRepos.write(home.work, "hooks/app_hook.sh", "echo app\n")
+        result = repos.chat_runs("git add -A && git commit -q -m 'Add an app hook'", home.work)
+    with then("the guard does not look at it, and leaves no signal"):
+        assert result.ran and repos.signals() == ["refused"]
+
+    with when("the message is in a shell variable the guard can not read"):
+        repos.write(repos.second, "hooks/third_hook.sh", "echo third\n")
+        home.git("add", "hooks/third_hook.sh", cwd=repos.second)
+        result = repos.checked('git commit -m "$message"', repos.second)
+    with then("the call passes, and the guard leaves the unreadable signal"):
+        assert result.ran and repos.signals() == ["refused", "unreadable"]
+
+    with when("the command has a quote that never closes"):
+        result = repos.checked("git commit -m 'Add it", repos.second)
+    with then("it passes the same way, and nothing went to the error log"):
+        assert result.ran and repos.signals() == ["refused", "unreadable", "unreadable"]
+
+    with when("a new branch that was never pushed goes to the remote given by its path, not by a remote name"):
+        home.git("checkout", "-q", "-b", "fresh", cwd=repos.second)
+        home.git("commit", "-q", "-m", "Add a third hook", cwd=repos.second)
+        result = repos.chat_runs(f"git push -q {repos.remote} fresh", repos.second)
+    with then("the guard can not tell where the branch started, so the push passes with the unreadable signal"):
+        assert result.ran and repos.signals() == ["refused", "unreadable", "unreadable", "unreadable"]
+        assert home.git("ls-remote", repos.remote, "fresh", cwd=repos.second).stdout.split()[0] == \
+            home.git("rev-parse", "HEAD", cwd=repos.second).stdout.strip()
+        assert not home.errors()
+
+
+def test_the_guard_costs_nothing_until_a_maintainer_sets_hub_repo_and_only_git_calls_start_python(home):
+    with given("hub as it ships, where the guard is on but hub_repo is empty, and no chat has the coordinator's name"):
+        home.install()
+        repos = SetupRepos(home)
+        repos.write(repos.second, "hooks/photo_export.sh", "echo export\n")
+    with then("the guard runs, but its handler does not load, and the Bash marker names only the coordinator"):
+        assert home.show("--all")["flags"]["setup_guard"]["runs"]
+        assert tool_marker(home, "Bash") == ["coordinator"]
+
+    with when("a chat commits a new hook to the config repo"):
+        result = repos.chat_runs("git add hooks/photo_export.sh && git commit -q -m 'Add it'", repos.second)
+    with then("it passes, and Python never starts"):
+        assert result.ran and repos.group.python_starts() == 0
+
+    with when("a maintainer sets hub_repo"):
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+    with then("the Bash marker names the guard"):
+        assert tool_marker(home, "Bash") == ["coordinator", "setup_guard"]
+
+    with when("a chat runs a Bash call with no git or gh in it"):
+        result = repos.chat_runs("ls hooks", repos.second)
+    with then("the shell check skips Python"):
+        assert result.ran and repos.group.python_starts() == 0
+    with and_("a call that names git starts the dispatcher once"):
+        assert repos.chat_runs("git status --short", repos.second).ran
+        assert repos.group.python_starts() == 1
+
+    with when("the maintainer switches off only the check"):
+        home.step("off", CHECK)
+    with then("the Bash marker is back to the coordinator alone, and switching the check on brings the guard back"):
+        assert tool_marker(home, "Bash") == ["coordinator"]
+        home.step("on", CHECK)
+        assert tool_marker(home, "Bash") == ["coordinator", "setup_guard"]
+
+    with when("the maintainer turns the guard off, and a chat commits another new hook"):
+        home.step("off", "setup_guard")
+        repos.write(repos.second, "hooks/another.sh", "echo another\n")
+        result = repos.chat_runs("git add hooks/another.sh && git commit -q -m 'Add another'", repos.second)
+    with then("it passes, the marker is back to the coordinator alone, and Python does not start again"):
+        assert result.ran and tool_marker(home, "Bash") == ["coordinator"]
+        assert repos.group.python_starts() == 1 and repos.signals() == []
