@@ -12,8 +12,11 @@ mod runs. In Claude Code the start text leaves out a line the band showed,
 and the band leaves out a line the start text told, so each shows once.
 Then the rule filter runs when it is due. Where the
 mod asked lately, its side call decides the candidates beside the chat.
-Elsewhere the chat gets them and the command that decides them. At SubagentStop
-a builder run that made no edit is logged, and a few of them offer researcher.
+Elsewhere the chat gets them and the command that decides them. A subagent
+that compacts its own context runs SessionStart too and gets none of this, so
+the setup text, the notices and the list wait for the next main chat. At
+SubagentStop a builder run that made no edit is logged, and a few of them
+offer researcher.
 """
 import os
 import sys
@@ -62,8 +65,8 @@ def handle(event, hook_input, flags, answer):
         tuner.builder_run(hook_input.get("cwd") or os.getcwd(), flags.tool, hook_input.get("agent_type"),
                           hook_input.get("agent_transcript_path"))
         return
-    if event != "SessionStart":
-        return
+    if event != "SessionStart" or hook_input.get("agent_id"):
+        return  # a subagent compacted its own context, and what waits here is for the next main chat
     cwd = hook_input.get("cwd") or os.getcwd()
     if is_first_run():
         if flags.runs("tuner.setup"):

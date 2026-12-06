@@ -290,7 +290,8 @@ def run(event, hook_input, tool="claude_code"):
 def answer_for(event, hook_input, tool):
     session = hook_input.get("session_id")
     data = resolve.current(hook_input.get("cwd"), session)
-    extra = session_start(tool, session) if event == "SessionStart" else {}
+    # A subagent that compacts runs SessionStart too, and must not use up the main chat's skill reload.
+    extra = session_start(tool, session) if event == "SessionStart" and not hook_input.get("agent_id") else {}
     section = data["tools"][tool]
     parts = running_parts(section, event, hook_input.get("tool_name"))
     if not parts:
