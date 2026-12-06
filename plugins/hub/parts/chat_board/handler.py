@@ -183,22 +183,27 @@ def told_line(flags, closed):
 
 
 def tell_closed(hook_input, flags, answer):
-    """Name the chat's tasks that closed on their own, once, and mark them told."""
+    """Name the chat's tasks that closed on their own, once, and mark them told.
+
+    Most prompts have nothing to tell and take no lock. The mark holds the task ledgers' lock, and a lock another
+    writer holds too long raises TimeoutError, so the chat is told on a later prompt."""
     session = hook_input.get("session_id")
-    if not isinstance(session, str) or not board.ledger_path(session):
+    if not isinstance(session, str) or not board.ledger_path(session) or not untold(board.ledger(session)):
         return
-    changed, tasks = board.ledger_file(session)
-    closed = untold(tasks)
-    line = told_line(flags, closed) if closed else ""
-    if not line:
-        return
-    board.write_ledger(session, [dict(task, told=True) if task.get("closed") else task for task in tasks], changed)
-    answer.add_context(line)
+    with board.tasks_locked():
+        changed, tasks = board.ledger_file(session)
+        closed = untold(tasks)
+        line = told_line(flags, closed) if closed else ""
+        if line:
+            board.write_ledger(session, [dict(task, told=True) if task.get("closed") else task for task in tasks],
+                               changed)
+    if line:
+        answer.add_context(line)
 
 
 def auto_close(hook_input, flags, answer):
-    """Run the close, then tell this chat about its own closed tasks. A broken file never stops the start or the
-    prompt."""
+    """Run the close, then tell this chat about its own closed tasks. A broken file or a held lock (TimeoutError is
+    an OSError) never stops the start or the prompt."""
     try:
         board.auto_close()
         tell_closed(hook_input, flags, answer)

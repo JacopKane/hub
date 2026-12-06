@@ -10,7 +10,9 @@ are real stand-in processes, and the clock is HUB_NOW.
 """
 import json
 import os
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -231,7 +233,7 @@ def test_a_chat_with_no_card_closes_by_its_ledgers_time_and_a_task_changed_on_da
         assert not os.path.exists(ledger_path(home, "API"))
 
 
-def test_with_the_close_off_nothing_closes_the_rule_lines_leave_and_an_open_ledger_is_kept(home, chats):
+def test_with_the_close_off_nothing_closes_the_rule_lines_leave_and_a_gone_chats_open_ledger_is_pruned(home, chats):
     with given("the coordinator and the chat board are on, with the close on by default"):
         coordinator_on(home)
         keep = text(home, "chat_board", "keep_task_line.md")
@@ -248,11 +250,10 @@ def test_with_the_close_off_nothing_closes_the_rule_lines_leave_and_an_open_ledg
         api = chats.start("API", title="API", live=True, commands=True)
         in_chat(home, api, "board", "task", "add", "check the export")
         chats.send("API", "SessionEnd", reason="exit")
-    with when("8 days later the user types in LOBBY, and the board is read"):
+    with when("8 days later the user types in LOBBY"):
         at(home, T + 8 * DAY)
         line = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-        home.step("board", "--json")
-    with then("the task is still queued, and its ledger is kept although API left more than 7 days ago"):
+    with then("the task is still queued"):
         assert task(home, "API", "check the export")["state"] == "queued"
     with and_("the sweep names it with no close time and no rule"):
         assert 'a chat "check the export"' in line
@@ -263,6 +264,142 @@ def test_with_the_close_off_nothing_closes_the_rule_lines_leave_and_an_open_ledg
     with then("the task closes, and the sweep names it as closed"):
         assert task(home, "API", "check the export")["closed"] == "unchanged 7 days"
         assert text(home, "coordinator", "task_sweep_closed.md", days=7, tasks='a chat "check the export"') in line
+    with given("WEB queues \"write the notes\" the same day and closes"):
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "add", "write the notes")
+        chats.send("WEB", "SessionEnd", reason="exit")
+    with when("7 days and 2 hours later the board is read, before any prompt runs the close"):
+        at(home, T + 15 * DAY + 2 * HOUR)
+        home.step("board", "--json")
+    with then("WEB's ledger is kept although WEB left more than 7 days ago, since its task is open and the close is on"):
+        assert task(home, "WEB", "write the notes")["state"] == "queued"
+    with when("the user turns off the close, and the board is read again"):
+        home.step("off", AUTO_CLOSE)
+        home.step("board", "--json")
+    with then("both gone chats' ledgers are pruned, the open one too, as before the close existed"):
+        assert not os.path.exists(ledger_path(home, "WEB"))
+        assert not os.path.exists(ledger_path(home, "API"))
+
+
+# The close with one seam: it marks a file right before its write, under the lock, and goes on once the test
+# makes the go file.
+CLOSE_AT_THE_WRITE = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from hub import board
+real_write = board.write_ledger
+
+def paused(session, tasks, changed=None):
+    open(sys.argv[2], "w").close()
+    deadline = time.monotonic() + 30
+    while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    real_write(session, tasks, changed)
+
+board.write_ledger = paused
+print(json.dumps(board.auto_close()))
+"""
+
+# `board task` with one seam: it marks a file when it asks for the task ledgers' lock.
+STEP_AT_THE_LOCK = """
+import contextlib, sys
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+from hub import files
+real_locked = files.locked
+
+@contextlib.contextmanager
+def noted(name="settings.lock", wait=None):
+    if name == "board-tasks.lock":
+        open(sys.argv[3], "w").close()
+    with real_locked(name, wait=wait):
+        yield
+
+files.locked = noted
+import board_cli
+sys.exit(board_cli.main(sys.argv[4:]))
+"""
+
+# A second process that holds a lock file until its input closes.
+HOLD_LOCK = ("import fcntl, sys\nhandle = open(sys.argv[1], 'a')\nfcntl.flock(handle, fcntl.LOCK_EX)\n"
+             "print('held', flush=True)\nsys.stdin.read()\n")
+
+
+def wait_for(done, what):
+    deadline = time.monotonic() + 30
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.02)
+
+
+def test_a_task_a_chat_writes_while_the_close_writes_survives_and_a_held_lock_never_stops_a_prompt(home, chats):
+    processes = []
+    try:
+        with given("the chat board is on, and API queues \"check the export\" and closes"):
+            home.install()
+            home.step("on", "chat_board")
+            at(home, T)
+            api = chats.start("API", title="API", live=True, commands=True)
+            in_chat(home, api, "board", "task", "add", "check the export")
+            chats.send("API", "SessionEnd", reason="exit")
+        with when("8 days later the close runs and stops right before it writes API's ledger"):
+            at(home, T + 8 * DAY)
+            at_write, go, at_lock = (os.path.join(home.root, name) for name in ("at-write", "go", "at-lock"))
+            close = subprocess.Popen([sys.executable, "-I", "-c", CLOSE_AT_THE_WRITE, os.path.join(home.plugin, "lib"),
+                                      at_write, go], cwd=home.work, env=home.env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+            processes.append(close)
+            wait_for(lambda: os.path.exists(at_write) or close.poll() is not None, "the close never reached its write")
+            assert close.poll() is None, close.communicate()
+        with and_("meanwhile `board task now \"ship the hotfix\"` runs for API"):
+            step = subprocess.Popen([sys.executable, "-I", "-c", STEP_AT_THE_LOCK, os.path.join(home.plugin, "lib"),
+                                     os.path.join(home.plugin, "parts", "chat_board"), at_lock,
+                                     "task", "now", "ship the hotfix", "--session", SESSIONS["API"]],
+                                    cwd=home.work, env=home.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True)
+            processes.append(step)
+            wait_for(lambda: os.path.exists(at_lock) or step.poll() is not None, "the step never ended or waited")
+        with then("the step waits for the close at the task ledgers' lock"):
+            assert step.poll() is None, step.communicate()
+        with when("the close goes on"):
+            open(go, "w").close()
+            close_out, close_err = close.communicate(timeout=60)
+            step_out, step_err = step.communicate(timeout=60)
+        with then("both finish, and both changes are in API's ledger"):
+            assert close.returncode == 0 and json.loads(close_out) == [SESSIONS["API"]], close_err
+            assert step.returncode == 0, step_err
+            assert task(home, "API", "check the export")["closed"] == "unchanged 7 days"
+            assert task(home, "API", "ship the hotfix")["state"] == "working"
+        with given("8 days later another process holds the task ledgers' lock"):
+            at(home, T + 16 * DAY)
+            os.makedirs(home.state, exist_ok=True)
+            holder = subprocess.Popen([sys.executable, "-I", "-c", HOLD_LOCK,
+                                       os.path.join(home.state, "board-tasks.lock")],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            processes.append(holder)
+            assert holder.stdout.readline().strip() == "held"
+        with when("DOCS sends a prompt, and `board task add` runs for API"):
+            started = time.monotonic()
+            chats.send("DOCS", "UserPromptSubmit", prompt="hello")
+            took = time.monotonic() - started
+            busy = home.step("board", "task", "add", "write the notes", "--session", SESSIONS["API"], check=False)
+        with then("the prompt goes through well inside the hook time with no error, and the close skips this prompt"):
+            assert took < 10, took
+            assert task(home, "API", "ship the hotfix")["state"] == "working"
+        with and_("the step changes nothing and says to run it again"):
+            assert busy.returncode == 1 and "Run board task again" in busy.stderr
+            assert all(row["text"] != "write the notes" for row in tasks_of(home, "API"))
+        with when("the other process lets go, and DOCS sends another prompt at the same time"):
+            holder.stdin.close()
+            holder.wait(timeout=10)
+            chats.send("DOCS", "UserPromptSubmit", prompt="hello again")
+        with then("the close runs now, since the skipped run kept no stamp"):
+            assert task(home, "API", "ship the hotfix")["closed"] == "unchanged 7 days"
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
 
 
 def test_the_band_never_counts_a_closed_task_as_done():

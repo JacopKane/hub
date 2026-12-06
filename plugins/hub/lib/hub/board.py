@@ -49,6 +49,9 @@ CLOSE_EVERY = 3600  # seconds between two runs of the close
 CLOSED = f"unchanged {CLOSE_DAYS} days"  # why a closed task closed, kept on its row
 QUIET = ("idle", "offline")  # the card states in which a chat's working task can close
 AUTO_CLOSE = os.path.join(FOLDER, "auto_close.json")  # when the close last ran
+CLOSE_FLAG = "chat_board.tasks.auto_close"
+TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
+TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
@@ -300,6 +303,17 @@ def write_ledger(session, tasks, changed=None):
     write(ledger_path(session), data if changed is None else dict(data, changed=changed))
 
 
+def tasks_locked():
+    """Hold the task ledgers' lock around a read and the write that follows it, so two writers never lose each
+    other's change. A writer that waits longer than TASKS_LOCK_WAIT gets TimeoutError."""
+    return files.locked(TASKS_LOCK, wait=TASKS_LOCK_WAIT)
+
+
+def close_runs(flags):
+    """Whether the close is on, from the resolved flags."""
+    return bool((flags or {}).get(CLOSE_FLAG, {}).get("runs"))
+
+
 def ordered(tasks):
     """Done first, then the working task, then the queue: the chat's line from past to next."""
     order = {"done": 0, "working": 1, "queued": 2}
@@ -310,11 +324,12 @@ def has_open_task(data):
     return any(task["state"] != "done" for task in tasks_of(data, now()))
 
 
-def prune_ledgers(cards, at):
-    """Remove the ledger of a chat that left the board more than a week ago, unless a task in it is still open."""
+def prune_ledgers(cards, at, keep_open=False):
+    """Remove the ledger of a chat that left the board more than a week ago. With keep_open, while the close is on,
+    a ledger with an open task stays until the close has closed that task."""
     for session, data in read_folder(TASKS):
         if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400 \
-                and not has_open_task(data):
+                and not (keep_open and has_open_task(data)):
             try:
                 os.unlink(ledger_path(session))
             except FileNotFoundError:
@@ -382,19 +397,26 @@ def task_ledgers():
 def auto_close(at=None):
     """Close the stale tasks, at most once in CLOSE_EVERY seconds. Returns the sessions whose ledger it wrote.
 
-    Each ledger is read again just before the write and left alone when its chat changed it meanwhile."""
+    The writes hold the task ledgers' lock. Under it each ledger is read again, and left alone when its chat
+    changed it meanwhile. When another writer holds the lock longer than TASKS_LOCK_WAIT, the close writes
+    nothing, not even its stamp, so the next prompt runs it."""
     at = now() if at is None else at
     stamp_path = files.state_path(AUTO_CLOSE)
     stamp = read(stamp_path)
     if isinstance(stamp, dict) and is_number(stamp.get("time")) and 0 <= at - stamp["time"] < CLOSE_EVERY:
         return []
-    write(stamp_path, {"time": at})
     ledgers = task_ledgers()
+    due = close_stale(ledgers, card_files(), at)
     written = []
-    for session, tasks in close_stale(ledgers, card_files(), at).items():
-        if ledger_file(session) == ledgers[session]:
-            write_ledger(session, tasks, changed=ledgers[session][0])
-            written.append(session)
+    try:
+        with tasks_locked():
+            write(stamp_path, {"time": at})
+            for session, tasks in due.items():
+                if ledger_file(session) == ledgers[session]:
+                    write_ledger(session, tasks, changed=ledgers[session][0])
+                    written.append(session)
+    except TimeoutError:
+        return []
     return written
 
 
@@ -453,11 +475,12 @@ def unread_for_user(counts, names):
                                 if not any(sessions.same_name(to, name) for name in names))
 
 
-def load(at=None, notice=True, unread=None):
+def load(at=None, notice=True, unread=None, keep_open=False):
     """The board as data. With notice, a chat that just went offline gets its strip line once.
 
     unread is mail.unread_counts(), which load reads itself when it is None. Each card gets its
-    chat's unread notes, and counters["unread"] the user's (unread_for_user)."""
+    chat's unread notes, and counters["unread"] the user's (unread_for_user). keep_open is whether the close
+    is on (close_runs), which keeps a gone chat's open tasks until the close has closed them."""
     at = now() if at is None else at
     unread = mail.unread_counts(at=at) if unread is None else unread
     here = machine()
@@ -491,7 +514,7 @@ def load(at=None, notice=True, unread=None):
     for session, row in by_session.items():
         if session and session not in cards:
             cards[session] = card_for_row(row, here)
-    prune_ledgers(cards, at)
+    prune_ledgers(cards, at, keep_open)
     for session, card in cards.items():
         tasks = [] if card["machine"] != here else ordered(ledger(session))
         if card["state"] == "needs_you":

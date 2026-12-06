@@ -29,6 +29,7 @@ NO_CHAT = ("board task could not find its chat, because none of its parent proce
            "Name the chat with --session <id>.")
 BAD_SESSION = ("This session id has no letter, digit, - or _ in it. "
                "Name the chat with --session <id>, using an id from board --json.")
+LEDGER_BUSY = "The task list did not change, because another step was still writing it. Run board task again."
 TASKS_OFF = "The task list is off. The user can turn it on by saying \"turn on chat_board.tasks\"."
 
 
@@ -38,26 +39,29 @@ def runs(flag_id):
 
 
 def change_tasks(session, verb, text):
-    tasks = board.ledger(session)
-    at = board.now()
-    found = next((task for task in tasks if task.get("text") == text and task.get("state") != "done"), None)
-    if verb == "add":
-        if found is None:
-            tasks.append({"text": text, "state": "queued", "time": at, "from": "hub"})
-    elif verb == "now":
-        for task in tasks:
-            if task.get("state") == "working" and task is not found:
-                task.update(state="queued", time=at)
-        if found is None:
-            tasks.append({"text": text, "state": "working", "time": at, "from": "hub"})
-        else:
-            found.update(state="working", time=at)
-    elif verb == "done":
-        if found is None:
-            tasks.append({"text": text, "state": "done", "time": at, "from": "hub"})
-        else:
-            found.update(state="done", time=at)
-    board.write_ledger(session, tasks)
+    """Change the chat's ledger. The read and the write hold the task ledgers' lock, so a close that writes the
+    same ledger meanwhile does not lose the change. Raises TimeoutError when another writer holds the lock."""
+    with board.tasks_locked():
+        tasks = board.ledger(session)
+        at = board.now()
+        found = next((task for task in tasks if task.get("text") == text and task.get("state") != "done"), None)
+        if verb == "add":
+            if found is None:
+                tasks.append({"text": text, "state": "queued", "time": at, "from": "hub"})
+        elif verb == "now":
+            for task in tasks:
+                if task.get("state") == "working" and task is not found:
+                    task.update(state="queued", time=at)
+            if found is None:
+                tasks.append({"text": text, "state": "working", "time": at, "from": "hub"})
+            else:
+                found.update(state="working", time=at)
+        elif verb == "done":
+            if found is None:
+                tasks.append({"text": text, "state": "done", "time": at, "from": "hub"})
+            else:
+                found.update(state="done", time=at)
+        board.write_ledger(session, tasks)
     return tasks
 
 
@@ -86,7 +90,11 @@ def task_command(args):
         print(f"board task {args.verb} needs the task, such as board task {args.verb} \"fix login\".",
               file=sys.stderr)
         return 2
-    change_tasks(session, args.verb, text)
+    try:
+        change_tasks(session, args.verb, text)
+    except TimeoutError:
+        print(LEDGER_BUSY, file=sys.stderr)
+        return 1
     return 0
 
 
@@ -105,7 +113,7 @@ def main(argv):
             return 2
         args.verb, args.words = args.rest[0], args.rest[1:]
         return task_command(args)
-    data = board.load()
+    data = board.load(keep_open=runs(board.CLOSE_FLAG))
     plain = board.plain_wanted(args.plain)
     if args.view == "show":
         if not args.rest:
