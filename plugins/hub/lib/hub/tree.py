@@ -160,6 +160,9 @@ def _check_node(node, problems, part_dir):
             runs_in = spec.get("runs_in", TOOLS)
             if not isinstance(runs_in, list) or any(tool not in TOOLS for tool in runs_in):
                 problems.append(f"{where}: {node.id}: handlers.{event}.runs_in names an unknown tool in {runs_in!r}")
+            needs = spec.get("needs", [])
+            if not isinstance(needs, list) or any(not isinstance(need, str) for need in needs):
+                problems.append(f"{where}: {node.id}: handlers.{event}.needs must be a list of flag ids")
         if node.handlers and not os.path.isfile(os.path.join(part_dir, "handler.py")):
             problems.append(f"{where}: {node.id}: handlers are named but handler.py is missing")
     elif node.kind not in NODE_KINDS:
@@ -277,6 +280,12 @@ def load(parts_dir):
                 problems.append(f"{node.source}: {node.id}: needs names an unknown id {need!r}")
             elif need == node.id:
                 problems.append(f"{node.source}: {node.id}: a flag can not need itself")
+    for part in parts:
+        for event, spec in part.handlers.items():
+            needs = spec.get("needs", []) if isinstance(spec, dict) else []
+            for need in needs if isinstance(needs, list) else []:
+                if isinstance(need, str) and need not in tree.nodes:
+                    problems.append(f"{part.source}: {part.id}: handlers.{event}.needs names an unknown id {need!r}")
     owners = {}
     for part in parts:
         for name in part.data.get("commands", {}) if isinstance(part.data.get("commands"), dict) else {}:

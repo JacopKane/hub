@@ -34,6 +34,10 @@
 # chat is seen. At Stop, such a marker starts it only for a chat that has
 # its own mark there, since the coordinator checks no other chat's reply end.
 # The coordinator's handler writes and prunes coordinator_chats.
+# A tool marker is skipped only when every part it names may skip the call:
+# the coordinator while no chat with its name may run, and the setup guard
+# on a Bash call whose input has no git or gh in it. Any other part, or an
+# empty marker, starts the dispatcher.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -57,6 +61,10 @@ asleep() {  # whether the marker $1 names only the coordinator, and no chat with
   first= second=
   { read -r first; read -r second; } < "$1" || :
   [ "$first" = coordinator ] && [ -z "$second" ] || return 1
+  no_coordinator_chat
+}
+
+no_coordinator_chat() {  # whether no chat in coordinator_chats may run
   for chat in "$state/coordinator_chats"/*; do
     [ -e "$chat" ] || break
     pid=
@@ -131,8 +139,24 @@ named_tool() {  # starts the dispatcher unless the call's tool surely has no mar
   tool=${rest%%'"'*}
   case $tool in ''|*[!A-Za-z0-9_-]*) dispatch ;; esac
   if [ -e "$tools/$tool" ]; then
-    asleep "$tools/$tool" || dispatch
+    tool_asleep "$tools/$tool" "$tool" || dispatch
   fi
+}
+
+tool_asleep() {  # whether every part the tool marker $1 names surely has nothing to do with this call of tool $2
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  named=
+  while IFS= read -r part || [ -n "$part" ]; do
+    named=1
+    case $part in
+      coordinator) no_coordinator_chat || return 1 ;;
+      setup_guard)
+        [ "$2" = Bash ] || return 1
+        case $input in *git*|*gh*) return 1 ;; esac ;;
+      *) return 1 ;;
+    esac
+  done < "$1"
+  [ -n "$named" ]
 }
 
 [ "$event" = Stop ] && mark_turn_end

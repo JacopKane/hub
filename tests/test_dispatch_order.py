@@ -468,6 +468,42 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
         assert tool_marker(home, "Bash") is None and group.python_starts() == 1
 
 
+def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_filled_in(home):
+    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+    from hub import tree
+
+    part_folder = os.path.join(home.plugin, "parts", "demo_needs")
+    part = {"id": "demo_needs", "family": "tools", "kind": "hook", "default": "on", "never_offered": True,
+            "runs_in": ["claude_code"], "does": "A made-up part whose Bash handler needs its own text option",
+            "handlers": {"PreToolUse": {"tools": ["Bash"], "needs": ["demo_needs.target"]}},
+            "children": [{"id": "target", "kind": "option", "type": "text", "default": "",
+                          "does": "Empty until the user fills it in"}]}
+    with given("hub as it ships, plus a part that is on and whose Bash handler needs its empty text option"):
+        home.install()
+        home.write_json(os.path.join(part_folder, "part.json"), part)
+        with open(os.path.join(part_folder, "handler.py"), "w") as handle:
+            handle.write("def handle(event, hook_input, flags, answer):\n    pass\n")
+        home.step("apply")
+    with then("the part runs, but it has no handler and no Bash marker"):
+        assert home.show("--all")["flags"]["demo_needs"]["runs"]
+        handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
+        assert "demo_needs" not in [entry["part"] for entry in handlers.get("PreToolUse", [])]
+        assert tool_marker(home, "Bash") == ["coordinator"]
+    with when("the user fills in the option"):
+        home.step("set", "demo_needs.target", "example/hub")
+    with then("the handler loads, and the Bash marker names the part"):
+        handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
+        assert "demo_needs" in [entry["part"] for entry in handlers["PreToolUse"]]
+        assert "demo_needs" in tool_marker(home, "Bash")
+    with when("a handler's needs name an id no part has"):
+        part["handlers"]["PreToolUse"]["needs"] = ["demo_needs.nothing"]
+        home.write_json(os.path.join(part_folder, "part.json"), part)
+    with then("the tree does not load, and the problem names the file and the id"):
+        with pytest.raises(tree.TreeError) as failure:
+            tree.load(os.path.join(home.plugin, "parts"))
+        assert os.path.join("demo_needs", "part.json") in str(failure.value)
+        assert "handlers.PreToolUse.needs names an unknown id 'demo_needs.nothing'" in str(failure.value)
+
 
 # Code a Bash call never needs: the cleanup of old background jobs, the on and off commands of a part, and
 # the code that changes a setting. Each would slow every Bash call that the guards check and let through.

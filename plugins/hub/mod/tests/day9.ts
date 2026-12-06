@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 11,
-    "parts_total": 30,
+    "parts_on": 12,
+    "parts_total": 31,
     "start_text": 2472
   },
   "strip": [
@@ -456,8 +456,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "gates",
-      "parts_on": 1,
-      "parts_total": 2,
+      "parts_on": 2,
+      "parts_total": 3,
       "parts": [
         {
           "id": "chrome_lock",
@@ -509,6 +509,23 @@ export const DAY9: HubScreen = /* json */ {
               "stage": null
             }
           ]
+        },
+        {
+          "id": "setup_guard",
+          "name": "setup_guard",
+          "depth": 0,
+          "does": "For hub maintainers. Keeps a new hook, script, agent, command or shared skill out of the personal Claude config repo, so it lands in the hub plugin and every hub user gets it. Without hub_repo it does nothing.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
         }
       ]
     },
