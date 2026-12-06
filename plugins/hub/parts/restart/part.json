@@ -21,6 +21,12 @@
      "default": "auto",
      "does": "Where to look for chats. auto looks in tmux panes and iTerm tabs, tmux or iterm in only one, and plain in none, which holds every chat."},
     {"id": "wait_minutes", "kind": "option", "type": "number", "default": 10,
-     "does": "How long a restart waits for each chat to become safe to stop."}
+     "does": "How long a restart waits for each chat to become safe to stop."},
+    {"id": "alert", "kind": "behavior", "default": "on", "cost": "per use",
+     "does": "When the calling chat ends NOT BACK, a notification with a sound says so on macOS, and its tab shows a line that names the report when only a shell is in front there."},
+    {"id": "progress_file", "kind": "option", "type": "text", "default": "",
+     "does": "An absolute path where a restart writes its progress at each stage, for a status band. A file that holds anything else is left alone. Empty is off."},
+    {"id": "leftovers_command", "kind": "option", "type": "text", "default": "",
+     "does": "A command whose output the final report lists, such as one that lists processes that ended chats left running. It runs without a shell, and only when permissions.allow in Claude Code's settings.json holds exactly Bash(<command>). Empty is off."}
   ]
 }

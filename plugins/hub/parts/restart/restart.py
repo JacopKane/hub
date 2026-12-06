@@ -60,6 +60,17 @@ after that also when no turn has ended for HUB_RESTART_RECHECK seconds. When
 any step failed, the calling chat is held, so it stays up to deal with the
 failure; if it exited by hand, it is resumed in its tab all the same.
 
+Extras. Lines on a chat's screen that look like a pop-up or a side note
+(POPUP) are saved to popups.txt in the run folder before the stop, and the
+report names that file. With restart.alert on, a calling chat that ends NOT
+BACK gets a notification with a sound on macOS, and, when only a shell is in
+front in its tab, a no-op `: '<line>'` typed there that names the report.
+restart.progress_file, an absolute path, gets a progress record at each
+stage, written only while the file is missing or already holds one.
+restart.leftovers_command runs once at the end, without a shell, and only
+when permissions.allow in Claude Code's settings.json holds exactly
+Bash(<command>); the final report lists its output.
+
 The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
 HUB_RESTART_RESUME_WAIT, HUB_RESTART_STILL, HUB_RESTART_CALLER_WAIT,
@@ -70,6 +81,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -79,7 +91,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files, resolve, sessions  # noqa: E402
+from hub import files, links, resolve, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -139,6 +151,9 @@ EXIT_DIALOG = "Background work is running"
 # A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
 JOBS = re.compile(r"(?<!← )\b\d+ (shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
 VERSION = re.compile(r"\d+(?:\.\d+)+")
+POPUP = re.compile(r"Heads up|side agent|You should know", re.I)  # pop-up and side-note lines kept before a stop
+PROGRESS_TITLE = "Claude restart"  # a progress file holding a record with another title is never written over
+ALERT_TITLE = "hub restart"
 
 
 def log(text):
@@ -159,11 +174,14 @@ def call(args, timeout=60, **options):
 
 # flags and answers
 
+CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "alert", "progress_file", "leftovers_command")
+
+
 def flag_values(cwd=None):
     """{flag id: value or None} for the restart part and its children, None when a flag does not run."""
     section = resolve.current(cwd)["tools"]["claude_code"]["flags"]
     found = {}
-    for flag_id in (PART, f"{PART}.ask_first", f"{PART}.upgrade", f"{PART}.terminal", f"{PART}.wait_minutes"):
+    for flag_id in (PART, *(f"{PART}.{child}" for child in CHILDREN)):
         record = section.get(flag_id) or {}
         found[flag_id] = record.get("value") if record.get("runs") else None
     return found
@@ -446,9 +464,75 @@ def print_plan(rows, options):
 resume_command = sessions.resume_command
 
 
-def text(name, **values):
-    with open(os.path.join(HERE, "text", name), encoding="utf-8") as handle:
+def text(file_name, **values):
+    with open(os.path.join(HERE, "text", file_name), encoding="utf-8") as handle:
         return " ".join(handle.read().split()).format(**values)
+
+
+def popup_lines(screen):
+    """The lines of a saved screen that look like a pop-up or a side note, stripped."""
+    return [line.strip() for line in (screen or "").splitlines() if POPUP.search(line)]
+
+
+def popups_text(popups):
+    """popups.txt: a "## <name>" heading and its lines for each chat, in the order they were saved."""
+    return "".join(f"## {name}\n" + "\n".join(lines) + "\n" for name, lines in popups.items())
+
+
+def progress_record(status, note, done, total, now):
+    """The progress record a status band reads: running, done or failed, with the chats done of the total."""
+    return {"title": PROGRESS_TITLE, "status": status, "note": note,
+            "phases": [{"label": "chats", "done": done, "total": total}],
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+
+
+def is_progress_record(text):
+    """Whether a file's text is a restart progress record, so a run may write over it."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("title") == PROGRESS_TITLE
+
+
+def progress_path(value):
+    """The progress file for an option value: an absolute path, ~ allowed, else None."""
+    path = os.path.expanduser((value or "").strip())
+    return path if os.path.isabs(path) else None
+
+
+def allow_rule_in(settings, command):
+    """Whether Claude Code settings allow exactly Bash(<command>). Any other rule, wider or narrower, does not count."""
+    permissions = settings.get("permissions") if isinstance(settings, dict) else None
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    return isinstance(allow, list) and f"Bash({command})" in allow
+
+
+def claude_settings():
+    """Claude Code's own settings.json as a dict, or {} when it is missing or unreadable."""
+    try:
+        return files.read_json(os.path.join(links.claude_dir(), "settings.json"), {}) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def command_words(command):
+    """The command split as a shell would, with a leading ~ expanded, or None when its quotes do not close."""
+    try:
+        return [os.path.expanduser(word) if word.startswith("~") else word for word in shlex.split(command)]
+    except ValueError:
+        return None
+
+
+def leftover_lines(command, allowed, ran):
+    """The report lines for the leftovers command. ran is its (exit code, output), or None when it did not run."""
+    if not allowed:
+        return [text("leftovers_skipped.md", command=command)]
+    code, output = ran
+    if code != 0:
+        return [text("leftovers_failed.md", code=code, command=command)]
+    listed = [line.rstrip() for line in output.splitlines() if line.strip()]
+    return [text("leftovers_heading.md"), *listed] if listed else []
 
 
 def runs_claude(words):
@@ -533,9 +617,15 @@ def runs(pid):
 
 
 class Run:
-    def __init__(self, options, folder):
+    def __init__(self, options, folder, values=None):
         self.options = options
         self.folder = folder
+        self.values = values or {}
+        self.popups = {}  # chat name: its pop-up lines from the last save
+        self.progress_file = self.progress_target()
+        self.progress_kept = None  # a progress file that holds something else, left as it was
+        self.leftovers = None  # the leftovers command's report lines, once it has run
+        self.todo = []
         self.shutdown = getattr(options, "shutdown", False)
         self.verb = "stopped" if self.shutdown else "restarted"  # for the HELD lines
         self.results = {}
@@ -629,6 +719,80 @@ class Run:
             saved = terminal.screen(row["location"]) or ""
         row["screen_file"] = self.path(f"{row['name']}-screen.txt")
         files.write_text(row["screen_file"], saved)
+        found = popup_lines(saved)
+        if found:
+            self.popups[row["name"]] = found
+            files.write_text(self.path("popups.txt"), popups_text(self.popups))
+
+    def progress_target(self):
+        """The progress file to write, or None when the option is empty or not an absolute path."""
+        value = (self.values.get(f"{PART}.progress_file") or "").strip()
+        if not value:
+            return None
+        path = progress_path(value)
+        if path is None:
+            log(f"progress file {value} is not an absolute path, so no progress is written")
+        return path
+
+    def progress(self, status, note):
+        """Write the progress record, unless the file holds something else. A failed write never stops the run."""
+        if not self.progress_file or self.progress_kept:
+            return
+        done = len([row for row in self.todo if row["name"] in self.results])
+        try:
+            existing = None if os.path.isdir(self.progress_file) else files.read_text(self.progress_file)
+            if os.path.isdir(self.progress_file) or (existing is not None and not is_progress_record(existing)):
+                self.progress_kept = self.progress_file
+                log(f"progress file {self.progress_file} holds something else, so it is left as it was")
+                return
+            files.write_json(self.progress_file, progress_record(status, note, done, len(self.todo), time.time()))
+            log(f"progress: {status}, {note}")
+        except OSError as error:
+            log(f"progress file {self.progress_file} could not be written ({error}), so no more progress is written")
+            self.progress_file = None
+
+    def progress_end(self):
+        """The last progress record: done when every chat is back or stopped, else failed with the names to look at."""
+        needs_look = [name for name, result in self.results.items()
+                      if result.startswith("HELD") or "NOT BACK" in result or "NOT RESUMED" in result]
+        needs_look += [problem for problem in self.problems if problem not in needs_look]
+        if needs_look:
+            self.progress("failed", "done, needs a look: " + ", ".join(needs_look))
+        else:
+            self.progress("done", "all chats stopped" if self.shutdown else "all chats back")
+
+    def run_leftovers(self):
+        """Run the leftovers command once, only behind its exact allow rule, and keep its report lines."""
+        command = (self.values.get(f"{PART}.leftovers_command") or "").strip()
+        if not command or self.leftovers is not None:
+            return
+        allowed = allow_rule_in(claude_settings(), command)
+        ran = None
+        if allowed:
+            words = command_words(command)
+            if not words:
+                log(f"leftovers: the quotes in {command} do not close, so it did not run")
+            ran = call(words, timeout=60) if words else (127, "")
+        log(f"leftovers: {'exit ' + str(ran[0]) if ran else 'skipped, no exact allow rule'}")
+        self.leftovers = leftover_lines(command, allowed, ran)
+
+    def alert_not_back(self, row):
+        """The calling chat is not back: the report first, then a notification and a line in its tab.
+
+        Nobody reads the report while the calling chat is down, so this is how
+        the user finds out. The line is the no-op `:` with the text quoted, and
+        it is typed only when a lone shell is in front in the tab.
+        """
+        self.report(self.rows)
+        if self.values.get(f"{PART}.alert") != "on":
+            return
+        if terminal.notify(ALERT_TITLE, text("not_back_alert.md", name=row["name"])):
+            log(f"{row['name']}: NOT BACK alert shown")
+        if row["kind"] != "interactive" or other_chat_in_tab(row) or program_in_front(row):
+            return
+        line = ": " + shlex.quote(text("not_back_tab.md", name=row["name"], report=self.path("report.md")))
+        if terminal.type_into(row["location"], line):
+            log(f"{row['name']}: NOT BACK line typed in its tab")
 
     def box(self, row, wanted, seconds=3):
         """The input box text, read until it equals wanted or the seconds pass, since a terminal may draw late."""
@@ -939,17 +1103,25 @@ class Run:
             lines.append(f"\nThese chats were stopped and are not back yet ({self.path('stopped.json')}). "
                          "Once one has exited, resume it with its command:")
             lines += [f"- {row['name']}: {resume_command(row)}" for row in self.stopped.values()]
+        if os.path.exists(self.path("popups.txt")):
+            lines.append("\n" + text("popups_saved.md", path=self.path("popups.txt")))
+        if self.progress_kept:
+            lines.append("\n" + text("progress_kept.md", path=self.progress_kept))
+        if self.leftovers:
+            lines.append("\n" + "\n".join(self.leftovers))
         files.write_text(self.path("report.md"), "\n".join(lines) + "\n")
 
     def go(self, rows):
         self.rows = rows
-        todo = [row for row in rows if row["action"] in TO_DO]
+        todo = self.todo = [row for row in rows if row["action"] in TO_DO]
         for row in rows:
             if row["action"] not in TO_DO:
                 self.results[row["name"]] = row["why"]
         note = ""
+        self.progress("running", "starting")
         try:
             for row in [row for row in todo if not row["caller"]]:
+                self.progress("running", f"stopping {row['name']}")
                 why = self.stop_chat(row)
                 if row.get("by_hand"):
                     continue
@@ -962,6 +1134,7 @@ class Run:
                 elif not self.options.upgrade:
                     self.results[row["name"]] = self.resume(row, note)
             if self.options.upgrade:
+                self.progress("running", "upgrading Claude Code")
                 note = self.upgrade()
         except Exception as error:  # every stopped chat must still come back
             log(f"error: {error!r}" + ("" if self.shutdown else "; resuming every stopped chat"))
@@ -978,7 +1151,13 @@ class Run:
             self.resume_late(note)
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
+        self.finish(rows)
+
+    def finish(self, rows):
+        """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
+        self.run_leftovers()
         self.report(rows)
+        self.progress_end()
 
     def stop_caller(self, row, note):
         name = row["name"]
@@ -990,6 +1169,7 @@ class Run:
             self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
                 "restarted last (the calling chat)"
             self.report(self.rows)
+            self.progress("running", f"{'stopping' if self.shutdown else 'restarting'} {name} last")
             why = self.caller_turns(row)
             if why and row["session"] in self.stopped:
                 end = time.time() + CALLER_WAIT  # it got /exit, and no one else is left to resume it
@@ -1016,11 +1196,14 @@ class Run:
                 self.results[name] = ("NOT RESUMED, it exited by hand and something else runs in its tab, "
                                       f"so nothing was typed. Resume it by hand: {resume_command(row)}")
                 self.problems.append(name)
+                self.alert_not_back(row)
                 return
             log(f"{name}: exited by hand, so it is resumed in its tab")
             self.stopped[row["session"]] = row
             self.journal()
         self.results[name] = "restarted last (the calling chat): " + self.resume(row, note)
+        if row.get("resume_failed"):
+            self.alert_not_back(row)
 
     def caller_down(self, row):
         """Shutdown: the calling chat has exited. Its tab is closed only when the run's own /exit stopped it."""
@@ -1142,7 +1325,7 @@ def run(options, values, rows):
     if shutil.which("caffeinate"):  # keeps a Mac awake until this run ends
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    restart = Run(options, run_folder)
+    restart = Run(options, run_folder, values)
     callers = [row["session"] for row in rows if row["caller"] and row["action"] in TO_DO]
     try:
         # Each chat may be waited on for the full wait, so the mark lasts that long at most.
@@ -1152,7 +1335,8 @@ def run(options, values, rows):
         restart.go(rows)
     except Exception as error:  # the report and result must still be written
         log(f"error: {error!r}")
-        restart.report(rows)
+        restart.problems.append(f"error {type(error).__name__}")
+        restart.finish(rows)
     finally:
         for session in callers:
             clear_pending(session)
