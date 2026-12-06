@@ -34,7 +34,6 @@ NAME_PROMPTS = 10  # prompts a launched name may take to show in the listing
 BUSY_STATES = ("running", "held", "waiting_on_chat")  # a chat's own open task on the task list
 MESSAGE_FROM = re.compile(r'<cross-session-message\b[^>]*\bfrom-name="([^"]+)"')
 IDLE_NOTICE = re.compile(r'\[Cross-session idle notice\]\s*"([^"]+)"')
-RESUME = re.compile(r"hub_switch\.py['\"]?\s+chats\s+resume\s+([A-Za-z0-9_-]+)")
 
 
 def number(value):
@@ -234,8 +233,3 @@ def launched_name(words):
         if token.startswith("--name="):
             return token[len("--name="):].strip("'\"`") or None
     return None
-
-
-def resumed_session(command):
-    found = RESUME.search(command) if isinstance(command, str) else None
-    return found.group(1) if found else None

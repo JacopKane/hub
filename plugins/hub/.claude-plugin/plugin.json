@@ -1,6 +1,6 @@
 {
   "name": "hub",
-  "version": "0.20.44",
+  "version": "0.20.45",
   "description": "One settings file for the parts of your Claude Code setup, each with its own switch.",
   "author": {"name": "JacopKane"},
   "license": "MIT",

@@ -291,6 +291,47 @@ def test_looking_first_means_no_stop(home, chats):
         assert agent_look.ran and agent_launch.refused
 
 
+def test_a_look_through_a_shell_variable_or_any_path_counts(home, chats):
+    with given("LOBBY coordinates and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+        script = step_path(home)
+    looks = {
+        "the step put in P and run as \"$P\"": f'P={script}\npython3 -I "$P" chats find order',
+        "the step put in P and run as ${P}": f"export P='{script}'; python3 -I ${{P}} chats resume {ORDERS}",
+        "the step's quoted full path": f'python3 -I "{script}" chats find order',
+        "a relative path from the step's folder": f"cd {os.path.dirname(script)} && python3 -I hub_switch.py chats find order",
+    }
+    for shape, command in looks.items():
+        with when(f"a new prompt, and LOBBY looks with {shape}, then starts a worker"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt="next one")
+            looked = chats.tool("LOBBY", "Bash", {"command": command})
+            worker = chats.tool("LOBBY", "Agent", WORKER)
+        with then("both run, since LOBBY looked first"):
+            assert looked.ran and worker.ran, shape
+    not_looks = {
+        "a variable that holds another script": f'P={script}; Q=/opt/tools/find.py; python3 -I "$Q" chats find order',
+        "a variable set in no earlier part of the call": 'python3 -I "$P" chats find order',
+        "a read of the step's own file": f"grep -n 'chats find' {script}",
+        "a script whose name only ends in the step's name": "P=/opt/tools/old_hub_switch.py; "
+                                                           'python3 -I "$P" chats find order',
+    }
+    for shape, command in not_looks.items():
+        with when(f"a new prompt, and LOBBY runs {shape}, then starts a worker"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt="other things")
+            ran = chats.tool("LOBBY", "Bash", {"command": command})
+            worker = chats.tool("LOBBY", "Agent", WORKER)
+        with then("the command runs but is no look, so the worker is refused"):
+            assert ran.ran and worker.refused, shape
+    with when("a new prompt, and LOBBY's own agent looks through P, then LOBBY starts a worker"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="more")
+        agent_look = chats.tool("LOBBY", "Bash", {"command": f'P={script}\npython3 -I "$P" chats find order'},
+                                agent_id="agent-1")
+        worker = chats.tool("LOBBY", "Agent", WORKER)
+    with then("the agent's look does not count, so LOBBY's worker is refused"):
+        assert agent_look.ran and worker.refused
+
+
 def test_nothing_to_bring_back_changes_nothing(home, chats):
     with given("LOBBY coordinates, API is a topic chat, and ORDERS closed an hour ago"):
         lobby_coordinates(home, chats)
