@@ -19,6 +19,13 @@ With `restart.ask_first` off, a chat that is idle with nothing to lose restarts 
 
 With `--auto`, every chat comes back with `--permission-mode auto`. This replaces any permission mode or skip-permissions flag the chat had. It never gives a chat `bypassPermissions` or `dontAsk`.
 
+## Extras
+
+- Lines on a chat's screen that look like a pop-up or a side note are saved to `popups.txt` in the run folder before the stop. The report names the file. Read it after you come back.
+- `restart.alert` is on by default. When you, the calling chat, end NOT BACK, a notification with a sound says so on macOS, and your tab shows a line that names the report when only a shell is in front there. "turn off restart.alert" stops both.
+- `restart.progress_file` is empty by default. Set it to an absolute path, with "set restart.progress_file to <path>", and each stage writes a progress record there for a status band. A file that holds anything else is left as it was, and the report says so.
+- `restart.leftovers_command` is empty by default. Set it to a command that lists processes that ended chats left running, and the final report lists its output. It runs once, without a shell, and only when `permissions.allow` in Claude Code's `settings.json` holds exactly `Bash(<the command>)`. Otherwise the report says it was skipped and names the rule.
+
 ## When you shut the chats down
 
 Use a shutdown when the user wants every chat closed, for example before a Claude Code update. It works like a restart, with these changes.

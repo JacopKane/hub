@@ -14,6 +14,9 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.footer    more footer words, such as "← 1 agent" or "7 agents"
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
+    status/<name>.note      a line drawn above the input box, such as a pop-up or side note
+    status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
+                            and exits 1 at once, so it never comes back
     events.jsonl            start, resume, stop, sent, upgrade, in the order they happened
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
@@ -135,6 +138,7 @@ def draw(name, text):
     if status == "waiting":
         lines += ["Do you want to proceed?", f"{PROMPT} 1. Yes", "  2. No", "Enter to select · Esc to cancel"]
     else:
+        lines += [read(name + ".note"), ""] if read(name + ".note") else []
         lines += [RULE, f"{PROMPT} {text}", RULE]
         footer = "✻ Working (esc to interrupt)" if status == "busy" else "? for shortcuts"
         if read(name + ".footer"):
@@ -162,6 +166,10 @@ def interactive(words):
     options, _flags, prompt = parse(words)
     session = options.get("--resume") or options["--session-id"]
     name = options.get("-n") or options.get("--name") or session[:8]
+    if "--resume" in options and os.path.exists(os.path.join(FOLDER, "status", name + ".resume-fails")):
+        event("resume-failed", name=name, session=session)
+        print(f"No conversation found with session ID: {session}", file=sys.stderr)
+        sys.exit(1)
     if "--resume" in options and os.path.exists(os.path.join(FOLDER, "status", name + ".drops-name")):
         name = session[-8:]
     session_start(session, name, "resume" if "--resume" in options else "startup")

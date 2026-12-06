@@ -8,6 +8,7 @@
     open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there
     focus(location)             brings that pane or tab to the front
     close(location, tty)        closes that pane or tab, only while it still holds that tty
+    notify(title, text)         shows a notification with a sound on macOS; elsewhere it does nothing
     processes_on(tty)           [(pid, words)] of every process in that terminal now
                                 (foreground=True: only its foreground process group,
                                 parents=True: [(pid, parent pid, words)])
@@ -19,6 +20,7 @@ osascript. A plain terminal has no location, so a restart holds those chats
 and names them. A part never calls tmux or osascript itself.
 """
 import os
+import platform
 import shutil
 import subprocess
 
@@ -249,6 +251,15 @@ def open_tab(next_to, line):
         return _iterm(next_to["session"], 'tell each_window to set new_tab to (create tab with default profile)\n'
                                           f'    tell current session of new_tab to write text {_applescript_string(typed)}')
     return False
+
+
+def notify(title, text):
+    """Show a notification with the Basso sound on macOS. Returns whether it was shown; elsewhere it does nothing."""
+    if platform.system() != "Darwin":
+        return False
+    shown = _run(["osascript", "-e", f"display notification {_applescript_string(text)} with title "
+                                    f"{_applescript_string(title)} sound name \"Basso\""])
+    return bool(shown) and shown.returncode == 0
 
 
 def press(location, key):

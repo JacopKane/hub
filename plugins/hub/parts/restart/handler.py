@@ -36,6 +36,5 @@ def load_restart():
 def doctor(flags):
     restart = load_restart()
     values = {flag_id: flags.value(flag_id) for flag_id in
-              (restart.PART, *(f"{restart.PART}.{child}" for child in ("ask_first", "upgrade", "terminal",
-                                                                     "wait_minutes")))}
+              (restart.PART, *(f"{restart.PART}.{child}" for child in restart.CHILDREN))}
     return restart.doctor_lines(values)
