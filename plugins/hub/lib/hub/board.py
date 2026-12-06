@@ -17,6 +17,7 @@ nothing.
 
 The clock is HUB_NOW when it is set, so tests pass a fixed time.
 """
+import functools
 import json
 import os
 import socket
@@ -34,15 +35,25 @@ DOCTOR_LAST = "doctor-last.json"
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
 
 STATES = ["needs_you", "busy", "idle", "offline"]  # the card order, which is the counter order
-TASK_STATES = ["needs_you", "working", "queued", "done"]  # the task columns
-ICON_OF = {"needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
+TASK_STATES = ["needs_you", "working", "queued", "done"]  # the states a task row can hold
+COLUMNS = TASK_STATES + ["closed"]  # the task columns. A done row that closed on its own goes under closed
+ICON_OF = {"closed": "closed", "needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
            "queued": "waiting", "done": "done", "failed": "failed", "unread": "unread", "time": "time"}
 WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "offline",
-         "working": "working", "queued": "queued", "done": "done", "unread": "unread"}
+         "working": "working", "queued": "queued", "done": "done", "closed": "closed", "unread": "unread"}
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",
                   "needs_input": "needs_you", "blocked": "needs_you"}
 DONE_HOURS = 24
 LEDGER_DAYS = 7
+CLOSE_DAYS = 7  # a task left unchanged this many days closes on its own
+CLOSE_EVERY = 3600  # seconds between two runs of the close
+CLOSED = f"unchanged {CLOSE_DAYS} days"  # why a closed task closed, kept on its row
+QUIET = ("idle", "offline")  # the card states in which a chat's working task can close
+AUTO_CLOSE = os.path.join(FOLDER, "auto_close.json")  # when the close last ran
+CLOSE_FLAG = "chat_board.tasks.auto_close"
+TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
+TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
+CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
 STRIP_LINES = 5
@@ -240,24 +251,68 @@ def keep_listing(rows):
 
 # tasks
 
-def ledger(session):
-    """The chat's tasks. A task with no text is dropped, and each text is one plain line."""
+def file_time(path):
+    try:
+        return os.path.getmtime(path)
+    except (OSError, TypeError):
+        return None
+
+
+def task_of(task, ledger_time):
+    """One plain row of a ledger. A done row keeps why it closed and whether its chat was told."""
+    state = task.get("state") if task.get("state") in ("queued", "working", "done") else "queued"
+    row = {"text": clean(task["text"]), "state": state,
+           "time": task["time"] if is_number(task.get("time")) else ledger_time,
+           "from": clean(task.get("from"), 20) or "hub"}
+    closed = clean(task.get("closed"), 40) if state == "done" and isinstance(task.get("closed"), str) else ""
+    return dict(row, closed=closed, told=task.get("told") is True) if closed else row
+
+
+def tasks_of(data, ledger_time):
+    """The rows of a ledger file's data. A task with no text is dropped, and each text is one plain line."""
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    return [task_of(task, ledger_time) for task in (tasks if isinstance(tasks, list) else [])
+            if isinstance(task, dict) and clean(task.get("text")) != ""]
+
+
+def ledger_time_of(data, path):
+    """When the chat last changed its ledger: the time a write by the close kept, else the ledger's own time, else
+    the file's."""
+    data = data if isinstance(data, dict) else {}
+    return next((data[key] for key in ("changed", "time") if is_number(data.get(key))), file_time(path))
+
+
+def ledger_file(session):
+    """The chat's ledger as (when the chat last changed it, its tasks), with now when neither the ledger nor its
+    file has a time. A task with no valid time takes the ledger's time."""
     path = ledger_path(session)
     data = read(path) if path else None
-    tasks = data.get("tasks") if isinstance(data, dict) else None
-    found = []
-    for task in tasks if isinstance(tasks, list) else []:
-        if not isinstance(task, dict) or clean(task.get("text")) == "":
-            continue
-        found.append({"text": clean(task["text"]),
-                      "state": task.get("state") if task.get("state") in ("queued", "working", "done") else "queued",
-                      "time": task["time"] if is_number(task.get("time")) else now(),
-                      "from": clean(task.get("from"), 20) or "hub"})
-    return found
+    ledger_time = ledger_time_of(data, path)
+    ledger_time = now() if ledger_time is None else ledger_time
+    return ledger_time, tasks_of(data, ledger_time)
 
 
-def write_ledger(session, tasks):
-    write(ledger_path(session), {"session": safe(session), "time": now(), "tasks": tasks})
+def ledger(session):
+    """The chat's tasks."""
+    return ledger_file(session)[1]
+
+
+def write_ledger(session, tasks, changed=None):
+    """Write the chat's ledger. A write that is not the chat's own, such as the close, passes changed, the time the
+    chat last changed it, so the close does not count as a change."""
+    data = {"session": safe(session), "time": now(), "tasks": tasks}
+    write(ledger_path(session), data if changed is None else dict(data, changed=changed))
+
+
+def tasks_locked():
+    """Hold the task ledgers' lock around a read and the write that follows it, so two writers never lose each
+    other's change. A writer that waits longer than TASKS_LOCK_WAIT gets TimeoutError."""
+    return files.locked(TASKS_LOCK, wait=TASKS_LOCK_WAIT)
+
+
+def close_runs(flags):
+    """Whether the close is on, from the resolved flags."""
+    return bool((flags or {}).get(CLOSE_FLAG, {}).get("runs"))
 
 
 def ordered(tasks):
@@ -266,14 +321,120 @@ def ordered(tasks):
     return sorted(tasks, key=lambda task: order.get(task.get("state"), 3))
 
 
-def prune_ledgers(cards, at):
-    """Remove the ledger of a chat that left the board more than a week ago."""
+def has_open_task(data):
+    return any(task["state"] != "done" for task in tasks_of(data, now()))
+
+
+def prune_ledgers(cards, at, keep_open=False):
+    """Remove the ledger of a chat that left the board more than a week ago. With keep_open, while the close is on,
+    a ledger with an open task stays until the close has closed that task."""
     for session, data in read_folder(TASKS):
-        if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400:
+        if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400 \
+                and not (keep_open and has_open_task(data)):
             try:
                 os.unlink(ledger_path(session))
             except FileNotFoundError:
                 pass
+
+
+# the close: a task that does not change for CLOSE_DAYS closes on its own
+
+def quiet_from(task, card, ledger_time):
+    """When the task last changed or its chat last worked, or None while it can not close.
+
+    A queued task counts from its own time. A working task also waits for its chat to be quiet: a card that is idle
+    or offline counts from the time it entered that state, and a chat with no card from its ledger's last write. A
+    card that is busy or needs the user, or has no time, keeps a working task open."""
+    if task["state"] == "queued":
+        return task["time"]
+    if task["state"] != "working":
+        return None
+    if card is None:
+        return max(task["time"], ledger_time)
+    if card.get("state") not in QUIET or not is_number(card.get("since")):
+        return None
+    return max(task["time"], card["since"])
+
+
+def closes_in(task, card, ledger_time, at):
+    """Seconds until the task closes, 0 or less when it is due now, or None while it can not close."""
+    start = quiet_from(task, card, ledger_time)
+    return None if start is None else start + CLOSE_DAYS * 86400 - at
+
+
+def closed_task(task, at):
+    return dict(task, state="done", time=at, closed=CLOSED, told=False)
+
+
+def close_tasks(tasks, card, ledger_time, at):
+    def due(task):
+        left = closes_in(task, card, ledger_time, at)
+        return left is not None and left <= 0
+
+    return [closed_task(task, at) if due(task) else task for task in tasks]
+
+
+def close_stale(ledgers, cards, at):
+    """The ledgers that change when their stale tasks close, as {session: tasks}.
+
+    ledgers is {session: (ledger time, tasks)} and cards is {session: card}, both keyed by the file name."""
+    closed = {session: close_tasks(tasks, cards.get(session), ledger_time, at)
+              for session, (ledger_time, tasks) in ledgers.items()}
+    return {session: tasks for session, tasks in closed.items() if tasks != ledgers[session][1]}
+
+
+def card_files():
+    """{session: card} from the card files, keyed by the file name as the ledgers are. Listing rows are left out,
+    since they carry no time."""
+    here = machine()
+    return {session: card_from_file(session, card, here) for session, card in read_folder(CHATS)}
+
+
+def task_ledgers():
+    """{session: (ledger time, tasks)} for every task ledger."""
+    return {session: ledger_file(session) for session, _ in read_folder(TASKS)}
+
+
+def auto_close(at=None):
+    """Close the stale tasks, at most once in CLOSE_EVERY seconds. Returns the sessions whose ledger it wrote.
+
+    The writes hold the task ledgers' lock. Under it each ledger is read again, and left alone when its chat
+    changed it meanwhile. When another writer holds the lock longer than TASKS_LOCK_WAIT, the close writes
+    nothing, not even its stamp, so the next prompt runs it."""
+    at = now() if at is None else at
+    stamp_path = files.state_path(AUTO_CLOSE)
+    stamp = read(stamp_path)
+    if isinstance(stamp, dict) and is_number(stamp.get("time")) and 0 <= at - stamp["time"] < CLOSE_EVERY:
+        return []
+    ledgers = task_ledgers()
+    due = close_stale(ledgers, card_files(), at)
+    written = []
+    try:
+        with tasks_locked():
+            write(stamp_path, {"time": at})
+            for session, tasks in due.items():
+                if ledger_file(session) == ledgers[session]:
+                    write_ledger(session, tasks, changed=ledgers[session][0])
+                    written.append(session)
+    except TimeoutError:
+        return []
+    return written
+
+
+@functools.lru_cache(maxsize=1)
+def closed_marker():
+    with open(CLOSED_MARKER, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+def task_mark(task):
+    """The key of a task's glyph and column. A task that closed on its own is closed, never done."""
+    return "closed" if task.get("closed") else task.get("state")
+
+
+def task_label(task):
+    """A task's text as every view prints it. A task that closed on its own says it is closed, not done."""
+    return closed_marker().format(task=task["text"]) if task.get("closed") else task["text"]
 
 
 # the model
@@ -320,11 +481,12 @@ def unread_for_user(counts, names):
                                 if not any(sessions.same_name(to, name) for name in names))
 
 
-def load(at=None, notice=True, unread=None):
+def load(at=None, notice=True, unread=None, keep_open=False):
     """The board as data. With notice, a chat that just went offline gets its strip line once.
 
     unread is mail.unread_counts(), which load reads itself when it is None. Each card gets its
-    chat's unread notes, and counters["unread"] the user's (unread_for_user)."""
+    chat's unread notes, and counters["unread"] the user's (unread_for_user). keep_open is whether the close
+    is on (close_runs), which keeps a gone chat's open tasks until the close has closed them."""
     at = now() if at is None else at
     unread = mail.unread_counts(at=at) if unread is None else unread
     here = machine()
@@ -358,7 +520,7 @@ def load(at=None, notice=True, unread=None):
     for session, row in by_session.items():
         if session and session not in cards:
             cards[session] = card_for_row(row, here)
-    prune_ledgers(cards, at)
+    prune_ledgers(cards, at, keep_open)
     for session, card in cards.items():
         tasks = [] if card["machine"] != here else ordered(ledger(session))
         if card["state"] == "needs_you":
@@ -375,17 +537,22 @@ def load(at=None, notice=True, unread=None):
               "buttons": ["open"], "chat": card["name"]} for card in ordered_cards if card["state"] == "needs_you"]
     strip += [dict(line, time=at - line.get("time", at), buttons=[]) for line in reversed(kept_strip(at))]
     columns = []
-    for state in TASK_STATES:
+    for state in COLUMNS:
         tasks = [dict(task, chat=card["name"]) for card in ordered_cards for task in card["tasks"]
-                 if task.get("state") == state and not (state == "done" and at - task.get("time", at) >
-                                                         DONE_HOURS * 3600)]
-        columns.append({"state": state, "tasks": [{"text": task["text"], "chat": task["chat"],
-                                                   "from": task.get("from", "hub")} for task in tasks]})
+                 if task_mark(task) == state and not (task.get("state") == "done" and at - task.get("time", at) >
+                                                      DONE_HOURS * 3600)]
+        columns.append({"state": state, "tasks": [column_entry(task) for task in tasks]})
     for card in ordered_cards:
         card["shown_tasks"] = [task for task in card["tasks"]
                                if not (task.get("state") == "done" and at - task.get("time", at) > DONE_HOURS * 3600)]
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
             "columns": columns, "listing_age": max(0, time.time() - listing_time)}
+
+
+def column_entry(task):
+    """A task in a column. A task that closed on its own also carries why."""
+    entry = {"text": task["text"], "chat": task["chat"], "from": task.get("from", "hub")}
+    return dict(entry, closed=task["closed"]) if task.get("closed") else entry
 
 
 def failed_checks():
@@ -441,7 +608,7 @@ def band_zone(data, viewer=None):
         entry = f"{glyph(card['state'], table=table)} {card['name']}"
         tasks = card.get("shown_tasks", [])
         if card["state"] == "busy" and tasks:
-            entry += f" {sum(1 for task in tasks if task.get('state') == 'done')}/{len(tasks)}"
+            entry += f" {sum(1 for task in tasks if task.get('state') == 'done' and not task.get('closed'))}/{len(tasks)}"
         entries.append({"text": entry, "cells": cells(entry), "asks": card["state"] == "needs_you"})
     folded =[f"{glyph('needs_you', table=table)} {card['name']}" for card in others if card["state"] == "needs_you"]
     for state in ("busy", "idle", "offline"):
@@ -474,7 +641,8 @@ def next_task(card):
 def band_task_line(task, card, table):
     """One todo line, such as "● fix the login test · SETUP · running · next: run the tests"."""
     following = next_task(card) if task["state"] in ("working", "needs_you") else None
-    words = [f"{glyph(task['state'], table=table)} {task['text']}", card["name"], BAND_WORDS[task["state"]]]
+    words = [f"{glyph(task_mark(task), table=table)} {task_label(task)}", card["name"]]
+    words += [] if task.get("closed") else [BAND_WORDS[task["state"]]]
     return " · ".join(words + ([f"next: {following}"] if following else []))
 
 
@@ -529,7 +697,7 @@ def now_text(card, words=True):
         working = next((task["text"] for task in tasks if task.get("state") == "working"), None)
         return "now " + (working or "working")
     if card["state"] == "idle":
-        last = next((task["text"] for task in reversed(tasks) if task.get("state") in ("done", "working")), None)
+        last = next((task_label(task) for task in reversed(tasks) if task.get("state") in ("done", "working")), None)
         return "last " + last if last else "idle"
     return "offline"
 
@@ -541,7 +709,7 @@ def task_row(card, plain=False):
     if not tasks:
         return "no tasks yet"
     table = icons()
-    return "  ".join(f"{glyph(task.get('state'), plain, table)} {task['text']}" for task in tasks)
+    return "  ".join(f"{glyph(task_mark(task), plain, table)} {task_label(task)}" for task in tasks)
 
 
 def render(data, plain=False, every=False):
@@ -588,7 +756,7 @@ def render_tasks(data, plain=False):
     lines = []
     for column in data["columns"]:
         lines.append(f"{glyph(column['state'], plain, table)} {WORDS[column['state']]} {len(column['tasks'])}")
-        lines += [f"  {task['text']:<20}{task['chat']}" for task in column["tasks"]]
+        lines += [f"  {task_label(task):<19} {task['chat']}" for task in column["tasks"]]
     return "\n".join(lines) + "\n"
 
 
@@ -599,7 +767,7 @@ def render_show(data, name, plain=False):
         return None
     table = icons()
     lines = [f"{glyph(card['state'], plain, table)} {card['name']}  {WORDS[card['state']]}", "  " + now_text(card)]
-    lines += [f"  {glyph(task.get('state'), plain, table)} {task['text']}" for task in card["tasks"]]
+    lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task)}" for task in card["tasks"]]
     return "\n".join(lines) + "\n"
 
 

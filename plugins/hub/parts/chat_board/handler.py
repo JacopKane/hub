@@ -16,6 +16,10 @@ process's waits. SessionEnd removes the card and keeps the chat's task
 ledger. A card is written only when it changes, so a busy chat writes once,
 not on every tool call.
 
+tasks.auto_close: on a chat's start and on each prompt, the board closes the
+tasks that did not change for 7 days, at most once an hour (board.auto_close).
+The chat then gets one line that names its own closed tasks, once.
+
 list_agents_mirror: a ListAgents result the chat already has is kept as the
 board's listing, so the board needs no extra `claude agents --json` call.
 
@@ -35,6 +39,8 @@ from hub import board, files, sessions  # noqa: E402
 
 PART = "chat_board"
 MAX_WAITING = 20  # at most this many subagents on one card; the oldest go first
+AUTO_CLOSE = f"{PART}.tasks.auto_close"
+TOLD_TASK_CHARS = 60
 WAITING = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 
 
@@ -167,6 +173,44 @@ def listing_rows(response):
     return None
 
 
+def untold(tasks):
+    return [task for task in tasks if task.get("closed") and not task.get("told")]
+
+
+def told_line(flags, closed):
+    names = "; ".join(f'"{board.clean(task["text"], TOLD_TASK_CHARS)}"' for task in closed)
+    return flags.text(AUTO_CLOSE).format(count=len(closed), days=board.CLOSE_DAYS, tasks=names)
+
+
+def tell_closed(hook_input, flags, answer):
+    """Name the chat's tasks that closed on their own, once, and mark them told.
+
+    Most prompts have nothing to tell and take no lock. The mark holds the task ledgers' lock, and a lock another
+    writer holds too long raises TimeoutError, so the chat is told on a later prompt."""
+    session = hook_input.get("session_id")
+    if not isinstance(session, str) or not board.ledger_path(session) or not untold(board.ledger(session)):
+        return
+    with board.tasks_locked():
+        changed, tasks = board.ledger_file(session)
+        closed = untold(tasks)
+        line = told_line(flags, closed) if closed else ""
+        if line:
+            board.write_ledger(session, [dict(task, told=True) if task.get("closed") else task for task in tasks],
+                               changed)
+    if line:
+        answer.add_context(line)
+
+
+def auto_close(hook_input, flags, answer):
+    """Run the close, then tell this chat about its own closed tasks. A broken file or a held lock (TimeoutError is
+    an OSError) never stops the start or the prompt."""
+    try:
+        board.auto_close()
+        tell_closed(hook_input, flags, answer)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+
+
 def handle(event, hook_input, flags, answer):
     if hook_input.get("agent_id"):
         if flags.runs(f"{PART}.states") and board.clean(hook_input.get("agent_id"), 80):
@@ -177,6 +221,8 @@ def handle(event, hook_input, flags, answer):
         return
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
+    if event in ("SessionStart", "UserPromptSubmit") and flags.runs(AUTO_CLOSE):
+        auto_close(hook_input, flags, answer)
     if event == "PostToolUse" and hook_input.get("tool_name") == "ListAgents" and \
             flags.runs(f"{PART}.list_agents_mirror"):
         rows = listing_rows(hook_input.get("tool_response"))
