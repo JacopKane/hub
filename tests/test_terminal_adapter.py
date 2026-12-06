@@ -128,6 +128,36 @@ def test_a_chat_in_an_iterm_tab_is_found_and_typed_into_through_osascript_only(f
         assert "select" in " ".join(fakes["calls"]("osascript")[-1]["args"])
 
 
+def test_an_iterm_tab_is_found_from_the_lines_iterm_really_prints(fakes, tmp_path):
+    tools = tmp_path / "fake-tools"
+    docs = {"session": "DOCS", "tty": "ttys007"}
+    with given("no tmux server runs, and iTerm has two sessions"):
+        fakes["add"]("tmux")
+        fakes["iterm"]([["A1B2-WEB", "/dev/ttys004"], ["C3D4-DOCS", "/dev/ttys007"]])
+    with when("the adapter asks iTerm for its sessions"):
+        location = terminal.locate(docs)
+    with then("the script joins id and tty with a sign iTerm prints as it is, and DOCS is found"):
+        script = fakes["calls"]("osascript")[-1]["args"][-1]
+        assert '(id of each_session) & "|" & (tty of each_session)' in script
+        assert location == {"kind": "iterm", "session": "C3D4-DOCS"}
+    with when("iTerm prints the lines an older script got, where the word tab stands between id and tty"):
+        (tools / "iterm-output.txt").write_text("A1B2-WEBtab/dev/ttys004\nC3D4-DOCStab/dev/ttys007\n")
+    with then("no line can be split, so nothing is found and nothing wrong is matched"):
+        assert terminal.locate(docs, kinds=("iterm",)) is None
+    with when("iTerm prints the lines the script gets now"):
+        (tools / "iterm-output.txt").write_text("A1B2-WEB|/dev/ttys004\nC3D4-DOCS|/dev/ttys007\n")
+    with then("DOCS is found"):
+        assert terminal.locate(docs, kinds=("iterm",)) == {"kind": "iterm", "session": "C3D4-DOCS"}
+    with and_("a line split by a real tab character is read too"):
+        (tools / "iterm-output.txt").write_text("A1B2-WEB\t/dev/ttys004\nC3D4-DOCS\t/dev/ttys007\n")
+        assert terminal.locate(docs, kinds=("iterm",)) == {"kind": "iterm", "session": "C3D4-DOCS"}
+    with when("osascript fails, as when iTerm is not installed"):
+        (tools / "iterm-output.txt").unlink()
+        (tools / "osascript-error.txt").write_text("execution error: Can't get application \"iTerm2\". (-2700)")
+    with then("there is no location"):
+        assert terminal.locate(docs, kinds=("iterm",)) is None
+
+
 def test_a_new_tmux_window_opens_next_to_a_pane_and_gets_the_line_typed(tmux_server):
     with given("a private tmux server whose windows run cat, so a typed line is shown and never run"):
         tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "cat")

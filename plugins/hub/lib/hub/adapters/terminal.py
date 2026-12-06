@@ -23,10 +23,13 @@ import shutil
 import subprocess
 
 TIMEOUT = 5
+# Inside a tell to iTerm2, `tab` is iTerm's tab class, and `log` prints it as the word "tab", not a tab
+# character. So the id and the tty are joined with "|", which neither of them holds.
+ITERM_SEPARATOR = "|"
 ITERM_TTYS = ('tell application "iTerm2" to repeat with each_window in windows\n'
               ' repeat with each_tab in tabs of each_window\n'
               '  repeat with each_session in sessions of each_tab\n'
-              '   log (id of each_session) & tab & (tty of each_session)\n'
+              f'   log (id of each_session) & "{ITERM_SEPARATOR}" & (tty of each_session)\n'
               '  end repeat\n end repeat\nend repeat')
 
 
@@ -145,12 +148,19 @@ def _locate_tmux(tty, server):
     return None
 
 
+def _iterm_row(line):
+    """(session id, tty) of one listed line, split at "|" or a tab character, or ("", "") with neither."""
+    separator = ITERM_SEPARATOR if ITERM_SEPARATOR in line else "\t"
+    session, found, session_tty = line.partition(separator)
+    return (session, session_tty) if found else ("", "")
+
+
 def _locate_iterm(tty):
     result = _run(["osascript", "-e", ITERM_TTYS])
     if result is None or result.returncode != 0:
         return None
     for line in (result.stdout + result.stderr).splitlines():  # `log` writes to stderr
-        session, _, session_tty = line.partition("\t")
+        session, session_tty = _iterm_row(line)
         if session and same_tty(tty, session_tty):
             return {"kind": "iterm", "session": session.strip()}
     return None

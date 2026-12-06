@@ -9,7 +9,10 @@ $HUB_FAKE_TOOLS/state.json, so a test reads back what hub asked for and
 what is still loaded. It never reaches a real job runner, terminal or app.
 
 osascript answers from $HUB_FAKE_TOOLS/iterm.json, a list of [session id, tty]
-for each iTerm session, when the script asks for ttys. A script for one
+for each iTerm session, when the script asks for ttys. Each line is printed
+the way iTerm prints it, with whatever the script puts between id and tty.
+If iterm-output.txt is there, it is printed as it is instead. If
+osascript-error.txt is there, the listing fails with that text. A script for one
 session answers OK only when that session exists, and a row may add a pane
 of a private tmux server that stands in for the tab. A close script closes
 that session, killing its pane, only while it still holds the tty the script
@@ -90,8 +93,23 @@ if TOOL == "osascript":
     import subprocess
     script = " ".join(ARGS) + stdin
     if "tty of" in script and "close each_session" not in script:
+        # Answer the way iTerm does. `log` writes to stderr, and each line holds whatever the script puts between
+        # the id and the tty. Inside a tell to iTerm2, a bare `tab` is iTerm's tab class, so it prints as the word.
+        failure = os.path.join(FOLDER, "osascript-error.txt")
+        if os.path.exists(failure):
+            print(open(failure).read(), file=sys.stderr)
+            sys.exit(1)
+        printed = os.path.join(FOLDER, "iterm-output.txt")
+        if os.path.exists(printed):  # the exact lines a real iTerm printed
+            print(open(printed).read(), end="", file=sys.stderr)
+            sys.exit(0)
+        joined = re.search(r"\(id of each_session\) & (.+?) & \(tty of each_session\)", script)
+        between = joined.group(1) if joined else "tab"
+        quoted = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', between)
+        in_iterm = 'tell application "iTerm2"' in script
+        separator = quoted.group(1) if quoted else "tab" if between == "tab" and in_iterm else "\t"
         for session, tty, *_ in load("iterm.json", []):
-            print(f"{session}\t{tty}")
+            print(f"{session}{separator}{tty}", file=sys.stderr)
         sys.exit(0)
     # A script for one session: answer OK only when that session exists. A row
     # may name a pane of a private tmux server {"tmux": name, "pane": id} that
