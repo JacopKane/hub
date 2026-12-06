@@ -6,6 +6,9 @@
 It applies first when the settings changed (see apply.ensure_fresh), then
 prints its slot file of Claude Code's start text as additionalContext. An
 empty slot prints nothing, and so does every slot after the step's uninstall.
+A subagent that compacts its own context runs these hooks too, with its
+agent_id in the input. Then every slot prints nothing and nothing is applied,
+since the start text is for main chats.
 An error goes to errors.log, and the hook prints nothing, so a broken hub
 never stops a session from starting.
 """
@@ -26,9 +29,12 @@ def main(argv):
         return 2
     try:
         try:
-            session = json.loads(sys.stdin.read()).get("session_id")
+            hook_input = json.loads(sys.stdin.read())
+            session, agent = hook_input.get("session_id"), hook_input.get("agent_id")
         except (ValueError, AttributeError):
-            session = None
+            session = agent = None
+        if agent:  # a subagent that compacted its own context; the start text is for main chats
+            return 0
         if uninstall.is_out():
             return 0
         apply.ensure_fresh(session)
