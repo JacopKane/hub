@@ -15,6 +15,7 @@ or tmux session is touched.
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -50,6 +51,7 @@ class World:
         if REAL_TMUX is None:
             pytest.fail("tmux is missing; the test image and macOS CI both install it")
         self.home = home
+        self.folder = str(tmp_path)
         home.install()
         home.step("on", "restart")
         self.chats = str(tmp_path / "chats")
@@ -226,20 +228,37 @@ class World:
                                 capture_output=True, text=True).stdout.splitlines()
         return [line.split(None, 2)[1:] for line in listed if line.split()[0] in pids]
 
+    def socket(self, server):
+        """The path of a private tmux server's socket. tmux leaves this file behind when the server ends."""
+        return os.path.join(self.home.env.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", server)
+
     def close(self):
+        """End everything the scenario started, also when it failed halfway through a restart.
+
+        The run is ended first, because a run that is still going would resume chats after the rest is
+        gone. The run and a background chat each leave their terminal, so ending the tmux servers does not
+        end them. Each of them runs a program from the scenario's own folder, and that is how they are found.
+        """
+        for _sweep in range(50):
+            pids = processes_mentioning(self.folder + os.sep)
+            if not pids:
+                break
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.1)
         for server in self.servers.values():
             subprocess.run([REAL_TMUX, "-L", server, "kill-server"], capture_output=True)
+            try:
+                os.unlink(self.socket(server))
+            except OSError:
+                pass
         for pid in open(self.leftover_pids).read().split() if os.path.exists(self.leftover_pids) else []:
             try:
                 os.kill(int(pid), 15)
             except OSError:
-                pass
-        for name in os.listdir(os.path.join(self.chats, "rows")) if os.path.isdir(
-                os.path.join(self.chats, "rows")) else []:
-            try:
-                with open(os.path.join(self.chats, "rows", name)) as handle:
-                    os.kill(json.load(handle)["pid"], 15)
-            except (OSError, ValueError, KeyError):
                 pass
 
 
@@ -496,6 +515,23 @@ def processes_named(path):
         return found
     listed = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True).stdout
     return [int(line.split()[0]) for line in listed.splitlines() if line.split()[1:2] == [path]]
+
+
+def processes_mentioning(text):
+    """The pids of processes whose command line contains text, except this one. Reads /proc on Linux, else ps."""
+    if os.path.isdir("/proc/self"):
+        found = []
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{name}/cmdline", "rb") as handle:
+                    if text.encode() in handle.read():
+                        found.append(int(name))
+            except OSError:
+                continue
+    else:
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+        found = [int(line.split()[0]) for line in listed.splitlines() if text in line]
+    return [pid for pid in found if pid != os.getpid()]
 
 
 def test_a_resume_that_fails_never_leaves_a_later_chat_down(world, tmp_path):
@@ -1182,3 +1218,36 @@ def test_auto_brings_every_chat_back_in_auto_mode_and_a_restart_never_closes_a_t
         assert "dontAsk" not in every_word
     with and_("a restart closed no tab"):
         assert world.tab_open("WEB") and world.tab_open("DOCS") and closes(world) == []
+
+
+def test_a_scenario_that_fails_halfway_through_a_restart_leaves_nothing_running(world):
+    with given("WEB runs in tmux with jobs in its tab, DOCS in an iTerm tab and API in the background, all ready"):
+        world.start("WEB", "tmux", leftovers=True)
+        world.start("DOCS", "iterm")
+        world.start("API", "background")
+        for name in ("WEB", "DOCS", "API"):
+            world.answer(name, "ready")
+    with and_("a restart with --upgrade has stopped them and waits on the upgrade"):
+        hangs = os.path.join(world.chats, "update-hangs")
+        open(hangs, "w").close()
+        started = time.time()
+        world.restart("run", "--upgrade", "--wait", "0.1")
+        wait_for(lambda: [line for line in world.events(started) if line["event"] == "upgrade"], "the upgrade")
+        run_pid = int(open(os.path.join(world.home.state, "restart", "lock")).read())
+        jobs = [int(pid) for pid in open(world.leftover_pids).read().split()]
+    with when("the scenario's teardown runs now, as it does after a failed check"):
+        world.close()
+    with then("no program from the scenario's folder runs any more, the restart run included"):
+        assert processes_mentioning(world.folder + os.sep) == [] and has_ended(run_pid)
+    with and_("the jobs in WEB's tab ended too"):
+        wait_for(lambda: all(has_ended(pid) for pid in jobs), "the jobs to end", seconds=5)
+    with and_("its tmux servers are gone, and so are their socket files"):
+        for server in world.servers.values():
+            assert subprocess.run([REAL_TMUX, "-L", server, "list-sessions"], capture_output=True).returncode != 0
+            assert not os.path.exists(world.socket(server))
+    with when("the upgrade would have ended"):
+        os.unlink(hangs)
+        time.sleep(2)
+    with then("no chat comes back, because no run is left to resume it"):
+        assert processes_mentioning(world.folder + os.sep) == []
+        assert [line for line in world.events(started) if line["event"] == "resume"] == []
