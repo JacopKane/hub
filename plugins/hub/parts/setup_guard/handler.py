@@ -52,6 +52,7 @@ COMMIT_VALUE_OPTIONS = {"--message": "message", "--file": "file", "--trailer": "
                         "--pathspec-from-file": "unreadable", "--author": "skip", "--date": "skip",
                         "--cleanup": "skip", "--fixup": "skip", "--squash": "skip"}
 COMMIT_SHORT_VALUES = {"m": "message", "F": "file", "C": "unknown", "c": "unknown", "t": "unknown"}
+STDIN_NAMES = frozenset(["-", "/dev/stdin", "/dev/fd/0"])  # git commit -F reads the call's stdin, not the hook's
 PUSH_VALUE_OPTIONS = frozenset(["--repo", "-o", "--push-option", "--receive-pack", "--exec"])
 
 Word = collections.namedtuple("Word", "value raw")  # value is None when the shell would expand it at run time
@@ -372,7 +373,9 @@ def git_steps(arguments, folder, stdin):
 
 def git(folder, *arguments):
     """git's output as text, or None when it fails."""
-    environment = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARIABLES}
+    # GIT_OPTIONAL_LOCKS=0 keeps git status from taking the index lock while another chat runs git.
+    environment = {**{key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARIABLES},
+                   "GIT_OPTIONAL_LOCKS": "0"}
     try:
         result = subprocess.run(["git", "-C", folder, "-c", "core.quotePath=false", *arguments],
                                 capture_output=True, timeout=GIT_TIMEOUT, env=environment, check=False)
@@ -561,7 +564,7 @@ def commit_options(arguments, folder, stdin):
 def message_file(name, folder, stdin):
     if name is None:
         return None
-    if name == "-":
+    if name in STDIN_NAMES:
         return stdin
     try:
         with open(os.path.join(folder, name), encoding="utf-8") as handle:

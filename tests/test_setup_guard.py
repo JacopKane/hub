@@ -106,6 +106,15 @@ def test_a_new_hook_is_refused_on_commit_and_on_push_until_a_commit_says_it_is_p
         assert result.ran
         assert repos.subjects(repos.second, "-1") == ["Add a hook for my photo export"]
 
+    with when("another hook's message comes on stdin through git commit -F /dev/stdin and a heredoc"):
+        repos.write(repos.second, "hooks/photo_resize.sh", "echo resize\n")
+        home.git("add", "hooks/photo_resize.sh", cwd=repos.second)
+        result = repos.chat_runs("git commit -F /dev/stdin <<'EOF'\nAdd a hook to resize my photos\n\n"
+                                 "Personal-because: it reads my own photo folder\nEOF", repos.second)
+    with then("the guard reads the heredoc as the message, as it does for -F -, and the commit lands"):
+        assert result.ran
+        assert repos.subjects(repos.second, "-1") == ["Add a hook to resize my photos"]
+
     with when("a commit with no reason is made while the guard is not looking, and the chat pushes it"):
         repos.write(repos.second, "scripts/sync_notes.py", "print('sync')\n")
         home.git("add", "scripts/sync_notes.py", cwd=repos.second)
@@ -125,7 +134,7 @@ def test_a_new_hook_is_refused_on_commit_and_on_push_until_a_commit_says_it_is_p
         assert result.ran
         home.git("fetch", "-q", cwd=repos.config)
         assert repos.subjects(repos.config, "origin/main") == [
-            "Add the notes sync", "Add a hook for my photo export", "Start"]
+            "Add the notes sync", "Add a hook to resize my photos", "Add a hook for my photo export", "Start"]
 
     with when("in a worktree of the config repo, a commit adds a new hook with only a Retires: line"):
         repos.write(repos.worktree, "hooks/new_check.sh", "echo new\n")
@@ -266,7 +275,7 @@ def test_the_guard_costs_nothing_until_a_maintainer_sets_hub_repo_and_only_git_c
         home.step("on", CHECK)
         assert tool_marker(home, "Bash") == ["coordinator", "setup_guard"]
 
-    with when("the maintainer turns the guard off,and a chat commits another new hook"):
+    with when("the maintainer turns the guard off, and a chat commits another new hook"):
         home.step("off", "setup_guard")
         repos.write(repos.second, "hooks/another.sh", "echo another\n")
         result = repos.chat_runs("git add hooks/another.sh && git commit -q -m 'Add another'", repos.second)
