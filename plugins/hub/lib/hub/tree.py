@@ -30,7 +30,7 @@ BETA, BETA_LABEL = "beta", "Beta, untested"
 BETA_NOTE = "{part} is in beta and untested. Type /hub off {part} to turn it off."
 
 NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "needs", "needs_any",
-               "relevant_if", "signals", "cost", "text", "privacy", "range",
+               "relevant_if", "signals", "cost", "text", "text_from_option", "privacy", "range",
                "stage", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "offer_when", "never_offered", "handlers", "requires",
                              "keeps_on_uninstall", "commands", "when_switched"}
@@ -280,6 +280,13 @@ def load(parts_dir):
                 problems.append(f"{node.source}: {node.id}: needs names an unknown id {need!r}")
             elif need == node.id:
                 problems.append(f"{node.source}: {node.id}: a flag can not need itself")
+        option = node.data.get("text_from_option")
+        if option is not None:
+            if node.text is not None:
+                problems.append(f"{node.source}: {node.id}: text and text_from_option can not both be set")
+            if not isinstance(option, str) or option not in tree.nodes or tree.nodes[option].type != "text":
+                problems.append(f"{node.source}: {node.id}: text_from_option must name a text option, "
+                                f"not {option!r}")
     for part in parts:
         for event, spec in part.handlers.items():
             needs = spec.get("needs", []) if isinstance(spec, dict) else []

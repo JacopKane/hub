@@ -318,9 +318,12 @@ def locked(name="settings.lock", wait=None):
 
 
 def stamp(path):
-    """A file's change stamp, or None when it is missing."""
+    """A file's change stamp, or None when it is missing or its folder cannot be read.
+
+    The mode is part of it, so a file the user makes unreadable, or readable again, changes the stamp.
+    """
     try:
         info = os.stat(path)
-    except FileNotFoundError:
+    except OSError:
         return None
-    return [info.st_mtime_ns, info.st_size]
+    return [info.st_mtime_ns, info.st_size, info.st_mode]

@@ -20,7 +20,7 @@ import calendar
 import os
 import time
 
-from . import conditions, files, settings, tree as tree_module
+from . import conditions, files, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
 RESOLVED = "resolved.json"
@@ -260,12 +260,17 @@ def apply(tree=None, write=True):
     user = [(scope, path, data) for scope, path, data in settings.layers() if scope == "user"]
     sig = signature()
     resolved = resolve(tree, user, load_profile(), offer_ids)
+    # The user files the start text reads are stamped too, before slots.write reads them, so an edit
+    # made after this point is seen at the next start.
+    watched = sorted({path for tool in resolved for path in slots.watched(tree, resolved[tool]["flags"])})
+    sig = dict(sig, files={**sig["files"], **{path: files.stamp(path) for path in watched}})
     listed = {change["id"] for change in summary["changes"]}
     for flag_id in new_children:
         record = resolved["claude_code"]["flags"][flag_id]
         if record["runs"] and flag_id not in listed:
             summary["changes"].append({"id": flag_id, "value": record["value"], "since": now()})
-    data = {"version": 1, "built": now(), "signature": sig, "texts": texts(tree), "tools": resolved}
+    data = {"version": 1, "built": now(), "signature": sig, "watched": watched, "texts": texts(tree),
+            "tools": resolved}
     if write:
         files.write_json(files.state_path(RESOLVED), data)
     files.write_json(offers_path, offers)

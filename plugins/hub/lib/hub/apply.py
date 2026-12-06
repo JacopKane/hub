@@ -227,7 +227,7 @@ def remove(path):
 
 
 def is_fresh(data):
-    if data is None or data.get("signature") != resolve.signature():
+    if data is None or data.get("signature") != resolve.signature(data.get("watched", [])):
         return False
     entries, set_up = links.read_record(), keys.setup_done()
     roots = (files.state_dir(), files.PLUGIN_ROOT)
