@@ -35,11 +35,12 @@ DOCTOR_LAST = "doctor-last.json"
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
 
 STATES = ["needs_you", "busy", "idle", "offline"]  # the card order, which is the counter order
-TASK_STATES = ["needs_you", "working", "queued", "done"]  # the task columns
-ICON_OF = {"needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
+TASK_STATES = ["needs_you", "working", "queued", "done"]  # the states a task row can hold
+COLUMNS = TASK_STATES + ["closed"]  # the task columns. A done row that closed on its own goes under closed
+ICON_OF = {"closed": "closed", "needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
            "queued": "waiting", "done": "done", "failed": "failed", "unread": "unread", "time": "time"}
 WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "offline",
-         "working": "working", "queued": "queued", "done": "done", "unread": "unread"}
+         "working": "working", "queued": "queued", "done": "done", "closed": "closed", "unread": "unread"}
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",
                   "needs_input": "needs_you", "blocked": "needs_you"}
 DONE_HOURS = 24
@@ -426,6 +427,11 @@ def closed_marker():
         return handle.read().strip()
 
 
+def task_mark(task):
+    """The key of a task's glyph and column. A task that closed on its own is closed, never done."""
+    return "closed" if task.get("closed") else task.get("state")
+
+
 def task_label(task):
     """A task's text as every view prints it. A task that closed on its own says it is closed, not done."""
     return closed_marker().format(task=task["text"]) if task.get("closed") else task["text"]
@@ -531,10 +537,10 @@ def load(at=None, notice=True, unread=None, keep_open=False):
               "buttons": ["open"], "chat": card["name"]} for card in ordered_cards if card["state"] == "needs_you"]
     strip += [dict(line, time=at - line.get("time", at), buttons=[]) for line in reversed(kept_strip(at))]
     columns = []
-    for state in TASK_STATES:
+    for state in COLUMNS:
         tasks = [dict(task, chat=card["name"]) for card in ordered_cards for task in card["tasks"]
-                 if task.get("state") == state and not (state == "done" and at - task.get("time", at) >
-                                                         DONE_HOURS * 3600)]
+                 if task_mark(task) == state and not (task.get("state") == "done" and at - task.get("time", at) >
+                                                      DONE_HOURS * 3600)]
         columns.append({"state": state, "tasks": [column_entry(task) for task in tasks]})
     for card in ordered_cards:
         card["shown_tasks"] = [task for task in card["tasks"]
@@ -635,7 +641,7 @@ def next_task(card):
 def band_task_line(task, card, table):
     """One todo line, such as "● fix the login test · SETUP · running · next: run the tests"."""
     following = next_task(card) if task["state"] in ("working", "needs_you") else None
-    words = [f"{glyph(task['state'], table=table)} {task_label(task)}", card["name"]]
+    words = [f"{glyph(task_mark(task), table=table)} {task_label(task)}", card["name"]]
     words += [] if task.get("closed") else [BAND_WORDS[task["state"]]]
     return " · ".join(words + ([f"next: {following}"] if following else []))
 
@@ -703,7 +709,7 @@ def task_row(card, plain=False):
     if not tasks:
         return "no tasks yet"
     table = icons()
-    return "  ".join(f"{glyph(task.get('state'), plain, table)} {task_label(task)}" for task in tasks)
+    return "  ".join(f"{glyph(task_mark(task), plain, table)} {task_label(task)}" for task in tasks)
 
 
 def render(data, plain=False, every=False):
@@ -750,7 +756,7 @@ def render_tasks(data, plain=False):
     lines = []
     for column in data["columns"]:
         lines.append(f"{glyph(column['state'], plain, table)} {WORDS[column['state']]} {len(column['tasks'])}")
-        lines += [f"  {task_label(task):<20}{task['chat']}" for task in column["tasks"]]
+        lines += [f"  {task_label(task):<19} {task['chat']}" for task in column["tasks"]]
     return "\n".join(lines) + "\n"
 
 
@@ -761,7 +767,7 @@ def render_show(data, name, plain=False):
         return None
     table = icons()
     lines = [f"{glyph(card['state'], plain, table)} {card['name']}  {WORDS[card['state']]}", "  " + now_text(card)]
-    lines += [f"  {glyph(task.get('state'), plain, table)} {task_label(task)}" for task in card["tasks"]]
+    lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task)}" for task in card["tasks"]]
     return "\n".join(lines) + "\n"
 
 

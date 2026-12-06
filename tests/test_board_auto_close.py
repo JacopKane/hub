@@ -132,19 +132,27 @@ def test_a_task_nobody_touched_for_a_week_closes_stays_on_record_and_its_chat_he
         assert "check the export" not in chats.start("DOCS", title="DOCS").context
     with then("every board view shows it as closed, not done, and never as plain done"):
         columns = json.loads(home.step("board", "tasks", "--json").stdout)["columns"]
-        assert columns[3]["tasks"] == [{"text": "check the export", "chat": "DOCS", "from": "hub",
+        assert [column["state"] for column in columns] == ["needs_you", "working", "queued", "done", "closed"]
+        assert columns[3]["tasks"] == []
+        assert columns[4]["tasks"] == [{"text": "check the export", "chat": "DOCS", "from": "hub",
                                         "closed": "unchanged 7 days"}]
+    with and_("the plain task view lists it under its own closed group, apart from the chat name, and done counts 0"):
+        grouped = home.step("board", "tasks", "--plain").stdout.splitlines()
+        assert "done done 0" in grouped
+        assert grouped[grouped.index("closed closed 1") + 1] == f"  check the export {NOT_DONE} DOCS"
         for view in (("board", "tasks", "--plain"), ("board", "--plain"), ("board", "show", "DOCS", "--plain")):
             shown = home.step(*view).stdout
             assert f"check the export {NOT_DONE}" in shown, view
             assert shown.count("check the export") == shown.count(f"check the export {NOT_DONE}"), view
         listed = in_chat(home, docs, "board", "task", "list", "--session", SESSIONS["DOCS"])
-        assert f"check the export {NOT_DONE}" in listed
+        assert f"⊘ check the export {NOT_DONE}" in listed and "✓" not in listed
+        shown = home.step("board", "show", "DOCS").stdout
+        assert f"⊘ check the export {NOT_DONE}" in shown and "✓ check the export" not in shown
     with when("25 hours pass"):
         at(home, T + 8 * DAY + 2 * HOUR)
-    with then("the done column hides it, and the ledger keeps it"):
+    with then("the closed column hides it, and the ledger keeps it"):
         columns = json.loads(home.step("board", "tasks", "--json").stdout)["columns"]
-        assert columns[3]["tasks"] == []
+        assert columns[3]["tasks"] == [] and columns[4]["tasks"] == []
         assert task(home, "DOCS", "check the export")["closed"] == "unchanged 7 days"
     with when("DOCS starts \"check the export\" again"):
         in_chat(home, docs, "board", "task", "now", "check the export", "--session", SESSIONS["DOCS"])
@@ -416,5 +424,5 @@ def test_the_band_never_counts_a_closed_task_as_done():
         assert zone["entries"][0]["text"].endswith("SETUP 1/3")
     with and_("its task line shows it as closed, not done, with no done word"):
         line = board.band_task_line(tasks[1], card, board.icons())
-        assert line.endswith(f"check the export {NOT_DONE} · SETUP")
+        assert line == f"⊘ check the export {NOT_DONE} · SETUP"
         assert board.band_task_line(tasks[0], card, board.icons()).endswith("fix login · SETUP · done")

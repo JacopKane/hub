@@ -37,6 +37,13 @@
       "label": "done"
     },
     {
+      "id": "closed",
+      "glyph": "⊘",
+      "meaning": "A task that closed on its own after 7 days with no change. It is not done.",
+      "plain": "closed",
+      "label": "closed, not done"
+    },
+    {
       "id": "failed",
       "glyph": "✗",
       "meaning": "A check, or hub itself, needs a fix.",
