@@ -11,12 +11,12 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-hub is at version 0.20.49. It is early software for macOS and Linux, and an update can break things.
+hub is at version 0.20.50. It is early software for macOS and Linux, and an update can break things.
 
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+- Own repos, a setup guard and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -160,7 +160,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 29 parts and one planned part, and how they start</summary>
+<summary>Core, 29 parts and two planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -173,6 +173,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | "turn on the working rules" |
 | pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
 | own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | "turn on own repos" |
+| setup_guard | For hub maintainers. Once you set its hub_repo option, it stops a commit or push that puts a new hook, script, agent, command or shared skill into your personal Claude config repo, unless the commit says why the change is personal. Without hub_repo it does nothing | on | "turn off the setup guard" |
 | scout | A small, cheap agent for one mechanical job (Haiku) | on | "turn off scout" |
 | researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | off | "turn on researcher" |
 | worker | An agent that carries out an exact plan (Sonnet, medium effort) | off | "turn on worker" |
@@ -196,7 +197,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 
-own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
+own_repos and setup_guard are planned. Their rows show how they will start and what they will do, but you cannot use them yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 
