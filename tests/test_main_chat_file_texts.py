@@ -1,9 +1,10 @@
 """The texts for the main chat file, a part that adds a file of the user's own to each main chat's start text.
 
 The main chat file PR adds the part, its path option and its `does` strings.
-Its doctor prints this line when the part is on and the file cannot be read.
-These scenarios pin what the line and the README row say, so the words can be
-reviewed before the logic.
+Its doctor prints the first line when the part is on and the file cannot be
+read. The start text carries the second line when some sections of the file
+did not fit. These scenarios pin what the lines and the README row say, so the
+words can be reviewed before the logic.
 """
 import os
 import re
@@ -14,6 +15,9 @@ from steps import and_, given, then, when
 LINE = os.path.join(PLUGIN, "parts", "main_chat_file", "text", "doctor_missing.md")
 FILLED = ("The main chat file is on, but ~/.claude/main-chat.md is missing or cannot be read, so main chats start "
           "without it. Create the file, set main_chat_file.path to another file, or turn the part off.")
+LEFT_OUT = os.path.join(PLUGIN, "parts", "main_chat_file", "text", "left_out.md")
+LEFT_OUT_FILLED = ("These sections of the main chat file, ~/.claude/main-chat.md, did not fit in the start text: "
+                   "Part 9, Part 10. Read the file when you need them.")
 ROW = ("| main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` "
        "unless you set another path. Agents never get it, so rules that only the main chat needs stay out of their "
        "context | off | \"turn on the main chat file\" |")
@@ -40,6 +44,18 @@ def test_the_doctor_line_names_the_missing_file_and_three_ways_out():
         assert "main chats start without it" in line and "main_chat_file.path" in line
     with and_("filled in, it reads as the agreed line"):
         assert line.strip().format(path="~/.claude/main-chat.md") == FILLED
+
+
+def test_the_start_text_line_names_the_sections_left_out_and_points_to_the_file():
+    with when("the start text's line for sections that did not fit is read"):
+        line = read(LEFT_OUT)
+    with then("it is one line that fills in the path and the section names, in that order"):
+        assert line.endswith("\n") and "\n" not in line[:-1]
+        assert VALUE.findall(line) == ["path", "sections"]
+    with and_("it has no em dash and no home or temp folder path, so a push of it passes the scan"):
+        assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("filled in, it reads as the agreed line"):
+        assert line.strip().format(path="~/.claude/main-chat.md", sections="Part 9, Part 10") == LEFT_OUT_FILLED
 
 
 def test_the_readme_lists_the_main_chat_file_after_the_working_rules_and_says_it_starts_off():
