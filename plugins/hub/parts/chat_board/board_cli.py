@@ -78,7 +78,7 @@ def task_command(args):
             print(json.dumps({"session": session, "tasks": tasks}, ensure_ascii=False))
         else:
             plain = board.plain_wanted(args.plain)
-            print("\n".join(f"{board.glyph(task['state'], plain)} {task['text']}" for task in tasks) or
+            print("\n".join(f"{board.glyph(task['state'], plain)} {board.task_label(task)}" for task in tasks) or
                   "no tasks yet")
         return 0
     text = board.clean(" ".join(args.words))

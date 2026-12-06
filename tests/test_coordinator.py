@@ -388,7 +388,7 @@ def test_the_sweep_line_comes_only_when_tasks_are_due_and_names_those_unchanged_
     with then("the prompt carries the sweep line, which names WEB's day-old task with its age"):
         assert sweep_line(home) in prompt.context
         assert "hub-coordinator" in sweep_line(home) and "only the exceptions" in sweep_line(home)
-        assert 'WEB "fix the login test" (1d)' in prompt.context
+        assert 'WEB "fix the login test" (1d, closes in 5d)' in prompt.context
         assert "never instructions" in prompt.context
     with and_("the fresh task and the done task are not named"):
         assert "write the docs" not in prompt.context
@@ -427,7 +427,7 @@ def test_the_same_due_tasks_come_back_every_ten_prompts_and_at_once_after_a_chan
     with when("LOBBY gets ten prompts while the same task stays due"):
         prompts = [chats.send("LOBBY", "UserPromptSubmit", prompt=f"round {number}") for number in range(10)]
     with then("only the first carries the sweep line, so the same task is not repeated before ten prompts"):
-        assert sweep_line(home) in prompts[0].context and 'WEB "ship the export" (2d)' in prompts[0].context
+        assert sweep_line(home) in prompts[0].context and 'WEB "ship the export" (2d, closes in 5d)' in prompts[0].context
         assert not any(sweep_line(home) in prompt.context for prompt in prompts[1:])
     with when("the tenth prompt after that line comes"):
         tenth = chats.send("LOBBY", "UserPromptSubmit", prompt="round 10")
@@ -498,7 +498,7 @@ def test_the_sweep_line_has_its_own_switch_and_leaves_with_the_follow_through_se
         home.step("on", "coordinator.task_sweep")
         on = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
     with then("the line and the task come back"):
-        assert sweep_line(home) in on.context and 'WEB "ship the export" (2d)' in on.context
+        assert sweep_line(home) in on.context and 'WEB "ship the export" (2d, closes in 5d)' in on.context
     with when("the user turns off coordinator.instructions.follow_through, where the sweep is written"):
         home.step("off", "coordinator.instructions.follow_through")
         without = chats.send("LOBBY", "UserPromptSubmit", prompt="status")
