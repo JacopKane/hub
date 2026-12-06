@@ -875,6 +875,41 @@ def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
         assert results["DOCS"] in ("back", "back, renamed")
 
 
+def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_holds_them_only_when_iterm_can_not_answer(world):
+    with given("DOCS runs in an iTerm tab, WEB in a tmux pane that iTerm also lists, and HUB in tmux"):
+        for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):
+            world.start(name, where)
+        listed = world.iterm + [["ITERM-WEB", world.panes["WEB"][2]]]
+        with open(os.path.join(world.tools, "iterm.json"), "w") as handle:
+            json.dump(listed, handle)
+
+    def planned():
+        rows = json.loads(world.restart("plan", "--json", "--caller", SESSIONS["HUB"]).stdout)
+        return {row["name"]: (row["terminal"], row["action"], row["why"]) for row in rows}
+
+    with when("HUB plans the restart"):
+        found = planned()
+    with then("DOCS is an iTerm tab to restart in place, and WEB stays in tmux, which is looked at first"):
+        assert found["DOCS"][:2] == ("iterm", "restart")
+        assert found["WEB"][:2] == ("tmux", "restart")
+    with when("osascript fails"):
+        error = os.path.join(world.tools, "osascript-error.txt")
+        with open(error, "w") as handle:
+            handle.write("execution error: Can't get application \"iTerm2\". (-2700)")
+        failed = planned()
+    with then("DOCS is held, and the reason names iTerm"):
+        assert failed["DOCS"][:2] == ("plain", "leave") and "iTerm tab" in failed["DOCS"][2]
+    with and_("WEB is still found in tmux"):
+        assert failed["WEB"][:2] == ("tmux", "restart")
+    with when("iTerm runs no sessions"):
+        os.remove(error)
+        with open(os.path.join(world.tools, "iterm.json"), "w") as handle:
+            json.dump([], handle)
+        empty = planned()
+    with then("DOCS is held for the same reason"):
+        assert empty["DOCS"][:2] == ("plain", "leave") and "iTerm tab" in empty["DOCS"][2]
+
+
 def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(world):
     with given("WEB is busy, HUB runs the restart, and the user exits HUB by hand and starts a command there"):
         for name in ("WEB", "HUB"):
