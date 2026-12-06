@@ -84,7 +84,9 @@ line with the time it comes back, when only a shell is in front there.
 After the wait, gap_steps.py sweep kills what is left. The report and the
 resume prompt carry a line per step. When a process is left, the calling
 chat is not resumed: the report says NOT BACK with the groups and its
-resume command, and the NOT BACK alert runs.
+resume command, and the NOT BACK alert runs. An error in the gap itself
+ends the same way. An armed step with a malformed file is skipped and
+logged, as gap_steps.py says, so it never runs.
 
 The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
@@ -557,10 +559,13 @@ def leftover_lines(command, allowed, ran):
 
 
 def armed_for(name):
-    """The gap steps armed for a chat, oldest arm first, as gap_steps.py list gives them. [] when none can be read."""
+    """The gap steps armed for a chat, oldest arm first, as gap_steps.py list gives them.
+
+    [] when none can be read, for any reason, so no step runs and the plan still works.
+    """
     try:
-        return [GAP.listed(record, step) for record, step in GAP.armed(name)]
-    except (OSError, ValueError) as error:
+        return [GAP.listed(record, step) for record, step in GAP.armed(name, on_skip=log)]
+    except Exception as error:  # noqa: BLE001  a step that can not be read never runs
         log(f"gap steps for {name} could not be read ({error})")
         return []
 
@@ -576,7 +581,8 @@ def gap_wait(budget):
 
 
 def gap_budget(steps):
-    return sum(step.get("limit_seconds") or 0 for step in steps)
+    """The sum of the steps' time limits. A limit that is not a positive whole number adds nothing."""
+    return sum(step["limit_seconds"] for step in steps if GAP.limit_ok(step.get("limit_seconds")))
 
 
 def gap_plan_line(row):
@@ -892,8 +898,17 @@ class Run:
         Returns (lines, left): the report lines, which the resume note also
         carries, and the process groups still alive after the sweep. A chat
         with groups left must not come back, since a step may still change
-        its files.
+        its files. Any error keeps the chat down the same way, with the error
+        in place of the groups, because then nothing proves that no step still runs.
         """
+        try:
+            return self.run_gap(row)
+        except Exception as error:  # noqa: BLE001  the caller must still get its NOT BACK line and alert
+            log(f"{row.get('name')}: gap error {error!r}, so it is not resumed")
+            return self.gap_lines, [f"unknown, the gap failed ({type(error).__name__}: {error})"]
+
+    def run_gap(self, row):
+        """The gap itself, as gap() describes it. gap() turns an error here into a chat kept down."""
         name = row["name"]
         steps = armed_for(name)
         ids = [step["id"] for step in steps]

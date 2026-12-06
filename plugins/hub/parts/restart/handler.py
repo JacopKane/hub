@@ -38,7 +38,7 @@ def gap_reminders(session):
         with open(os.path.join(HERE, "text", "gap_reminder.md"), encoding="utf-8") as handle:
             template = " ".join(handle.read().split())
         due = load("gap_steps.py", "hub_part_restart_gap_steps").reminders(session)
-    except OSError:
+    except Exception:  # noqa: BLE001  one broken step file must not take every part's prompt output with it
         return []
     return [template.format(id=step_id) for step_id in due]
 

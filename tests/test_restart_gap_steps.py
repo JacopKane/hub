@@ -3,13 +3,16 @@
 A step is armed only with its exact allow rule in settings.json, and it runs
 only for the chat and session it names, within its time limit. The report and
 the resume prompt carry a line per step. A step that leaves a process group
-the sweep cannot clear keeps the chat down as NOT BACK.
+the sweep cannot clear keeps the chat down as NOT BACK. A step file changed
+by hand into a shape the runner can not read never runs, and it breaks
+neither the prompts nor the restart.
 
 The restart, the runner, the sweep and every step process are real. The
 chats, terminals, osascript and the alert are the fakes from test_restart.py.
 Each step is a script in the scenario's own folder, so the world fixture's
 sweep ends it even when a scenario fails halfway.
 """
+import argparse
 import ast
 import hashlib
 import importlib.util
@@ -248,6 +251,54 @@ def test_a_step_that_leaves_groups_the_sweep_cannot_read_keeps_the_calling_chat_
         assert "HUB: NOT BACK line typed in its tab" in run_log(begun)
 
 
+def spoil_step(world, step_id, **fields):
+    """Change fields of an armed step's file by hand, after its rule was approved and it was armed."""
+    path = gap_folder(world, "steps", step_id + ".json")
+    step = json.load(open(path))
+    with open(path, "w") as handle:
+        json.dump({**step, **fields}, handle)
+
+
+def test_a_malformed_armed_step_never_runs_and_breaks_neither_the_prompts_nor_the_restart(world, tmp_path):
+    marker = str(tmp_path / "backup-ran.json")
+    bad_markers = [str(tmp_path / "needs-ran.json"), str(tmp_path / "limit-ran.json")]
+    with given("HUB runs in tmux, with backup and two more steps armed for it"):
+        world.start("HUB", "tmux")
+        arm(world, {"backup": write_step(world, "backup", [python_step(str(tmp_path), "marker.py", MARKER, marker)],
+                                         10),
+                    "bad-needs": write_step(world, "bad-needs", [python_step(str(tmp_path), "needs.py", MARKER,
+                                                                             bad_markers[0])], 5),
+                    "bad-limit": write_step(world, "bad-limit", [python_step(str(tmp_path), "limit.py", MARKER,
+                                                                             bad_markers[1])], 5)})
+    with and_("the two later step files are changed by hand: one names its chat as a bare word, one has its "
+              "limit as text"):
+        spoil_step(world, "bad-needs", needs="WEB")
+        spoil_step(world, "bad-limit", limit_seconds="5")
+    with then("HUB's next prompt still gets the other parts' output, and the reminder for backup only"):
+        context = prompt(world.home, "Go on.", session=SESSIONS["HUB"]).context
+        assert "This chat is the coordinator, HUB." in context, context
+        reminders = [line for line in context.splitlines() if line.startswith("Gap step")]
+        assert reminders == ["Gap step backup waits for this chat to stop. Run hub-restart for it at a safe point."], \
+            context
+    with and_("the plan still works, names backup with its own wait, and logs the two it skips"):
+        planned = world.restart("plan", "--caller", SESSIONS["HUB"]).stdout
+        assert "After HUB stops, gap steps backup run for up to 70 s before it comes back." in planned, planned
+        assert "gap step bad-needs is skipped, its needs field is not a map" in planned, planned
+        assert "gap step bad-limit is skipped, its time limit is not a positive whole number" in planned, planned
+    with when("the restart runs"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3")
+        _started, report, results = world.finish(begun)
+    with then("backup ran, HUB is back, and neither malformed step ran or got a report line"):
+        assert os.path.exists(marker)
+        assert results["HUB"] == "restarted last (the calling chat): back", results["HUB"]
+        assert "Gap step backup ok." in report and "bad-" not in report, report
+        assert not any(os.path.exists(path) for path in bad_markers)
+    with and_("they stay as they were, out of every list, so a fixed file and a new arm are the only way back"):
+        assert sorted(os.listdir(gap_folder(world, "armed"))) == ["bad-limit.json", "bad-needs.json"]
+        assert armed_ids(world) == []
+        assert gap_tool(world, "budget", "--stopped", "HUB").stdout.strip() == "0"
+
+
 def test_gap_steps_are_skipped_when_the_run_or_the_switch_says_so_and_still_run_for_a_caller_exited_by_hand(
         world, tmp_path):
     marker = str(tmp_path / "backup-ran.json")
@@ -434,3 +485,46 @@ def test_a_group_left_with_only_a_zombie_counts_as_gone_where_proc_shows_it():
         finally:
             sleeper.kill()
             sleeper.wait()
+
+
+def test_a_group_that_proc_does_not_list_counts_as_alive_and_a_name_that_is_not_utf8_is_read():
+    runner = load(os.path.join(PLUGIN, "parts", "restart", "gap_steps.py"), "gap_steps_proc_check")
+    with given("a group that still runs, and a /proc listing that shows none of its processes"):
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        runner.group_states = lambda _group: []
+        try:
+            with then("the group counts as alive, since the kernel still knows it"):
+                assert runner.group_alive(sleeper.pid)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+    with and_("a stat line whose process name is not UTF-8 still gives its state, parent and group"):
+        assert runner.stat_fields(b"4120 (gr\xff\xfe) S 1 4120 4120 0 -1") == ["S", "1", "4120"]
+        assert runner.stat_fields(b"4120 no name") is None
+
+
+def test_the_restart_and_the_prompt_survive_any_error_from_the_gap_steps(tmp_path, monkeypatch):
+    restart = load(os.path.join(PLUGIN, "parts", "restart", "restart.py"), "restart_gap_errors")
+    handler = load(os.path.join(PLUGIN, "parts", "restart", "handler.py"), "restart_handler_gap_errors")
+    run = restart.Run(argparse.Namespace(no_gap_steps=False), str(tmp_path), {"restart.gap_steps": "on"})
+    row = {"name": "HUB", "session": SESSIONS["HUB"], "kind": "background"}
+
+    def broken(*_args, **_kwargs):
+        raise TypeError("a broken step")
+
+    with given("the runner can not list its armed steps"):
+        monkeypatch.setattr(restart.GAP, "armed", broken)
+    with then("the plan gets no steps, and the gap runs none and lets the chat back"):
+        assert restart.armed_for("HUB") == []
+        assert run.gap(row) == ([], [])
+    with given("the steps list, but working out the wait fails before any step starts"):
+        monkeypatch.setattr(restart, "armed_for", lambda _name: [{"id": "backup", "limit_seconds": 5}])
+        monkeypatch.setattr(restart, "gap_wait", broken)
+    with then("the gap does not raise: it keeps the chat down with the error in place of the groups"):
+        assert run.gap(row) == ([], ["unknown, the gap failed (TypeError: a broken step)"])
+    with and_("a time limit that is not a number adds nothing to the wait"):
+        assert restart.gap_budget([{"limit_seconds": "5"}, {"limit_seconds": True}, {"limit_seconds": 10}]) == 10
+    with given("the runner raises on a prompt"):
+        monkeypatch.setattr(handler, "load", lambda *_args: argparse.Namespace(reminders=broken))
+    with then("the prompt gets no reminder and no error"):
+        assert handler.gap_reminders(SESSIONS["HUB"]) == []

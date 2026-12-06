@@ -11,7 +11,10 @@ resume. A step runs only when all of these hold:
   - its id is in neither done/ nor revoked/
 Each command runs in its own process group with only the step's env, under a
 time limit. No step process outlives the run: a group left behind is killed,
-and every group is written to a groups file for the sweep.
+and every group is written to a groups file for the sweep. An armed step
+whose file has a needs field that is not a map, or a time limit that is not
+a positive whole number, counts as not armed. Every command skips it and
+names it on stderr, so it never runs.
 
   arm ID HASH         queue a step. Refused unless every check above passes
   run --stopped NAME --session ID [--out DIR]
@@ -159,9 +162,23 @@ def commands_problem(commands):
     return f"a command does not start with an absolute path ({relative})" if relative else None
 
 
+def limit_ok(limit):
+    """Whether a time limit is a positive whole number of seconds."""
+    return isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+
+
+def malformed(step):
+    """Why an armed step's file can not even be listed, or None. Such a step counts as not armed and never runs."""
+    if not isinstance(step.get("needs"), dict):
+        return "its needs field is not a map"
+    if not limit_ok(step.get("limit_seconds")):
+        return "its time limit is not a positive whole number"
+    return None
+
+
 def shape_problem(step):
     """Why the step's own fields are not usable, or None."""
-    needs, env, limit = step.get("needs"), step.get("env"), step.get("limit_seconds")
+    needs, env = step.get("needs"), step.get("env")
     if not isinstance(needs, dict) or not needs.get("name") or not needs.get("session"):
         return "the step does not name a chat and its session id"
     if commands_problem(step.get("commands")):
@@ -169,7 +186,7 @@ def shape_problem(step):
     if not isinstance(env, dict) or not all(isinstance(key, str) and isinstance(value, str)
                                             for key, value in env.items()):
         return "the step env is not a map of strings"
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+    if not limit_ok(step.get("limit_seconds")):
         return "the step has no time limit"
     if not isinstance(step.get("files"), dict) or SELF not in step["files"]:
         return (f"the step does not list this runner ({SELF}) in its files, so it was armed for another hub "
@@ -231,8 +248,16 @@ def step_or_none(step_id):
         return None
 
 
-def armed(name=None):
-    """The armed steps, oldest arm first, as (queue record, step or None)."""
+def skip_note(line):
+    print(line, file=sys.stderr)
+
+
+def armed(name=None, on_skip=skip_note):
+    """The armed steps, oldest arm first, as (queue record, step or None).
+
+    A step whose file is malformed is left out, so it never runs, and on_skip
+    gets one line that names it and why.
+    """
     try:
         entries = sorted(entry for entry in os.listdir(folder("armed")) if entry.endswith(".json"))
     except OSError:
@@ -240,8 +265,11 @@ def armed(name=None):
     records = [read_json(os.path.join(folder("armed"), entry)) for entry in entries]
     records = [record for record in records if isinstance(record, dict) and isinstance(record.get("id"), str)]
     pairs = [(record, step_or_none(record["id"])) for record in records]
-    wanted = [(record, step) for record, step in pairs
-              if name is None or (step is not None and (step.get("needs") or {}).get("name") == name)]
+    problems = {record["id"]: malformed(step) for record, step in pairs if step is not None and malformed(step)}
+    for step_id, why in problems.items():
+        on_skip(f"gap step {step_id} is skipped, {why}")
+    wanted = [(record, step) for record, step in pairs if record["id"] not in problems
+              and (name is None or (step is not None and step["needs"].get("name") == name))]
     return sorted(wanted, key=lambda pair: (pair[0].get("armed_at", 0), pair[0]["id"]))
 
 
@@ -269,15 +297,26 @@ def group_alive(group):
     except PermissionError:
         return True
     states = group_states(group)
-    return states is None or any(state != "Z" for state in states)
+    # No /proc, or a /proc that lists none of a group the kernel still knows, can not show it ended
+    return not states or any(state != "Z" for state in states)
+
+
+def stat_fields(raw):
+    """State, parent and group from the bytes of a /proc stat line, or None when it can not be read.
+
+    The process name in brackets may hold any bytes, so it is decoded with replacements.
+    """
+    _name, close, rest = raw.decode("utf-8", "replace").rpartition(")")
+    fields = rest.split()[:3]
+    return fields if close and len(fields) == 3 else None
 
 
 def process_fields(entry):
     """State, parent and group of one /proc entry, or None when it is gone or unreadable."""
     try:
-        with open(f"/proc/{entry}/stat") as handle:
-            return handle.read().rsplit(")", 1)[1].split()[:3]
-    except (OSError, IndexError):
+        with open(f"/proc/{entry}/stat", "rb") as handle:
+            return stat_fields(handle.read())
+    except OSError:
         return None
 
 
@@ -511,8 +550,7 @@ def reminder_due(record, last, now):
 def reminders(session, now=None):
     """The ids of armed steps that wait for this session and are due a reminder. Records each reminder given."""
     now = time.time() if now is None else now
-    waiting = [record for record, step in armed()
-               if step is not None and (step.get("needs") or {}).get("session") == session]
+    waiting = [record for record, step in armed() if step is not None and step["needs"].get("session") == session]
     due = [record for record in waiting
            if reminder_due(record, read_json(os.path.join(folder("reminded"), record["id"] + ".json")), now)]
     for record in due:
