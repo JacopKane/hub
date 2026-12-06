@@ -5,6 +5,10 @@ terminal, arguments and folder. restart.py reads them to find a chat's tmux
 pane or iTerm tab and to bring the chat back with its own flags. The
 restart itself runs from the hub-restart skill, never from a hook.
 
+With restart.gap_steps on, a prompt in a chat that an armed gap step waits
+for gets one line saying so: once per arm, then at most every 30 minutes
+(gap_steps.reminders).
+
 doctor(flags) says what a restart would do now and how the newest run went.
 A chat that a cut-off run left stopped gets a warning.
 """
@@ -12,7 +16,8 @@ import importlib.util
 import os
 import sys
 
-LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
@@ -22,15 +27,33 @@ from hub import sessions  # noqa: E402
 def handle(event, hook_input, flags, answer):
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
+    if event == "UserPromptSubmit" and flags.runs("restart.gap_steps") and hook_input.get("session_id"):
+        for line in gap_reminders(hook_input["session_id"]):
+            answer.add_context(line)
+
+
+def gap_reminders(session):
+    """The reminder lines for the armed gap steps that wait for this chat and are due one. A prompt never fails on them."""
+    try:
+        with open(os.path.join(HERE, "text", "gap_reminder.md"), encoding="utf-8") as handle:
+            template = " ".join(handle.read().split())
+        due = load("gap_steps.py", "hub_part_restart_gap_steps").reminders(session)
+    except OSError:
+        return []
+    return [template.format(id=step_id) for step_id in due]
+
+
+def load(file_name, module_name):
+    """A file beside this one, loaded by its path."""
+    spec = importlib.util.spec_from_file_location(module_name, os.path.join(HERE, file_name))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load_restart():
     """restart.py, beside this file, by its path."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "restart.py")
-    spec = importlib.util.spec_from_file_location("hub_part_restart_tool", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load("restart.py", "hub_part_restart_tool")
 
 
 def doctor(flags):

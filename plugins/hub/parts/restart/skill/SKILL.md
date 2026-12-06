@@ -26,6 +26,24 @@ With `--auto`, every chat comes back with `--permission-mode auto`. This replace
 - `restart.progress_file` is empty by default. Set it to an absolute path, with "set restart.progress_file to <path>", and each stage writes a progress record there for a status band. A file that holds anything else is left as it was, and the report says so.
 - `restart.leftovers_command` is empty by default. Set it to a command that lists processes that ended chats left running, and the final report lists its output. It runs once, without a shell, and only when `permissions.allow` in Claude Code's `settings.json` holds exactly `Bash(<the command>)`. Otherwise the report says it was skipped and names the rule.
 
+## Gap steps
+
+A gap step is a job that must run while you, the calling chat, are down, such as a cleanup that changes your own files. `restart.gap_steps` is on by default. The runner is `<part>/gap_steps.py`, beside `restart.py`.
+
+1. Write the step to `steps/<id>.json` in hub's state folder, under `restart/gap`. That is `~/.local/state/claude-hub/restart/gap` unless `XDG_STATE_HOME` is set. The file holds:
+   - `id`
+   - `needs`, with the `name` and `session` id of the chat it runs for
+   - `commands`, a list of commands, each a list of words that starts with an absolute path
+   - `env`, the only environment the commands get
+   - `limit_seconds`
+   - `files`, each file the step relies on with its sha256, `gap_steps.py` included
+   - `once: true`, for a step that must never run twice
+2. Run `python3 -I <part>/gap_steps.py rule <id>`. It prints the exact allow rule, and that rule is the approval. It goes into `permissions.allow` in Claude Code's `settings.json` only through a settings change the user approves. Never add it yourself.
+3. Once the rule is in, run the command inside it, `python3 -I <part>/gap_steps.py arm <id> <hash>`. Arming is refused unless the step file, its files and the rule all match.
+4. Restart as above. The plan names the steps and how long the gap waits. Your tab shows when you will be back, and the report and your resume prompt have a line for each step. If a step leaves a process running, you are not brought back, and the report says NOT BACK with the command that resumes you.
+
+`list` shows the armed steps. `revoke <id>` stops a step from ever running again. It does not edit `settings.json`. It prints the rule line that a settings change should remove. `run --no-gap-steps` or "turn off restart.gap_steps" skips the gap, and the plan and the report say so. A chat that a step waits for gets a reminder on its prompts, once per arm and then at most every 30 minutes.
+
 ## When you shut the chats down
 
 Use a shutdown when the user wants every chat closed, for example before a Claude Code update. It works like a restart, with these changes.

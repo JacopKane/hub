@@ -27,6 +27,8 @@
     {"id": "progress_file", "kind": "option", "type": "text", "default": "",
      "does": "An absolute path where a restart writes its progress at each stage, for a status band. A file that holds anything else is left alone. Empty is off."},
     {"id": "leftovers_command", "kind": "option", "type": "text", "default": "",
-     "does": "A command whose output the final report lists, such as one that lists processes that ended chats left running. It runs without a shell, and only when permissions.allow in Claude Code's settings.json holds exactly Bash(<command>). Empty is off."}
+     "does": "A command whose output the final report lists, such as one that lists processes that ended chats left running. It runs without a shell, and only when permissions.allow in Claude Code's settings.json holds exactly Bash(<command>). Empty is off."},
+    {"id": "gap_steps", "kind": "behavior", "default": "on", "cost": "per use",
+     "does": "Steps armed for the calling chat run while it is down, before it comes back. Each runs only with its exact allow rule in settings.json and within its time limit. If a step leaves a process running, the chat stays down and is marked NOT BACK. A chat that a step waits for gets a reminder."}
   ]
 }
