@@ -1,0 +1,1 @@
+- Back a rule, a decision or a setup change with the reason it exists, not with who asked for it, because a reader can check a reason but not a wish. If you do not know the reason, say it is missing and do not invent one. A fact still keeps its source, so link it and name other people's work as theirs.

@@ -147,6 +147,36 @@ def test_the_rule_to_do_an_ordered_job_now_loads_by_default_and_turning_it_off_d
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning_it_off_drops_only_that_rule(home):
+    flag = "working_rules.published.reason_not_who_asked"
+    with given("working_rules is on, and the user never switched its published rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        published = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "published")
+        rule = next(child for child in published["children"] if child["id"] == "reason_not_who_asked")
+        assert rule["default"] == "on"
+        reason_rule = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".published." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule under the published heading, with the other published rules"):
+        assert "not with who asked for it" in reason_rule
+        assert "A fact still keeps its source" in reason_rule
+        assert "do not invent one" in reason_rule and "say it is missing" in reason_rule
+        assert reason_rule in before
+        assert before.index(text_of(home, "working_rules", "published.md")) < before.index(reason_rule)
+        assert all(text in before for text in other_rules)
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("the rule is gone, every other published rule stays, and no slot reaches 10,000 characters"):
+        assert reason_rule not in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):
     with given("path_rules is on, in a repo with tests/test_app.py"):
         home.install()

@@ -233,6 +233,14 @@
           "text": "text/published_publish_the_question.md",
           "cost": "start text",
           "does": "Publishes an open decision as a question."
+        },
+        {
+          "id": "reason_not_who_asked",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/published_reason_not_who_asked.md",
+          "cost": "start text",
+          "does": "States the reason for a rule instead of who asked for it."
         }
       ],
       "relevant_if": "repos_with_remote != 0"
