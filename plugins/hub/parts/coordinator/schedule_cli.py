@@ -113,7 +113,8 @@ def resumed(fire, event, now):
 def settled(fires, events, caller, now):
     """Expire stale resumes, then hand out or reopen every fire that is due. Returns the fires and the sends."""
     expired = {fire_id: schedule.resume_expired(fire, now) for fire_id, fire in fires.items()}
-    due = [fire for fire in expired.values() if fire["event"] in events and schedule.ready_to_hand_out(fire, now)]
+    due = [fire for fire in expired.values() if fire["event"] in events and not events[fire["event"]].get("paused")
+           and schedule.ready_to_hand_out(fire, now)]
     if not due:
         return expired, []
     rows = sessions.listing(max_age=0)
@@ -246,17 +247,22 @@ def target_session(target):
 
 
 def add(args):
+    title, target, work = (files.one_line(value) for value in (args.title, args.target, args.work))
+    problem = schedule.job_problem(title, target, work)
+    if problem:
+        print(f"The job was not added, because {problem}.", file=sys.stderr)
+        return 1
     try:
         cron = schedule.parse_cron(args.cron)
         schedule.next_slots(cron, clock.epoch(), 1, ZONE)
     except ValueError as error:
         print(f"The cron line {args.cron!r} does not work, because {error}.", file=sys.stderr)
         return 1
-    session = target_session(args.target)
+    session = target_session(target)
     if session is None:
-        print(f"No live or closed chat named {args.target} was found, so the job was not added.", file=sys.stderr)
+        print(f"No live or closed chat named {target} was found, so the job was not added.", file=sys.stderr)
         return 1
-    event = schedule.new_event(args.title, args.target, session, args.work, " ".join(args.cron.split()),
+    event = schedule.new_event(title, target, session, work, " ".join(args.cron.split()),
                                args.deadline, clock.epoch())
     with files.locked(schedule.LOCK):
         schedule.write_event(event)
@@ -371,10 +377,16 @@ def paused(event, pause_it, now):
 
 
 def pause(event_id, pause_it):
+    """Pause or run again a job. A pause also skips the job's runs that have not gone out yet."""
     with files.locked(schedule.LOCK):
+        now = clock.epoch()
         event = schedule.read_event(event_id)
         if event is not None:
-            schedule.write_event(paused(event, pause_it, clock.epoch()))
+            schedule.write_event(paused(event, pause_it, now))
+            before = {fire_id: fire for fire_id, fire in schedule.read_fires().items() if fire["event"] == event_id}
+            if pause_it:
+                write_changed(before, {fire_id: schedule.held_for_pause(fire, now) for fire_id, fire in before.items()},
+                              now)
     if event is None:
         print(f"hub's schedule has no job {event_id}.", file=sys.stderr)
         return 1

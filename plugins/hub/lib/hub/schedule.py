@@ -34,10 +34,15 @@ ALARM_DAYS = 1  # days an alarm with an end shows
 SEARCH_YEARS = 5  # how far ahead a cron line may name its next slot
 COMPACT_LINES = 2000  # fires.jsonl is rewritten past this many lines
 KEEP_DAYS = 60  # days of fires a rewrite keeps
+TITLE_CELLS = 80  # the longest job title, so alarms and the start line can show it whole
+WORK_CELLS = 1000  # the longest work, so the owner reads all of it in the add dialog
 FIRE_STAMP = "%Y%m%d%H%M"
 ALARM_PREFIX = "schedule:"
 PRE_START = ("claimed", "live", "resuming", "taken", "delivered", "waiting")
 FINISHED = ("done", "skipped")
+UNSENT = ("claimed", "live", "resuming", "waiting", "unreachable", "decision")  # pause skips these
+EVENT_FIELDS = ("id", "title", "target", "work", "cron")
+FIRE_FIELDS = ("id", "event", "slot", "state", "attempt", "claimed_at")
 TEXT_DIR = os.path.join(files.PARTS_DIR, "coordinator", "text")
 
 
@@ -164,10 +169,23 @@ def log_path(fire_id):
     return os.path.join(folder(), "logs", fire_id + ".log")
 
 
+def readable_json(path):
+    try:
+        return files.read_json(path)
+    except (OSError, ValueError):
+        return None
+
+
+def is_event(event):
+    return isinstance(event, dict) and all(isinstance(event.get(field), str) for field in EVENT_FIELDS)
+
+
 def read_events():
+    """The jobs, oldest first. A file that is not JSON or lacks a job's fields is left out, so it never stops the
+    others."""
     names = sorted(os.listdir(events_folder())) if os.path.isdir(events_folder()) else []
-    found = (files.read_json(os.path.join(events_folder(), name)) for name in names if name.endswith(".json"))
-    return sorted((event for event in found if isinstance(event, dict)), key=lambda event: event.get("created", 0))
+    found = (readable_json(os.path.join(events_folder(), name)) for name in names if name.endswith(".json"))
+    return sorted(filter(is_event, found), key=lambda event: event.get("created") or 0)
 
 
 def read_event(event_id):
@@ -186,16 +204,29 @@ def remove_event(event_id):
         return False
 
 
+def parsed(line):
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def is_fire(record):
+    return isinstance(record, dict) and all(field in record for field in FIRE_FIELDS)
+
+
 def read_fire_lines():
+    """The fire records, one per line. A line that is not JSON or lacks a fire's fields, such as one cut off by a
+    crash, is left out, so it never hides the other runs."""
     try:
         with open(fires_path(), encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
-    except (FileNotFoundError, ValueError):
+            return list(filter(is_fire, (parsed(line) for line in handle if line.strip())))
+    except FileNotFoundError:
         return []
 
 
 def newest_per_id(lines):
-    return {record["id"]: record for record in lines if isinstance(record, dict) and "id" in record}
+    return {record["id"]: record for record in lines}
 
 
 def read_fires():
@@ -208,6 +239,9 @@ def compacted(fires, now):
 
 def save_fires(changed, now):
     """Append the changed fire records, and rewrite the file once it passes COMPACT_LINES lines."""
+    text = files.read_text(fires_path()) or ""
+    if text and not text.endswith("\n"):
+        files.append_text(fires_path(), "\n")  # a line cut off by a crash stays on its own
     for record in changed:
         files.append_line(fires_path(), record)
     lines = read_fire_lines()
@@ -229,6 +263,21 @@ def run_gone(fire_id):
 
 def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", str(title).lower()).strip("-")[:30].strip("-") or "job"
+
+
+def job_problem(title, target, work):
+    """Why a job's words can not be proposed, or None. Each is one clean line already."""
+    if not title:
+        return "a job needs a title"
+    if not target:
+        return "a job needs the name of the chat it runs in"
+    if not work:
+        return "a job needs work to send"
+    if len(title) > TITLE_CELLS:
+        return f"a job's title is at most {TITLE_CELLS} characters"
+    if len(work) > WORK_CELLS:
+        return f"a job's work is at most {WORK_CELLS} characters, so the owner can read all of it in the dialog"
+    return None
 
 
 def new_event(title, target, session, work, cron, deadline, now):
@@ -274,6 +323,11 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
     if late > catch_up_hours * 3600:
         return moved, new_fire(event, newest, "skipped", now, reason="late", skipped_at=now)
     return moved, new_fire(event, newest, "claimed", now)
+
+
+def held_for_pause(fire, now):
+    """The fire skipped because its job was paused, when it has not gone out yet, else as it is."""
+    return dict(fire, state="skipped", reason="paused", skipped_at=now) if fire["state"] in UNSENT else fire
 
 
 def resume_expired(fire, now):

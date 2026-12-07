@@ -507,6 +507,99 @@ def test_a_paused_job_sends_nothing_and_a_resumed_one_never_runs_the_slots_it_sl
         assert "hub's schedule has no job no-such-job." in missing.stderr
 
 
+def test_pausing_a_job_also_holds_its_run_that_waits_to_go_out(home, chats):
+    with given("INSTA runs with the approved daily read, and Tuesday's send was refused, so it waits to retry"):
+        hub, _ = started(home, chats, "INSTA")
+        daily = added(home, hub, "Daily read", "INSTA", DAILY, "Read the new followers.")
+        at(home, "2026-12-08T09:04:20Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused")
+    with when("a chat pauses the job, and the retry time and the start limit pass"):
+        tool_call(home, "schedule", "pause", daily)
+        at(home, "2026-12-08T09:06:00Z")
+        retry = take(home, hub.session)
+        at(home, "2026-12-08T09:30:00Z")
+        later = take(home, hub.session)
+    with then("the waiting run never goes out, is skipped for the owner, and raises no warning"):
+        assert retry == EMPTY_TAKE and later == EMPTY_TAKE
+        record = fire(home, send["fire"])
+        assert (record["state"], record["reason"]) == ("skipped", "paused")
+        assert alarms(home) == []
+    with when("the job runs again and Wednesday's slot comes"):
+        tool_call(home, "schedule", "pause", daily, "--off")
+        at(home, "2026-12-09T09:04:20Z")
+        [send] = take(home, hub.session)["sends"]
+    with then("only Wednesday's run goes out"):
+        assert send["fire"] == f"{daily}-202612090904" and send["attempt"] == 1
+
+
+def test_a_job_the_owner_could_not_read_whole_in_the_dialog_is_never_proposed(home, chats):
+    with given("the coordinator HUB and INSTA run"):
+        hub, _ = started(home, chats, "INSTA")
+
+    def add(title, work):
+        return tool_call(home, "schedule", "add", "--title", title, "--target", "INSTA", "--cron", DAILY,
+                         "--work", work, check=False)
+    with when("a chat adds jobs with an empty title, a blank title, empty work, and a title or work too long"):
+        refused = {
+            "empty title": add("", "Read the new followers."),
+            "blank title": add(" \n\t", "Read the new followers."),
+            "empty work": add("Daily read", ""),
+            "blank work": add("Daily read", "   "),
+            "long title": add("T" * 81, "Read the new followers."),
+            "long work": add("Daily read", "w" * 1001),
+        }
+    with then("each one is refused with the reason, and no job is proposed"):
+        assert {name: process.returncode for name, process in refused.items()} == dict.fromkeys(refused, 1)
+        assert "needs a title" in refused["empty title"].stderr
+        assert "needs work to send" in refused["blank work"].stderr
+        assert "80 characters" in refused["long title"].stderr
+        assert "1000 characters" in refused["long work"].stderr
+        assert events(home) == []
+    with when("a chat adds a job whose title and work hold line breaks and an escape code, at the longest allowed"):
+        add("Daily\nread\x1b" + "T" * 70, "Read the\nnew followers.\u200f" + "w" * 977)
+    with then("the dialog shows the title and the work as single clean lines"):
+        dialog = take(home, hub.session)["dialog"]
+        [event] = events(home)
+        assert event["title"] == "Daily read" + "T" * 70
+        assert event["work"] == "Read the new followers." + "w" * 977
+        assert "\n" not in dialog["text"] and "\x1b" not in dialog["text"]
+
+
+def test_a_broken_job_file_or_runs_line_never_stops_the_schedule_or_hides_the_other_runs(home, chats):
+    with given("INSTA runs with the approved daily read, and Tuesday's run went out"):
+        hub, others = started(home, chats, "INSTA")
+        daily = added(home, hub, "Daily read", "INSTA", DAILY, "Read the new followers.")
+        at(home, "2026-12-08T09:04:20Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+    with and_("a job file is not JSON, one is a list, one lacks its fields, and the runs file ends in a cut line "
+              "and holds a run without its fields"):
+        folder = state_file(home, "schedule", "events")
+        for name, text in {"broken-0001.json": "{not json", "list-0002.json": "[1, 2]",
+                           "bare-0003.json": '{"id": "bare-0003", "proposed": true}'}.items():
+            with open(os.path.join(folder, name), "w") as handle:
+                handle.write(text)
+        with open(state_file(home, "schedule", "fires.jsonl"), "a") as handle:
+            handle.write('{"id": "orphan-202612080904"}\n{"id": "half-written", "eve')
+    with when("the coordinator takes, the list is read and INSTA runs its start mark"):
+        answer = home.step_from_mod("schedule", "take", "--session", hub.session, "--json", check=False)
+        listing = tool_call(home, "schedule", "list", check=False)
+        start = tool_call(home, "schedule", "start", send["fire"], check=False)
+    with then("take, list and start still work on the good records"):
+        assert answer.returncode == 0, answer.stderr
+        assert json.loads(answer.stdout) == EMPTY_TAKE
+        assert listing.returncode == 0, listing.stderr
+        assert [row["id"] for row in json.loads(listing.stdout)] == [daily]
+        assert start.returncode == 0 and f"Scheduled job {send['fire']} started." in start.stdout
+    with and_("the start mark written after the cut line reads back, and the next day's run goes out"):
+        tool_call(home, "schedule", "done", send["fire"], "ok", "read")
+        assert "already started" in tool_call(home, "schedule", "start", send["fire"]).stdout
+        at(home, "2026-12-09T09:04:20Z")
+        [next_send] = take(home, hub.session)["sends"]
+        assert next_send["fire"] == f"{daily}-202612090904"
+
+
 # the alarm store, which the schedule writes and the alarm widget reads
 
 def alarm_store(home, code):
