@@ -465,10 +465,11 @@ def test_missed_slots_run_once_when_recent_are_skipped_when_old_and_wait_for_the
         assert alarm["level"] == "warning"
         assert alarm["text"] == ("The scheduled job Daily read in WEB missed its time Wed 16 Dec 10:04 by more "
                                  "than 12 hours, so it was skipped.")
-    with and_("a day later the skipped warning has ended"):
+    with and_("a day later Wednesday's skipped warning has ended, and Thursday's missed slot has its own"):
         at(home, "2026-12-18T08:30:00Z")
         take(home, hub.session)
-        assert alarm_of(home, "skipped") == []
+        [alarm] = alarm_of(home, "skipped")
+        assert alarm["check"] == {"fire": f"{daily}-202612170904"}
 
 
 # the alarm store, which the schedule writes and the alarm widget reads

@@ -17,6 +17,7 @@ The rules the store keeps:
 - A broken file is copied aside at the next write, the store starts over, and one error alarm names the copy.
 """
 import calendar
+import functools
 import json
 import os
 import re
@@ -56,9 +57,11 @@ class Refused(ValueError):
 # the sources: each one's part, the name of the field its steps take, its run check and its fixed buttons
 
 def schedule_run_gone(check):
-    """Whether the fire behind a schedule alarm is gone. The schedule fills this in, reading its records
-    without the schedule lock."""
-    return False
+    """Whether the fire behind a schedule alarm is gone: the schedule holds fires and has no record of this one,
+    or its job was removed. Reads the schedule's records without the schedule lock."""
+    from . import schedule
+
+    return schedule.run_gone(check.get("fire"))
 
 
 def never_gone(check):
@@ -66,7 +69,7 @@ def never_gone(check):
 
 
 SOURCES = {
-    "schedule": {"part": "coordinator", "subject": "fire", "gone": schedule_run_gone, "actions": {
+    "schedule": {"part": "coordinator.schedule", "subject": "fire", "gone": schedule_run_gone, "actions": {
         "retry": ("Try again", ("schedule", "decide", "{subject}", "run")),
         "run_now": ("Run now", ("schedule", "decide", "{subject}", "run")),
         "skip": ("Skip", ("schedule", "decide", "{subject}", "skip")),
@@ -286,6 +289,35 @@ def raise_alarm(alarm_id, source, kind, level, text, chat=None, detail=None, act
     """
     wanted = wanted_alarm(alarm_id, source, kind, level, text, chat, detail, actions, subject)
     return write_step(lambda alarms, now, parts: raised(alarms, wanted, ends_at, now, parts), sources=(source,))
+
+
+def source_set(alarms, source, wanted, id_prefix, now, parts):
+    """The list where this source's alarms under id_prefix are exactly the wanted ones, and how many changed."""
+    def owned(alarm):
+        return alarm["source"] == source and alarm["id"].startswith(id_prefix)
+    wanted_ids = {entry["alarm"]["id"] for entry in wanted}
+    kept = [alarm for alarm in alarms if not owned(alarm) or alarm["id"] in wanted_ids]
+
+    def fold(state, entry):
+        result, changed = raised(state[0], entry["alarm"], entry["ends_at"], now, parts)
+        return result, state[1] + int(changed)
+    result, changed = functools.reduce(fold, wanted, (kept, 0))
+    return result, changed + len(alarms) - len(kept)
+
+
+def set_source(source, wanted, id_prefix=""):
+    """Make this source's alarms whose ids start with id_prefix exactly the wanted ones, in one write step.
+
+    wanted is a list of dicts of raise_alarm's keywords. Each is checked as raise_alarm checks it, and any other
+    alarm of the source under the prefix is dropped. A producer that knows all its alarms at once calls this
+    instead of a raise per alarm, so a held lock costs one wait. Returns how many alarms changed.
+    """
+    checked = [{"alarm": wanted_alarm(entry["alarm_id"], source, entry["kind"], entry["level"], entry["text"],
+                                      entry.get("chat"), entry.get("detail"), entry.get("actions", ()),
+                                      entry.get("subject")),
+                "ends_at": entry.get("ends_at")} for entry in wanted]
+    return write_step(lambda alarms, now, parts: source_set(alarms, source, checked, id_prefix, now, parts),
+                      sources=(source,))
 
 
 def clear_alarm(alarm_id):

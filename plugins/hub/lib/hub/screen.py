@@ -194,6 +194,16 @@ def viewer_unread(all_flags, counts, data):
     return own + board_module.unread_for_user(counts, names)
 
 
+def schedule_mark(all_flags):
+    """Whether this chat is the coordinator with hub's schedule on, so its mod starts the schedule timer."""
+    if not all_flags.get("coordinator.schedule", {}).get("runs"):
+        return {"coordinator": False}
+    viewer = board_module.own_session()
+    record = sessions.record(viewer) if viewer else None
+    name = all_flags.get("coordinator.name", {}).get("value") or "HUB"
+    return {"coordinator": isinstance(record, dict) and sessions.same_name(record.get("title"), name)}
+
+
 def board_zones(flags, all_flags=None):
     """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, the viewer's
     unread notes, and whether this chat is the coordinator. The coordinator's band rereads the board while
@@ -310,6 +320,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "band": band(flags, keep),
         "away": since_away,
         "board": board_zones(band(flags, keep), flags),
+        "schedule": schedule_mark(flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
         "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") else None,
         "families": families,

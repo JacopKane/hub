@@ -76,7 +76,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, claims, clock, closed_chats, files, idle_chats, sessions, step_calls  # noqa: E402
+from hub import board, claims, clock, closed_chats, files, idle_chats, schedule, sessions, step_calls  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -442,6 +442,23 @@ def start_nudge(event, hook_input, flags, answer, data):
         answer.add_context(text(flags, "start_nudge", name=coordinator_name(flags)))
 
 
+def schedule_start_line(flags, answer):
+    """The coordinator's start line about hub's schedule, when it holds an approved job or an open run."""
+    if not flags.runs(f"{PART}.schedule"):
+        return
+    try:
+        now = clock.epoch()
+        approved = [event for event in schedule.read_events() if not event.get("proposed")]
+        unfinished = schedule.open_fires(schedule.read_fires())
+        if not approved and not unfinished:
+            return
+        upcoming = schedule.next_run(approved, now)
+        answer.add_context(text(flags, "schedule", count=len(approved), open=len(unfinished),
+                                next=schedule.slot_text(upcoming) if upcoming else "-"))
+    except (OSError, ValueError, KeyError) as error:
+        files.append_text(files.state_path("errors.log"), f"{clock.stamp()} {PART}.schedule {type(error).__name__}\n")
+
+
 def chat_name(session):
     """The chat's name for the sweep line: its title, else the name on its board card."""
     record = board.record_of(session) or {}
@@ -794,6 +811,7 @@ def handle(event, hook_input, flags, answer):
         start_nudge(event, hook_input, flags, answer, data)
         if event == "SessionStart" and coordinator:
             forget_sweep()
+            schedule_start_line(flags, answer)
         if event == "UserPromptSubmit" and coordinator:
             task_sweep(session, flags, answer)
             idle_sweep(event, hook_input, flags, answer)
