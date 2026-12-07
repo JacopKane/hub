@@ -116,7 +116,8 @@ def sections(text):
     """[(name, piece)] of a markdown text, split at each "## " line outside a code fence.
 
     Line ends become \n. The lines before the first heading are named HEAD, and a piece
-    with nothing but blank lines is dropped.
+    with nothing but blank lines is dropped. Each name is unique, since it becomes the
+    piece's unit id: a repeated heading gets " (2)", " (3)" and so on.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     starts, fenced = [0], False
@@ -126,8 +127,21 @@ def sections(text):
         elif not fenced and line.startswith(HEADING) and index:
             starts.append(index)
     bounds = zip(starts, starts[1:] + [len(lines)])
-    chunks = ["\n".join(lines[first:last]).strip() for first, last in bounds]
-    return [(_section_name(chunk), chunk) for chunk in chunks if chunk]
+    chunks = [chunk for chunk in ("\n".join(lines[first:last]).strip() for first, last in bounds) if chunk]
+    return list(zip(_unique_names([_section_name(chunk) for chunk in chunks]), chunks))
+
+
+def _unique_names(names):
+    """The names in order, each once: a repeat gets the first free " (2)", " (3)" and so on."""
+    taken, unique = set(), []
+    for name in names:
+        candidate, number = name, 1
+        while candidate in taken:
+            number += 1
+            candidate = f"{name} ({number})"
+        taken.add(candidate)
+        unique.append(candidate)
+    return unique
 
 
 def _section_name(chunk):

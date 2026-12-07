@@ -222,6 +222,16 @@ def test_a_file_too_big_for_the_slots_leaves_every_hub_start_text_in_place_and_n
         assert text.startswith(hub_only) and placed == full[:len(placed)] and placed
         assert slot_texts(home)[-1] == left_out_line(missing)
         assert left_out(home) == [f"{PART} ({name})" for name in missing]
+    with when("the first and the last of ten sections share a heading, so the first fits and the last does not"):
+        notes = [f"## Notes\n" + (f"{which} notes. " * 1000)[:6000].strip() for which in ("first", "last")]
+        twins = [notes[0], *sections[1:9], notes[1]]
+        write(user_file(home), "\n\n".join(twins) + "\n")
+        text = text_of(home)
+    with then("the first stays in, and only the last is left out, under a name of its own"):
+        assert notes[0] in text and notes[1] not in text
+        assert left_out(home)[-1] == f"{PART} (Notes (2))"
+        assert f"{PART} (Notes)" not in left_out(home)
+        assert text.endswith(", Notes (2). Read the file when you need them.")
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a file with no read rights")
