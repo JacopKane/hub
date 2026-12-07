@@ -10,6 +10,7 @@
     hub profile [scan | set <path> <value>]
     hub tuner decide --answer FILE|-                 hub tuner ask
     hub tuner give-back --since TIME
+    hub alarm act <id> <action> | later <id> | dismiss <id> | clear <id>
 
 The change verbs take --scope user|project|local, or --project and --local,
 and --json. A value typed here is set by the user, so it is pinned. Inside a
@@ -24,7 +25,7 @@ import os
 import subprocess
 import sys
 
-from . import apply, build, changes, doctor, files, history, links, resolve, screen, settings, slots, textview, tree as tree_module
+from . import alarms, apply, build, changes, doctor, files, history, links, resolve, screen, settings, slots, textview, tree as tree_module
 from . import profile, setup, tuner, uninstall
 
 
@@ -102,6 +103,11 @@ def parser(extra):
     command.add_argument("step", choices=["decide", "ask", "give-back"])
     command.add_argument("--answer", metavar="FILE", help='{"pick": [flag ids]}, or - for stdin')
     command.add_argument("--since", metavar="TIME", help="give-back: the time of the list the mod tried")
+    command = commands.add_parser("alarm", help="press an alarm's button, put a blocked alarm off for "
+                                  f"{alarms.LATER_HOURS} hours, dismiss or clear one")
+    command.add_argument("step", choices=["act", "later", "dismiss", "clear"])
+    command.add_argument("id")
+    command.add_argument("action", nargs="?", help="act: the action, one of the alarm's buttons")
     for name, (part, spec) in sorted(extra.items()):
         command = commands.add_parser(name, help=f"{spec['does']} (from {part.id})")
         command.add_argument("words", nargs=argparse.REMAINDER)
@@ -159,6 +165,27 @@ def run_part_command(part, spec, words):
     script = os.path.join(files.PARTS_DIR, part.id, spec["script"])
     program = [sys.executable, "-I", script] if script.endswith(".py") else [script]
     return subprocess.run([*program, *words]).returncode
+
+
+def alarm_command(args):
+    """One alarm step, as a button the mod draws runs it. A refusal or a held lock is one line and exit 1."""
+    try:
+        if args.step == "act":
+            if not args.action:
+                raise alarms.Refused("alarm act needs the action, such as alarm act <id> retry")
+            return alarms.act(args.id, args.action)
+        done = {"later": alarms.later, "dismiss": alarms.dismiss, "clear": alarms.clear_alarm}[args.step](args.id)
+    except alarms.Refused as error:
+        print(f"hub: Refused: {error}", file=sys.stderr)
+        return 1
+    except TimeoutError:
+        print(f"hub: the alarm store stayed locked for {alarms.LOCK_WAIT} s, so nothing changed. Try again",
+              file=sys.stderr)
+        return 1
+    if not done:
+        print(f"hub: no open alarm named {args.id}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def update():
@@ -323,6 +350,8 @@ def main(argv=None):
                 raise changes.ChangeError("tuner decide needs --answer FILE, or --answer - to read stdin")
             print_lines([tuner.notice_text(line) for line in tuner.decide(read_answer(args.answer), os.getcwd())]
                         or ["the tuner changed nothing"])
+        elif args.command == "alarm":
+            return alarm_command(args)
         else:
             part, spec = extra[args.command]
             return run_part_command(part, spec, args.words)
