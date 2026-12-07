@@ -25,6 +25,7 @@ import pytest
 from chats import Chats
 from conftest import PLUGIN
 from steps import and_, given, then, when
+from test_dispatch_order import EveryToolGroup
 
 ZONE = "Europe/Berlin"
 MONDAY_EVENING = "2026-12-07T19:15:00Z"  # Monday 7 December 2026, 20:15 in Berlin
@@ -260,6 +261,45 @@ def test_an_added_job_waits_for_the_owner_then_reaches_its_open_chat_once_per_sl
         at(home, "2026-12-09T09:04:10Z")
         [send] = take(home, hub.session)["sends"]
         assert send["fire"] != fire_id and send["attempt"] == 1
+
+
+def test_a_tool_call_that_clears_claude_codes_marker_still_can_not_add_a_job(home, chats):
+    with given("HUB and INSTA run, and a chat has proposed the daily read"):
+        hub, _ = started(home, chats, "INSTA")
+        tool_call(home, "schedule", "add", "--title", "Daily unfollower read", "--target", "INSTA",
+                  "--cron", DAILY, "--work", "Run the daily unfollower read.")
+        [event] = [record["id"] for record in events(home)]
+        bash = EveryToolGroup(home, "PreToolUse", 0)
+        step = step_path(home)
+        script = os.path.join(home.plugin, "parts", "coordinator", "schedule_cli.py")
+        evading = [f"AI_AGENT= python3 -I {step} schedule pick {event} Add",
+                   f"env -u AI_AGENT python3 -I {step} 'schedule' 'pick' {event} \"Add\"",
+                   f"sh -c \"python3 -I {step} schedule  pick {event} Add\"",
+                   f"python3 -I {script} pick {event} Add"]
+
+    def bash_call(command):
+        result, _ = bash.send(chats.input("INSTA", "PreToolUse", "Bash", {"command": command}))
+        return result
+
+    with when("INSTA's model runs pick in four ways that clear or skip the tool-call marker"):
+        refused = [bash_call(command) for command in evading]
+    with then("Claude Code's hook refuses each call before it runs, and the job stays only proposed"):
+        assert [result.refused for result in refused] == [True] * len(evading)
+        assert all("Only the owner adds a proposed job" in result.reason for result in refused)
+        assert events(home)[0]["proposed"] is True
+    with and_("calls that only read the schedule or pick something else still run"):
+        assert bash_call(f"python3 -I {step} schedule list").ran
+        assert bash_call("git cherry-pick 1a2b3c").ran
+    with when("HUB closes, so the coordinator's hooks sleep, and the model tries again"):
+        hub.end()
+        asleep = bash_call(evading[0])
+    with then("the hook still wakes for the call and refuses it"):
+        assert asleep.refused
+        assert events(home)[0]["proposed"] is True
+    with when("the owner picks Add in the coordinator's dialog, which the mod runs outside any tool call"):
+        home.step_from_mod("schedule", "pick", event, "Add")
+    with then("the job is added"):
+        assert events(home)[0]["proposed"] is False
 
 
 def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job(home, chats):

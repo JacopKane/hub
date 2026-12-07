@@ -271,6 +271,11 @@ def add(args):
 
 
 def pick(event_id, label):
+    """The owner's answer in the add dialog, which the mod runs outside any tool call.
+
+    The coordinator's PreToolUse hook refuses a tool call that runs pick before it starts, whatever the
+    call does to its own environment. This check is a second net for a plain tool call.
+    """
     if files.in_tool_call():
         print(schedule.say("schedule_pick_refusal"), file=sys.stderr)
         return 1

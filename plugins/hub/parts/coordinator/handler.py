@@ -46,7 +46,11 @@
 
 Calls from a subagent carry agent_id and are left alone, except a Bash
 launch of a new named chat by the coordinator's own agents, which
-resume_first checks too. The question guard refuses a topic chat's dialog,
+resume_first checks too, and a Bash call that runs the schedule's pick
+step. Only the owner's click in the mod's dialog adds a job, so that call
+is refused in every chat, even while the hooks sleep. The mod runs pick
+outside any tool call, so no hook sees it. The hook reads the words of the
+call, so clearing the tool-call marker does not help. The question guard refuses a topic chat's dialog,
 verify_claims.block_once, when on, refuses the coordinator's first
 unchecked claim in a user prompt, and resume_first refuses its first fresh
 start. Any error lets the call run (the dispatcher logs it; resume_first
@@ -69,6 +73,7 @@ session start drops the marks of chats that are gone.
 import fnmatch
 import functools
 import os
+import re
 import shlex
 import sys
 
@@ -86,6 +91,9 @@ MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
 VERIFY = f"{PART}.verify_claims"
 RESUME_FIRST = f"{PART}.resume_first"
 IDLE = f"{PART}.idle_sweep"
+# The words of a call that runs the schedule's pick step, through hub's step or the schedule script itself,
+# with or without quotes around each word. pre_check.sh wakes the hooks for any Bash call with "pick" in it.
+SCHEDULE_PICK = re.compile(r"""\bschedule(?:_cli\.py)?['"]?\s+['"]?pick\b""")
 OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
 CLAIM_CHARS = 80  # of a claim in the notice and the refusal
@@ -435,6 +443,15 @@ def resume_first(hook_input, flags, answer):
             pass
 
 
+def schedule_pick_guard(hook_input, answer):
+    """Refuses a Bash call that runs the schedule's pick step, in any chat or agent."""
+    if hook_input.get("tool_name") != "Bash":
+        return
+    command = (hook_input.get("tool_input") or {}).get("command")
+    if isinstance(command, str) and SCHEDULE_PICK.search(command):
+        answer.refuse(part_text("schedule_pick_refusal.md"))
+
+
 def start_nudge(event, hook_input, flags, answer, data):
     if not data or not data.get("coordinator") or data.get("skill_loaded"):
         return
@@ -776,6 +793,9 @@ def typed_skill(prompt):
 
 def handle(event, hook_input, flags, answer):
     if event == "PreToolUse":
+        schedule_pick_guard(hook_input, answer)
+        if answer.refusal is not None:
+            return
         resume_first(hook_input, flags, answer)
         if answer.refusal is not None:
             return

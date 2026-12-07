@@ -34,9 +34,11 @@
 # chat is seen. At Stop, such a marker starts it only for a chat that has
 # its own mark there, since the coordinator checks no other chat's reply end.
 # The coordinator's handler writes and prunes coordinator_chats.
-# A tool marker is skipped only when every part it names may skip the call:
-# the coordinator while no chat with its name may run, and the setup guard
-# on a Bash call whose input has no git or gh in it. Any other part, or an
+# A tool marker is skipped only when every part it names may skip the call.
+# The coordinator may skip it while no chat with its name may run, but never
+# a Bash call with pick in it, since it checks every chat for the schedule's
+# pick step. The setup guard may skip a Bash call whose input has no git or
+# gh in it. Any other part, or an
 # empty marker, starts the dispatcher.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
@@ -149,7 +151,9 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
   while IFS= read -r part || [ -n "$part" ]; do
     named=1
     case $part in
-      coordinator) no_coordinator_chat || return 1 ;;
+      coordinator)
+        case $2:$input in Bash:*pick*) return 1 ;; esac
+        no_coordinator_chat || return 1 ;;
       setup_guard)
         [ "$2" = Bash ] || return 1
         case $input in *git*|*gh*) return 1 ;; esac ;;
