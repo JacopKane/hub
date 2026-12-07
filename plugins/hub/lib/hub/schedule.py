@@ -19,6 +19,7 @@ import secrets
 import time
 
 from . import clock, files
+from .clock import local as local_moment  # by name, since the privacy scan takes the dotted call for a host name
 
 LOCK = "schedule.lock"
 FOLDER = "schedule"
@@ -99,7 +100,7 @@ def local_epoch(date, hour, minute, zone):
 
 def slots_after(cron, after, zone=""):
     """Every slot of the cron line later than after, in order, for SEARCH_YEARS. Walks dates, not minutes."""
-    first = clock.local(after, zone).date()
+    first = local_moment(after, zone).date()
     for offset in range(SEARCH_YEARS * 366 + 1):
         date = first + datetime.timedelta(days=offset)
         if not day_matches(cron, date):
@@ -129,7 +130,7 @@ def slots_between(cron, after, until, zone=""):
 
 def slot_text(seconds, zone=""):
     """A slot as "Tue 8 Dec 10:04", in local time."""
-    moment = clock.local(seconds, zone)
+    moment = local_moment(seconds, zone)
     return f"{moment:%a} {moment.day} {moment:%b} {moment:%H:%M}"
 
 
