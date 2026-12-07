@@ -19,8 +19,8 @@ LEFT_OUT = os.path.join(PLUGIN, "parts", "main_chat_file", "text", "left_out.md"
 LEFT_OUT_FILLED = ("These sections of the main chat file, ~/.claude/main-chat.md, did not fit in the start text: "
                    "Part 9, Part 10. Read the file when you need them.")
 ROW = ("| main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` "
-       "unless you set another path. Agents never get it, so rules that only the main chat needs stay out of their "
-       "context | off | \"turn on the main chat file\" |")
+       "unless you set another path. Subagents never get it, so rules that only the main chat needs stay out of "
+       "their context. Teammates in split panes are not tested | off | \"turn on the main chat file\" |")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan
 # does not find its own pattern. The line names no path of its own, since {path} fills it in.
