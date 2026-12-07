@@ -1,0 +1,1 @@
+hub's schedule could not reach {target} for the job {title} ({fire}), because {reason}. Ask the owner in a dialog whether to try again with `{{step}} schedule decide {fire} run` or to skip it with `{{step}} schedule decide {fire} skip`.

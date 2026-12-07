@@ -1,0 +1,1 @@
+hub's schedule missed the job {title} for {target} at {slot}, while the machine slept or the coordinator was closed. The job carries a date or a deadline ({deadline}), so hub neither ran nor skipped it. Ask the owner in a dialog whether to run it now with `{{step}} schedule decide {fire} run` or to skip it with `{{step}} schedule decide {fire} skip`.
