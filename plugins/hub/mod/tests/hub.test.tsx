@@ -2223,3 +2223,189 @@ test('with no other chats, an empty task ledger or folded rows still leave the t
   expect((await ui.findAll({ type: 'Button' })).map(button => button.props.key)).toEqual(['features'])
   await ui.unmount()
 })
+
+// The coordinator's schedule: every 30 seconds the coordinator's mod takes what is due from
+// `hub schedule take`, sends each job to its chat, and saves with `hub schedule sent` whether it went
+// out. The hooks below stand for the step's schedule verbs and for Claude Code's session.send.
+const SCHEDULE_TICK = 30000
+
+type ScheduleSend = { fire: string; attempt: number; session: string; text: string }
+
+const INSTA_SEND: ScheduleSend = { fire: 'daily-read-1a2b-202612080904', attempt: 1, session: 'insta-session', text: 'Run the daily unfollower read.' }
+const WEB_SEND: ScheduleSend = { fire: 'weekly-report-3c4d-202612080904', attempt: 2, session: 'web-session', text: 'Write the weekly report.' }
+const GONE_SEND: ScheduleSend = { fire: 'monday-note-5e6f-202612080904', attempt: 1, session: 'gone-session', text: 'Send the Monday note.' }
+
+const PROPOSED = {
+  id: 'daily-read-1a2b',
+  text: 'Add the job Daily read for INSTA, on the cron line 4 10 * * *, next at Tue 8 Dec 10:04?',
+  buttons: ['Add', 'Do not add'],
+}
+
+// The schedule as the step keeps it. `sends` is what the next take hands out, once. `proposed` shows in
+// every take until a pick removes it. `mark` is the screen's coordinator mark.
+function scheduleFake() {
+  const fake = {
+    mark: true,
+    coordinator: true,
+    sends: [] as ScheduleSend[],
+    proposed: null as typeof PROPOSED | null,
+  }
+  const answer = (args: string[]): Answer => {
+    if (args[0] !== 'schedule') {
+      return json({ ...DAY9, schedule: { coordinator: fake.mark } })
+    }
+    const [, verb, ...rest] = args
+    if (verb === 'take') {
+      const sends = fake.coordinator ? fake.sends : []
+      fake.sends = []
+      return ok(`${JSON.stringify({ coordinator: fake.coordinator, sends, dialog: fake.coordinator ? fake.proposed : null })}\n`)
+    }
+    if (verb === 'pick' && rest[0] === fake.proposed?.id) {
+      fake.proposed = null
+      return ok('')
+    }
+    if (verb === 'sent') {
+      return ok('')
+    }
+    return { exitCode: 2, stdout: '', stderr: 'hub schedule: no such verb\n' }
+  }
+  return { fake, answer }
+}
+
+// Claude Code's session.send: INSTA takes the message, WEB's chat refuses it, and a send to a chat that
+// is gone throws.
+function chatsThatReceive(on: On) {
+  const received: { to: string; text: string }[] = []
+  on('session.send', (_, e) => {
+    if (e.to.includes('gone-session')) {
+      broken('session.send')
+    }
+    if (e.to.includes('web-session')) {
+      return { isDelivered: false, reason: 'the recipient refused the message' }
+    }
+    received.push({ to: e.to, text: e.text })
+    return { isDelivered: true }
+  })
+  return received
+}
+
+function scheduleCalls(calls: string[][]) {
+  return stepArgs(calls).filter(args => args.startsWith('schedule '))
+}
+
+const TAKE = `schedule take --session ${HUB_SESSION} --json`
+
+test('the coordinator sends each due job every 30 seconds, even in a main turn, and saves a failed send as refused', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const received = chatsThatReceive(on)
+  const { calls, clock } = await startRelay($, on, answer)
+
+  await clock.advance(SCHEDULE_TICK - 1000)
+  expect(scheduleCalls(calls)).toEqual([])
+
+  fake.sends = [INSTA_SEND, WEB_SEND, GONE_SEND]
+  await clock.advance(1000)
+  await clock.settle()
+  expect(received.map(one => one.text)).toEqual([INSTA_SEND.text])
+  expect(received[0].to).toContain(INSTA_SEND.session)
+  expect(scheduleCalls(calls)).toEqual([
+    TAKE,
+    `schedule sent ${INSTA_SEND.fire} 1 delivered`,
+    `schedule sent ${WEB_SEND.fire} 2 refused`,
+    `schedule sent ${GONE_SEND.fire} 1 refused`,
+  ])
+
+  // A main turn does not hold the schedule back, and a second session start adds no second timer.
+  await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  fake.sends = [{ ...INSTA_SEND, fire: 'daily-read-1a2b-202612090904' }]
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(received.map(one => one.text)).toEqual([INSTA_SEND.text, INSTA_SEND.text])
+  expect(scheduleCalls(calls).filter(args => args === TAKE)).toHaveLength(2)
+  expect(scheduleCalls(calls).at(-1)).toBe('schedule sent daily-read-1a2b-202612090904 1 delivered')
+})
+
+test('the add dialog shows only while the coordinator is idle, one at a time, and its answer is picked once', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  fake.proposed = PROPOSED
+  const box = { draft: 'half a sentence', fails: false }
+  const { asked, calls, clock } = await startRelay($, on, answer, box)
+
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE])
+  expect(asked).toEqual([])
+
+  box.draft = ''
+  await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(asked).toEqual([])
+
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(asked.map(one => [one.question, one.options])).toEqual([[PROPOSED.text, PROPOSED.buttons]])
+
+  // Closed without a pick, it stays away until the next main turn ends, and nothing is picked.
+  asked[0].reply(null)
+  await clock.settle()
+  await clock.advance(2 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(asked).toHaveLength(1)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(asked).toHaveLength(2)
+
+  // The dialog stays open over the next take, and no second one opens.
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(asked).toHaveLength(2)
+
+  asked[1].reply('Add')
+  await clock.settle()
+  await clock.advance(2 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls).filter(args => args.startsWith('schedule pick'))).toEqual([`schedule pick ${PROPOSED.id} Add`])
+  expect(asked).toHaveLength(2)
+})
+
+test('a chat without the coordinator mark runs no schedule timer, and the timer stops when the mark goes or the session ends', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  fake.mark = false
+  const { calls, clock } = await startRelay($, on, answer)
+
+  await clock.advance(3 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([])
+
+  fake.mark = true
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE])
+
+  fake.mark = false
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(3 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE])
+
+  fake.mark = true
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: HUB_SESSION } as never)
+  await clock.advance(3 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE])
+})

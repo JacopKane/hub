@@ -472,6 +472,41 @@ def test_missed_slots_run_once_when_recent_are_skipped_when_old_and_wait_for_the
         assert alarm["check"] == {"fire": f"{daily}-202612170904"}
 
 
+def test_a_paused_job_sends_nothing_and_a_resumed_one_never_runs_the_slots_it_slept_through(home, chats):
+    with given("INSTA runs with the approved daily read, on Monday evening"):
+        hub, others = started(home, chats, "INSTA")
+        daily = added(home, hub, "Daily read", "INSTA", DAILY, "Read the new followers.")
+    with when("a chat pauses the job from its own tool call"):
+        paused = tool_call(home, "schedule", "pause", daily)
+    with then("the job is marked paused and the list says so"):
+        assert f"The job {daily} is paused" in paused.stdout
+        [row] = json.loads(tool_call(home, "schedule", "list").stdout)
+        assert row["paused"] is True
+    with and_("Tuesday's and Wednesday's slots pass with nothing sent, nothing claimed and no alarm"):
+        at(home, "2026-12-08T09:04:20Z")
+        assert take(home, hub.session) == EMPTY_TAKE
+        at(home, "2026-12-09T09:30:00Z")
+        assert take(home, hub.session) == EMPTY_TAKE
+        assert fires(home) == {}
+        assert alarms(home) == []
+    with when("the chat resumes the job on Wednesday at 10:30, inside the catch-up window of that morning's slot"):
+        resumed = tool_call(home, "schedule", "pause", daily, "--off")
+        sends = take(home, hub.session)["sends"]
+    with then("the job runs again, and the slot it slept through stays unrun"):
+        assert f"The job {daily} runs again" in resumed.stdout
+        assert json.loads(tool_call(home, "schedule", "list").stdout)[0]["paused"] is False
+        assert sends == [] and fires(home) == {}
+    with and_("Thursday's slot goes out once"):
+        at(home, "2026-12-10T09:04:20Z")
+        [send] = take(home, hub.session)["sends"]
+        assert send["fire"] == f"{daily}-202612100904"
+        assert send["session"] == others["INSTA"].session
+    with and_("pausing a job that does not exist is refused"):
+        missing = tool_call(home, "schedule", "pause", "no-such-job", check=False)
+        assert missing.returncode == 1
+        assert "hub's schedule has no job no-such-job." in missing.stderr
+
+
 # the alarm store, which the schedule writes and the alarm widget reads
 
 def alarm_store(home, code):

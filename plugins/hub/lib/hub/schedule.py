@@ -256,9 +256,10 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
     """The event with its last slot moved up, and the fire for its newest missed slot, or None.
 
     Missed slots fold into the newest. A job with a deadline that is late past DATED_GRACE waits for the owner's
-    decision; any other job later than catch_up_hours is skipped; else it is claimed to run once.
+    decision; any other job later than catch_up_hours is skipped; else it is claimed to run once. A paused job
+    claims nothing.
     """
-    if event.get("proposed") or event.get("last_slot") is None:
+    if event.get("proposed") or event.get("paused") or event.get("last_slot") is None:
         return event, None
     slots = slots_between(parse_cron(event["cron"]), event["last_slot"], now, zone)
     if not slots:

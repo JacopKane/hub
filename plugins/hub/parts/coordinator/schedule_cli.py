@@ -353,9 +353,33 @@ def resume_worker(fire_id):
 def listed():
     events, fires = schedule.read_events(), schedule.read_fires()
     rows = [{"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
-             "proposed": event.get("proposed"), "open": [fire["id"] for fire in schedule.open_fires(fires)
-                                                          if fire["event"] == event["id"]]} for event in events]
+             "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
+             "open": [fire["id"] for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]}
+            for event in events]
     print(json.dumps(rows, indent=2, ensure_ascii=False))
+    return 0
+
+
+def paused(event, pause_it, now):
+    """The event paused, or running again from now on so the slots it slept through never run.
+
+    Running a job again that was not paused changes nothing, so no unclaimed slot is lost.
+    """
+    if pause_it:
+        return dict(event, paused=True)
+    return dict(event, paused=False, last_slot=now) if event.get("paused") else event
+
+
+def pause(event_id, pause_it):
+    with files.locked(schedule.LOCK):
+        event = schedule.read_event(event_id)
+        if event is not None:
+            schedule.write_event(paused(event, pause_it, clock.epoch()))
+    if event is None:
+        print(f"hub's schedule has no job {event_id}.", file=sys.stderr)
+        return 1
+    print(f"The job {event_id} is paused and sends nothing until `schedule pause {event_id} --off`." if pause_it
+          else f"The job {event_id} runs again from its next time. The times it missed while paused do not run.")
     return 0
 
 
@@ -396,6 +420,9 @@ def main(argv):
     command.add_argument("fire")
     command.add_argument("choice", choices=["run", "skip"])
     verbs.add_parser("list")
+    command = verbs.add_parser("pause")
+    command.add_argument("event")
+    command.add_argument("--off", action="store_true")
     args = parser.parse_args(argv)
     if args.verb == "take":
         print(json.dumps(take(args.session), ensure_ascii=False))
@@ -410,6 +437,7 @@ def main(argv):
         "resume-worker": lambda: resume_worker(args.subject),
         "list": listed,
         "remove": lambda: remove(args.subject),
+        "pause": lambda: pause(args.event, not args.off),
     }
     return actions[args.verb]()
 
