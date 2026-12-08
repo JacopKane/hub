@@ -1165,6 +1165,10 @@ async function offerAlarm($: EngineInterface) {
   if (row === null || !(await idle($))) {
     return
   }
+  // Another dialog can open while the idle check waits on the prompt.
+  if (dialogOpen) {
+    return
+  }
   if (row.buttons.length < 2) {
     // Claude Code pads a dialog with fewer than two labels with Yes and No, so the alarm stays on the band only.
     alarmsPutOff.add(row.id)

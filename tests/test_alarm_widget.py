@@ -196,3 +196,42 @@ def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_
         home.step("off", "coordinator.schedule")
     with then("no chat is asked to check"):
         assert block(home)["check_coordinator"] is False
+
+
+def test_an_unreadable_alarm_file_shows_one_error_alarm_with_no_buttons(home):
+    with given("a store file that is not valid JSON"):
+        set_up(home)
+        os.makedirs(os.path.dirname(store_path(home)))
+        with open(store_path(home), "w") as broken_file:
+            broken_file.write("{not json")
+    with then("its one error alarm offers no button, since a press could never repair the file"):
+        [row] = block(home)["rows"]
+        assert row["level"] == "error"
+        assert row["buttons"] == []
+    with and_("reading it left no copy of the file behind"):
+        assert [name for name in os.listdir(os.path.dirname(store_path(home))) if ".broken-" in name] == []
+
+
+def test_the_coordinator_check_leaves_the_alarms_folder_for_the_heartbeat(home):
+    with given("a fresh state folder with no alarm ever stored"):
+        set_up(home)
+        assert not os.path.exists(os.path.dirname(store_path(home)))
+    with when("a chat runs the coordinator check"):
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the alarms folder exists, so the coordinator's mod can write its heartbeat there"):
+        assert os.path.isdir(os.path.dirname(store_path(home)))
+
+
+def test_open_on_an_alarm_that_names_a_chat_runs_board_show_for_that_session(home):
+    session = "00000000-0000-4000-8000-0000000000a1"
+    with given("an error alarm that names a chat"):
+        set_up(home)
+        raise_alarm(home, alarm_id="schedule:career", source="schedule", kind="failed", level="error",
+                    text="The career read failed", chat={"name": "WEB", "session": session}, actions=[], subject=None)
+    with when("its Open action runs, with the step recorded instead of started"):
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from hub import alarms; "
+                "steps = []; alarms.act('schedule:career', 'open', run=lambda args: steps.append(args) or 0); "
+                "print(json.dumps(steps))")
+        done = home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib")])
+    with then("the one step it runs is board show for that session"):
+        assert json.loads(done.stdout) == [["board", "show", session]]

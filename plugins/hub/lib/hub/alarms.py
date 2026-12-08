@@ -204,7 +204,8 @@ def open_alarms(now=None):
     now = clock.epoch() if now is None else now
     stored, broken = read_store()
     if broken:
-        return [with_buttons(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now))]
+        # No buttons: a press would copy the broken file aside, then the store would refuse it again.
+        return [dict(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now), buttons=[])]
     parts = running_parts({alarm["source"] for alarm in stored})
     live = [alarm for alarm in reversed(stored) if still_wanted(alarm, now, parts) and shown(alarm, now)]
     ordered = sorted(live, key=lambda alarm: (RANK[alarm["level"]], -seconds_of(alarm["raised_at"])))
@@ -457,6 +458,8 @@ def coordinator_check(flags):
     once, or None."""
     from . import mail
 
+    # The coordinator chat's mod stamps its heartbeat here, and the folder otherwise exists only after a store.
+    os.makedirs(os.path.dirname(heartbeat_path()), exist_ok=True)
     jobs = waiting_jobs() if flags.get("coordinator.schedule", {}).get("runs") else 0
     if jobs == 0 or mail.coordinator_running(flags):
         clear_alarm(COORDINATOR_DOWN_ID)

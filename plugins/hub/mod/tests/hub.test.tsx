@@ -1644,11 +1644,22 @@ type Asked = { question: string; options: string[]; reply: (label: string | null
 // Starts a session that answers as Claude Code would: its id, the prompt box's draft, and each
 // AskUserQuestion dialog, which waits until the test replies with a label, typed text or null
 // for a dismiss.
-async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '', fails: false }) {
+async function startRelay(
+  $: Engine,
+  on: On,
+  answer: (args: string[]) => Answer | Promise<Answer>,
+  box: { draft: string; fails: boolean; hold?: Promise<void> } = { draft: '', fails: false },
+) {
   const asked: Asked[] = []
   const toasts: string[] = []
   on('session.id', () => ({ value: HUB_SESSION }))
-  on('prompt.read', () => (box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }))
+  on('prompt.read', async () => {
+    // Only the first read waits, so a later read can pass while it still waits.
+    const hold = box.hold
+    box.hold = undefined
+    await hold
+    return box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }
+  })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -2829,7 +2840,8 @@ function coordinatorAlarms(coordinator: boolean) {
   const answer = (args: string[]): Answer => {
     if (args[0] === 'alarm' && args[1] === 'act') {
       fake.acted.push(args.slice(2).join(' '))
-      fake.rows = fake.rows.filter(row => row.id !== args[2])
+      // A press on the first alarm's Run now leaves its row open, as a step does when the alarm stays blocked.
+      fake.rows = fake.rows.filter(row => row.id !== args[2] || args[2] === BLOCKED_ROW.id)
       return ok('')
     }
     if (args[0] === 'relay') {
@@ -2899,6 +2911,12 @@ test('the coordinator asks about the first blocked alarm while idle, runs the pi
     asked[2].reply('Run now')
     await clock.settle()
     expect(fake.acted).toEqual([`${BLOCKED_ROW.id} run_now`])
+    expect(fake.rows.map(row => row.id)).toContain(BLOCKED_ROW.id)
+  }
+  const thePickedAlarmStaysClosedUntilTheNextMainTurnEnd = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 3)
+    await clock.settle()
+    expect(asked.filter(one => one.question === BLOCKED_ROW.text)).toHaveLength(2)
   }
   const theErrorAlarmNeverAsks = async () => {
     await clock.advance(ALARM_WATCH_TICK)
@@ -2918,6 +2936,7 @@ test('the coordinator asks about the first blocked alarm while idle, runs the pi
   await anOpenDialogIsNotAskedAgain()
   await closingItAsksAboutTheNextBlockedAlarmAndRunsNothing()
   await theNextMainTurnEndAsksAgainAndAPickRunsItsButtonOnce()
+  await thePickedAlarmStaysClosedUntilTheNextMainTurnEnd()
   await theErrorAlarmNeverAsks()
 })
 
@@ -2928,4 +2947,48 @@ test('a chat that is not the coordinator never asks about a blocked alarm', asyn
   await clock.settle()
   expect(asked).toEqual([])
   expect(fake.acted).toEqual([])
+})
+
+test('an alarm tick waiting on the idle check opens no dialog once another dialog opened meanwhile', async ($, on) => {
+  const relay = relayFake([])
+  const alarms = coordinatorAlarms(true)
+  let release = () => {}
+  const box = { draft: '', fails: false, hold: undefined as Promise<void> | undefined }
+  on('fs.stat', (_, e) => ({ deny: `no file at ${e.path}` }))
+  on('fs.write', () => ({ value: undefined }))
+  const { asked, clock } = await startRelay(
+    $,
+    on,
+    args => {
+      if (args[0] === 'relay') {
+        return relay.answer(args)
+      }
+      const answer = alarms.answer(args)
+      // The relay runs only where the screen says so.
+      return args[0] === 'screen'
+        ? json({ ...JSON.parse(answer.stdout), relay: true })
+        : answer
+    },
+    box,
+  )
+  await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.turn.complete(TURN)
+
+  // The alarm tick starts its idle check and waits on the prompt read.
+  box.hold = new Promise<void>(resolve => {
+    release = resolve
+  })
+  await clock.advance(ALARM_WATCH_TICK)
+  expect(asked).toEqual([])
+
+  // The relay's dialog opens while that check still waits.
+  relay.fake.waiting.push(WEB)
+  await clock.advance(6000)
+  await clock.settle()
+  expect(asked.map(one => one.question)).toEqual([WEB.text])
+
+  // The alarm check ends: it sees the open dialog and asks nothing.
+  release()
+  await clock.settle()
+  expect(asked.map(one => one.question)).toEqual([WEB.text])
 })
