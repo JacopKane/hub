@@ -32,7 +32,7 @@ import os
 import socket
 import time
 
-from . import apply, board as board_module, changes as changes_module, doctor, files, history, mail, phone_names
+from . import alarms, apply, board as board_module, changes as changes_module, doctor, files, history, mail, phone_names
 from . import resolve, sessions, slots, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
@@ -204,6 +204,21 @@ def schedule_mark(all_flags):
     return {"coordinator": isinstance(record, dict) and sessions.same_name(record.get("title"), name)}
 
 
+def alarm_zone(band_flags, all_flags):
+    """The alarm rows every chat draws, also with the band off, where the mod shows the short line instead.
+
+    The failed setup checks join as one error row while the band's problems zone is on. check_coordinator says
+    whether this chat looks at the coordinator's heartbeat: only when the coordinator's schedule runs, jobs wait
+    and this chat is not the coordinator. coordinator says this chat stamps the heartbeat.
+    """
+    failed = board_module.failed_checks() if band_flags["problems"] else 0
+    view = alarms.band_view(failed_checks=failed)
+    is_coordinator = schedule_mark(all_flags)["coordinator"]
+    schedule_runs = bool(all_flags.get("coordinator.schedule", {}).get("runs"))
+    return dict(view, coordinator=is_coordinator,
+                check_coordinator=schedule_runs and not is_coordinator and alarms.waiting_jobs() > 0)
+
+
 def board_zones(flags, all_flags=None):
     """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, the viewer's
     unread notes, and whether this chat is the coordinator. The coordinator's band rereads the board while
@@ -321,6 +336,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "away": since_away,
         "board": board_zones(band(flags, keep), flags),
         "schedule": schedule_mark(flags),
+        "alarms": alarm_zone(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
         "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") else None,
         "families": families,
