@@ -69,6 +69,8 @@ export type HubScreen = {
   board: { chats: HubChatsZone | null; tasks: HubBandTasks | null; failed: number; unread: number; coordinator: boolean }
   hidden: number
   command_clash: HubCommandClash | null
+  // True only in the coordinator chat while coordinator.schedule runs, so the mod takes the schedule's due jobs.
+  schedule: { coordinator: boolean }
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
   relay: boolean
   // The name the user gave this chat, its session, and a key for its Remote Control connection. Null while
@@ -144,6 +146,12 @@ export type HubCommand = { used: string | null; refused: Record<string, string> 
 export type HubRelayDialog = { id: string; text: string; buttons: string[] }
 
 export type HubRelayNext = { hub: false } | { hub: true; waiting: number; dialog: HubRelayDialog | null }
+
+// What `schedule take --json` hands the coordinator's mod: each due job for another chat, with its fire and
+// attempt for `schedule sent`, and the oldest proposed job's add dialog, whose answer goes to `schedule pick`.
+export type HubScheduleSend = { fire: string; attempt: number; session: string; text: string }
+
+export type HubScheduleTake = { coordinator: boolean; sends: HubScheduleSend[]; dialog: HubRelayDialog | null }
 
 // Whether this chat is the coordinator that holds the relay, and how many prompts wait.
 export type HubRelay = { hub: boolean; waiting: number }

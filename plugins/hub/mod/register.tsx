@@ -18,6 +18,8 @@ import type {
   HubRelay,
   HubRelayDialog,
   HubRelayNext,
+  HubScheduleSend,
+  HubScheduleTake,
   HubScreen,
   HubStripLine,
   HubTunerRequest,
@@ -194,6 +196,7 @@ async function readScreen($: EngineInterface) {
   await update($, now, () => time)
   await noteHeld($, time)
   followBoard($, next)
+  followSchedule($, next)
   const waiting = next.screen?.tuner
   if (waiting !== undefined && waiting.side_call && waiting.pending > 0 && waiting.since !== (await read($, tried))) {
     await update($, tried, () => waiting.since)
@@ -801,6 +804,113 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
   })()
 }
 
+// The coordinator's schedule. In the coordinator chat the mod takes the due jobs from the step every
+// SCHEDULE_TICK, also during a main turn, so no job waits for the chat to go idle. It sends each job to its
+// chat and saves whether it went out. A failed send is saved as refused, so the step hands the job out again.
+// The add dialog waits until the chat is idle. Its answer runs `schedule pick` from here, outside any tool
+// call, because the step takes a pick from nowhere else.
+const SCHEDULE_TICK = 30000
+let scheduleTimer: Timer | null = null
+let taking = false
+// Proposed jobs whose dialog the user closed without a pick. They stay away until the next main turn ends.
+const jobsPutOff = new Set<string>()
+
+function followSchedule($: EngineInterface, latest: HubBand) {
+  if (latest.screen === null) {
+    return
+  }
+  if (latest.screen.schedule?.coordinator === true) {
+    scheduleTimer ??= $.clock.every(SCHEDULE_TICK, () => {
+      void takeSchedule($)
+    })
+  } else {
+    stopSchedule()
+  }
+}
+
+function stopSchedule() {
+  scheduleTimer?.cancel()
+  scheduleTimer = null
+}
+
+async function takeSchedule($: EngineInterface) {
+  if (taking) {
+    return
+  }
+  taking = true
+  try {
+    const answer = await scheduleTake($, await $.session.id())
+    if (answer === null) {
+      return
+    }
+    if (!answer.coordinator) {
+      stopSchedule()
+      return
+    }
+    // One at a time, so each send is saved before the next goes out.
+    for (const send of answer.sends) {
+      await saveSent($, send, await sendJob($, send))
+    }
+    if (answer.dialog !== null && !jobsPutOff.has(answer.dialog.id)) {
+      await offerJob($, answer.dialog)
+    }
+  } catch {
+    // The session id or a step could not be read. The next tick takes again, and the step's lease hands
+    // out again any job whose result was not saved.
+  } finally {
+    taking = false
+  }
+}
+
+// A take that fails or prints something else hands out nothing. The timer keeps going, and the next
+// screen read stops it when the mark is gone.
+async function scheduleTake($: EngineInterface, session: string): Promise<HubScheduleTake | null> {
+  try {
+    const done = await runStep($, ['schedule', 'take', '--session', session, '--json'])
+    return done.exitCode === 0 ? (JSON.parse(done.stdout) as HubScheduleTake) : null
+  } catch {
+    return null
+  }
+}
+
+async function sendJob($: EngineInterface, send: HubScheduleSend): Promise<'delivered' | 'refused'> {
+  try {
+    const sent = await $.session.send({ to: { sessionId: send.session }, text: send.text })
+    return sent.isDelivered ? 'delivered' : 'refused'
+  } catch {
+    return 'refused'
+  }
+}
+
+async function saveSent($: EngineInterface, send: HubScheduleSend, result: 'delivered' | 'refused') {
+  await runStep($, ['schedule', 'sent', send.fire, String(send.attempt), result])
+}
+
+async function offerJob($: EngineInterface, dialog: HubRelayDialog) {
+  if (!(await idle($))) {
+    return
+  }
+  // Shared with the relay, so only one dialog shows at a time. It counts as open until its pick has run.
+  dialogOpen = true
+  void (async () => {
+    try {
+      const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
+      if (label === null || !dialog.buttons.includes(label)) {
+        jobsPutOff.add(dialog.id)
+        return
+      }
+      const done = await runStep($, ['schedule', 'pick', dialog.id, label])
+      if (done.exitCode !== 0) {
+        $.ui.toast(firstLine(done.stderr || done.stdout))
+      }
+    } catch {
+      // The step did not run, so nothing was picked. The next take shows the dialog again.
+    } finally {
+      dialogOpen = false
+    }
+  })()
+}
+
 // /hub relay shows again what the user put off, with Later or in this session. It answers with
 // only a count, because Claude Code may show the command's text to the model.
 async function relayAgain($: EngineInterface): Promise<{ text: string }> {
@@ -897,6 +1007,11 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('session.end', async ($, e, next) => {
+    stopSchedule()
+    return next(e)
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       mainTurn = true
@@ -909,6 +1024,7 @@ export const register: Register = on => {
     const main = e.agentId === undefined
     if (main) {
       mainTurn = false
+      jobsPutOff.clear()
     }
     $.clock.after(0, () => {
       void refresh($).then(async () => {
