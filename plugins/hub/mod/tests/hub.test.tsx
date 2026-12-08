@@ -2665,3 +2665,149 @@ test('/hub alarms only reads, so it answers a request that did not come from the
   const result = await $.command.run({ command: 'hub', args: 'alarms', origin: { kind: 'peer' } })
   expect(result.text).toBe(listing.trimEnd())
 })
+
+// The alarm watch looks at the alarm file's time every 5 seconds, and at the coordinator's heartbeat.
+// A file the fake does not hold is missing, so its stat fails as Claude Code's would.
+const ALARM_FILE = DAY9.alarms.file
+const HEARTBEAT = DAY9.alarms.heartbeat
+const COORDINATOR_DOWN = '✗ No coordinator chat runs, and 2 jobs wait. Start the coordinator chat.'
+
+function watchedAlarms(changes: Partial<HubScreen['alarms']>): HubScreen {
+  return { ...DAY9, alarms: { ...DAY9.alarms, ...changes } }
+}
+
+async function startWatching($: Engine, on: On, first: HubScreen) {
+  const watch = {
+    screen: first,
+    files: {} as Record<string, number>,
+    checkPrints: '',
+    calls: [] as string[][],
+    stats: [] as string[],
+    written: [] as [string, string][],
+    toasts: [] as string[],
+    modelCalls: 0,
+  }
+  const clock = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('fs.stat', (_, e) => {
+    watch.stats.push(e.path)
+    if (!(e.path in watch.files)) {
+      return { deny: `no file at ${e.path}` }
+    }
+    return { value: { kind: 'file', size: 30, mtimeMs: watch.files[e.path], isLink: false } }
+  })
+  on('fs.write', (_, e) => {
+    watch.written.push([e.path, e.text])
+    return { value: undefined }
+  })
+  on('ui.toast', (_, e) => {
+    watch.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('model.complete', () => {
+    watch.modelCalls += 1
+    return { value: { isAnswered: false, text: '' } as ModelCompleteResult }
+  })
+  on('process.run', (_, e) => {
+    watch.calls.push([...e.argv])
+    const args = e.argv.slice(3)
+    return { value: args[0] === 'alarm' ? ok(watch.checkPrints) : json(watch.screen) }
+  })
+  // Not interactive, so no late reads come after the start and every extra read is the watch's.
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await clock.settle()
+  return { watch, clock }
+}
+
+function coordinatorChecks(calls: string[][]) {
+  return stepArgs(calls).filter(args => args === 'alarm coordinator-check').length
+}
+
+test('every chat rereads the screen within 5 seconds of a change to the alarm file, and never while it stays the same', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, DAY9)
+  expect(screenReads(watch.calls)).toBe(1)
+
+  // No alarm file yet: each tick looks at it and reads nothing.
+  await clock.advance(20000)
+  expect(screenReads(watch.calls)).toBe(1)
+  expect(watch.stats).toEqual([ALARM_FILE, ALARM_FILE, ALARM_FILE, ALARM_FILE])
+
+  // A producer writes the first alarm.
+  watch.files[ALARM_FILE] = DAY9_NOW + 21000
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(2)
+  await clock.advance(30000)
+  expect(screenReads(watch.calls)).toBe(2)
+
+  // The file changes again, then goes away: each change is one read.
+  watch.files[ALARM_FILE] = DAY9_NOW + 57000
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(3)
+  delete watch.files[ALARM_FILE]
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(4)
+  await clock.advance(60000)
+  expect(screenReads(watch.calls)).toBe(4)
+
+  // The watch reads a file time only: no model call, no other step and nothing written.
+  expect(watch.modelCalls).toBe(0)
+  expect(stepArgs(watch.calls).every(args => args === 'screen --json --band')).toBe(true)
+  expect(watch.written).toEqual([])
+})
+
+test('a chat that waits on the coordinator runs the coordinator check once per stale heartbeat and shows what it prints', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ check_coordinator: true }))
+  watch.files[HEARTBEAT] = DAY9_NOW - 60000
+  watch.checkPrints = `${COORDINATOR_DOWN}\n`
+
+  // Still fresh at 85 seconds old.
+  await clock.advance(25000)
+  expect(coordinatorChecks(watch.calls)).toBe(0)
+
+  // Over 90 seconds old: one check, and its line as a toast. Later ticks see the same heartbeat and skip it.
+  await clock.advance(10000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  expect(watch.toasts).toEqual([COORDINATOR_DOWN])
+  await clock.advance(60000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+
+  // The coordinator stamps it again, then stops. The new heartbeat goes stale once; the step prints nothing new.
+  watch.files[HEARTBEAT] = DAY9_NOW + 95000
+  watch.checkPrints = ''
+  await clock.advance(90000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+  expect(watch.toasts).toEqual([COORDINATOR_DOWN])
+
+  // No heartbeat file at all: nothing to judge, so no check.
+  delete watch.files[HEARTBEAT]
+  await clock.advance(200000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+
+  // When the screen says this chat need not look, a stale heartbeat runs no check either.
+  watch.screen = watchedAlarms({ check_coordinator: false })
+  watch.files[ALARM_FILE] = DAY9_NOW + 400000
+  await clock.advance(5000)
+  watch.files[HEARTBEAT] = DAY9_NOW + 1
+  await clock.advance(60000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+  expect(watch.modelCalls).toBe(0)
+})
+
+test('the coordinator chat clears a stale alarm once at its start and stamps the heartbeat every 30 seconds', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ coordinator: true }))
+
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  expect(watch.written).toEqual([[HEARTBEAT, `${new Date(DAY9_NOW + 5000).toISOString()}\n`]])
+
+  await clock.advance(60000)
+  expect(watch.written.map(([path]) => path)).toEqual([HEARTBEAT, HEARTBEAT, HEARTBEAT])
+  expect(watch.written[2][1]).toBe(`${new Date(DAY9_NOW + 65000).toISOString()}\n`)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  // The coordinator does not judge its own heartbeat.
+  expect(watch.stats.filter(path => path === HEARTBEAT)).toEqual([])
+  expect(watch.toasts).toEqual([])
+})

@@ -333,6 +333,129 @@ export function refresh($: EngineInterface): Promise<void> {
   return queued
 }
 
+// The alarm watch. Every ALARM_TICK each chat checks the alarm file's time and rereads the screen when it has
+// changed, so a new alarm shows in every chat within seconds. A tick costs one file stat, with no step run and
+// no model call. The first tick only notes the time, and a missing file counts as time 0.
+// Chats that wait on the coordinator also check its heartbeat file. When a heartbeat is more than
+// HEARTBEAT_STALE old, they run `alarm coordinator-check` once for that heartbeat and show what it prints.
+// The coordinator chat stamps the heartbeat every HEARTBEAT_EVERY, and runs the check once at its start to
+// clear a stale alarm. The state lives in the module, like the band's other timers, and session.end resets it.
+const ALARM_TICK = 5000
+const HEARTBEAT_STALE = 90000
+const HEARTBEAT_EVERY = 30000
+const NO_WATCH = {
+  fileTime: null as number | null,
+  heartbeatChecked: null as number | null,
+  heartbeatStamped: null as number | null,
+  coordinatorCleared: false,
+}
+let alarmTimer: Timer | null = null
+let alarmWatch = NO_WATCH
+let watching = false
+
+function startAlarmWatch($: EngineInterface) {
+  alarmTimer ??= $.clock.every(ALARM_TICK, () => {
+    void watchAlarms($)
+  })
+}
+
+function stopAlarmWatch() {
+  alarmTimer?.cancel()
+  alarmTimer = null
+  alarmWatch = NO_WATCH
+}
+
+// The file's modified time, or null when it cannot be read, such as when it is missing.
+async function modifiedAt($: EngineInterface, path: string) {
+  try {
+    return (await $.fs.stat(path)).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+const fileChanged = (seen: number | null, time: number) => seen !== null && seen !== time
+
+const heartbeatStale = (beat: number | null, checked: number | null, time: number) =>
+  beat !== null && beat !== checked && time - beat > HEARTBEAT_STALE
+
+const stampDue = (stamped: number | null, time: number) => stamped === null || time - stamped >= HEARTBEAT_EVERY
+
+async function watchAlarms($: EngineInterface) {
+  if (watching) {
+    return
+  }
+  watching = true
+  try {
+    await followAlarmFile($)
+    await followCoordinator($)
+  } finally {
+    watching = false
+  }
+}
+
+async function followAlarmFile($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined) {
+    return
+  }
+  const time = (await modifiedAt($, alarms.file)) ?? 0
+  const seen = alarmWatch.fileTime
+  alarmWatch = { ...alarmWatch, fileTime: time }
+  if (fileChanged(seen, time)) {
+    await refresh($)
+  }
+}
+
+// Reads the screen again after followAlarmFile, so a fresh read decides who checks the heartbeat.
+async function followCoordinator($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined) {
+    return
+  }
+  const time = await $.clock.now()
+  if (alarms.coordinator) {
+    await keepCoordinatorAlive($, alarms.heartbeat, time)
+    return
+  }
+  if (!alarms.check_coordinator) {
+    return
+  }
+  const beat = await modifiedAt($, alarms.heartbeat)
+  if (heartbeatStale(beat, alarmWatch.heartbeatChecked, time)) {
+    alarmWatch = { ...alarmWatch, heartbeatChecked: beat }
+    await checkCoordinator($)
+  }
+}
+
+async function keepCoordinatorAlive($: EngineInterface, heartbeat: string, time: number) {
+  if (stampDue(alarmWatch.heartbeatStamped, time)) {
+    alarmWatch = { ...alarmWatch, heartbeatStamped: time }
+    try {
+      await $.fs.write(heartbeat, `${new Date(time).toISOString()}\n`)
+    } catch {
+      // The next due stamp tries again. Until then other chats see the older heartbeat.
+    }
+  }
+  if (!alarmWatch.coordinatorCleared) {
+    alarmWatch = { ...alarmWatch, coordinatorCleared: true }
+    await checkCoordinator($)
+  }
+}
+
+// The step raises or clears the coordinator-down alarm, and prints its text only when it raised it anew.
+async function checkCoordinator($: EngineInterface) {
+  try {
+    const done = await runStep($, ['alarm', 'coordinator-check'])
+    const text = done.exitCode === 0 ? done.stdout.trim() : ''
+    if (text !== '') {
+      $.ui.toast(text)
+    }
+  } catch {
+    // The step did not run. The next stale heartbeat or the next start tries again.
+  }
+}
+
 async function tick($: EngineInterface) {
   const time = await $.clock.now()
   await update($, now, () => time)
@@ -1114,11 +1237,13 @@ export const register: Register = on => {
     $.clock.every(TICK, () => {
       void tick($)
     })
+    startAlarmWatch($)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     stopSchedule()
+    stopAlarmWatch()
     return next(e)
   })
 
