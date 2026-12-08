@@ -1,0 +1,1 @@
+hub's schedule holds {count} jobs for other chats. The next runs at {next}, and {open} runs are not finished yet. A recurring job for another chat goes to `{{step}} schedule add`, never to CronCreate, and runs only after the owner picks Add.
