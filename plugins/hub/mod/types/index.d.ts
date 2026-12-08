@@ -187,6 +187,6 @@ export type HubRelay = { hub: boolean; waiting: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    hub: { band: HubBand; now: number; command: HubCommand; clashNew: boolean | null; clashDrawn: boolean; relay: HubRelay; tried: string; picker: HubPicker; held: HubHeldLine }
+    hub: { band: HubBand; now: number; command: HubCommand; clashNew: boolean | null; clashDrawn: boolean; relay: HubRelay; tried: string; picker: HubPicker; held: HubHeldLine; dialogShown: boolean }
   }
 }
