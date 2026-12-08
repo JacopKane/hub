@@ -744,8 +744,29 @@ async function noticeLayout(ui: Awaited<ReturnType<Engine['ui']['mount']>>) {
   }
 }
 
+// The alarm block as the step builds it for failed setup checks alone: one error row with no buttons, counted once.
+function checksAlarms(failed: number): HubScreen['alarms'] {
+  if (failed === 0) {
+    return DAY9.alarms
+  }
+  const text = failed === 1 ? '✗ 1 setup check failed. /hub doctor shows it.' : `✗ ${failed} setup checks failed. /hub doctor shows them.`
+  return {
+    ...DAY9.alarms,
+    rows: [{ id: 'checks:failed', level: 'error', text, cells: text.length, buttons: [] }],
+    counts: { blocked: 0, error: 1, warning: 0 },
+    counts_text: '✗1',
+    counts_cells: 2,
+    line: `✗1 · ${text}`.slice(0, 40),
+  }
+}
+
 function withBoard(chats: HubScreen['board']['chats'], failed = 0, band: Partial<HubScreen['band']> = {}, unread = 0): HubScreen {
-  return { ...DAY9, band: { ...DAY9.band, chats: chats !== null, ...band }, board: { ...DAY9.board, chats, failed, unread } }
+  return {
+    ...DAY9,
+    band: { ...DAY9.band, chats: chats !== null, ...band },
+    board: { ...DAY9.board, chats, failed, unread },
+    alarms: checksAlarms(failed),
+  }
 }
 
 function wide(columns: number) {
@@ -798,7 +819,7 @@ test('a zone where not even one name fits is the folded counters, cut to fit the
   await ui.unmount()
 })
 
-test('the failed checks show as ✗ and their count just before features, and none shows nothing', async ($, on) => {
+test('failed setup checks count as one ✗ alarm just before features, and none shows nothing', async ($, on) => {
   let screen = withBoard(ZONE, 2)
   await start($, on, args => {
     if (args[0] === 'off') {
@@ -809,15 +830,16 @@ test('the failed checks show as ✗ and their count just before features, and no
   })
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
-  expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(68)}✗2 [ features ]`)
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(68)}✗1 [ features ]`)
 
   await $.command.run({ command: 'hub', args: 'off demo_gate.dashes', origin: TYPED })
   expect((await texts(ui)).some(text => text.startsWith('✗'))).toBe(false)
   await ui.unmount()
 })
 
-test('more than 99 failed checks show as ✗99+', async ($, on) => {
-  await start($, on, () => json(withBoard(null, 120)))
+test('more than 99 error alarms show as ✗99+', async ($, on) => {
+  const many = { ...DAY9.alarms, counts: { blocked: 0, error: 120, warning: 0 }, counts_text: '✗120', counts_cells: 4 }
+  await start($, on, () => json({ ...withBoard(null), alarms: many }))
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
   expect(await row(ui, 'top')).toBe(`1 hub${ruleOf(96)}✗99+ [ features ]`)
@@ -835,7 +857,7 @@ test('unread notes show as ✉ and their count just before ✗, and the band dro
   })
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
-  expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(65)}✉2 ✗2 [ features ]`)
+  expect(await row(ui, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(65)}✉2 ✗1 [ features ]`)
   await ui.unmount()
 
   const short = await $.ui.mount({ ...wide(23), surface: 'terminal' })
@@ -849,7 +871,7 @@ test('unread notes show as ✉ and their count just before ✗, and the band dro
   const read = await $.ui.mount({ ...wide(120), surface: 'terminal' })
   await $.command.run({ command: 'hub', args: 'off demo_gate.dashes', origin: TYPED })
   expect((await texts(read)).some(text => text.includes('✉'))).toBe(false)
-  expect(await row(read, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(68)}✗2 [ features ]`)
+  expect(await row(read, 'top')).toBe(`1 hub ── ${ZONE.full}${ruleOf(68)}✗1 [ features ]`)
   await read.unmount()
 })
 
@@ -1124,8 +1146,8 @@ test('only the failed checks count has a color, so both rows read the same in an
     const painted = (await ui.findAll({})).filter(
       element => element.props.color !== undefined || element.props.backgroundColor !== undefined || element.props.borderColor !== undefined,
     )
-    expect(painted.map(element => [element.text, element.props.color])).toEqual([['✗2', 'red']])
-    expect(await row(ui, 'top')).toContain('✗2 [ features ]')
+    expect(painted.map(element => [element.text, element.props.color])).toEqual([['✗1', 'red']])
+    expect(await row(ui, 'top')).toContain('✗1 [ features ]')
     await ui.unmount()
   }
 })
@@ -1622,11 +1644,22 @@ type Asked = { question: string; options: string[]; reply: (label: string | null
 // Starts a session that answers as Claude Code would: its id, the prompt box's draft, and each
 // AskUserQuestion dialog, which waits until the test replies with a label, typed text or null
 // for a dismiss.
-async function startRelay($: Engine, on: On, answer: (args: string[]) => Answer | Promise<Answer>, box = { draft: '', fails: false }) {
+async function startRelay(
+  $: Engine,
+  on: On,
+  answer: (args: string[]) => Answer | Promise<Answer>,
+  box: { draft: string; fails: boolean; hold?: Promise<void> } = { draft: '', fails: false },
+) {
   const asked: Asked[] = []
   const toasts: string[] = []
   on('session.id', () => ({ value: HUB_SESSION }))
-  on('prompt.read', () => (box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }))
+  on('prompt.read', async () => {
+    // Only the first read waits, so a later read can pass while it still waits.
+    const hold = box.hold
+    box.hold = undefined
+    await hold
+    return box.fails ? broken('prompt.read') : { value: { text: box.draft, cursor: box.draft.length } }
+  })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -1894,13 +1927,18 @@ test('when the relay is switched off the timer stops and the band count goes', a
   await ui.unmount()
 })
 
-test('in the coordinator chat the top row shows the waiting count first, then the chats and the failed checks, and the event row the question', async ($, on) => {
+test('in the coordinator chat the top row shows the waiting count first, then the chats and the failed checks, and the event row the question once the relay dialog closes', async ($, on) => {
   const { fake, answer } = relayFake([WEB, API])
   fake.screen = { ...withBoard(ZONE, 2), relay: true }
-  await startRelay($, on, answer)
+  const { asked, clock } = await startRelay($, on, answer)
 
   const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
-  expect(await row(ui, 'top')).toBe(`1 hub ── 2 prompts wait  ${ZONE.full}${ruleOf(52)}✗2 [ features ]`)
+  expect(await row(ui, 'top')).toBe(`1 hub ── 2 prompts wait  ${ZONE.full}${ruleOf(52)}✗1 [ features ]`)
+  expect(asked).toHaveLength(1)
+  expect(await row(ui, 'event')).toBeUndefined()
+
+  asked[0].reply(null)
+  await clock.settle()
   expect(await row(ui, 'event')).toBe(`${ZONE.question.line}  [ open ]`)
   await ui.unmount()
 })
@@ -2408,4 +2446,549 @@ test('a chat without the coordinator mark runs no schedule timer, and the timer 
   await clock.advance(3 * SCHEDULE_TICK)
   await clock.settle()
   expect(scheduleCalls(calls)).toEqual([TAKE])
+})
+
+// Alarm rows: the step's alarm block, worst first, drawn under the top row in every chat.
+
+function alarmButton(id: string, action: string, label: string, prints = false) {
+  return { action, label, args: ['alarm', 'act', id, action], prints }
+}
+
+const BLOCKED_ROW = {
+  id: 'schedule:daily-read',
+  level: 'blocked' as const,
+  text: '⊘ the daily read waits for you since 10:04',
+  cells: 42,
+  buttons: [alarmButton('schedule:daily-read', 'run_now', 'Run now'), alarmButton('schedule:daily-read', 'later', 'Later')],
+}
+const ERROR_ROW = {
+  id: 'schedule:career',
+  level: 'error' as const,
+  text: '✗ the career read failed: exit code 2',
+  cells: 36,
+  buttons: [alarmButton('schedule:career', 'open', 'Open', true), alarmButton('schedule:career', 'dismiss', 'Dismiss')],
+}
+const WARNING_ROW = {
+  id: 'schedule:late',
+  level: 'warning' as const,
+  text: '⚠ the instagram read ran 12 minutes late',
+  cells: 40,
+  buttons: [alarmButton('schedule:late', 'dismiss', 'Dismiss')],
+}
+const ALARM_LINE = '⊘1 ✗2 ⚠2 · ⊘ the daily read waits for…'
+const ALARMS: HubScreen['alarms'] = {
+  ...DAY9.alarms,
+  rows: [BLOCKED_ROW, ERROR_ROW, WARNING_ROW],
+  more: '+2 more · /hub alarms',
+  counts: { blocked: 1, error: 2, warning: 2 },
+  counts_text: '⊘1 ✗2 ⚠2',
+  counts_cells: 8,
+  line: ALARM_LINE,
+}
+const CAREER_CARD = '✗ CAREER  the career read failed\n'
+
+// The day 9 model (its tuner line has an undo button) with these alarms.
+function withAlarms(alarms: HubScreen['alarms'], band: Partial<HubScreen['band']> = {}): HubScreen {
+  const screen = withBoard(null, 0, band)
+  return { ...screen, alarms }
+}
+
+// The keys of the band's rows from top to bottom.
+async function rowKeys(ui: Awaited<ReturnType<Engine['ui']['mount']>>) {
+  const band = await ui.find({ type: 'Box' })
+  return (band?.children ?? []).map(child => String((child as FoundElement).props?.key ?? ''))
+}
+
+function alarmAnswer(screen: () => HubScreen) {
+  return (args: string[]) => {
+    if (args[0] === 'alarm') {
+      return args[3] === 'open' ? ok(CAREER_CARD) : ok('')
+    }
+    return json(screen())
+  }
+}
+
+test('open alarms show as rows under the counts, worst first, with their buttons, and a press runs the alarm step', async ($, on) => {
+  const logged: string[] = []
+  on('ui.log', (_, e) => {
+    logged.push(e.text)
+    return { value: undefined }
+  })
+  const calls = await start($, on, alarmAnswer(() => withAlarms(ALARMS)))
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+
+  const countsShowEachLevelBeforeFeatures = async () => {
+    expect(await row(ui, 'top')).toBe(`1 hub${ruleOf(92)}⊘1 ✗2 ⚠2 [ features ]`)
+    expect((await ui.find({ type: 'Text', text: '⊘1 ✗2 ⚠2' }))?.props.color).toBe('red')
+  }
+  const alarmRowsSitBetweenTheTopRowAndTheEvent = async () => {
+    expect(await rowKeys(ui)).toEqual([
+      'top',
+      `alarm:${BLOCKED_ROW.id}`,
+      `alarm:${ERROR_ROW.id}`,
+      `alarm:${WARNING_ROW.id}`,
+      'alarm:more',
+      'event',
+    ])
+    const drawn = await Promise.all(
+      [BLOCKED_ROW, ERROR_ROW, WARNING_ROW].map(async alarm => drawnText(await ui.find({ type: 'Box', key: `alarm:${alarm.id}` }))),
+    )
+    expect(drawn).toEqual([
+      `${BLOCKED_ROW.text}  [ run now ][ later ]`,
+      `${ERROR_ROW.text}  [ open ][ dismiss ]`,
+      `${WARNING_ROW.text}  [ dismiss ]`,
+    ])
+    const more = await ui.find({ type: 'Text', text: '+2 more · /hub alarms' })
+    expect(more?.props.dimColor).toBe(true)
+  }
+  const onlyTheFirstAlarmRowTakesTheDigitKeys = async () => {
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.map(button => [button.props.label, button.props.hotkey])).toEqual([
+      ['features', 'f'],
+      ['run now', '2'],
+      ['later', '3'],
+      ['open', undefined],
+      ['dismiss', undefined],
+      ['dismiss', undefined],
+      ['undo', undefined],
+    ])
+  }
+  const runNowRunsTheAlarmStepAndRereadsTheScreen = async () => {
+    await ui.press({ key: `${BLOCKED_ROW.id}:run_now` })
+    expect(stepArgs(calls).slice(-2)).toEqual([`alarm act ${BLOCKED_ROW.id} run_now`, 'screen --json --band'])
+  }
+  const openPrintsTheChatsCard = async () => {
+    await ui.press({ key: `${ERROR_ROW.id}:open` })
+    expect(stepArgs(calls).slice(-1)).toEqual([`alarm act ${ERROR_ROW.id} open`])
+    expect(logged).toEqual([CAREER_CARD.trimEnd()])
+  }
+
+  await countsShowEachLevelBeforeFeatures()
+  await alarmRowsSitBetweenTheTopRowAndTheEvent()
+  await onlyTheFirstAlarmRowTakesTheDigitKeys()
+  await runNowRunsTheAlarmStepAndRereadsTheScreen()
+  await openPrintsTheChatsCard()
+  await ui.unmount()
+})
+
+test('alarm rows never fold with the event and task rows, and the counts stay yellow while only warnings are open', async ($, on) => {
+  const warnings = { ...DAY9.alarms, rows: [WARNING_ROW], counts: { blocked: 0, error: 0, warning: 1 }, counts_text: '⚠1', counts_cells: 2, line: '⚠1 · ⚠ the instagram read ran 12 minutes…' }
+  const clock = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', () => ({ value: json(withAlarms(warnings, { collapse_minutes: 1 })) }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  await clock.advance(30 * MINUTE)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await row(ui, 'event')).toBeUndefined()
+  expect((await rowKeys(ui)).filter(key => key.startsWith('alarm:'))).toEqual([`alarm:${WARNING_ROW.id}`])
+  expect((await ui.find({ type: 'Text', text: '⚠1' }))?.props.color).toBe('yellow')
+  await ui.unmount()
+})
+
+test('while a dialog is open the band keeps only its top row, and the dialog carries the short alarm line', async ($, on) => {
+  const replies: ((label: string) => void)[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => new Promise(resolve => {
+    replies.push(label => resolve({ result: { questions: e.questions, answers: { [e.questions[0].question]: label } } }))
+  }))
+  const clock = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', (_, e) => ({ value: alarmAnswer(() => withAlarms(ALARMS))(e.argv.slice(3)) }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const band = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await rowKeys(band)).toContain(`alarm:${BLOCKED_ROW.id}`)
+
+  const question = $.tool.call({
+    tool: 'AskUserQuestion',
+    questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main' }, { label: 'dev' }] }],
+  })
+  await clock.settle()
+  expect(await rowKeys(band)).toEqual(['top'])
+  const dialog = await $.ui.mount({ plugin: 'hub', component: 'AskUserQuestion', props: { tool: 'AskUserQuestion', questions: [] }, surface: 'terminal' })
+  expect((await dialog.find({ type: 'Text', text: ALARM_LINE }))?.text).toBe(ALARM_LINE)
+  await dialog.unmount()
+
+  replies[0]('main')
+  await question
+  await clock.settle()
+  expect(await rowKeys(band)).toContain(`alarm:${BLOCKED_ROW.id}`)
+  await band.unmount()
+})
+
+test('with the band off, collapsed or under a survey, the short alarm line goes to the status line, and leaves it when no alarm is open', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  on('ui.status', (_, e) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
+  let screen = withAlarms(ALARMS, { runs: false })
+  const clock = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', () => ({ value: json(screen) }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const bandOff = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.settle()
+  expect(statuses).toEqual([ALARM_LINE])
+  await bandOff.unmount()
+
+  screen = withAlarms(DAY9.alarms, { runs: false })
+  await $.turn.complete(TURN)
+  await clock.settle()
+  const quiet = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.settle()
+  expect(statuses).toEqual([ALARM_LINE, undefined])
+  await quiet.unmount()
+
+  screen = withAlarms(ALARMS)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  const collapsed = await $.ui.mount({ ...BAND, props: { ...BAND.props, isCollapsed: true }, surface: 'terminal' })
+  await clock.settle()
+  expect(statuses).toEqual([ALARM_LINE, undefined, ALARM_LINE])
+  await collapsed.unmount()
+
+  const open = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.settle()
+  expect(statuses).toEqual([ALARM_LINE, undefined, ALARM_LINE, undefined])
+  await open.unmount()
+
+  const survey = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey: true }, surface: 'terminal' })
+  await clock.settle()
+  expect(statuses).toEqual([ALARM_LINE, undefined, ALARM_LINE, undefined, ALARM_LINE])
+  await survey.unmount()
+})
+
+test('/hub alarms only reads, so it answers a request that did not come from the user', async ($, on) => {
+  const listing = '⊘ the daily read waits for you since 10:04 [ run now ] [ later ]\n'
+  await start($, on, args => (args[0] === 'alarms' ? ok(listing) : json(DAY9)))
+
+  const result = await $.command.run({ command: 'hub', args: 'alarms', origin: { kind: 'peer' } })
+  expect(result.text).toBe(listing.trimEnd())
+})
+
+// The alarm watch looks at the alarm file's time every 5 seconds, and at the coordinator's heartbeat.
+// A file the fake does not hold is missing, so its stat fails as Claude Code's would.
+const ALARM_FILE = DAY9.alarms.file
+const HEARTBEAT = DAY9.alarms.heartbeat
+const COORDINATOR_DOWN = '✗ No coordinator chat runs, and 2 jobs wait. Start the coordinator chat.'
+
+function watchedAlarms(changes: Partial<HubScreen['alarms']>): HubScreen {
+  return { ...DAY9, alarms: { ...DAY9.alarms, ...changes } }
+}
+
+async function startWatching($: Engine, on: On, first: HubScreen) {
+  const watch = {
+    screen: first,
+    files: {} as Record<string, number>,
+    checkPrints: '',
+    calls: [] as string[][],
+    stats: [] as string[],
+    written: [] as [string, string][],
+    toasts: [] as string[],
+    modelCalls: 0,
+  }
+  const clock = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('fs.stat', (_, e) => {
+    watch.stats.push(e.path)
+    if (!(e.path in watch.files)) {
+      return { deny: `no file at ${e.path}` }
+    }
+    return { value: { kind: 'file', size: 30, mtimeMs: watch.files[e.path], isLink: false } }
+  })
+  on('fs.write', (_, e) => {
+    watch.written.push([e.path, e.text])
+    return { value: undefined }
+  })
+  on('ui.toast', (_, e) => {
+    watch.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('model.complete', () => {
+    watch.modelCalls += 1
+    return { value: { isAnswered: false, text: '' } as ModelCompleteResult }
+  })
+  on('process.run', (_, e) => {
+    watch.calls.push([...e.argv])
+    const args = e.argv.slice(3)
+    return { value: args[0] === 'alarm' ? ok(watch.checkPrints) : json(watch.screen) }
+  })
+  // Not interactive, so no late reads come after the start and every extra read is the watch's.
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await clock.settle()
+  return { watch, clock }
+}
+
+function coordinatorChecks(calls: string[][]) {
+  return stepArgs(calls).filter(args => args === 'alarm coordinator-check').length
+}
+
+test('every chat rereads the screen within 5 seconds of a change to the alarm file, and never while it stays the same', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, DAY9)
+  expect(screenReads(watch.calls)).toBe(1)
+
+  // No alarm file yet: each tick looks at it and reads nothing.
+  await clock.advance(20000)
+  expect(screenReads(watch.calls)).toBe(1)
+  expect(watch.stats).toEqual([ALARM_FILE, ALARM_FILE, ALARM_FILE, ALARM_FILE])
+
+  // A producer writes the first alarm.
+  watch.files[ALARM_FILE] = DAY9_NOW + 21000
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(2)
+  await clock.advance(30000)
+  expect(screenReads(watch.calls)).toBe(2)
+
+  // The file changes again, then goes away: each change is one read.
+  watch.files[ALARM_FILE] = DAY9_NOW + 57000
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(3)
+  delete watch.files[ALARM_FILE]
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(4)
+  await clock.advance(60000)
+  expect(screenReads(watch.calls)).toBe(4)
+
+  // The watch reads a file time only: no model call, no other step and nothing written.
+  expect(watch.modelCalls).toBe(0)
+  expect(stepArgs(watch.calls).every(args => args === 'screen --json --band')).toBe(true)
+  expect(watch.written).toEqual([])
+})
+
+test('a chat that waits on the coordinator runs the coordinator check once per stale heartbeat and shows what it prints', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ check_coordinator: true }))
+  watch.files[HEARTBEAT] = DAY9_NOW - 60000
+  watch.checkPrints = `${COORDINATOR_DOWN}\n`
+
+  // Still fresh at 85 seconds old.
+  await clock.advance(25000)
+  expect(coordinatorChecks(watch.calls)).toBe(0)
+
+  // Over 90 seconds old: one check, and its line as a toast. Later ticks see the same heartbeat and skip it.
+  await clock.advance(10000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  expect(watch.toasts).toEqual([COORDINATOR_DOWN])
+  await clock.advance(60000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+
+  // The coordinator stamps it again, then stops. The new heartbeat goes stale once; the step prints nothing new.
+  watch.files[HEARTBEAT] = DAY9_NOW + 95000
+  watch.checkPrints = ''
+  await clock.advance(90000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+  expect(watch.toasts).toEqual([COORDINATOR_DOWN])
+
+  // No heartbeat file at all: nothing to judge, so no check.
+  delete watch.files[HEARTBEAT]
+  await clock.advance(200000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+
+  // When the screen says this chat need not look, a stale heartbeat runs no check either.
+  watch.screen = watchedAlarms({ check_coordinator: false })
+  watch.files[ALARM_FILE] = DAY9_NOW + 400000
+  await clock.advance(5000)
+  watch.files[HEARTBEAT] = DAY9_NOW + 1
+  await clock.advance(60000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+  expect(watch.modelCalls).toBe(0)
+})
+
+test('the coordinator chat clears a stale alarm once at its start and stamps the heartbeat every 30 seconds', async ($, on) => {
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ coordinator: true }))
+
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  expect(watch.written).toEqual([[HEARTBEAT, `${new Date(DAY9_NOW + 5000).toISOString()}\n`]])
+
+  await clock.advance(60000)
+  expect(watch.written.map(([path]) => path)).toEqual([HEARTBEAT, HEARTBEAT, HEARTBEAT])
+  expect(watch.written[2][1]).toBe(`${new Date(DAY9_NOW + 65000).toISOString()}\n`)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  // The coordinator does not judge its own heartbeat.
+  expect(watch.stats.filter(path => path === HEARTBEAT)).toEqual([])
+  expect(watch.toasts).toEqual([])
+})
+
+// Alarm dialog for the coordinator chat. While the chat is idle with no dialog open, the 5 second watch asks
+// about the first blocked alarm not put off since the last main turn ended. The fake step drops an alarm once
+// one of its buttons runs.
+const ALARM_WATCH_TICK = 5000
+const SECOND_BLOCKED_ROW = {
+  id: 'schedule:weekly-report',
+  level: 'blocked' as const,
+  text: '⊘ the weekly report waits for you since 09:00',
+  cells: 46,
+  buttons: [alarmButton('schedule:weekly-report', 'run_now', 'Run now'), alarmButton('schedule:weekly-report', 'later', 'Later')],
+}
+
+function coordinatorAlarms(coordinator: boolean) {
+  const fake = { rows: [BLOCKED_ROW, SECOND_BLOCKED_ROW, ERROR_ROW], coordinator, acted: [] as string[] }
+  const answer = (args: string[]): Answer => {
+    if (args[0] === 'alarm' && args[1] === 'act') {
+      fake.acted.push(args.slice(2).join(' '))
+      // A press on the first alarm's Run now leaves its row open, as a step does when the alarm stays blocked.
+      fake.rows = fake.rows.filter(row => row.id !== args[2] || args[2] === BLOCKED_ROW.id)
+      return ok('')
+    }
+    if (args[0] === 'relay') {
+      return { exitCode: 1, stdout: '', stderr: 'permission_relay is off, so its command does not run.\n' }
+    }
+    if (args[0] !== 'screen') {
+      return ok('')
+    }
+    return json(withAlarms({ ...ALARMS, rows: fake.rows, coordinator: fake.coordinator }))
+  }
+  return { fake, answer }
+}
+
+async function startCoordinatorAlarms($: Engine, on: On, coordinator: boolean, box = { draft: '', fails: false }) {
+  const { fake, answer } = coordinatorAlarms(coordinator)
+  on('fs.stat', (_, e) => ({ deny: `no file at ${e.path}` }))
+  on('fs.write', () => ({ value: undefined }))
+  const relay = await startRelay($, on, answer, box)
+  return { fake, ...relay }
+}
+
+const askedAbout = (asked: Asked[]) => asked.map(one => [one.question, one.options])
+
+test('the coordinator asks about the first blocked alarm while idle, runs the picked button once, and a closed dialog waits for the next main turn end', async ($, on) => {
+  const box = { draft: 'half a sentence', fails: false }
+  const { fake, asked, clock } = await startCoordinatorAlarms($, on, true, box)
+
+  const noDialogWhileTheUserTypes = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 2)
+    await clock.settle()
+    expect(asked).toEqual([])
+  }
+  const noDialogDuringAMainTurn = async () => {
+    box.draft = ''
+    await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+    await clock.advance(ALARM_WATCH_TICK * 2)
+    await clock.settle()
+    expect(asked).toEqual([])
+  }
+  const theFirstBlockedAlarmAsksOnceTheTurnEnds = async () => {
+    await $.turn.complete(TURN)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([[BLOCKED_ROW.text, ['Run now', 'Later']]])
+  }
+  const anOpenDialogIsNotAskedAgain = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 3)
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+  }
+  const closingItAsksAboutTheNextBlockedAlarmAndRunsNothing = async () => {
+    asked[0].reply(null)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([SECOND_BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[1].reply(null)
+    await clock.advance(ALARM_WATCH_TICK * 4)
+    await clock.settle()
+    expect(asked).toHaveLength(2)
+    expect(fake.acted).toEqual([])
+  }
+  const theNextMainTurnEndAsksAgainAndAPickRunsItsButtonOnce = async () => {
+    await $.turn.complete(TURN)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[2].reply('Run now')
+    await clock.settle()
+    expect(fake.acted).toEqual([`${BLOCKED_ROW.id} run_now`])
+    expect(fake.rows.map(row => row.id)).toContain(BLOCKED_ROW.id)
+  }
+  const thePickedAlarmStaysClosedUntilTheNextMainTurnEnd = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 3)
+    await clock.settle()
+    expect(asked.filter(one => one.question === BLOCKED_ROW.text)).toHaveLength(2)
+  }
+  const theErrorAlarmNeverAsks = async () => {
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([SECOND_BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[3].reply('Later')
+    await clock.settle()
+    expect(fake.acted).toEqual([`${BLOCKED_ROW.id} run_now`, `${SECOND_BLOCKED_ROW.id} later`])
+    await clock.advance(ALARM_WATCH_TICK * 4)
+    await clock.settle()
+    expect(asked).toHaveLength(4)
+  }
+
+  await noDialogWhileTheUserTypes()
+  await noDialogDuringAMainTurn()
+  await theFirstBlockedAlarmAsksOnceTheTurnEnds()
+  await anOpenDialogIsNotAskedAgain()
+  await closingItAsksAboutTheNextBlockedAlarmAndRunsNothing()
+  await theNextMainTurnEndAsksAgainAndAPickRunsItsButtonOnce()
+  await thePickedAlarmStaysClosedUntilTheNextMainTurnEnd()
+  await theErrorAlarmNeverAsks()
+})
+
+test('a chat that is not the coordinator never asks about a blocked alarm', async ($, on) => {
+  const { fake, asked, clock } = await startCoordinatorAlarms($, on, false)
+  await $.turn.complete(TURN)
+  await clock.advance(ALARM_WATCH_TICK * 6)
+  await clock.settle()
+  expect(asked).toEqual([])
+  expect(fake.acted).toEqual([])
+})
+
+test('an alarm tick waiting on the idle check opens no dialog once another dialog opened meanwhile', async ($, on) => {
+  const relay = relayFake([])
+  const alarms = coordinatorAlarms(true)
+  let release = () => {}
+  const box = { draft: '', fails: false, hold: undefined as Promise<void> | undefined }
+  on('fs.stat', (_, e) => ({ deny: `no file at ${e.path}` }))
+  on('fs.write', () => ({ value: undefined }))
+  const { asked, clock } = await startRelay(
+    $,
+    on,
+    args => {
+      if (args[0] === 'relay') {
+        return relay.answer(args)
+      }
+      const answer = alarms.answer(args)
+      // The relay runs only where the screen says so.
+      return args[0] === 'screen'
+        ? json({ ...JSON.parse(answer.stdout), relay: true })
+        : answer
+    },
+    box,
+  )
+  await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.turn.complete(TURN)
+
+  // The alarm tick starts its idle check and waits on the prompt read.
+  box.hold = new Promise<void>(resolve => {
+    release = resolve
+  })
+  await clock.advance(ALARM_WATCH_TICK)
+  expect(asked).toEqual([])
+
+  // The relay's dialog opens while that check still waits.
+  relay.fake.waiting.push(WEB)
+  await clock.advance(6000)
+  await clock.settle()
+  expect(asked.map(one => one.question)).toEqual([WEB.text])
+
+  // The alarm check ends: it sees the open dialog and asks nothing.
+  release()
+  await clock.settle()
+  expect(asked.map(one => one.question)).toEqual([WEB.text])
 })

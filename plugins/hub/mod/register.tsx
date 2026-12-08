@@ -8,6 +8,9 @@ import type { CommandRunInput, EngineInterface, Hook, PromptOrigin, Register, Ti
 import { FEATURES_LABEL, openPicker, registerPicker } from './picker'
 import { refusePick } from './picker-texts'
 import type {
+  HubAlarmLevel,
+  HubAlarmRow,
+  HubAlarms,
   HubBand,
   HubBandFlags,
   HubBandTasks,
@@ -37,6 +40,8 @@ const clashDrawn = atom({ plugin: 'hub', key: 'clashDrawn' } as const, false)
 const tried = atom({ plugin: 'hub', key: 'tried' } as const, '')
 // The rows below the top row, and since when they show. They fold away after collapse_minutes.
 const held = atom({ plugin: 'hub', key: 'held' } as const, { line: null, since: 0 } as HubHeldLine)
+// Whether a question dialog is open, so the band redraws with its top row alone.
+const dialogShown = atom({ plugin: 'hub', key: 'dialogShown' } as const, false)
 
 export const COMMAND = 'hub'
 // The name the door takes when Claude Code gives /hub to something else, such as the
@@ -50,14 +55,14 @@ const SPEC = {
 const MINUTE = 60 * 1000
 // How often the band checks the age of its lines, so an old line leaves without a turn.
 const TICK = MINUTE
-const READ_VERBS = new Set(['show', 'screen', 'doctor', 'offers', 'board', 'tasks', '-h', '--help'])
+const READ_VERBS = new Set(['show', 'screen', 'doctor', 'offers', 'board', 'tasks', 'alarms', '-h', '--help'])
 // The user types at the prompt or writes through the Remote Control bridge. Any other origin,
 // such as a peer chat, a schedule or another plugin, can read a switch but not change it.
 const USER_ORIGINS = new Set<PromptOrigin['kind']>(['composer', 'bridge'])
 
 // A button either makes a change and redraws the band, or prints the step's answer in the
 // transcript, which the model does not read.
-type ShownButton = { key: string; label: string; hotkey: string; args: string[]; prints?: boolean }
+type ShownButton = { key: string; label: string; hotkey?: string; args: string[]; prints?: boolean }
 
 // A part of a row with the cells it takes.
 type Zone = { text: string; width: number }
@@ -69,13 +74,20 @@ type Top = {
   zone: Zone | null
   rule: string
   unread: string | null
-  failed: string | null
+  alarms: string | null
   features: boolean
 }
 
+// One alarm row, with its text, the cells the step counted for it, and the buttons that fit beside it.
+type AlarmLine = { key: string; text: string; textCells: number; buttons: ShownButton[] }
+
 // The notice's width is in cells, as the step counts them where the screen model sends a count.
+// The alarm rows sit between the top row and the notice, and never fold.
 type Shown = {
   top: Top
+  alarmsColor: 'red' | 'yellow'
+  alarmLines: AlarmLine[]
+  moreAlarms: string | null
   text: string | null
   textCells: number
   buttons: ShownButton[]
@@ -85,9 +97,10 @@ type Shown = {
 
 type Notice = { text: string; cells: number | null; buttons: ShownButton[]; isClash?: boolean }
 
-// The counts the top row shows before features: the viewer's unread notes as ✉N and the failed checks as ✗N.
-type Counts = { unread: string | null; failed: string | null }
-const NO_COUNTS: Counts = { unread: null, failed: null }
+// The counts the top row shows before features: the viewer's unread notes as ✉N and the open alarms
+// by level, such as ⊘1 ✗2 ⚠1.
+type Counts = { unread: string | null; alarms: string | null }
+const NO_COUNTS: Counts = { unread: null, alarms: null }
 
 // A change may take a while to apply, but reading the screen should be quick. The band keeps
 // its last state until a read ends. So a stuck step never holds up a session start or a turn.
@@ -320,6 +333,130 @@ export function refresh($: EngineInterface): Promise<void> {
   return queued
 }
 
+// The alarm watch. Every ALARM_TICK each chat checks the alarm file's time and rereads the screen when it has
+// changed, so a new alarm shows in every chat within seconds. A tick costs one file stat, with no step run and
+// no model call. The first tick only notes the time, and a missing file counts as time 0.
+// Chats that wait on the coordinator also check its heartbeat file. When a heartbeat is more than
+// HEARTBEAT_STALE old, they run `alarm coordinator-check` once for that heartbeat and show what it prints.
+// The coordinator chat stamps the heartbeat every HEARTBEAT_EVERY, and runs the check once at its start to
+// clear a stale alarm. The state lives in the module, like the band's other timers, and session.end resets it.
+const ALARM_TICK = 5000
+const HEARTBEAT_STALE = 90000
+const HEARTBEAT_EVERY = 30000
+const NO_WATCH = {
+  fileTime: null as number | null,
+  heartbeatChecked: null as number | null,
+  heartbeatStamped: null as number | null,
+  coordinatorCleared: false,
+}
+let alarmTimer: Timer | null = null
+let alarmWatch = NO_WATCH
+let watching = false
+
+function startAlarmWatch($: EngineInterface) {
+  alarmTimer ??= $.clock.every(ALARM_TICK, () => {
+    void watchAlarms($)
+  })
+}
+
+function stopAlarmWatch() {
+  alarmTimer?.cancel()
+  alarmTimer = null
+  alarmWatch = NO_WATCH
+}
+
+// The file's modified time, or null when it cannot be read, such as when it is missing.
+async function modifiedAt($: EngineInterface, path: string) {
+  try {
+    return (await $.fs.stat(path)).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+const fileChanged = (seen: number | null, time: number) => seen !== null && seen !== time
+
+const heartbeatStale = (beat: number | null, checked: number | null, time: number) =>
+  beat !== null && beat !== checked && time - beat > HEARTBEAT_STALE
+
+const stampDue = (stamped: number | null, time: number) => stamped === null || time - stamped >= HEARTBEAT_EVERY
+
+async function watchAlarms($: EngineInterface) {
+  if (watching) {
+    return
+  }
+  watching = true
+  try {
+    await followAlarmFile($)
+    await followCoordinator($)
+    await offerAlarm($)
+  } finally {
+    watching = false
+  }
+}
+
+async function followAlarmFile($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined) {
+    return
+  }
+  const time = (await modifiedAt($, alarms.file)) ?? 0
+  const seen = alarmWatch.fileTime
+  alarmWatch = { ...alarmWatch, fileTime: time }
+  if (fileChanged(seen, time)) {
+    await refresh($)
+  }
+}
+
+// Reads the screen again after followAlarmFile, so a fresh read decides who checks the heartbeat.
+async function followCoordinator($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined) {
+    return
+  }
+  const time = await $.clock.now()
+  if (alarms.coordinator) {
+    await keepCoordinatorAlive($, alarms.heartbeat, time)
+    return
+  }
+  if (!alarms.check_coordinator) {
+    return
+  }
+  const beat = await modifiedAt($, alarms.heartbeat)
+  if (heartbeatStale(beat, alarmWatch.heartbeatChecked, time)) {
+    alarmWatch = { ...alarmWatch, heartbeatChecked: beat }
+    await checkCoordinator($)
+  }
+}
+
+async function keepCoordinatorAlive($: EngineInterface, heartbeat: string, time: number) {
+  if (stampDue(alarmWatch.heartbeatStamped, time)) {
+    alarmWatch = { ...alarmWatch, heartbeatStamped: time }
+    try {
+      await $.fs.write(heartbeat, `${new Date(time).toISOString()}\n`)
+    } catch {
+      // The next due stamp tries again. Until then other chats see the older heartbeat.
+    }
+  }
+  if (!alarmWatch.coordinatorCleared) {
+    alarmWatch = { ...alarmWatch, coordinatorCleared: true }
+    await checkCoordinator($)
+  }
+}
+
+// The step raises or clears the coordinator-down alarm, and prints its text only when it raised it anew.
+async function checkCoordinator($: EngineInterface) {
+  try {
+    const done = await runStep($, ['alarm', 'coordinator-check'])
+    const text = done.exitCode === 0 ? done.stdout.trim() : ''
+    if (text !== '') {
+      $.ui.toast(text)
+    }
+  } catch {
+    // The step did not run. The next stale heartbeat or the next start tries again.
+  }
+}
+
 async function tick($: EngineInterface) {
   const time = await $.clock.now()
   await update($, now, () => time)
@@ -397,7 +534,7 @@ function clashText(got: HubCommand) {
   return got.used !== null ? `${taken}, so hub uses /${got.used}` : `${taken}, and so is /${FALLBACK}. Rename the other /${COMMAND}, then use /${COMMAND} in Claude Code`
 }
 
-const MOST_FAILED = 99
+const MOST_ALARMS = 99
 const MOST_UNREAD = 99
 // The dim mark after the label, the gap between parts of one row, and the dim rule that fills the
 // top row, which keeps at least this many dashes.
@@ -439,9 +576,9 @@ function countCells(count: string | null) {
 }
 
 // The cells the top row takes whatever the chats are: the label, the rule's two spaces, the
-// unread notes and failed checks counts with their spaces, and the features button.
+// unread notes and alarm counts with their spaces, and the features button.
 function fixedCells(label: string, counts: Counts) {
-  return cellWidth(label) + 2 + countCells(counts.unread) + countCells(counts.failed) + buttonCells(FEATURES_LABEL)
+  return cellWidth(label) + 2 + countCells(counts.unread) + countCells(counts.alarms) + buttonCells(FEATURES_LABEL)
 }
 
 // The waiting count with the gap after it, when chats follow it.
@@ -486,7 +623,7 @@ function partsCells(parts: Omit<Top, 'rule'>) {
   const lead = parts.waiting !== '' || parts.zone !== null ? LEAD.length : 0
   const features = parts.features ? FEATURES_CELLS : 0
   return (parts.label?.width ?? 0) + lead + waitingCells(parts.waiting, parts.zone !== null) + (parts.zone?.width ?? 0) +
-    countCells(parts.unread) + countCells(parts.failed) + features
+    countCells(parts.unread) + countCells(parts.alarms) + features
 }
 
 // The dim rule fills the cells the parts leave, with a space at each end, or only spaces when
@@ -497,7 +634,7 @@ function ruleText(cells: number) {
 
 // The top row at a width. The full row keeps a rule of at least 3 dashes, and its chats fold or
 // are cut to the room it leaves. When even that does not fit, parts go in the order of loss: the
-// chats, then the rule down to one space, the failed checks count, the unread notes count, the
+// chats, then the rule down to one space, the alarm counts, the unread notes count, the
 // waiting count, the label, and last the features button. A chat that asks still shows in the
 // event row's question.
 function topRow(columns: number, label: string, waiting: string, counts: Counts, chats: HubChatsZone | null): Top {
@@ -505,12 +642,12 @@ function topRow(columns: number, label: string, waiting: string, counts: Counts,
   const labelZone = { text: label, width: cellWidth(label) }
   const full = { label: labelZone, waiting, zone: chats !== null && room >= 1 ? zone(chats, room) : null, ...counts, features: true }
   const bare = { ...full, zone: null }
-  const noFailed = { ...bare, failed: null }
-  const noCounts = { ...noFailed, unread: null }
+  const noAlarms = { ...bare, alarms: null }
+  const noCounts = { ...noAlarms, unread: null }
   const tries = [
     { parts: full, leastRule: LEAST_RULE + 2 },
     { parts: bare, leastRule: 1 },
-    { parts: noFailed, leastRule: 1 },
+    { parts: noAlarms, leastRule: 1 },
     { parts: noCounts, leastRule: 1 },
     { parts: { ...noCounts, waiting: '' }, leastRule: 1 },
     { parts: { ...noCounts, waiting: '', label: null }, leastRule: 0 },
@@ -520,14 +657,58 @@ function topRow(columns: number, label: string, waiting: string, counts: Counts,
     waiting: '',
     zone: null,
     unread: null,
-    failed: null,
+    alarms: null,
     features: false,
   }
   return { ...fitting, rule: ruleText(columns - partsCells(fitting)) }
 }
 
-function failedText(count: number) {
-  return count > MOST_FAILED ? `✗${MOST_FAILED}+` : `✗${count}`
+// The step's counts_text, such as ⊘1 ✗2 ⚠1, with each count cut at 99+ so the top row keeps its room.
+const ALARM_MARKS: [HubAlarmLevel, string][] = [['blocked', '⊘'], ['error', '✗'], ['warning', '⚠']]
+
+function alarmCountsText(counts: HubAlarms['counts']) {
+  const capped = (count: number) => (count > MOST_ALARMS ? `${MOST_ALARMS}+` : String(count))
+  const shownCounts = ALARM_MARKS.filter(([level]) => counts[level] > 0).map(([level, mark]) => `${mark}${capped(counts[level])}`)
+  return shownCounts.length === 0 ? null : shownCounts.join(' ')
+}
+
+// Red while something is blocked or broken, yellow while only warnings are open.
+function alarmsColor(counts: HubAlarms['counts']) {
+  return counts.blocked + counts.error > 0 ? 'red' : 'yellow'
+}
+
+// An alarm row keeps its buttons only when they leave this many cells for its text.
+const LEAST_ALARM_TEXT = 10
+
+// The buttons of one alarm row, labels lowercased as on a change row. Only the first row takes the
+// digit keys, so a key always means the worst alarm.
+function alarmButtons(row: HubAlarmRow, columns: number, digit: number | null): ShownButton[] {
+  const labels = row.buttons.map(button => button.label.toLowerCase())
+  const buttonsWidth = labels.reduce((total, label) => total + buttonCells(label), 0)
+  if (row.buttons.length > 0 && columns - buttonsWidth - GAP.length < LEAST_ALARM_TEXT) {
+    return []
+  }
+  return row.buttons.map((button, place) => ({
+    key: `${row.id}:${button.action}`,
+    label: button.label.toLowerCase(),
+    hotkey: digit === null ? undefined : String(digit + 1 + place),
+    args: button.args,
+    prints: button.prints,
+  }))
+}
+
+function alarmLines(alarms: HubAlarms, columns: number, digit: number): AlarmLine[] {
+  return alarms.rows.map((row, place) => ({
+    key: `alarm:${row.id}`,
+    text: row.text,
+    textCells: row.cells,
+    buttons: alarmButtons(row, columns, place === 0 ? digit : null),
+  }))
+}
+
+// The event row gives its digit keys up while the first alarm row holds them.
+function withoutHotkeys(buttons: ShownButton[]) {
+  return buttons.map(button => ({ ...button, hotkey: undefined }))
 }
 
 function unreadText(count: number) {
@@ -586,36 +767,80 @@ function shown(
   columns: number,
   waiting: HubRelay,
   last: HubHeldLine,
+  isDialogOpen: boolean,
 ): Shown | null {
   const { screen, failure } = state
   if (failure !== null) {
     const text = `✗ hub did not answer: ${failure}`
-    return { top: topRow(columns, '1 hub', '', NO_COUNTS, null), text, textCells: cellWidth(text), buttons: [], isClash: false, tasks: null }
+    return {
+      top: topRow(columns, '1 hub', '', NO_COUNTS, null),
+      alarmsColor: 'red',
+      alarmLines: [],
+      moreAlarms: null,
+      text,
+      textCells: cellWidth(text),
+      buttons: [],
+      isClash: false,
+      tasks: null,
+    }
   }
   if (screen === null || !screen.band.runs) {
     return null
   }
   const flags = screen.band
   const chats = flags.chats ? screen.board?.chats ?? null : null
-  const count = flags.problems ? screen.board?.failed ?? 0 : 0
   const unread = flags.unread ? screen.board?.unread ?? 0 : 0
   const found = notice(screen, time, got, clashShows)
   const foundTasks = bandTasks(screen)
   const text = rowsText(found, foundTasks)
   const isFolded = text !== null && folded(last, text, time, screen)
-  const line = isFolded ? null : found
-  const tasks = isFolded ? null : foundTasks
+  // A question dialog gets the room under the band, so only the top row stays while it is open.
+  const line = isFolded || isDialogOpen ? null : found
+  const tasks = isFolded || isDialogOpen ? null : foundTasks
+  const alarms = isDialogOpen ? [] : alarmLines(screen.alarms, columns, flags.first_digit)
   const prompts = waitingText(waiting)
   const label = `${flags.first_digit} hub`
-  const counts = { unread: unread > 0 ? unreadText(unread) : null, failed: count > 0 ? failedText(count) : null }
+  const counts = { unread: unread > 0 ? unreadText(unread) : null, alarms: alarmCountsText(screen.alarms.counts) }
+  const firstAlarmHasKeys = (alarms[0]?.buttons.length ?? 0) > 0
+  const buttons = line?.buttons ?? []
   return {
     top: topRow(columns, label, prompts, counts, chats),
+    alarmsColor: alarmsColor(screen.alarms.counts),
+    alarmLines: alarms,
+    moreAlarms: isDialogOpen ? null : screen.alarms.more,
     text: line?.text ?? null,
     textCells: line === null ? 0 : line.cells ?? cellWidth(line.text),
-    buttons: line?.buttons ?? [],
+    buttons: firstAlarmHasKeys ? withoutHotkeys(buttons) : buttons,
     isClash: line?.isClash === true,
     tasks,
   }
+}
+
+// The short alarm line for the status line while the band is off, collapsed or under a survey.
+// Undefined clears it.
+function statusLine(state: HubBand, isBandHidden: boolean) {
+  const screen = state.screen
+  if (screen === null || !(isBandHidden || !screen.band.runs)) {
+    return undefined
+  }
+  return screen.alarms.line ?? undefined
+}
+
+// The last line sent to the status line, so a redraw sends only a change.
+let statusSent: string | undefined = undefined
+
+function showStatus($: EngineInterface, line: string | undefined) {
+  if (line === statusSent) {
+    return
+  }
+  statusSent = line
+  $.clock.after(0, () => {
+    try {
+      $.ui.status(line)
+    } catch {
+      // This surface has no status line. The band shows the alarms once it draws.
+    }
+  })
 }
 
 async function press($: EngineInterface, button: ShownButton) {
@@ -698,6 +923,11 @@ let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
 let questionsOpen = 0
+
+// Tells the band whether a dialog is open, after each change of the two counts above.
+function noteDialogs($: EngineInterface) {
+  return update($, dialogShown, () => dialogOpen || questionsOpen > 0)
+}
 // Claude Code's commands that can open another conversation. /continue is /resume, and /new and /reset
 // are /clear. Claude Code queues a call made meanwhile and runs it in the conversation that comes after.
 // /btw opens no other conversation. It stays here because names and the relay should wait while its side
@@ -785,6 +1015,7 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
   // The dialog counts as open until its pick has run, so a tick in between can not show the
   // same prompt again.
   dialogOpen = true
+  void noteDialogs($)
   void (async () => {
     try {
       const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
@@ -800,6 +1031,7 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
       // The step did not run, so nothing was picked. The next tick shows the prompt again.
     } finally {
       dialogOpen = false
+      void noteDialogs($)
     }
   })()
 }
@@ -892,6 +1124,7 @@ async function offerJob($: EngineInterface, dialog: HubRelayDialog) {
   }
   // Shared with the relay, so only one dialog shows at a time. It counts as open until its pick has run.
   dialogOpen = true
+  void noteDialogs($)
   void (async () => {
     try {
       const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
@@ -907,6 +1140,58 @@ async function offerJob($: EngineInterface, dialog: HubRelayDialog) {
       // The step did not run, so nothing was picked. The next take shows the dialog again.
     } finally {
       dialogOpen = false
+      void noteDialogs($)
+    }
+  })()
+}
+
+// Alarm dialog for the coordinator chat. While the chat is idle, the alarm watch asks about the first blocked
+// alarm that is not put off. A pick runs that button's step, as a press on the band would. Picked or closed,
+// the alarm is put off until the next main turn ends, like a proposed job.
+const alarmsPutOff = new Set<string>()
+
+const firstBlockedAlarm = (alarms: HubAlarms, putOff: ReadonlySet<string>) =>
+  alarms.rows.find(row => row.level === 'blocked' && !putOff.has(row.id)) ?? null
+
+const alarmButtonPicked = (row: HubAlarmRow, label: string | null) =>
+  row.buttons.find(button => button.label === label) ?? null
+
+async function offerAlarm($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined || !alarms.coordinator) {
+    return
+  }
+  const row = firstBlockedAlarm(alarms, alarmsPutOff)
+  if (row === null || !(await idle($))) {
+    return
+  }
+  // Another dialog can open while the idle check waits on the prompt.
+  if (dialogOpen) {
+    return
+  }
+  if (row.buttons.length < 2) {
+    // Claude Code pads a dialog with fewer than two labels with Yes and No, so the alarm stays on the band only.
+    alarmsPutOff.add(row.id)
+    return
+  }
+  // Shared with the relay and the schedule, so only one dialog shows at a time.
+  dialogOpen = true
+  void noteDialogs($)
+  void (async () => {
+    try {
+      const label = await $.ui.ask(row.text, row.buttons.map(button => button.label)).catch(() => null)
+      // Put off whether picked or not. Otherwise an alarm the step keeps open, or a failing step, would reopen
+      // the dialog every tick. Its row stays on the band.
+      alarmsPutOff.add(row.id)
+      const button = alarmButtonPicked(row, label)
+      if (button !== null) {
+        await press($, { key: `${row.id}:${button.action}`, label: button.label, args: button.args, prints: button.prints })
+      }
+    } catch {
+      // The step did not run. The row's buttons on the band still work.
+    } finally {
+      dialogOpen = false
+      void noteDialogs($)
     }
   })()
 }
@@ -1004,11 +1289,13 @@ export const register: Register = on => {
     $.clock.every(TICK, () => {
       void tick($)
     })
+    startAlarmWatch($)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     stopSchedule()
+    stopAlarmWatch()
     return next(e)
   })
 
@@ -1025,6 +1312,7 @@ export const register: Register = on => {
     if (main) {
       mainTurn = false
       jobsPutOff.clear()
+      alarmsPutOff.clear()
     }
     $.clock.after(0, () => {
       void refresh($).then(async () => {
@@ -1040,10 +1328,12 @@ export const register: Register = on => {
   // A question the model or another plugin asks keeps the relay's dialog away until it is answered.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     questionsOpen += 1
+    await noteDialogs($)
     try {
       return await next(e)
     } finally {
       questionsOpen -= 1
+      await noteDialogs($)
     }
   })
 
@@ -1071,18 +1361,38 @@ export const register: Register = on => {
   on('command.run', { command: COMMAND }, answer)
   on('command.run', { command: FALLBACK }, answer)
 
+  // A question dialog shows the short alarm line above its questions, as the band keeps only its top row.
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    const alarmLine = (await read($, band)).screen?.alarms.line ?? null
+    if (alarmLine === null) {
+      return next(e)
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Text key="alarms" wrap="truncate-end">
+          {alarmLine}
+        </Text>
+        {await next(e)}
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const state = await read($, band)
+    showStatus($, statusLine(state, e.props.isCollapsed || e.props.hasSurvey))
     if (e.props.hasSurvey) {
       return next(e)
     }
     const line = shown(
-      await read($, band),
+      state,
       await read($, now),
       await read($, command),
       (await read($, clashNew)) === true,
       e.props.bodyColumns,
       await read($, relay),
       await read($, held),
+      await read($, dialogShown),
     )
     if (line === null) {
       return next(e)
@@ -1137,12 +1447,12 @@ export const register: Register = on => {
           </Text>
         )}
         {parts.unread !== null && <Text dimColor> </Text>}
-        {parts.failed !== null && (
-          <Text key="failed" color="red">
-            {parts.failed}
+        {parts.alarms !== null && (
+          <Text key="alarms" color={line.alarmsColor}>
+            {parts.alarms}
           </Text>
         )}
-        {parts.failed !== null && <Text dimColor> </Text>}
+        {parts.alarms !== null && <Text dimColor> </Text>}
         {parts.features && <Button key="features" label={FEATURES_LABEL} hotkey="f" onPress={() => openPicker($)} />}
       </Box>
     )
@@ -1163,10 +1473,38 @@ export const register: Register = on => {
         </Box>,
       ]),
     ]
+    // One row per alarm, its text cut beside its buttons, then the dim "+N more" row. They never fold.
+    const alarmRows = [
+      ...line.alarmLines.map(alarm => {
+        const alarmButtonsCells = alarm.buttons.reduce((total, button) => total + buttonCells(button.label), 0)
+        const room = alarm.buttons.length > 0 ? columns - alarmButtonsCells - GAP.length : columns
+        return (
+          <Box key={alarm.key} flexDirection="row" width={columns}>
+            <Box key="text" width={Math.max(0, Math.min(alarm.textCells, room))} flexShrink={0}>
+              <Text wrap="truncate-end" maxLines={1}>
+                {alarm.text}
+              </Text>
+            </Box>
+            {alarm.buttons.length > 0 && <Text dimColor>{GAP}</Text>}
+            {alarm.buttons.map(button => (
+              <Button key={button.key} label={button.label} hotkey={button.hotkey} onPress={() => press($, button)} />
+            ))}
+          </Box>
+        )
+      }),
+      ...(line.moreAlarms === null ? [] : [
+        <Box key="alarm:more" width={columns}>
+          <Text dimColor wrap="truncate-end">
+            {line.moreAlarms}
+          </Text>
+        </Box>,
+      ]),
+    ]
     if (line.text === null) {
       return (
         <Box flexDirection="column" width={columns}>
           {top}
+          {alarmRows}
           {taskRows}
         </Box>
       )
@@ -1213,6 +1551,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" width={columns}>
         {top}
+        {alarmRows}
         {event}
         {taskRows}
       </Box>

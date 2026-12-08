@@ -43,7 +43,14 @@ SUBJECT = re.compile(r"[A-Za-z0-9_-]+")
 COPY_TIME = "%Y%m%dT%H%M%SZ"
 LATER = "later"
 LATER_LABEL = "Later"
+DISMISS = "dismiss"
+OPEN = "open"
+ROW_LABELS = {LATER: LATER_LABEL, DISMISS: "Dismiss", OPEN: "Open"}
+MOST_BUTTONS = 3
 STORE_SOURCE = "alarms"
+COORDINATOR_SOURCE = "coordinator"
+COORDINATOR_DOWN_ID = "coordinator:down"
+HEARTBEAT_NAME = "heartbeat"
 BROKEN_ID = "alarms:broken"
 UNREADABLE_ID = "alarms:unreadable"
 BROKEN_TEXT = "hub could not read its alarm file, so it started a new one and kept the old one as {copy}."
@@ -74,6 +81,7 @@ SOURCES = {
         "run_now": ("Run now", ("schedule", "decide", "{subject}", "run")),
         "skip": ("Skip", ("schedule", "decide", "{subject}", "skip")),
     }},
+    COORDINATOR_SOURCE: {"part": "coordinator", "subject": None, "gone": never_gone, "actions": {}},
     STORE_SOURCE: {"part": None, "subject": None, "gone": never_gone, "actions": {}},
 }
 
@@ -153,15 +161,30 @@ def shown(alarm, now):
 
 
 def label(alarm, action):
-    return LATER_LABEL if action == LATER else SOURCES[alarm["source"]]["actions"][action][0]
+    return ROW_LABELS.get(action) or SOURCES[alarm["source"]]["actions"][action][0]
+
+
+def chat_session(alarm):
+    """The session of the chat an alarm names, when it is one a step can take, or None."""
+    session = (alarm.get("chat") or {}).get("session")
+    return session if isinstance(session, str) and SUBJECT.fullmatch(session) else None
+
+
+def row_actions(alarm):
+    """The actions a chat offers for an alarm: the producer's own that its source's table knows, Later on a blocked
+    alarm, and on any other alarm Open (when it names a chat) and Dismiss. At most MOST_BUTTONS."""
+    table = (SOURCES.get(alarm["source"]) or {}).get("actions", {})
+    own = [action for action in alarm["actions"] if action == LATER or action in table]
+    added = [] if alarm["level"] == "blocked" else [OPEN] * bool(chat_session(alarm)) + [DISMISS]
+    return (own + added)[:MOST_BUTTONS]
 
 
 def with_buttons(alarm):
-    """The alarm as a chat draws it: each action the store's table knows becomes a button that runs alarm act."""
-    table = (SOURCES.get(alarm["source"]) or {}).get("actions", {})
+    """The alarm as a chat draws it: each action it offers becomes a button that runs alarm act. Open prints the
+    chat's card in the transcript, so the mod shows what it prints."""
     return dict(alarm, buttons=[{"action": action, "label": label(alarm, action),
-                                 "args": ["alarm", "act", alarm["id"], action]}
-                                for action in alarm["actions"] if action == LATER or action in table])
+                                 "args": ["alarm", "act", alarm["id"], action], "prints": action == OPEN}
+                                for action in row_actions(alarm)])
 
 
 def store_alarm(alarm_id, kind, text, now):
@@ -181,7 +204,8 @@ def open_alarms(now=None):
     now = clock.epoch() if now is None else now
     stored, broken = read_store()
     if broken:
-        return [with_buttons(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now))]
+        # No buttons: a press would copy the broken file aside, then the store would refuse it again.
+        return [dict(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now), buttons=[])]
     parts = running_parts({alarm["source"] for alarm in stored})
     live = [alarm for alarm in reversed(stored) if still_wanted(alarm, now, parts) and shown(alarm, now)]
     ordered = sorted(live, key=lambda alarm: (RANK[alarm["level"]], -seconds_of(alarm["raised_at"])))
@@ -371,8 +395,12 @@ def mark_notified(alarm_id):
 def step_for(alarm, action):
     """The step an action of this alarm runs, from its source's table. Raises Refused for anything else, such as
     an action someone wrote into the file by hand."""
-    if action not in alarm["actions"]:
+    if action not in row_actions(alarm):
         raise Refused(f"the alarm {alarm['id']} has no action {action!r}")
+    if action == DISMISS:
+        return ["alarm", "dismiss", alarm["id"]]
+    if action == OPEN:
+        return ["board", "show", chat_session(alarm)]
     if action == LATER:
         if alarm["level"] != "blocked":
             raise Refused(f"Later is only for a blocked alarm, and {alarm['id']} is {alarm['level']}")
@@ -403,3 +431,123 @@ def act(alarm_id, action, run=run_step):
             raise Refused(f"no open alarm named {alarm_id}")
         return alarms, step_for(alarm, action)
     return run(write_step(checked))
+
+
+# the coordinator check: a chat that sees the coordinator's heartbeat go stale asks here
+
+def heartbeat_path():
+    """The file the coordinator chat's mod stamps every 30 s. Other chats only look at its time."""
+    return files.state_path(os.path.join(FOLDER, HEARTBEAT_NAME))
+
+
+def waiting_jobs():
+    """How many scheduled jobs the owner added, which wait for the coordinator to hand them out."""
+    from . import schedule
+
+    return sum(1 for event in schedule.read_events() if not event.get("proposed") and not event.get("paused"))
+
+
+def coordinator_down_text(jobs):
+    return (f"The coordinator chat is not running, so {jobs} scheduled job waits." if jobs == 1 else
+            f"The coordinator chat is not running, so {jobs} scheduled jobs wait.")
+
+
+def coordinator_check(flags):
+    """Raise the no-coordinator alarm when the coordinator part runs, no coordinator chat does and jobs wait, and
+    clear it otherwise. Returns the alarm's text when this call raised it anew, so the calling chat tells the owner
+    once, or None."""
+    from . import mail
+
+    # The coordinator chat's mod stamps its heartbeat here, and the folder otherwise exists only after a store.
+    os.makedirs(os.path.dirname(heartbeat_path()), exist_ok=True)
+    jobs = waiting_jobs() if flags.get("coordinator.schedule", {}).get("runs") else 0
+    if jobs == 0 or mail.coordinator_running(flags):
+        clear_alarm(COORDINATOR_DOWN_ID)
+        return None
+    text = coordinator_down_text(jobs)
+    had = find(read_store()[0], COORDINATOR_DOWN_ID) is not None
+    changed = raise_alarm(COORDINATOR_DOWN_ID, COORDINATOR_SOURCE, "no_coordinator", "error", text)
+    return text if changed and not had else None
+
+
+# the band's view: the screen block every chat draws
+
+MARKS = {"blocked": "⊘", "error": "✗", "warning": "⚠"}
+ROWS_SHOWN = 3
+LINE_CELLS = 40
+CHECKS_ID = "checks:failed"
+MORE_TEXT = "+{count} more · /hub alarms"
+NONE_OPEN_TEXT = "No alarms are open."
+
+
+def checks_text(failed):
+    return (f"{failed} setup check failed. /hub doctor shows it." if failed == 1 else
+            f"{failed} setup checks failed. /hub doctor shows them.")
+
+
+def checks_alarm(failed, now):
+    """The failed setup checks as one error alarm the view adds. It is not stored: it leaves when the checks
+    pass, so it has no buttons."""
+    alarm = store_alarm(CHECKS_ID, "failed_checks", checks_text(failed), now)
+    return dict(alarm, source="checks", buttons=[])
+
+
+def counts_of(alarms):
+    return {level: sum(1 for alarm in alarms if alarm["level"] == level) for level in LEVELS}
+
+
+def counts_text(counts):
+    return " ".join(f"{MARKS[level]}{counts[level]}" for level in LEVELS if counts[level])
+
+
+def view_row(alarm):
+    from . import board
+
+    text = f"{MARKS[alarm['level']]} {alarm['text']}"
+    return {"id": alarm["id"], "level": alarm["level"], "text": text, "cells": board.cells(text),
+            "buttons": alarm["buttons"]}
+
+
+def short_line(shown_alarms, counts):
+    """The counts and the worst alarm in at most LINE_CELLS cells, for the line above a question dialog and the
+    status line under the prompt. None when no alarm shows."""
+    from . import board
+
+    if not shown_alarms:
+        return None
+    return board.cut_cells(f"{counts_text(counts)} · {shown_alarms[0]['text']}", LINE_CELLS)
+
+
+def band_view(failed_checks=0, now=None):
+    """What a chat draws: up to ROWS_SHOWN rows worst first, the rest as "+N more", the counts, the short line, and
+    the blocked and error alarms the owner was not told about yet (warnings are never pushed). Never writes."""
+    from . import board
+
+    now = clock.epoch() if now is None else now
+    stored = open_alarms(now)
+    checks = [checks_alarm(failed_checks, now)] if failed_checks else []
+    shown_alarms = sorted(stored + checks, key=lambda alarm: RANK[alarm["level"]])
+    counts = counts_of(shown_alarms)
+    hidden = len(shown_alarms) - ROWS_SHOWN
+    return {
+        "rows": [view_row(alarm) for alarm in shown_alarms[:ROWS_SHOWN]],
+        "more": MORE_TEXT.format(count=hidden) if hidden > 0 else None,
+        "counts": counts,
+        "counts_text": counts_text(counts),
+        "counts_cells": board.cells(counts_text(counts)),
+        "line": short_line(shown_alarms, counts),
+        "new": [{"id": alarm["id"], "text": alarm["text"]} for alarm in stored
+                if alarm["level"] != "warning" and alarm["notified_at"] is None],
+        "file": path(),
+        "heartbeat": heartbeat_path(),
+    }
+
+
+def listing(failed_checks=0, now=None):
+    """/hub alarms: every open alarm, one line each with its buttons' labels."""
+    now = clock.epoch() if now is None else now
+    stored = open_alarms(now) + ([checks_alarm(failed_checks, now)] if failed_checks else [])
+    ordered = sorted(stored, key=lambda alarm: RANK[alarm["level"]])
+    lines = [" ".join([f"{MARKS[alarm['level']]} {alarm['text']}",
+                       *(f"[ {button['label'].lower()} ]" for button in alarm["buttons"])]) for alarm in ordered]
+    return "\n".join(lines) if lines else NONE_OPEN_TEXT
