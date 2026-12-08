@@ -389,6 +389,7 @@ async function watchAlarms($: EngineInterface) {
   try {
     await followAlarmFile($)
     await followCoordinator($)
+    await offerAlarm($)
   } finally {
     watching = false
   }
@@ -689,7 +690,7 @@ function alarmButtons(row: HubAlarmRow, columns: number, digit: number | null): 
   }
   return row.buttons.map((button, place) => ({
     key: `${row.id}:${button.action}`,
-    label: labels[place],
+    label: button.label.toLowerCase(),
     hotkey: digit === null ? undefined : String(digit + 1 + place),
     args: button.args,
     prints: button.prints,
@@ -1144,6 +1145,53 @@ async function offerJob($: EngineInterface, dialog: HubRelayDialog) {
   })()
 }
 
+// Alarm dialog for the coordinator chat. While the chat is idle, the alarm watch asks about the first blocked
+// alarm that is not put off. A pick runs that button's step, as a press on the band would. Picked or closed,
+// the alarm is put off until the next main turn ends, like a proposed job.
+const alarmsPutOff = new Set<string>()
+
+const firstBlockedAlarm = (alarms: HubAlarms, putOff: ReadonlySet<string>) =>
+  alarms.rows.find(row => row.level === 'blocked' && !putOff.has(row.id)) ?? null
+
+const alarmButtonPicked = (row: HubAlarmRow, label: string | null) =>
+  row.buttons.find(button => button.label === label) ?? null
+
+async function offerAlarm($: EngineInterface) {
+  const alarms = (await read($, band)).screen?.alarms
+  if (alarms === undefined || !alarms.coordinator) {
+    return
+  }
+  const row = firstBlockedAlarm(alarms, alarmsPutOff)
+  if (row === null || !(await idle($))) {
+    return
+  }
+  if (row.buttons.length < 2) {
+    // Claude Code pads a dialog with fewer than two labels with Yes and No, so the alarm stays on the band only.
+    alarmsPutOff.add(row.id)
+    return
+  }
+  // Shared with the relay and the schedule, so only one dialog shows at a time.
+  dialogOpen = true
+  void noteDialogs($)
+  void (async () => {
+    try {
+      const label = await $.ui.ask(row.text, row.buttons.map(button => button.label)).catch(() => null)
+      // Put off whether picked or not. Otherwise an alarm the step keeps open, or a failing step, would reopen
+      // the dialog every tick. Its row stays on the band.
+      alarmsPutOff.add(row.id)
+      const button = alarmButtonPicked(row, label)
+      if (button !== null) {
+        await press($, { key: `${row.id}:${button.action}`, label: button.label, args: button.args, prints: button.prints })
+      }
+    } catch {
+      // The step did not run. The row's buttons on the band still work.
+    } finally {
+      dialogOpen = false
+      void noteDialogs($)
+    }
+  })()
+}
+
 // /hub relay shows again what the user put off, with Later or in this session. It answers with
 // only a count, because Claude Code may show the command's text to the model.
 async function relayAgain($: EngineInterface): Promise<{ text: string }> {
@@ -1260,6 +1308,7 @@ export const register: Register = on => {
     if (main) {
       mainTurn = false
       jobsPutOff.clear()
+      alarmsPutOff.clear()
     }
     $.clock.after(0, () => {
       void refresh($).then(async () => {

@@ -2811,3 +2811,121 @@ test('the coordinator chat clears a stale alarm once at its start and stamps the
   expect(watch.stats.filter(path => path === HEARTBEAT)).toEqual([])
   expect(watch.toasts).toEqual([])
 })
+
+// Alarm dialog for the coordinator chat. While the chat is idle with no dialog open, the 5 second watch asks
+// about the first blocked alarm not put off since the last main turn ended. The fake step drops an alarm once
+// one of its buttons runs.
+const ALARM_WATCH_TICK = 5000
+const SECOND_BLOCKED_ROW = {
+  id: 'schedule:weekly-report',
+  level: 'blocked' as const,
+  text: '⊘ the weekly report waits for you since 09:00',
+  cells: 46,
+  buttons: [alarmButton('schedule:weekly-report', 'run_now', 'Run now'), alarmButton('schedule:weekly-report', 'later', 'Later')],
+}
+
+function coordinatorAlarms(coordinator: boolean) {
+  const fake = { rows: [BLOCKED_ROW, SECOND_BLOCKED_ROW, ERROR_ROW], coordinator, acted: [] as string[] }
+  const answer = (args: string[]): Answer => {
+    if (args[0] === 'alarm' && args[1] === 'act') {
+      fake.acted.push(args.slice(2).join(' '))
+      fake.rows = fake.rows.filter(row => row.id !== args[2])
+      return ok('')
+    }
+    if (args[0] === 'relay') {
+      return { exitCode: 1, stdout: '', stderr: 'permission_relay is off, so its command does not run.\n' }
+    }
+    if (args[0] !== 'screen') {
+      return ok('')
+    }
+    return json(withAlarms({ ...ALARMS, rows: fake.rows, coordinator: fake.coordinator }))
+  }
+  return { fake, answer }
+}
+
+async function startCoordinatorAlarms($: Engine, on: On, coordinator: boolean, box = { draft: '', fails: false }) {
+  const { fake, answer } = coordinatorAlarms(coordinator)
+  on('fs.stat', (_, e) => ({ deny: `no file at ${e.path}` }))
+  on('fs.write', () => ({ value: undefined }))
+  const relay = await startRelay($, on, answer, box)
+  return { fake, ...relay }
+}
+
+const askedAbout = (asked: Asked[]) => asked.map(one => [one.question, one.options])
+
+test('the coordinator asks about the first blocked alarm while idle, runs the picked button once, and a closed dialog waits for the next main turn end', async ($, on) => {
+  const box = { draft: 'half a sentence', fails: false }
+  const { fake, asked, clock } = await startCoordinatorAlarms($, on, true, box)
+
+  const noDialogWhileTheUserTypes = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 2)
+    await clock.settle()
+    expect(asked).toEqual([])
+  }
+  const noDialogDuringAMainTurn = async () => {
+    box.draft = ''
+    await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+    await clock.advance(ALARM_WATCH_TICK * 2)
+    await clock.settle()
+    expect(asked).toEqual([])
+  }
+  const theFirstBlockedAlarmAsksOnceTheTurnEnds = async () => {
+    await $.turn.complete(TURN)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([[BLOCKED_ROW.text, ['Run now', 'Later']]])
+  }
+  const anOpenDialogIsNotAskedAgain = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 3)
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+  }
+  const closingItAsksAboutTheNextBlockedAlarmAndRunsNothing = async () => {
+    asked[0].reply(null)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([SECOND_BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[1].reply(null)
+    await clock.advance(ALARM_WATCH_TICK * 4)
+    await clock.settle()
+    expect(asked).toHaveLength(2)
+    expect(fake.acted).toEqual([])
+  }
+  const theNextMainTurnEndAsksAgainAndAPickRunsItsButtonOnce = async () => {
+    await $.turn.complete(TURN)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[2].reply('Run now')
+    await clock.settle()
+    expect(fake.acted).toEqual([`${BLOCKED_ROW.id} run_now`])
+  }
+  const theErrorAlarmNeverAsks = async () => {
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked).at(-1)).toEqual([SECOND_BLOCKED_ROW.text, ['Run now', 'Later']])
+    asked[3].reply('Later')
+    await clock.settle()
+    expect(fake.acted).toEqual([`${BLOCKED_ROW.id} run_now`, `${SECOND_BLOCKED_ROW.id} later`])
+    await clock.advance(ALARM_WATCH_TICK * 4)
+    await clock.settle()
+    expect(asked).toHaveLength(4)
+  }
+
+  await noDialogWhileTheUserTypes()
+  await noDialogDuringAMainTurn()
+  await theFirstBlockedAlarmAsksOnceTheTurnEnds()
+  await anOpenDialogIsNotAskedAgain()
+  await closingItAsksAboutTheNextBlockedAlarmAndRunsNothing()
+  await theNextMainTurnEndAsksAgainAndAPickRunsItsButtonOnce()
+  await theErrorAlarmNeverAsks()
+})
+
+test('a chat that is not the coordinator never asks about a blocked alarm', async ($, on) => {
+  const { fake, asked, clock } = await startCoordinatorAlarms($, on, false)
+  await $.turn.complete(TURN)
+  await clock.advance(ALARM_WATCH_TICK * 6)
+  await clock.settle()
+  expect(asked).toEqual([])
+  expect(fake.acted).toEqual([])
+})
