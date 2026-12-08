@@ -84,6 +84,19 @@ export const DAY9: HubScreen = /* json */ {
     "coordinator": false
   },
   "schedule": {"coordinator": false},
+  "alarms": {
+    "rows": [],
+    "more": null,
+    "counts": {"blocked": 0, "error": 0, "warning": 0},
+    "counts_text": "",
+    "counts_cells": 0,
+    "line": null,
+    "new": [],
+    "file": "/state/alarms/alarms.json",
+    "heartbeat": "/state/alarms/heartbeat",
+    "coordinator": false,
+    "check_coordinator": false
+  },
   "relay": false,
   "phone_name": null,
   "families": [

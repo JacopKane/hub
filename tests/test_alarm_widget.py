@@ -157,6 +157,13 @@ def test_the_block_names_its_files_and_hands_the_coordinator_each_new_alarm_once
         home.step_from_mod("alarm", "notified", "schedule:blocked-report")
         assert os.stat(store_path(home)).st_mtime_ns == mtime
 
+    with when("a blocked alarm whose producer offers one action is raised, so the three-button cap hides nothing"):
+        raise_alarm(home, alarm_id="schedule:blocked-once", source="schedule", kind="blocked-once", level="blocked",
+                    text="The blocked once alarm", actions=["run_now"], subject="fire-2")
+    with then("its row offers that action and Later, never Dismiss"):
+        [row] = [row for row in block(home)["rows"] if row["id"] == "schedule:blocked-once"]
+        assert [button["action"] for button in row["buttons"]] == ["run_now", "later"]
+
 
 def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_when_it_is_back(home, chats):
     with given("the coordinator HUB and the chat WEB run, and the owner added a daily job for WEB"):

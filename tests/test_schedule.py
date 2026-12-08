@@ -666,15 +666,16 @@ def test_alarm_buttons_come_only_from_each_sources_fixed_list_with_the_stores_ow
             "alarms.raise_alarm('schedule:a:1', 'schedule', 'unreachable', 'blocked', 'DOCS is gone',"
             " chat={'name': 'DOCS', 'session': None}, actions=['retry', 'skip'], subject='a-1')\n"
             "print(json.dumps(alarms.open_alarms()))"))
-    with then("the store writes each label itself, adds Later, and every button only names its alarm and action"):
+    with then("the store writes each label itself, adds Later, and every button only names its alarm and action "
+              "and prints nothing"):
         assert raised.returncode == 0, raised.stderr
         [alarm] = json.loads(raised.stdout)
         assert alarm["actions"] == ["retry", "skip", "later"]
         assert alarm["check"] == {"fire": "a-1"}
         assert alarm["buttons"] == [
-            {"action": "retry", "label": "Try again", "args": ["alarm", "act", "schedule:a:1", "retry"]},
-            {"action": "skip", "label": "Skip", "args": ["alarm", "act", "schedule:a:1", "skip"]},
-            {"action": "later", "label": "Later", "args": ["alarm", "act", "schedule:a:1", "later"]}]
+            {"action": "retry", "label": "Try again", "args": ["alarm", "act", "schedule:a:1", "retry"], "prints": False},
+            {"action": "skip", "label": "Skip", "args": ["alarm", "act", "schedule:a:1", "skip"], "prints": False},
+            {"action": "later", "label": "Later", "args": ["alarm", "act", "schedule:a:1", "later"], "prints": False}]
     with and_("each action runs the step the store's own table lists for it"):
         steps = alarm_store(home, (
             "found = []\n"

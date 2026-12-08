@@ -58,6 +58,33 @@ export type HubChatsZone = {
   question: { chat: string; session: string; line: string; cells: number } | null
 }
 
+export type HubAlarmLevel = 'blocked' | 'error' | 'warning'
+
+// A button on an alarm row. Its args are always `alarm act <id> <action>`; prints says the step's answer goes
+// to the transcript (Open prints the chat's card), so the band does not reread after it.
+export type HubAlarmButton = { action: string; label: string; args: string[]; prints: boolean }
+
+// One alarm row: its text starts with the level's mark, and cells is its width as the step counts it.
+export type HubAlarmRow = { id: string; level: HubAlarmLevel; text: string; cells: number; buttons: HubAlarmButton[] }
+
+// The alarm block of the screen model. rows are the worst alarms (at most 3), more the "+N more" line, line the
+// counts and the worst alarm in at most 40 cells for the question dialog and the status line. new holds the
+// blocked and error alarms the owner was not told about yet. file and heartbeat are the paths the mod checks
+// every 5 seconds. coordinator says this chat stamps the heartbeat, check_coordinator that it watches it.
+export type HubAlarms = {
+  rows: HubAlarmRow[]
+  more: string | null
+  counts: Record<HubAlarmLevel, number>
+  counts_text: string
+  counts_cells: number
+  line: string | null
+  new: { id: string; text: string }[]
+  file: string
+  heartbeat: string
+  coordinator: boolean
+  check_coordinator: boolean
+}
+
 export type HubScreen = {
   tool: string
   header: { machine: string; use: string; parts_on: number; parts_total: number; start_text: number }
@@ -71,6 +98,8 @@ export type HubScreen = {
   command_clash: HubCommandClash | null
   // True only in the coordinator chat while coordinator.schedule runs, so the mod takes the schedule's due jobs.
   schedule: { coordinator: boolean }
+  // hub's alarms as every chat draws them, also with the band off. Built by alarm_zone in screen.py.
+  alarms: HubAlarms
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
   relay: boolean
   // The name the user gave this chat, its session, and a key for its Remote Control connection. Null while
