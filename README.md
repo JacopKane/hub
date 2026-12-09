@@ -181,6 +181,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | reviewer | A read-only agent for code and text review (Opus, high effort) | off | "turn on reviewer" |
 | planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | off | "turn on planner" |
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | "turn on critic" |
+| sweeper | A read-only agent that reads one source for a sweep and hands back what matters (Sonnet, medium effort) | off | "turn on sweeper" |
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
 | live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
@@ -190,6 +191,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop that | on | "turn off the coordinator" |
 | chat_board | Shows every chat as busy, idle, offline or needs you. A task that does not change for 7 days closes on its own and shows as closed, not done. Say "turn off auto close" to stop that | off | "turn on the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
+| sweep | Reads your sources in one step and brings back only what needs you, through read-only reader agents. Nothing in any source is written, posted or marked read. On demand | off | "turn on the sweep" |
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
 | task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | off | "turn on the permission relay" |
