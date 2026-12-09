@@ -213,7 +213,7 @@ def dispose_refusal(session, state, rows, own_name, restart):
                 "so dispose leaves it alone.")
     if row is None or not idle_chats.usable(row):
         return f"Session {session} is not a live named chat in its own terminal, so there is nothing to close."
-    if len({other["sessionId"] for other in same_name_rows(row["name"], rows)}) > 1:
+    if len(restart.one_row_per_chat(same_name_rows(row["name"], rows))) > 1:
         return f"More than one live chat is named {row['name']}, so a stop by that name could reach the other one."
     if restart.flag_values(os.getcwd())[restart.PART] != "on":
         return "Dispose closes a chat through restart, and the restart part is off. Say \"turn on restart\" first."

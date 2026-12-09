@@ -348,6 +348,11 @@ def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listin
         shared = dispose(home, SESSIONS["API"])
     with then("dispose is still refused, since a stop by that name could reach the other chat"):
         assert shared.returncode == 1 and "More than one" in shared.stderr
+    with when("API's own session is open in two terminals, so the listing shows two terminal rows of it"):
+        listing(chats, idle(chats, "API"), idle(chats, "API"))
+        two_terminals = dispose(home, SESSIONS["API"])
+    with then("dispose is refused, since a stop by that name would close only one of the two terminals"):
+        assert two_terminals.returncode == 1 and "More than one live chat" in two_terminals.stderr
     with when("the terminal is closed and only the background row is left"):
         listing(chats, background_row())
         alone = dispose(home, SESSIONS["API"])
