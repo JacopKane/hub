@@ -13,6 +13,10 @@ claude plugin install hub@hub
 
 hub is at version 0.20.60. It is early software for macOS and Linux, and an update can break things.
 
+![A terminal replay. The user asks HUB to put the DJ sets in mix order. HUB passes it to the MUSIC chat, shows its question, and the user picks "Show it". The result says that 529 lists were checked, 437 were rewritten, 92 were already in order and 0 differences were found.](docs/media/real-job.gif)
+
+*A real job. You ask the coordinator, it passes the work to the chat that owns it, and only the question and the result come back.*
+
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
@@ -72,6 +76,10 @@ The status band is a few rows above the prompt. At first it shows your unread no
 
 The rows below the top one fold away after three minutes. If you turn on the away guard, they stay while you are away.
 
+![Above the prompt, the top row lists the chats SHOP, DOCS and API and one unread note. The two rows below say that DOCS is updating the help page and API is fixing the currency in order emails.](docs/media/band.png)
+
+*The status band with the chat board on, for the invented web shop.*
+
 ### Each job can go to a model that fits it
 
 A simple search does not need the most expensive model. hub has seven agents.
@@ -121,6 +129,10 @@ claude plugin update hub@hub
 To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings it changed. Your hub settings file stays, so you can install hub again later.
 
 ## Switch parts on and off
+
+![A terminal recording. The user types "turn off the status band" and the band goes away. Then the user types "undo that" and it comes back.](docs/media/switch-parts.gif)
+
+*Switching a part off in plain words, then undoing it.*
 
 Tell Claude what to change in plain words.
 
