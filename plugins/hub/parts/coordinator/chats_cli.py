@@ -197,10 +197,15 @@ def same_name_rows(name, rows):
             and sessions.same_name(restart_name(row), name)]
 
 
+def dispose_row(rows, session):
+    """The row the idle sweep names for this session, its chat in a terminal when there is one, else its first row."""
+    return sessions.row_for(rows, session, prefer=idle_chats.usable)
+
+
 def dispose_refusal(session, state, rows, own_name, restart):
     """The one line that says why the chat may not be closed now, or None."""
     data = sessions.record(session) or {}
-    row = sessions.row_for(rows, session)
+    row = dispose_row(rows, session)
     if data.get("coordinator") or (row and sessions.same_name(row.get("name"), own_name)):
         return f"{own_name} is the coordinator, so dispose never closes it."
     if session not in state["chats"]:
@@ -208,7 +213,7 @@ def dispose_refusal(session, state, rows, own_name, restart):
                 "so dispose leaves it alone.")
     if row is None or not idle_chats.usable(row):
         return f"Session {session} is not a live named chat in its own terminal, so there is nothing to close."
-    if len(same_name_rows(row["name"], rows)) > 1:
+    if len({other["sessionId"] for other in same_name_rows(row["name"], rows)}) > 1:
         return f"More than one live chat is named {row['name']}, so a stop by that name could reach the other one."
     if restart.flag_values(os.getcwd())[restart.PART] != "on":
         return "Dispose closes a chat through restart, and the restart part is off. Say \"turn on restart\" first."
@@ -237,7 +242,7 @@ def dispose(session):
     problem = dispose_refusal(session, state, rows, own_name, restart)
     if problem:
         return refused(problem)
-    name = sessions.row_for(rows, session)["name"]
+    name = dispose_row(rows, session)["name"]
     ready = restart.answers("shutdown").get(session) or {}
     if ready.get("answer") != "ready":
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "idle_dispose_ask.md"),
