@@ -150,6 +150,8 @@ SETTLE = timing("HUB_RESTART_SETTLE", 15)  # how long the calling chat must stay
 WATCH = timing("HUB_RESTART_WATCH", 10)  # how often a wait looks at the chats it stopped
 RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this often even with no turn end
 CLOSE_WAIT = timing("HUB_RESTART_CLOSE_WAIT", 5)  # after a shutdown stop, how long a tab may take to show only its shell
+RESUME_IDLE_WAIT = timing("HUB_RESTART_RESUME_IDLE_WAIT", 10)  # how long a tab may take to reach an idle shell prompt before the resume is typed
+CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab must stay a bare shell this long, with nothing launching, before it is closed
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 TYPED = "text is typed in its input box"
@@ -1144,19 +1146,57 @@ class Run:
     def resume_once(self, row, note):
         prompt = self.prompt(row, note)
         log(f"{row['name']}: resuming")
+        seconds = self.resume_wait()
         if row["kind"] == "background":
             code, output = call(["claude", "--bg", "--resume", row["session"], *row["flags"], prompt],
                                 cwd=row["cwd"])
             if code != 0:
                 log(f"{row['name']}: the background resume exited {code}: {output.strip()[:200]}")
-        else:
-            time.sleep(min(2, POLL))
-            other = other_chat_in_tab(row)
-            if other:
-                return self.not_back(row, f"nothing was typed because another chat runs in its tab ({other.get('title') or other['session'][:8]})")
-            if not terminal.type_into(row["location"], resume_command(row, prompt)):
-                return self.not_back(row, "nothing was typed because its tab is gone")
-        end = time.time() + RESUME_WAIT
+            back = self.wait_resumed(row, seconds)
+            return back if back is not None else self.not_back(row, f"it did not come back within {seconds:.0f} s")
+        # Interactive: type the resume in the chat's own tab, only at an idle prompt, and once more if the
+        # first try does not come back. If it still does not, the tab is closed the safe way, so the chat is
+        # never left as a dead shell, which is what /exit leaves between the exit and the resume.
+        command = resume_command(row, prompt)
+        for attempt in (1, 2):
+            typed = self.type_resume(row, command)
+            if typed is not True:
+                return self.not_back(row, typed)  # nothing was typed, so a retry would type nothing either
+            back = self.wait_resumed(row, seconds)
+            if back is not None:
+                return back
+            if attempt == 1:
+                log(f"{row['name']}: not back on the first resume, typing it once more")
+        return self.resume_failed(row, f"it did not come back within {seconds:.0f} s, after one retry")
+
+    def resume_wait(self):
+        """How long to wait for a resumed chat to come back. After an upgrade the first launch of the new
+        binary is slow (plugin reload, MCP reconnect), so the wait is doubled. Setting HUB_RESTART_RESUME_WAIT
+        scales both, since it sets RESUME_WAIT."""
+        return RESUME_WAIT * 2 if getattr(self.options, "upgrade", False) else RESUME_WAIT
+
+    def wait_idle(self, row):
+        """Wait up to RESUME_IDLE_WAIT for the chat's tab to reach an idle shell prompt, so the resume is
+        never typed while the shell is still printing the exit line. This mirrors the wait rename() uses."""
+        end = time.time() + RESUME_IDLE_WAIT
+        while screen_state(terminal.screen(row["location"]) or "") != "idle" and time.time() < end:
+            time.sleep(POLL)
+
+    def type_resume(self, row, command):
+        """Type the resume command into the chat's own tab, once it is idle. Returns True when it was typed,
+        else the reason nothing was typed (another chat holds the tab, or the tab is gone)."""
+        self.wait_idle(row)
+        other = other_chat_in_tab(row)
+        if other:
+            return f"nothing was typed because another chat runs in its tab ({other.get('title') or other['session'][:8]})"
+        if not terminal.type_into(row["location"], command):
+            return "nothing was typed because its tab is gone"
+        return True
+
+    def wait_resumed(self, row, seconds):
+        """Wait up to seconds for a new process of the chat to appear. Returns the result string when it came
+        back (renamed if it came back under another name), else None."""
+        end = time.time() + seconds
         while time.time() < end:
             now = self.row_now(row)
             if now and now.get("pid") != row["pid"]:
@@ -1165,7 +1205,54 @@ class Run:
                     return self.rename(row)
                 return "back"
             time.sleep(POLL)
-        return self.not_back(row, f"it did not come back within {RESUME_WAIT:.0f} s")
+        return None
+
+    def resume_failed(self, row, why):
+        """An interactive in-place resume that never confirmed a new process. Mark it NOT BACK, and for a
+        chat other than the caller close its tab the safe way, so the outcome is always one of two, resumed
+        or closed, and never a dead shell left at the exit's bare prompt."""
+        note = self.not_back(row, why)
+        if not row["caller"]:
+            note += self.close_orphan_shell(row)
+        return note
+
+    def close_orphan_shell(self, row):
+        """Close the tab of an interactive chat whose in-place resume did not bring it back, but only when
+        that is safe. Returns the report's note.
+
+        Launch-aware, unlike close_tab (shutdown only, which waits for a front program to clear): a
+        claude --resume was just typed and may be mid cold-start, slow right after an upgrade, so a bare
+        shell is not on its own proof the resume failed. The tab is closed only once no claude is starting
+        in it and nothing else runs in front, held steady for a short margin, and only while it is still the
+        tab the plan saw. Anything else leaves it open, so a chat still coming up is never closed.
+        """
+        steady = time.time() + CLOSE_SETTLE
+        while time.time() < steady:
+            if coming_up := self.coming_up(row):
+                return "; " + coming_up
+            time.sleep(min(0.5, POLL))
+        if coming_up := self.coming_up(row):
+            return "; " + coming_up
+        if job := shell_job_in_tab(row):
+            note = ("its tab was left open, because a job started from its shell still runs there "
+                    f"({os.path.basename(job[0])})")
+        elif self.where_now(row) != row["location"]:
+            note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
+        elif terminal.close(row["location"], row.get("tty")):
+            note = "its tab was closed after the resume did not bring it back"
+        else:
+            note = "its tab was left open, because it changed or did not answer the close"
+        log(f"{row['name']}: {note}")
+        return "; " + note
+
+    def coming_up(self, row):
+        """A reason the tab may still have a chat coming up in it, so it must not be closed, or None: a
+        claude starting in it, or another program running in front."""
+        if other_chat_in_tab(row):
+            return "its tab was left open, because a chat may still be coming up in it"
+        if busy := program_in_front(row):
+            return f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
+        return None
 
     def rename(self, row):
         """Give a chat that came back under another name its own name again, typed only at an idle prompt."""
