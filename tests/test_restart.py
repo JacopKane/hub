@@ -1036,6 +1036,68 @@ def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_
         assert [line for line in lines if "the last shutdown ended" in line]
 
 
+def background_twin(world, name):
+    """Lists the chat's session a second time, first, as a background row with no pid.
+
+    That is how `claude agents --json` shows a background chat that was resumed in a terminal."""
+    session = SESSIONS[name]
+    with open(os.path.join(world.chats, "rows", session + "-background.json"), "w") as handle:
+        json.dump({"cwd": world.home.work, "kind": "background", "id": session[-8:], "status": "idle",
+                   "state": "done", "startedAt": int(time.time() * 1000) - 60000, "sessionId": session,
+                   "name": name}, handle)
+
+
+def test_a_chat_listed_twice_as_background_and_in_its_terminal_is_one_chat_stopped_in_its_terminal(world):
+    with given("WEB began in the background and was resumed in a tmux pane, so the listing shows its session "
+               "twice, a background row with no pid first; API runs only in the background; both answered ready"):
+        world.start("WEB", "tmux")
+        world.start("API", "background")
+        background_twin(world, "WEB")
+        world.status("API", "idle")
+        wait_for(lambda: world.row("API").get("status") == "idle", "API's row to show a status")
+        for name in ("WEB", "API"):
+            world.answer(name, "ready", "--for", "shutdown")
+        web_pid, api_pid = world.record("WEB")["pid"], world.row("API")["pid"]
+        listed = json.loads(world.home.run(["claude", "agents", "--json"]).stdout)
+        assert [(row["sessionId"], row["kind"]) for row in listed if row["name"] == "WEB"] == [
+            (SESSIONS["WEB"], "background"), (SESSIONS["WEB"], "interactive")]
+    with when("a shutdown and a restart are planned"):
+        shutdown = json.loads(world.restart("plan", "--shutdown", "--json").stdout)
+        restart = json.loads(world.restart("plan", "--json").stdout)
+    with then("each plan has WEB once, as the chat in its pane, and API once, in the background"):
+        for plan, action in ((shutdown, "stop"), (restart, "restart")):
+            assert [(row["name"], row["kind"], row["terminal"], row["pid"], row["action"]) for row in plan] == [
+                ("API", "background", "background", api_pid, action),
+                ("WEB", "interactive", "tmux", web_pid, action)]
+    with when("both answer ready for a restart, and WEB's resume fails while its background row stays listed"):
+        for name in ("WEB", "API"):
+            world.answer(name, "ready")
+        world.status("WEB", "", ".resume-fails")
+        world.home.env["HUB_RESTART_RESUME_WAIT"] = "2"
+        started, report, results = world.run_to_end("--wait", "0.1")
+    with then("WEB exits once in its pane and is named NOT BACK, since the background row is not WEB come back"):
+        stops = [line for line in world.events(started) if line["event"] == "stop"]
+        assert [(line["name"], line["pid"]) for line in stops] == [("API", api_pid), ("WEB", web_pid)]
+        assert results["WEB"].startswith("NOT BACK") and "--resume " + SESSIONS["WEB"] in results["WEB"]
+    with and_("API, with only its background row, is stopped by its id and comes back in the background"):
+        assert results["API"] == "back"
+    with when("WEB is started again in a pane, still listed twice, and both answer ready for a shutdown"):
+        os.unlink(os.path.join(world.chats, "status", "WEB.resume-fails"))
+        world.start("WEB", "tmux")
+        web_pid, api_pid = world.record("WEB")["pid"], world.row("API")["pid"]
+        for name in ("WEB", "API"):
+            world.answer(name, "ready", "--for", "shutdown")
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("WEB exits once, in its pane, and nothing stops its session by its background id"):
+        stops = [line for line in world.events(started) if line["event"] == "stop"]
+        assert [(line["name"], line["pid"]) for line in stops] == [("API", api_pid), ("WEB", web_pid)]
+        assert results["WEB"] == "stopped, not resumed; its tab was closed"
+        assert not world.tab_open("WEB")
+    with and_("API is stopped by its id as before"):
+        assert results["API"] == "stopped, not resumed"
+        assert not world.row("API")
+
+
 # Agent view's footer counts (https://code.claude.com/docs/en/agent-view.md) show background chats that wait on
 # the user or just finished. They are about other chats, never the chat that shows them.
 AGENT_VIEW_FOOTERS = {"WEB": "← 1 agent", "API": "← 12 agents"}

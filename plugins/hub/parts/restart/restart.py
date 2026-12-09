@@ -427,9 +427,26 @@ def selected(name, wanted):
     return any(sessions.same_name(name, other) for other in wanted)
 
 
+def in_terminal(row):
+    return isinstance(row, dict) and row.get("kind") != "background"
+
+
+def one_row_per_chat(rows):
+    """One row per chat from the listing.
+
+    A background chat resumed in a terminal is listed twice, as a background
+    row and as its terminal row. The terminal row is the chat, so a background
+    row is left out whenever its session also has a terminal row. That way no
+    stop by the background id reaches the chat in the terminal. Every terminal
+    row stays, so one session open in two terminals counts as two chats."""
+    session_rows = [row for row in rows if isinstance(row, dict) and row.get("sessionId")]
+    sessions_in_terminal = {row["sessionId"] for row in session_rows if in_terminal(row)}
+    return [row for row in session_rows if in_terminal(row) or row["sessionId"] not in sessions_in_terminal]
+
+
 def plan(options, values, rows=None):
     """Every chat with what a restart does to it and why. rows is the listing, read fresh when not given."""
-    rows = (sessions.listing(max_age=0) if rows is None else rows) or []
+    rows = one_row_per_chat((sessions.listing(max_age=0) if rows is None else rows) or [])
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
     shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
@@ -439,8 +456,6 @@ def plan(options, values, rows=None):
     ask_first = values.get(f"{PART}.ask_first") == "on"
     plan_rows = []
     for row in rows:
-        if not isinstance(row, dict) or not row.get("sessionId"):
-            continue
         session = row["sessionId"]
         kind = "background" if row.get("kind") == "background" else "interactive"
         data = sessions.record(session)
@@ -741,7 +756,12 @@ class Run:
                          {row["name"]: resume_command(row) for row in self.stopped.values()})
 
     def row_now(self, row):
-        return sessions.row_for(sessions.listing(max_age=0), row["session"])
+        """The chat's row in the listing now, with its terminal row first. A chat planned in its terminal is
+        found only by a terminal row. Its background row stays listed after it exits and must not look like the
+        chat coming back."""
+        rows = sessions.listing(max_age=0) or []
+        return sessions.row_for([other for other in rows if row["kind"] == "background" or in_terminal(other)],
+                                row["session"], prefer=in_terminal)
 
     def where_now(self, row):
         """The chat's location found again by its tty, so a closed or reused tab shows."""

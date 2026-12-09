@@ -247,8 +247,15 @@ def listing(max_age=LISTING_SECONDS):
     return rows
 
 
-def row_for(rows, session):
-    return next((row for row in rows or [] if isinstance(row, dict) and row.get("sessionId") == session), None)
+def row_for(rows, session, prefer=None):
+    """The first row of this session, or None.
+
+    One session can show twice, as a background row and as the same chat
+    resumed in a terminal. With prefer, the first of its rows that prefer
+    accepts comes before the others."""
+    own_rows = [row for row in rows or [] if isinstance(row, dict) and row.get("sessionId") == session]
+    preferred_rows = [row for row in own_rows if prefer(row)] if prefer else []
+    return next(iter(preferred_rows + own_rows), None)
 
 
 def name_of(hook_input, use_listing=True):

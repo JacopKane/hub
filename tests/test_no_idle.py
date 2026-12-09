@@ -316,6 +316,51 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
 UNUSED = "00000000-0000-4000-8000-0000000000c9"
 
 
+def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listing_shows_twice(home, chats):
+    def background_row():
+        return chats.row("API", kind="background")
+
+    def not_live():
+        return (f"Session {SESSIONS['API']} is not a live named chat in its own terminal, "
+                "so there is nothing to close.")
+
+    with given("HUB coordinates with restart on, and gave API work with the idle notice six minutes ago"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "API"))
+        prompt(chats)
+        send(chats, "API")
+    with and_("API began in the background and was resumed in a terminal, so the listing shows its session "
+              "twice: a background row with no pid first, then its terminal row"):
+        listing(chats, background_row(), idle(chats, "API"))
+        home.env["HUB_TEST_NOW"] = at(6)
+        swept = prompt(chats)
+    with then("the idle sweep names API by its terminal row"):
+        assert sweep_line(home, "API") in swept.context
+    with when("HUB asks to dispose API, as the sweep says"):
+        ask = dispose(home, SESSIONS["API"])
+    with then("dispose takes the same terminal row, counts the background row as API itself, and prints the ask"):
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+        assert (ask.returncode, ask.stderr) == (0, "")
+        assert ask.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
+                                          session=SESSIONS["API"])
+    with when("another live chat with its own session is also named API, next to the twin rows"):
+        listing(chats, background_row(), idle(chats, "API"), idle(chats, "API", session=SECOND_API))
+        shared = dispose(home, SESSIONS["API"])
+    with then("dispose is still refused, since a stop by that name could reach the other chat"):
+        assert shared.returncode == 1 and "More than one" in shared.stderr
+    with when("API's own session is open in two terminals, so the listing shows two terminal rows of it"):
+        listing(chats, idle(chats, "API"), idle(chats, "API"))
+        two_terminals = dispose(home, SESSIONS["API"])
+    with then("dispose is refused, since a stop by that name would close only one of the two terminals"):
+        assert two_terminals.returncode == 1 and "More than one live chat" in two_terminals.stderr
+    with when("the terminal is closed and only the background row is left"):
+        listing(chats, background_row())
+        alone = dispose(home, SESSIONS["API"])
+    with then("dispose is refused with the same line as before, since no chat runs in a terminal"):
+        assert (alone.returncode, alone.stderr.strip()) == (1, not_live())
+        assert home.errors() == ""
+
+
 def test_chats_with_something_to_lose_or_no_coordinator_are_never_named(home, chats):
     with given("HUB coordinates with task_list on; POPUP has a dialog open, JOB has an open task, one chat is "
                "unnamed, and OWN is not HUB's"):
