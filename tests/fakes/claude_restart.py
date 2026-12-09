@@ -4,6 +4,9 @@
 Everything it knows lives in $HUB_FAKE_CHATS:
 
     rows/<session>.json     one row of `claude agents --json` per running chat
+    rows/<session>-background.json  a row with no pid, listed before the chat's own row
+                            while the file is there, as when a background chat was
+                            resumed in a terminal
     status/<name>           idle, busy or waiting; read on every redraw. A background
                             chat also takes "missing", which leaves status out of its row
     status/<name>.state     a background chat's state: working, blocked, done (the
@@ -75,7 +78,7 @@ def rows():
                 row = json.load(handle)
         except (OSError, ValueError):
             continue
-        if runs(row.get("pid", 0)):
+        if "pid" not in row or runs(row["pid"]):  # a row with no pid, such as a background twin, is listed as is
             found.append(row)
     return found
 
@@ -264,8 +267,9 @@ def main(words):
     elif words[:1] == ["stop"]:
         for row in rows():
             if row.get("id") == words[1]:
-                event("stop", name=row["name"], session=row["sessionId"], pid=row["pid"])
-                os.kill(row["pid"], signal.SIGTERM)
+                event("stop", name=row["name"], session=row["sessionId"], pid=row.get("pid"))
+                if row.get("pid"):
+                    os.kill(row["pid"], signal.SIGTERM)
                 drop_row(row["sessionId"])
     elif words[:1] == ["logs"]:
         print(f"recent output of {words[1]}")
