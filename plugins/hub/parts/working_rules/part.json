@@ -325,7 +325,7 @@
           "default": "on",
           "text": "text/judgement_do_local_steps.md",
           "cost": "start text",
-          "does": "Does local steps itself, and checks that a step it hands the user works from a phone."
+          "does": "Does local steps itself, and checks in each plan and before each handover that the user can do their steps from a phone."
         },
         {
           "id": "never_defer_ordered_jobs",
