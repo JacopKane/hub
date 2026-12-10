@@ -7,13 +7,18 @@
 `chats find` lists the named chats that do not run now and were active in the
 last days (coordinator.resume_first.days), at most ten. A chat whose name the
 words call comes first, then the most recent. Each row gives the name, the
-session id, when it was last active, its working folder and its size.
+session id, when it was last active, its working folder and its size. When the
+chat listing fails, it lists nothing, since it can not tell which chats run.
 
 `chats resume` brings one back under its own name, in its own folder, with its
 last permission mode and model. In tmux it opens a new window next to the
 caller's pane, and in iTerm a new tab next to the caller's tab. Anywhere else,
 or when no tab opens, it resumes in the background. It waits until the chat
-listing shows the chat and prints where to send the work.
+listing shows the chat and prints where to send the work. A chat counts as
+running when a live row has its session, in the background too and under any
+name, or has its name. Resume starts nothing while the chat runs, while the
+chat listing fails, or while a restart or shutdown runs, so it never starts a
+second copy of one chat.
 
 `chats dispose` closes one of the coordinator's idle chats safely, through
 restart's shutdown of that one chat, which chats resume undoes. It stops
@@ -64,9 +69,9 @@ def flag_values():
     return days, name if isinstance(name, str) and name.strip() else closed_chats.COORDINATOR_NAME
 
 
-def found_rows(words, days, own_name):
+def found_rows(words, days, own_name, listed):
     now = clock.epoch()
-    live = closed_chats.live_names(sessions.listing())
+    live = closed_chats.live_names(listed)
     rows = closed_chats.closed_chats(closed_chats.projects_folder(), now, closed_chats.call_words(" ".join(words)),
                                      live, days, own_name)
     return [{"name": row["name"], "session": row["session"], "active": closed_chats.ago(now - row["active"]),
@@ -75,7 +80,11 @@ def found_rows(words, days, own_name):
 
 def find(words, as_json):
     days, own_name = flag_values()
-    rows = found_rows(words, days, own_name)
+    listed = sessions.listing()
+    if listed is None:
+        return refused("The chat listing (claude agents --json) failed, so hub can not tell which chats are "
+                       "closed. Nothing was listed.")
+    rows = found_rows(words, days, own_name, listed)
     if as_json:
         print(json.dumps(rows))
     elif not rows:
@@ -130,6 +139,13 @@ def launched(chat, flags):
     return None
 
 
+def running_chat(chat, rows):
+    """The chat's live copy with the address to send it work, or None: by its session first, then by its name."""
+    for live in sessions.live_rows_of(chat["session"], rows):
+        return dict(live, address=live["address"] or live["name"] or live["session"])
+    return sessions.find_live(chat["name"], rows)
+
+
 def resume(session):
     if sessions.SAFE_ID.search(session):
         print("A session id holds only letters, digits, hyphens and underscores.", file=sys.stderr)
@@ -142,7 +158,14 @@ def resume(session):
     if not os.path.isdir(chat["cwd"]):
         print(f"The folder of {chat['name']}, {chat['cwd']}, is gone, so it was not resumed.", file=sys.stderr)
         return 1
-    live = sessions.find_live(chat["name"], sessions.listing(max_age=0))
+    restart, _ = restart_module()
+    if restart_runs(restart):
+        return refused("A restart or shutdown runs now, so nothing was started. Try again when it has ended.")
+    rows = sessions.listing(max_age=0)
+    if rows is None:
+        return refused(f"hub could not read the chat listing, so it can not tell whether {chat['name']} runs. "
+                       "Nothing was started.")
+    live = running_chat(chat, rows)
     if live:
         print(f"{chat['name']} already runs. Send it the work with SendMessage to {live['address']}.")
         return 0
@@ -152,7 +175,7 @@ def resume(session):
         return 1
     end = time.time() + wait_seconds()
     while True:
-        live = sessions.find_live(chat["name"], sessions.listing(max_age=0))
+        live = running_chat(chat, sessions.listing(max_age=0))
         if live:
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
             return 0
@@ -177,6 +200,12 @@ def restart_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module, path
+
+
+def restart_runs(restart):
+    """Whether a restart or shutdown runs now: its lock holds the pid of a live run."""
+    lock = (files.read_text(files.state_path(os.path.join(restart.FOLDER, "lock"))) or "").strip()
+    return lock.isdigit() and restart.runs(int(lock))
 
 
 def refused(line):
@@ -217,8 +246,7 @@ def dispose_refusal(session, state, rows, own_name, restart):
         return f"More than one live chat is named {row['name']}, so a stop by that name could reach the other one."
     if restart.flag_values(os.getcwd())[restart.PART] != "on":
         return "Dispose closes a chat through restart, and the restart part is off. Say \"turn on restart\" first."
-    lock = (files.read_text(files.state_path(os.path.join(restart.FOLDER, "lock"))) or "").strip()
-    if lock.isdigit() and restart.runs(int(lock)):
+    if restart_runs(restart):
         return "Another restart or shutdown runs now, so nothing was stopped. Try again when it has ended."
     others = set(restart.answers("restart")) | set(restart.answers("shutdown"))
     if others - {session}:

@@ -306,20 +306,28 @@ def live_chats(name, rows, exclude=None):
     pid must still run. The address is "uds:<socket>" when the record names a
     socket that exists, else None.
     """
-    found = []
-    for row in rows or []:
-        if not isinstance(row, dict) or row.get("kind", "interactive") != "interactive":
-            continue
-        session = row.get("sessionId")
-        if session == exclude or not same_name(row.get("name"), name) or not row.get("pid"):
-            continue
-        data = record(session)
-        if (data is not None and not is_alive(data)) or (data is None and not pid_runs(row.get("pid"))):
-            continue
-        address = data.get("address") if data else None
-        found.append({"session": session, "pid": row.get("pid"), "name": row.get("name"),
-                      "address": "uds:" + address if isinstance(address, str) and os.path.exists(address) else None})
-    return found
+    named = (row for row in rows or [] if isinstance(row, dict) and row.get("kind", "interactive") == "interactive"
+             and row.get("sessionId") != exclude and same_name(row.get("name"), name))
+    return [chat for chat in map(live_chat, named) if chat]
+
+
+def live_rows_of(session, rows):
+    """Every live row of this session, background rows too, as live_chats gives them, whatever the row's name."""
+    own_rows = (row for row in rows or [] if isinstance(row, dict) and row.get("sessionId") == session)
+    return [chat for chat in map(live_chat, own_rows) if chat]
+
+
+def live_chat(row):
+    """The row as {session, pid, name, address} while its process runs, else None. live_chats says how."""
+    session = row.get("sessionId")
+    if not row.get("pid"):
+        return None
+    data = record(session)
+    if (data is not None and not is_alive(data)) or (data is None and not pid_runs(row.get("pid"))):
+        return None
+    address = data.get("address") if data else None
+    return {"session": session, "pid": row.get("pid"), "name": row.get("name"),
+            "address": "uds:" + address if isinstance(address, str) and os.path.exists(address) else None}
 
 
 def find_live(name, rows, exclude=None):

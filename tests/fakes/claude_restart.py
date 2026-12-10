@@ -24,6 +24,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
     update-hangs            when present, `claude update` waits until it is gone
+    listing-fails           when present, `claude agents --json` exits 1 and prints no rows
     session_start.json      the SessionStart hook input the test copied from the fixtures
 
 An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
@@ -251,6 +252,9 @@ def background(words):
 
 def main(words):
     if words == ["agents", "--json"]:
+        if os.path.exists(os.path.join(FOLDER, "listing-fails")):
+            print("claude agents: failed", file=sys.stderr)
+            return 1
         print(json.dumps(rows()))
     elif words == ["--version"]:
         print(f"{read('../version', '2.1.319')} (Claude Code)")

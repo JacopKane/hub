@@ -417,9 +417,12 @@ def check_resume_first(hook_input, flags, answer):
         return
     days = flags.value(f"{RESUME_FIRST}.days")
     days = days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else closed_chats.DAYS
+    listed = sessions.listing()
+    if listed is None:  # with no listing, every running chat would show as closed
+        return
     now = clock.epoch()
     rows = closed_chats.closed_chats(closed_chats.projects_folder(), now, closed_chats.call_words(words),
-                                     closed_chats.live_names(sessions.listing()), days, coordinator_name(flags))
+                                     closed_chats.live_names(listed), days, coordinator_name(flags))
     if not rows or not pass_mark(session):
         return
     answer.signal(RESUME_FIRST, "blocked")
