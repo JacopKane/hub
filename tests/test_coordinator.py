@@ -270,6 +270,43 @@ def test_the_coordinator_skill_keeps_hubs_purpose_with_every_section_off(home):
         assert DASH not in opening
 
 
+def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_section_off(home):
+    order_rule = "When the user gives a clear, direct order, have it carried out and report what was done."
+    open_detail = "When the order leaves a detail open, pick the closest match and say what you chose"
+    with given("the coordinator is on, and chat_board too, so every section of the skill runs"):
+        coordinator_on(home)
+        home.step("on", "chat_board")
+        link = os.path.join(home.root, ".claude", "skills", "hub-coordinator")
+        with open(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+        section_ids = re.findall(r"<!-- hub:section coordinator\.instructions\.(\w+) -->", shipped)
+    with then("the order rule and its open-detail rule each appear once, before the first section"):
+        first_section = shipped.index("<!-- hub:section ")
+        for rule in (order_rule, open_detail):
+            assert shipped.count(rule) == 1
+            assert shipped.index(rule) < first_section
+    with and_("the rule still keeps money, public steps, merges, settings and undoable steps to their own order"):
+        rule_line = next(line for line in shipped.splitlines() if order_rule in line)
+        assert "never ask the user to confirm it again" in rule_line
+        assert "spends money, goes public, merges, changes a setting or cannot be undone" in rule_line
+        assert "needs the user's order for that exact step" in rule_line
+    with when("the user turns off coordinator.instructions.relay"):
+        home.step("off", "coordinator.instructions.relay")
+    with then("the built skill has lost the relay section but still carries both order rules"):
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            copy = handle.read()
+        assert "## Relay questions and answers" not in copy
+        assert order_rule in copy and open_detail in copy
+    with when("the user turns off every other instruction section too"):
+        for section_id in section_ids:
+            home.step("off", f"coordinator.instructions.{section_id}")
+    with then("both order rules are still in the built skill"):
+        with open(os.path.join(link, "SKILL.md")) as handle:
+            copy = handle.read()
+        assert order_rule in copy and open_detail in copy
+        assert "<!-- hub:" not in copy
+
+
 def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptions(home):
     with given("the coordinator is on, so the follow_through and topic_chat sections run"):
         coordinator_on(home)
