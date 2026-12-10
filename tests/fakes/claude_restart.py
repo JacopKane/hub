@@ -34,7 +34,10 @@ An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 -n NAME ...`) runs in its own terminal, the way Claude Code does: it runs
 its SessionStart hook as a child through sh, draws an input box, reads keys
 in raw mode, and exits when the box reads exactly /exit and Return comes.
-`/rename NAME` and Return renames it. When its status leaves busy, its turn has
+`/rename NAME` and Return renames it. Esc while it is busy ends the turn it is
+streaming, the way it interrupts a real chat: its status drops to idle, which
+runs the turn-end hook, and an "interrupted" event is logged.
+When its status leaves busy, its turn has
 ended, and it runs hub's Stop hook (pre_check.sh, beside the dispatcher) the
 way Claude Code runs it, and logs a turn-end event.
 `claude --bg ...` starts a background chat with a short id (the last 8
@@ -220,6 +223,11 @@ def interactive(words):
                     text = ""
                 elif character == "\x7f":
                     text = text[:-1]
+                elif character == "\x1b":  # Esc ends the turn it is streaming, as it interrupts a real chat
+                    if read(name) == "busy":
+                        with open(os.path.join(FOLDER, "status", name), "w") as handle:
+                            handle.write("idle")
+                        event("interrupted", name=name, session=session)
                 elif character >= " ":
                     text += character
     finally:
@@ -234,8 +242,11 @@ def background(words):
     if options.get("-n"):
         with open(os.path.join(names, session), "w") as handle:
             handle.write(options["-n"])
-    with open(os.path.join(names, session)) as handle:
-        name = handle.read()
+    try:
+        with open(os.path.join(names, session)) as handle:
+            name = handle.read()
+    except FileNotFoundError:  # a resume of a chat never started in the background, such as the tab-gone fallback
+        name = session[-8:]
     if os.fork():
         return
     os.setsid()

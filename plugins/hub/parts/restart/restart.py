@@ -61,6 +61,17 @@ after that also when no turn has ended for HUB_RESTART_RECHECK seconds. When
 any step failed, the calling chat is held, so it stays up to deal with the
 failure; if it exited by hand, it is resumed in its tab all the same.
 
+So a caller that can not go quiet is not deferred forever, the wait escalates.
+Up to restart.force_after_minutes it waits the full settle hold. After that it
+stops at the first clean turn boundary without the hold, which loses no work
+since the boundary is a finished turn. After restart.hard_interrupt_after_minutes,
+when the only thing left holding it is its own streaming turn, it presses Esc
+to end that turn so it can stop, which discards the in-flight turn and fires
+the restart.alert notification. Every other reason to wait, a dialog, text in
+the box, an unsent draft or unreleased background work, still holds it at every
+rung. A caller that exited by hand but whose own tab is gone is resumed in the
+background with its kept flags, rather than left not back.
+
 Extras. Lines on a chat's screen that look like a pop-up or a side note
 (POPUP) are saved to popups.txt in the run folder before the stop, and the
 report names that file. With restart.alert on, a calling chat that ends NOT
@@ -163,6 +174,7 @@ JOBS_RUN = "background work is running and the chat did not say it may stop"
 NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
+TAB_GONE = "nothing was typed because its tab is gone"
 # Reasons that end a wait at once, because waiting longer can not make them go.
 FINAL = ("its process changed", "its tab changed", NOT_SHELL)
 # Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
@@ -208,8 +220,8 @@ def call(args, timeout=60, **options):
 
 # flags and answers
 
-CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "alert", "progress_file", "leftovers_command",
-            "gap_steps")
+CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "force_after_minutes",
+            "hard_interrupt_after_minutes", "alert", "progress_file", "leftovers_command", "gap_steps")
 
 
 def flag_values(cwd=None):
@@ -1168,12 +1180,7 @@ class Run:
         log(f"{row['name']}: resuming")
         seconds = self.resume_wait()
         if row["kind"] == "background":
-            code, output = call(["claude", "--bg", "--resume", row["session"], *row["flags"], prompt],
-                                cwd=row["cwd"])
-            if code != 0:
-                log(f"{row['name']}: the background resume exited {code}: {output.strip()[:200]}")
-            back = self.wait_resumed(row, seconds)
-            return back if back is not None else self.not_back(row, f"it did not come back within {seconds:.0f} s")
+            return self.resume_background(row, prompt, seconds)
         # Interactive: type the resume in the chat's own tab, only at an idle prompt, and once more if the
         # first try does not come back. If it still does not, the tab is closed the safe way, so the chat is
         # never left as a dead shell, which is what /exit leaves between the exit and the resume.
@@ -1181,6 +1188,10 @@ class Run:
         for attempt in (1, 2):
             typed = self.type_resume(row, command)
             if typed is not True:
+                if row["caller"] and typed == TAB_GONE:
+                    # The caller exited by hand and its own tab is gone, so it can not be typed into. Bring it
+                    # back in the background instead of leaving it NOT BACK; see caller_background_fallback.
+                    return self.caller_background_fallback(row, prompt, seconds)
                 return self.not_back(row, typed)  # nothing was typed, so a retry would type nothing either
             back = self.wait_resumed(row, seconds)
             if back is not None:
@@ -1188,6 +1199,26 @@ class Run:
             if attempt == 1:
                 log(f"{row['name']}: not back on the first resume, typing it once more")
         return self.resume_failed(row, f"it did not come back within {seconds:.0f} s, after one retry")
+
+    def resume_background(self, row, prompt, seconds):
+        """Resume the chat in the background with its kept flags and cwd, and wait for it to come back."""
+        code, output = call(["claude", "--bg", "--resume", row["session"], *row.get("flags", []), prompt],
+                            cwd=row.get("cwd"))
+        if code != 0:
+            log(f"{row['name']}: the background resume exited {code}: {output.strip()[:200]}")
+        back = self.wait_resumed(row, seconds)
+        return back if back is not None else self.not_back(row, f"it did not come back within {seconds:.0f} s")
+
+    def caller_background_fallback(self, row, prompt, seconds):
+        """The caller exited by hand and its own tab is gone, so the resume can not be typed anywhere. Bring
+        it back in the background instead, using its cwd and kept flags, so it is never left simply down. The
+        row is marked background so wait_resumed looks for it by session, not in a terminal. If even the
+        background resume does not come back, NOT BACK with the by-hand resume command is the honest outcome.
+        """
+        log(f"{row['name']}: its tab is gone, so it is resumed in the background")
+        row["kind"] = "background"
+        result = self.resume_background(row, prompt, seconds)
+        return result if result.startswith("NOT BACK") else result + ", in the background because its tab was gone"
 
     def resume_wait(self):
         """How long to wait for a resumed chat to come back. After an upgrade the first launch of the new
@@ -1210,7 +1241,7 @@ class Run:
         if other:
             return f"nothing was typed because another chat runs in its tab ({other.get('title') or other['session'][:8]})"
         if not terminal.type_into(row["location"], command):
-            return "nothing was typed because its tab is gone"
+            return TAB_GONE
         return True
 
     def wait_resumed(self, row, seconds):
@@ -1512,8 +1543,18 @@ class Run:
         Until its first turn end since the run started, it is checked every poll,
         as hub's older Stop hook check wrote no mark. After that it is checked at
         each turn end, and when no turn has ended for RECHECK seconds.
+
+        Three rungs, so a caller that can not go quiet is not deferred forever:
+        up to force_after it waits the full settle hold; after force_after it
+        takes the first clean turn boundary without that hold (no work is lost,
+        the boundary is a finished turn); after hard_interrupt_after, when the
+        only thing left is its own streaming turn, it presses Esc to end that
+        turn and stop, which discards the in-flight turn and notifies.
         """
-        end = time.time() + self.options.wait * 60
+        start = time.time()
+        end = start + self.options.wait * 60
+        force_at = start + self.caller_after("force_after", 2)
+        hard_at = start + self.caller_after("hard_interrupt_after", 10)
         handled = checked = self.started
         why, last = "it was not safe to stop at any check while the restart waited", None
         while time.time() < end:
@@ -1523,9 +1564,11 @@ class Run:
             mark = turn_end_time(row["session"])
             polling = mark is None or mark <= self.started
             turn = not polling and mark > handled
-            if polling or turn or time.time() - checked >= RECHECK:
+            due_hard = time.time() >= hard_at
+            if polling or turn or due_hard or time.time() - checked >= RECHECK:
                 handled, checked = (mark if turn else handled), time.time()
-                why = self.caller_why(row) if polling else self.settle(row)
+                forcing = time.time() >= force_at
+                why = self.caller_why(row) if polling else self.settle(row, forcing)
                 if why is None:
                     why = self.save_and_check(row)
                     why = KEPT if why is None and self.kept(row) else why
@@ -1533,6 +1576,11 @@ class Run:
                     why = self.stop_now(row)
                     if why is None or row["session"] in self.stopped or not why.endswith("taken back"):
                         return why
+                elif why == "busy" and due_hard and self.streaming_only(row):
+                    stopped = self.hard_interrupt(row)
+                    if stopped is None or row["session"] in self.stopped or not stopped.endswith("taken back"):
+                        return stopped
+                    why = stopped
                 if why == "gone" or why.startswith(FINAL):
                     return why
                 if why == JOBS_RUN:
@@ -1545,6 +1593,69 @@ class Run:
             time.sleep(POLL if polling else min(0.5, POLL))
         return why
 
+    def caller_after(self, name, default):
+        """The force or hard-interrupt point, in seconds from the start of the caller's wait."""
+        return float(getattr(self.options, name, None) or default) * 60
+
+    def streaming_only(self, row):
+        """True when the one thing stopping the caller is its own streaming turn, so a hard interrupt may
+        cut it. False for every other held-reason, even one hidden behind the busy footer: a dialog, text in
+        the box, an unsent draft, unreleased background work, a changed process or tab, or a non-shell
+        terminal. The reasons here are why_not_safe's, re-checked from the same primitives, so a hard
+        interrupt never lands on anything but the stream.
+        """
+        now = self.row_now(row)
+        if not now or now.get("pid") != row["pid"] or now.get("status") == "waiting":
+            return False
+        if row["kind"] == "background" or not row.get("shell"):
+            return False
+        if self.where_now(row) != row["location"]:
+            return False
+        screen = terminal.screen(row["location"]) or ""
+        if not screen.strip():
+            return False
+        lines = tail(screen, 14)
+        box = box_start(lines)
+        live = "\n".join(lines[box:]) if box is not None else "\n".join(lines)
+        if EXIT_DIALOG in live or DIALOG.search(live):
+            return False
+        footer = "\n".join(tail(screen, 3))
+        if DRAFT.search(footer) or input_text(screen):
+            return False
+        if JOBS.search(footer) and not row["jobs_may_stop"]:
+            return False
+        return "esc to interrupt" in screen
+
+    def hard_interrupt(self, row):
+        """Last resort: the caller is still streaming its own turn and that stream is the only thing left
+        stopping it. Press Esc to end the turn, discarding its in-flight work, then stop it the normal way,
+        so type_exit's commit gate still runs. Returns stop_now's result (None when it exited), or a hold
+        reason when the chat did not become safe after Esc. On a clean stop it fires the notification, since
+        work was thrown away.
+        """
+        log(f"{row['name']}: still streaming past the hard-interrupt point; Esc ends its turn so it can stop")
+        terminal.press(row["location"], "esc")
+        why = self.settle(row, forcing=True)
+        if why is None:
+            why = self.save_and_check(row)
+            why = KEPT if why is None and self.kept(row) else why
+        if why is not None:
+            return why
+        stopped = self.stop_now(row)
+        if stopped is None:
+            self.hard_interrupt_notify(row)
+        return stopped
+
+    def hard_interrupt_notify(self, row):
+        """Tell the user a hard interrupt discarded the caller's in-flight turn to restart it. A notification
+        only, never a line typed into the box: alert_not_back's tab line would land in the caller's own live
+        box, so it is not reused here. Shares restart.alert, the run's one notification switch.
+        """
+        if self.values.get(f"{PART}.alert") != "on":
+            return
+        if terminal.notify(ALERT_TITLE, text("hard_interrupt_alert.md", name=row["name"])):
+            log(f"{row['name']}: hard-interrupt notification shown")
+
     def kept(self, row):
         """Whether the box still holds the text that a /exit check already found real."""
         return bool(row.get("kept_text")) and (row.get("box_text") or [None])[0] == row["kept_text"]
@@ -1553,18 +1664,22 @@ class Run:
         why = self.why_not_safe(row)
         return KEPT if why in (None, TYPED) and self.kept(row) else why
 
-    def settle(self, row):
+    def settle(self, row, forcing=False):
         """None when the calling chat stays safe for SETTLE seconds after a turn end, else why not now.
 
         Another Stop hook can wake a chat right after its turn ends, so one
         look is not enough. Text that stays may be a grey suggestion, so the
-        look goes on until the STILL check has run.
+        look goes on until the STILL check has run. With forcing on (past
+        force_after), the first clean boundary is taken at once, without the
+        SETTLE hold; a held-reason still returns and holds the chat as before.
         """
         start = time.time()
         while True:
             why = self.caller_why(row)
             if why not in (None, TYPED):
                 return why
+            if forcing and why is None:
+                return None
             if why is None and time.time() - start >= SETTLE:
                 return None
             if time.time() - start >= SETTLE + STILL + 1:
@@ -1713,6 +1828,8 @@ def parser():
         each.add_argument("--leave-caller", action="store_true")
         each.add_argument("--json", action="store_true")
         each.add_argument("--wait", type=float)
+        each.add_argument("--force-after", dest="force_after", type=float)
+        each.add_argument("--hard-interrupt-after", dest="hard_interrupt_after", type=float)
         if verb in ("plan", "run"):
             each.add_argument("--no-gap-steps", action="store_true")
     ready = verbs.add_parser("ready")
@@ -1743,6 +1860,10 @@ def main(argv):
         return 1
     if options.wait is None:
         options.wait = float(values.get(f"{PART}.wait_minutes") or 10)
+    if getattr(options, "force_after", None) is None:
+        options.force_after = float(values.get(f"{PART}.force_after_minutes") or 2)
+    if getattr(options, "hard_interrupt_after", None) is None:
+        options.hard_interrupt_after = float(values.get(f"{PART}.hard_interrupt_after_minutes") or 10)
     rows = plan(options, values)
     if options.verb == "plan":
         if options.json:

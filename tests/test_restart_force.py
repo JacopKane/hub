@@ -1,0 +1,175 @@
+"""The calling chat's self-restart no longer defers forever when it can not go quiet.
+
+Today a calling chat that keeps being woken within its settle window is marked
+HELD and never restarted, so a restart it started defers each attempt and
+repeats until the user quiets it by hand. These scenarios cover the fix, a
+three-rung escalation:
+
+- rung 1, up to force_after, keeps the full settle hold (the old behaviour);
+- rung 2, after force_after, stops at the first clean turn boundary without the
+  hold, which loses no work since the boundary is a finished turn;
+- rung 3, after hard_interrupt_after, when the only thing left is the caller's
+  own streaming turn, presses Esc to end that turn, discards it, and notifies.
+
+Every other reason to wait, a dialog, text in the box, an unsent draft or
+unreleased background work, still holds the caller at every rung. A caller that
+exited by hand but whose own tab is gone is resumed in the background.
+
+These drive the real restart against the terminal fakes from test_restart.py.
+"""
+import os
+import time
+
+import pytest
+
+from chats import SESSIONS
+from steps import and_, given, then, when
+from test_restart import World, end_turn, run_log, set_busy, touched, wait_for  # noqa: F401
+from test_restart_resume import a_row, make_run
+
+
+@pytest.fixture
+def world(home, tmp_path):
+    made = World(home, tmp_path)
+    yield made
+    made.close()
+
+
+# rung 2: after force_after the first clean turn boundary is taken, without the settle hold
+
+def test_without_force_a_caller_rewoken_in_its_settle_window_is_held(world):
+    with given("HUB runs busy in tmux, with the force and hard-interrupt rungs turned off"):
+        world.start("HUB", "tmux")
+        set_busy(world, "HUB")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself, its turn ends, and another hook wakes it within the settle window"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                            "--force-after", "999", "--hard-interrupt-after", "999")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at busy HUB")
+        end_turn(world, "HUB")
+        set_busy(world, "HUB")
+        started, report, results = world.finish(begun)
+    with then("the boundary was missed inside the hold, so HUB stays up and is held, and nothing reached it"):
+        assert results["HUB"].startswith("HELD")
+        assert touched(world, "HUB") == []
+        assert world.record("HUB")["pid"] == hub_pid
+
+
+def test_forcing_takes_a_clean_boundary_at_once_while_the_normal_rung_waits_the_settle_hold(monkeypatch, tmp_path):
+    with given("a caller at a clean, idle boundary, with a measurable settle hold"):
+        restart, run = make_run(monkeypatch, tmp_path, row_now=lambda row: {"pid": 111, "status": "idle"})
+        monkeypatch.setattr(restart, "SETTLE", 0.5)
+        monkeypatch.setattr(restart, "POLL", 0.02)
+        row = a_row(shell=True, jobs_may_stop=False)
+    with when("the boundary is settled with the force rung on"):
+        before = time.time()
+        forced = run.settle(row, forcing=True)
+        forced_took = time.time() - before
+    with and_("and again with the force rung off"):
+        before = time.time()
+        held = run.settle(row, forcing=False)
+        held_took = time.time() - before
+    with then("both find it safe to stop, but forcing returns at once while the normal rung waits the hold"):
+        assert forced is None and held is None
+        assert forced_took < 0.2
+        assert held_took >= 0.5  # it waited the full SETTLE
+
+
+def test_the_force_rung_still_takes_a_real_draft_back_at_the_exit_commit_gate(world):
+    with given("HUB runs busy in tmux with the force rung on"):
+        world.start("HUB", "tmux")
+        set_busy(world, "HUB")
+        hub_pid = world.record("HUB")["pid"]
+    with when("the user types a draft into HUB's box, and its turn ends with the draft still there"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                            "--force-after", "0", "--hard-interrupt-after", "999")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at busy HUB")
+        world.type("HUB", "draft words", enter=False)
+        end_turn(world, "HUB")
+        started, report, results = world.finish(begun)
+    with then("the commit gate took /exit back, the draft stayed, and HUB was held and never stopped"):
+        assert world.box("HUB") == ["❯ draft words"]
+        assert results["HUB"].startswith("HELD") and "typed" in results["HUB"]
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+
+# the guards hold under force and the hard interrupt: a dialog, text in the box, unreleased background work
+
+def test_a_dialog_holds_the_caller_under_force_and_the_hard_interrupt(world):
+    with given("HUB has a question dialog open in tmux, with force and the hard interrupt both on"):
+        world.start("HUB", "tmux")
+        world.status("HUB", "waiting")
+        wait_for(lambda: (world.row("HUB") or {}).get("status") == "waiting", "HUB to wait")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                                                     "--force-after", "0", "--hard-interrupt-after", "0.02")
+    with then("it is held, never interrupted, and nothing reached it"):
+        assert results["HUB"] == "HELD, not restarted: a question dialog is open"
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+
+def test_unreleased_background_work_holds_the_caller_under_force_and_the_hard_interrupt(world):
+    with given("HUB is idle in tmux with a shell it started still running, force and hard interrupt both on"):
+        world.start("HUB", "tmux")
+        world.status("HUB", "npm test", ".jobs")
+        world.status("HUB", "idle")
+        wait_for(lambda: (world.row("HUB") or {}).get("status") == "idle", "HUB to be idle")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                                                     "--force-after", "0", "--hard-interrupt-after", "0.02")
+    with then("it is held with its background work named, never interrupted, and nothing reached it"):
+        assert results["HUB"].startswith("HELD") and "npm test still running" in results["HUB"]
+        assert not [line for line in world.events(started) if line["event"] == "interrupted"]
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+
+# rung 3: a caller that only ever streams is stopped by a hard interrupt, then restarted
+
+def test_the_hard_interrupt_presses_esc_then_exits_then_notifies_without_a_tab_line(world):
+    with given("HUB streams its own turn without pause in tmux, with the hard interrupt on"):
+        world.start("HUB", "tmux")
+        set_busy(world, "HUB")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself and keeps streaming past the hard-interrupt point"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3",
+                            "--force-after", "0", "--hard-interrupt-after", "0.02")
+        started, report, results = world.finish(begun)
+    with then("Esc ended its turn, then it exited and came back"):
+        interrupted = [line for line in world.events(started) if line["event"] == "interrupted"
+                       and line["name"] == "HUB"]
+        assert interrupted
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert touched(world, "HUB") == ["stop", "resume"]
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+    with and_("a notification said so, and no no-op line was typed into the live box"):
+        assert [call for call in world.osascript_calls() if "display notification" in call
+                and "interrupted" in call]
+        assert "sent" not in touched(world, "HUB")
+        assert ": '" not in world.screen("HUB")
+
+
+# a caller that exited by hand with its tab gone comes back in the background
+
+def test_a_caller_whose_tab_is_gone_is_resumed_in_the_background(world):
+    with given("WEB is busy and HUB runs the restart of itself, each in tmux"):
+        world.start("WEB", "tmux")
+        world.start("HUB", "tmux")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready")
+        hub_pid = world.record("HUB")["pid"]
+    with when("the user exits HUB by hand and its tab is then closed before the resume"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.5")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.close_tab("HUB")
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    with then("HUB comes back in the background instead of being left not back"):
+        assert "its tab is gone, so it is resumed in the background" in run_log(begun)
+        assert results["HUB"].endswith("in the background because its tab was gone")
+        assert "back" in results["HUB"] and "NOT BACK" not in results["HUB"]
+        back = wait_for(lambda: world.row("HUB"), "HUB's background row")
+        assert back["pid"] != hub_pid and back["kind"] == "background"
