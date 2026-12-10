@@ -676,6 +676,9 @@ def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_
                         session=SESSIONS["DOCS"]) in done.stdout
             assert done.stdout.count("Report:") == 1
             wait_for(lambda: not world.row("API") and not world.row("WEB"), "API and WEB to stop", seconds=60)
+            report = done.stdout.split("Report: ", 1)[1].split()[0]
+            wait_for(lambda: os.path.exists(os.path.join(os.path.dirname(report), "result.json")),
+                     "the shutdown to finish, so its answer cleanup can not wipe the next answers", seconds=60)
             assert sorted(steps_of(world.events(started), {"API", "WEB", "DOCS", "HUB"})) == [
                 ("stop", "API"), ("stop", "WEB")]
             assert world.row("DOCS") and world.row("HUB")
