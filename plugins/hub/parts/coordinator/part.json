@@ -16,7 +16,7 @@
   },
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
-    "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find and chats resume, and chats dispose, which closes an idle chat safely"},
+    "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find, chats resume and chats dispose. Resume starts nothing when the chat listing fails, so it never opens a second copy of a running chat. Dispose closes one or more idle chats safely"},
     "schedule": {"script": "schedule_cli.py", "does": "recurring jobs the coordinator sends to other chats, with schedule add, list and remove, and the start and done marks a chat runs for its job"}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
@@ -72,7 +72,7 @@
      "does": "While board tasks are not done and have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts."},
     {"id": "idle_sweep", "kind": "behavior", "default": "on", "text": "text/idle_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
-     "does": "None of the coordinator's chats, the ones it started, brought back or gave work to, sits idle with no next step. A user prompt names the idle ones, the turn end is held once while one is left, and a send to one without the idle notice is held back once. The coordinator gives each a next step, asks the user in a dialog, or closes it safely with chats dispose."},
+     "does": "None of the coordinator's chats, the ones it started, brought back or gave work to, sits idle with no next step. A user prompt names every idle one, and a chat's own message names that chat once for each step the coordinator sent it. The turn end is held at most once per prompt while one is left, and a send to one without the idle notice is held back once. The coordinator gives each a next step, asks the user in a dialog, or closes it safely with chats dispose. Off stops only these reminders, the hold and the send check, and chats dispose still works."},
     {"id": "schedule", "kind": "behavior", "default": "on", "text": "text/schedule_start_line.md", "cost": "per use",
      "does": "The coordinator chat sends recurring jobs to other chats at their time, and reopens a closed chat for its job. A job runs only after the owner picks Add in a dialog. Its start line names the jobs and the next run.",
      "children": [
