@@ -263,13 +263,16 @@ def call_refusal(session_ids, rows, restart):
     return None
 
 
-def answer_refusal(passed, state, rows, restart):
+def answer_refusal(session_ids, state, rows, restart):
     """The line that refuses the whole call while a chat outside it has a fresh answer, or None.
 
-    When all such chats are the coordinator's and ready for a shutdown, the line names them so they can close
-    in the same call."""
+    Every chat of the coordinator's that the call names counts as inside it, also one refused on its own line. A
+    chat that is not the coordinator's stays outside even when named, since its answer may belong to the user's
+    own restart. When all chats outside are the coordinator's and ready for a shutdown, the line names them so they
+    can close in the same call."""
     shutdown_answers = restart.answers("shutdown")
-    outside = sorted((set(restart.answers("restart")) | set(shutdown_answers)) - set(passed))
+    inside = {session for session in session_ids if session in state["chats"]}
+    outside = sorted((set(restart.answers("restart")) | set(shutdown_answers)) - inside)
     if not outside:
         return None
     ready_chats = [session for session in outside if session in state["chats"]
@@ -327,7 +330,7 @@ def dispose(session_ids):
         print(refusal, file=sys.stderr)
     if not passed:
         return 1
-    problem = answer_refusal(passed, state, rows, restart)
+    problem = answer_refusal(session_ids, state, rows, restart)
     if problem:
         return refused(problem)
     shutdown_answers = restart.answers("shutdown")

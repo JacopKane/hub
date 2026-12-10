@@ -693,6 +693,56 @@ def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_
         world.close()
 
 
+def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others_in_it(home, chats):
+    def ready_for_shutdown(*names):
+        answers = os.path.join(home.state, "restart", "answers")
+        os.makedirs(answers, exist_ok=True)
+        for name in names:
+            with open(os.path.join(answers, SESSIONS[name] + ".json"), "w") as handle:
+                json.dump({"answer": "ready", "for": "shutdown", "time": time.time()}, handle)
+
+    with given("HUB coordinates with restart on and gave API, WEB and DOCS work; API has not said it is ready"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "API"), idle(chats, "WEB"), idle(chats, "DOCS"))
+        prompt(chats)
+        for name in ("API", "WEB", "DOCS"):
+            send(chats, name)
+    with and_("WEB and DOCS answered ready for a shutdown, but WEB is open in two tabs and DOCS left its terminal "
+              "and runs only in the background"):
+        ready_for_shutdown("WEB", "DOCS")
+        listing(chats, idle(chats, "API"), idle(chats, "WEB"), idle(chats, "WEB"),
+                chats.row("DOCS", kind="background"))
+    with when("HUB names API, WEB and DOCS in one dispose call"):
+        together = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], check=False)
+    with then("WEB and DOCS are refused each with their own reason, and no line asks HUB to name them again"):
+        assert "WEB is open in 2 tabs" in together.stderr
+        assert f"Session {SESSIONS['DOCS']} is not a live named chat in its own terminal" in together.stderr
+        assert "Name them in the same dispose call" not in together.stderr
+        assert len(together.stderr.strip().splitlines()) == 2
+    with and_("API is not blocked by their answers and gets the ask, and the call ends with exit 1"):
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+        assert together.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
+                                               session=SESSIONS["API"])
+        assert together.returncode == 1
+    with when("HUB names API alone"):
+        alone = dispose(home, SESSIONS["API"])
+    with then("WEB's and DOCS's answers lie outside the call, so it is refused and names both to close together"):
+        assert alone.returncode == 1 and alone.stdout == ""
+        assert f"WEB (session {SESSIONS['WEB']})" in alone.stderr
+        assert f"DOCS (session {SESSIONS['DOCS']})" in alone.stderr
+    with when("the user's own OWN answered ready for a restart of its own, and HUB names it next to API"):
+        with open(os.path.join(home.state, "restart", "answers", OWN + ".json"), "w") as handle:
+            json.dump({"answer": "ready", "time": time.time()}, handle)
+        listing(chats, idle(chats, "API"), idle(chats, "OWN", session=OWN))
+        with_own = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], OWN,
+                             check=False)
+    with then("OWN is refused as not HUB's, and its answer still blocks the call, since a shutdown would use it up"):
+        assert with_own.returncode == 1 and with_own.stdout == ""
+        assert "started, brought back or gave work to" in with_own.stderr
+        assert with_own.stderr.strip().splitlines()[-1].startswith("Another chat has a fresh answer to a restart")
+        assert home.errors() == ""
+
+
 def seed_transcript(home, session, name):
     folder = os.path.join(home.root, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", home.work))
     os.makedirs(folder, exist_ok=True)
