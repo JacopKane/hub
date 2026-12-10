@@ -143,9 +143,9 @@ def test_an_idle_chat_of_the_coordinator_is_named_at_a_prompt_and_holds_the_turn
         assert "API (session" not in result.context
     with when("HUB tries to end its turn without acting on either"):
         stop = turn_end(chats)
-    with then("the turn end is held once with both idle chats, whatever API's wait says"):
+    with then("the turn end is held once, only about WEB, since WEB's own message started this prompt"):
         assert held(stop)
-        assert stop.output["reason"] == stop_line(home, "API", "WEB")
+        assert stop.output["reason"] == stop_line(home, "WEB")
     with and_("the held end passes, and so does a later one in the same prompt"):
         assert not held(turn_end(chats, again=True))
         assert not held(turn_end(chats))
@@ -176,6 +176,105 @@ def test_an_idle_chat_of_the_coordinator_is_named_at_a_prompt_and_holds_the_turn
         assert sweep_line(home, "API", "WEB") in again.context
     with and_("OWN and HUB are never named, and nothing went to the error log"):
         assert "OWN" not in again.context and "HUB (session" not in again.context
+        assert home.errors() == ""
+
+
+def message_from(name, words="done"):
+    return f'<cross-session-message from="uds:/s/{name.lower()}.sock" from-name="{name}">{words}</cross-session-message>'
+
+
+def idle_notice(name):
+    return (f'[Cross-session idle notice] "{name}", which you asked to be notified about, is idle now - it finished '
+            "a turn at 14:00. Its harness reports: «done». This is an automated notice from that session's harness.")
+
+
+def resume_line(home):
+    with open(os.path.join(home.plugin, "parts", "restart", "text", "resume.md"), encoding="utf-8") as handle:
+        return handle.read().split(":", 1)[0] + ": this chat was restarted at 14:00."
+
+
+def quiet(chats, words):
+    """A prompt and its turn end that name no chat and hold nothing."""
+    result = prompt(chats, words)
+    return "idle with no next step" not in result.context and not held(turn_end(chats))
+
+
+def test_a_chats_own_message_raises_only_that_chat_once_per_step_other_prompts_raise_nothing_and_a_typed_prompt_raises_all(
+        home, chats):
+    ask = {"questions": [{"question": "API is done with the tests. Should API start on the docs?", "header": "API",
+                          "multiSelect": False, "options": [{"label": "Yes", "description": "Start them"},
+                                                            {"label": "No", "description": "Stop here"}]}]}
+    with given("HUB coordinates with restart on, and gave WEB, API and DOCS work with the idle notice"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "WEB"), idle(chats, "API"), idle(chats, "DOCS"))
+        prompt(chats)
+        for name in ("WEB", "API", "DOCS"):
+            send(chats, name)
+    with when("the user types six minutes later, while all three are idle"):
+        home.env["HUB_TEST_NOW"] = at(6)
+        typed = prompt(chats)
+    with then("the typed prompt names all three"):
+        assert sweep_line(home, "API", "DOCS", "WEB") in typed.context
+    with when("HUB asks the user about API in a dialog, sends WEB a step, and sends DOCS the dispose ask"):
+        chats.tool("HUB", "AskUserQuestion", ask)
+        send(chats, "WEB")
+        send(chats, "DOCS", message="May I close this chat? You are idle and have no next step.")
+    with then("the turn ends, since HUB acted on all three"):
+        assert not held(turn_end(chats))
+    with when("WEB's idle notice comes in"):
+        notice = prompt(chats, idle_notice("WEB"))
+        stop = turn_end(chats)
+    with then("it names WEB alone, and the turn end is held once, about WEB alone"):
+        assert sweep_line(home, "WEB") in notice.context
+        assert "API (session" not in notice.context and "DOCS (session" not in notice.context
+        assert held(stop) and stop.output["reason"] == stop_line(home, "WEB")
+        assert not held(turn_end(chats, again=True))
+    with when("WEB writes again before HUB sent it anything new, and API writes after HUB asked the user about it"):
+        web_again = quiet(chats, message_from("WEB", "still green"))
+        api_after_dialog = quiet(chats, message_from("API", "anything else?"))
+    with then("neither names a chat or holds the turn end"):
+        assert web_again and api_after_dialog
+    with when("a task notice, a system reminder, a relay from another session and restart's resume line come in"):
+        others = [quiet(chats, words) for words in (
+            "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>",
+            "<system-reminder>The date changed.</system-reminder>",
+            "Another Claude session sent this: the build is green",
+            resume_line(home))]
+    with then("none of them names a chat or holds the turn end"):
+        assert others == [True, True, True, True]
+    with when("DOCS answers the dispose ask"):
+        reply = prompt(chats, message_from("DOCS", "Ready, my notes are written."))
+        reply_stop = turn_end(chats)
+    with then("it names DOCS alone, and holds the turn end once about DOCS"):
+        assert sweep_line(home, "DOCS") in reply.context and "WEB (session" not in reply.context
+        assert held(reply_stop) and reply_stop.output["reason"] == stop_line(home, "DOCS")
+    with when("DOCS's idle notice comes in after that reply"):
+        docs_notice = quiet(chats, idle_notice("DOCS"))
+    with then("it names nothing and holds nothing, so one ask brought DOCS up once"):
+        assert docs_notice
+    with when("one prompt carries API's message and WEB's idle notice"):
+        batch = message_from("API", "tests pass") + "\n" + idle_notice("WEB")
+        both_marked = quiet(chats, batch)
+    with then("it names neither, since HUB sent neither a step since they were last named"):
+        assert both_marked
+    with when("HUB sends API and WEB a step, and the same pair of messages comes in"):
+        send(chats, "API")
+        send(chats, "WEB")
+        after_steps = prompt(chats, batch)
+    with then("it names both"):
+        assert sweep_line(home, "API", "WEB") in after_steps.context
+    with when("the user types again"):
+        again = prompt(chats, "how is it going?")
+    with then("every idle chat is named again"):
+        assert sweep_line(home, "API", "DOCS", "WEB") in again.context
+    with when("WEB is open in two terminals, so the listing shows two rows of its session, and the user types"):
+        listing(chats, idle(chats, "WEB"), idle(chats, "WEB"), idle(chats, "API"), idle(chats, "DOCS"))
+        twice = prompt(chats)
+        two_tabs = dispose(home, SESSIONS["WEB"])
+    with then("WEB is named once, and dispose says WEB is open in two tabs that the user closes first"):
+        assert sweep_line(home, "API", "DOCS", "WEB") in twice.context
+        assert two_tabs.returncode == 1 and "WEB is open in 2 tabs" in two_tabs.stderr
+        assert "More than one live chat" not in two_tabs.stderr
         assert home.errors() == ""
 
 
@@ -268,8 +367,18 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
         home.step("off", SWITCH)
         switched_off = dispose(home, SESSIONS["API"])
         home.step("on", SWITCH)
-    with then("dispose is refused and says how to turn the idle sweep on"):
-        assert switched_off.returncode == 1 and "idle sweep" in switched_off.stderr
+    with then("dispose still works and prints the ask for API, since off stops only the reminders"):
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+        assert (switched_off.returncode, switched_off.stderr) == (0, "")
+        assert switched_off.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
+                                                   session=SESSIONS["API"])
+    with when("HUB gave work to a chat whose name has a comma, which restart's stop by name would split"):
+        listing(chats, idle(chats, "WEB"), idle(chats, "API"), idle(chats, "A,B", session=COMMA))
+        send(chats, "A,B")
+        comma = dispose(home, COMMA)
+        listing(chats, idle(chats, "WEB"), idle(chats, "API"), idle(chats, "DOCS"))
+    with then("dispose is refused for that chat"):
+        assert comma.returncode == 1 and "comma" in comma.stderr
     with when("restart is off"):
         home.step("off", "restart")
         off = dispose(home, SESSIONS["API"])
@@ -314,6 +423,7 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
 
 
 UNUSED = "00000000-0000-4000-8000-0000000000c9"
+COMMA = "00000000-0000-4000-8000-0000000000c8"
 
 
 def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listing_shows_twice(home, chats):
@@ -351,8 +461,9 @@ def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listin
     with when("API's own session is open in two terminals, so the listing shows two terminal rows of it"):
         listing(chats, idle(chats, "API"), idle(chats, "API"))
         two_terminals = dispose(home, SESSIONS["API"])
-    with then("dispose is refused, since a stop by that name would close only one of the two terminals"):
-        assert two_terminals.returncode == 1 and "More than one live chat" in two_terminals.stderr
+    with then("dispose is refused, says API is open in two tabs, and that the user closes the extra one first"):
+        assert two_terminals.returncode == 1 and "API is open in 2 tabs" in two_terminals.stderr
+        assert "More than one live chat" not in two_terminals.stderr
     with when("the terminal is closed and only the background row is left"):
         listing(chats, background_row())
         alone = dispose(home, SESSIONS["API"])
@@ -461,6 +572,178 @@ def test_dispose_stops_a_ready_idle_chat_through_restart_and_chats_find_can_brin
             assert SESSIONS["API"] in [row["session"] for row in json.loads(found.stdout)]
     finally:
         world.close()
+
+
+def hub_hook(home, event, **fields):
+    """A hook call from HUB, the coordinator, in the World of test_restart."""
+    hub_input = load_fixture("claude_code", "PreToolUse.Bash.json")
+    for key in ("tool_name", "tool_input", "tool_use_id"):
+        hub_input.pop(key, None)
+    hub_input.update(session_id=SESSIONS["HUB"], cwd=home.work, hook_event_name=event, session_title="HUB", **fields)
+    return home.send("claude_code", event, hub_input)
+
+
+def hub_sends(home, *names):
+    hub_hook(home, "UserPromptSubmit", prompt="next")
+    return [hub_hook(home, "PreToolUse", tool_name="SendMessage", tool_use_id=f"toolu_send_{name}",
+                     tool_input={"to": name, "message": "Finish up.", "notify_when_idle": True}) for name in names]
+
+
+def start_idle(world, *names):
+    from test_restart import wait_for
+    for name in names:
+        world.start(name, "tmux")
+        world.status(name, "idle")
+    for name in names:
+        wait_for(lambda name=name: world.row(name).get("status") == "idle", f"{name}'s row to show idle")
+
+
+def test_dispose_works_with_the_idle_sweep_off_and_still_refuses_the_users_own_chat_and_the_coordinator(home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    world = World(home, tmp_path)
+    try:
+        with given("the idle sweep is off, API, the user's own LOBBY and HUB run in tmux panes, and HUB gave API "
+                   "work with the idle notice"):
+            home.step("off", SWITCH)
+            start_idle(world, "API", "LOBBY", "HUB")
+            sent = hub_sends(home, "API")
+            seed_transcript(home, SESSIONS["API"], "API")
+        with then("the send ran with no refusal, and HUB still keeps API as its chat"):
+            assert not any(result.refused for result in sent)
+            assert SESSIONS["API"] in state(home)["chats"]
+        with and_("a prompt names no chat and the turn end is not held, since the reminders are off"):
+            assert "idle with no next step" not in hub_hook(home, "UserPromptSubmit", prompt="what now?").context
+            stop = hub_hook(home, "Stop", last_assistant_message="Done.", stop_hook_active=False)
+            assert stop.output.get("decision") != "block"
+        with when("HUB asks to dispose its own session and the user's LOBBY"):
+            own, lobby = dispose(home, SESSIONS["HUB"]), dispose(home, SESSIONS["LOBBY"])
+        with then("both are refused, and both chats keep running"):
+            assert own.returncode == 1 and "is the coordinator" in own.stderr
+            assert lobby.returncode == 1 and "started, brought back or gave work to" in lobby.stderr
+        with when("HUB asks to dispose API, which has not said it is ready"):
+            ask = dispose(home, SESSIONS["API"])
+        with then("dispose prints the ask, and API keeps running"):
+            assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.startswith("Nothing was stopped for API")
+            assert world.row("API")
+        with when("API answers ready for a shutdown and dispose runs again"):
+            world.answer("API", "ready", "--for", "shutdown")
+            started = time.time()
+            done = dispose(home, SESSIONS["API"])
+        with then("restart's shutdown stops API alone, and LOBBY and HUB keep running"):
+            assert done.returncode == 0 and "Report:" in done.stdout
+            wait_for(lambda: not world.row("API"), "API to stop", seconds=60)
+            assert steps_of(world.events(started), {"API", "LOBBY", "HUB"}) == [("stop", "API")]
+            assert world.row("LOBBY") and world.row("HUB")
+            assert state(home)["chats"][SESSIONS["API"]]["kind"] == "dispose"
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_answer_still_blocks(home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    world = World(home, tmp_path)
+    try:
+        with given("API, WEB, DOCS and HUB run in tmux panes, HUB gave the first three work, and API and WEB "
+                   "answered ready for a shutdown"):
+            start_idle(world, "API", "WEB", "DOCS", "HUB")
+            hub_sends(home, "API", "WEB", "DOCS")
+            for name in ("API", "WEB", "DOCS"):
+                seed_transcript(home, SESSIONS[name], name)
+            world.answer("API", "ready", "--for", "shutdown")
+            world.answer("WEB", "ready", "--for", "shutdown")
+        with when("HUB disposes API alone"):
+            alone = dispose(home, SESSIONS["API"])
+        with then("it is refused and names WEB, which also answered ready, so HUB can close both in one call"):
+            assert alone.returncode == 1 and f"WEB (session {SESSIONS['WEB']})" in alone.stderr
+            assert world.row("API")
+        with when("HUB names API and a bad id in one call"):
+            bad = home.step("chats", "dispose", SESSIONS["API"], "../x", check=False)
+        with then("the whole call is refused with one line, and API keeps running"):
+            assert (bad.returncode, bad.stdout, len(bad.stderr.strip().splitlines())) == (1, "", 1)
+            assert world.row("API")
+        with when("HUB disposes API, WEB, DOCS and its own session in one call"):
+            started = time.time()
+            done = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], SESSIONS["HUB"],
+                             check=False)
+        with then("HUB is refused, DOCS gets the ask, and one shutdown stops API and WEB"):
+            restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+            assert done.returncode == 0
+            assert "is the coordinator" in done.stderr
+            assert text(home, "idle_dispose_ask.md", chat="DOCS", restart=restart_py,
+                        session=SESSIONS["DOCS"]) in done.stdout
+            assert done.stdout.count("Report:") == 1
+            wait_for(lambda: not world.row("API") and not world.row("WEB"), "API and WEB to stop", seconds=60)
+            report = done.stdout.split("Report: ", 1)[1].split()[0]
+            wait_for(lambda: os.path.exists(os.path.join(os.path.dirname(report), "result.json")),
+                     "the shutdown to finish, so its answer cleanup can not wipe the next answers", seconds=60)
+            assert sorted(steps_of(world.events(started), {"API", "WEB", "DOCS", "HUB"})) == [
+                ("stop", "API"), ("stop", "WEB")]
+            assert world.row("DOCS") and world.row("HUB")
+            assert {state(home)["chats"][SESSIONS[name]]["kind"] for name in ("API", "WEB")} == {"dispose"}
+        with when("DOCS answers ready, and the user's own LOBBY answered ready for a restart of its own"):
+            world.start("LOBBY", "tmux")
+            world.answer("LOBBY", "ready")
+            world.answer("DOCS", "ready", "--for", "shutdown")
+            outside = dispose(home, SESSIONS["DOCS"])
+        with then("dispose is refused, since a shutdown would use up LOBBY's answer, and DOCS keeps running"):
+            assert outside.returncode == 1 and "answer" in outside.stderr and "LOBBY" not in outside.stderr
+            assert world.row("DOCS")
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others_in_it(home, chats):
+    def ready_for_shutdown(*names):
+        answers = os.path.join(home.state, "restart", "answers")
+        os.makedirs(answers, exist_ok=True)
+        for name in names:
+            with open(os.path.join(answers, SESSIONS[name] + ".json"), "w") as handle:
+                json.dump({"answer": "ready", "for": "shutdown", "time": time.time()}, handle)
+
+    with given("HUB coordinates with restart on and gave API, WEB and DOCS work; API has not said it is ready"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "API"), idle(chats, "WEB"), idle(chats, "DOCS"))
+        prompt(chats)
+        for name in ("API", "WEB", "DOCS"):
+            send(chats, name)
+    with and_("WEB and DOCS answered ready for a shutdown, but WEB is open in two tabs and DOCS left its terminal "
+              "and runs only in the background"):
+        ready_for_shutdown("WEB", "DOCS")
+        listing(chats, idle(chats, "API"), idle(chats, "WEB"), idle(chats, "WEB"),
+                chats.row("DOCS", kind="background"))
+    with when("HUB names API, WEB and DOCS in one dispose call"):
+        together = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], check=False)
+    with then("WEB and DOCS are refused each with their own reason, and no line asks HUB to name them again"):
+        assert "WEB is open in 2 tabs" in together.stderr
+        assert f"Session {SESSIONS['DOCS']} is not a live named chat in its own terminal" in together.stderr
+        assert "Name them in the same dispose call" not in together.stderr
+        assert len(together.stderr.strip().splitlines()) == 2
+    with and_("API is not blocked by their answers and gets the ask, and the call ends with exit 1"):
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+        assert together.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
+                                               session=SESSIONS["API"])
+        assert together.returncode == 1
+    with when("HUB names API alone"):
+        alone = dispose(home, SESSIONS["API"])
+    with then("WEB's and DOCS's answers lie outside the call, so it is refused and names both to close together"):
+        assert alone.returncode == 1 and alone.stdout == ""
+        assert f"WEB (session {SESSIONS['WEB']})" in alone.stderr
+        assert f"DOCS (session {SESSIONS['DOCS']})" in alone.stderr
+    with when("the user's own OWN answered ready for a restart of its own, and HUB names it next to API"):
+        with open(os.path.join(home.state, "restart", "answers", OWN + ".json"), "w") as handle:
+            json.dump({"answer": "ready", "time": time.time()}, handle)
+        listing(chats, idle(chats, "API"), idle(chats, "OWN", session=OWN))
+        with_own = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], OWN,
+                             check=False)
+    with then("OWN is refused as not HUB's, and its answer still blocks the call, since a shutdown would use it up"):
+        assert with_own.returncode == 1 and with_own.stdout == ""
+        assert "started, brought back or gave work to" in with_own.stderr
+        assert with_own.stderr.strip().splitlines()[-1].startswith("Another chat has a fresh answer to a restart")
+        assert home.errors() == ""
 
 
 def seed_transcript(home, session, name):

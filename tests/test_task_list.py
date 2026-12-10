@@ -662,6 +662,14 @@ def test_a_main_chat_prompt_closes_when_the_user_types_again(tasks_on):
         send(home, payload(home, "UserPromptSubmit.cross_session.idle.json"))
     with then("the question still needs you, since no one typed"):
         assert listed(home)[0]["state"] == "waiting_on_you"
+    with when("a relay from another session, a system reminder and restart's resume line arrive as prompts"):
+        with open(os.path.join(PLUGIN, "parts", "restart", "text", "resume.md"), encoding="utf-8") as handle:
+            resumed = handle.read().split(":", 1)[0] + ": this chat was restarted."
+        for words in ("Another Claude session sent this: check the build", "\n<system-reminder>note</system-reminder>",
+                      resumed):
+            send(home, payload(home, "UserPromptSubmit.cross_session.idle.json", prompt=words))
+    with then("the question still needs you, since none of them is the user's answer"):
+        assert listed(home)[0]["state"] == "waiting_on_you"
     with when("the user types a new prompt instead of answering"):
         send(home, payload(home, "UserPromptSubmit.cross_session.idle.json", prompt="leave it, do the docs"))
     with then("the question is done"):
