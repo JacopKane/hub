@@ -1,1 +1,1 @@
-You can also close idle chats safely with `{{step}} chats dispose <session> [<session> ...]`. Chats that said they are ready close together, and dispose tells you what to ask the rest. `{{step}} chats resume <session>` undoes it.
+You can also close idle chats safely with `{{step}} chats dispose <session> [<session> ...]`. Chats that said they are ready close together, and dispose tells you what to ask the rest. `{{step}} chats resume <session>` undoes it. Dispose works even while these reminders are off.
