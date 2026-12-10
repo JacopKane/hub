@@ -27,7 +27,7 @@
     {"id": "hard_interrupt_after_minutes", "kind": "option", "type": "number", "default": 10,
      "does": "After this many minutes, when the only thing left holding the calling chat is its own streaming turn, a restart presses Esc to end that turn so it can stop. This discards the in-flight turn. Every other reason to wait, such as a dialog, text in the box or unreleased background work, still holds it."},
     {"id": "alert", "kind": "behavior", "default": "on", "cost": "per use",
-     "does": "When the calling chat ends NOT BACK, a notification with a sound says so on macOS, and its tab shows a line that names the report when only a shell is in front there."},
+     "does": "When the calling chat ends NOT BACK, a notification with a sound says so on macOS, and its tab shows a line that names the report when only a shell is in front there. When it ends HELD, or a hard interrupt ends its turn, only the notification is shown."},
     {"id": "progress_file", "kind": "option", "type": "text", "default": "",
      "does": "An absolute path where a restart writes its progress at each stage, for a status band. A file that holds anything else is left alone. Empty is off."},
     {"id": "leftovers_command", "kind": "option", "type": "text", "default": "",

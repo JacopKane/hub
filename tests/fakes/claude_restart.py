@@ -18,6 +18,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
+    status/<name>.esc-lag   seconds the chat stays busy after an Esc that ends its turn
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
     status/<name>.exit-move  two lines, a source and a target path. On /exit the chat moves
@@ -35,8 +36,10 @@ An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 its SessionStart hook as a child through sh, draws an input box, reads keys
 in raw mode, and exits when the box reads exactly /exit and Return comes.
 `/rename NAME` and Return renames it. Esc while it is busy ends the turn it is
-streaming, the way it interrupts a real chat: its status drops to idle, which
-runs the turn-end hook, and an "interrupted" event is logged.
+streaming, the way it interrupts a real chat: an "interrupted" event is logged,
+and its status drops to idle, which runs the turn-end hook. With
+status/<name>.esc-lag holding a number of seconds, it stays busy that long
+after Esc before it drops to idle, as a real chat can lag.
 When its status leaves busy, its turn has
 ended, and it runs hub's Stop hook (pre_check.sh, beside the dispatcher) the
 way Claude Code runs it, and logs a turn-end event.
@@ -198,8 +201,13 @@ def interactive(words):
     descriptor = sys.stdin.fileno()
     saved = termios.tcgetattr(descriptor)
     tty.setraw(descriptor)
+    idle_at = None  # when an Esc that ended a busy turn lets the chat go idle
     try:
         while True:
+            if idle_at is not None and time.time() >= idle_at:
+                with open(os.path.join(FOLDER, "status", name), "w") as handle:
+                    handle.write("idle")
+                idle_at = None
             was = row["status"]
             row["status"] = draw(name, text)
             write_row(row)
@@ -224,9 +232,8 @@ def interactive(words):
                 elif character == "\x7f":
                     text = text[:-1]
                 elif character == "\x1b":  # Esc ends the turn it is streaming, as it interrupts a real chat
-                    if read(name) == "busy":
-                        with open(os.path.join(FOLDER, "status", name), "w") as handle:
-                            handle.write("idle")
+                    if read(name) == "busy" and idle_at is None:
+                        idle_at = time.time() + float(read(name + ".esc-lag") or 0)
                         event("interrupted", name=name, session=session)
                 elif character >= " ":
                     text += character

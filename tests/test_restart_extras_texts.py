@@ -21,12 +21,14 @@ RESUME = "claude --resume 00000000-0000-0000-0000-000000000002"
 PROGRESS = "progress/notes.txt"
 VALUES = {"name": "WEB", "report": REPORT, "path": "restart/20261206-061500/popups.txt", "command": LEFTOVERS,
           "code": 2, "time": "06:32", "ids": "redact, prune", "seconds": 300, "id": "redact",
-          "why": "exit 1", "groups": "4120, 4188"}
+          "why": "exit 1", "groups": "4120, 4188", "verb": "restarted"}
 # Lines that end with a path or a command, so a period never sticks to what the user copies.
 ENDS_WITH_VALUE = ("not_back_tab.md", "popups_saved.md", "gap_tab.md", "gap_not_back.md")
 EXTRAS = {
     "not_back_alert.md": "WEB is NOT BACK. See the restart report.",
     "not_back_tab.md": f"WEB is NOT BACK. See {REPORT}",
+    "held_alert.md": "WEB is HELD, not restarted. See the restart report.",
+    "hard_interrupt_alert.md": "WEB would not go quiet, so its turn was interrupted to restart it.",
     "popups_saved.md": "Pop-ups and side notes seen before the stops are saved in restart/20261206-061500/popups.txt",
     "leftovers_heading.md": ("Processes that ended chats left running. Judge each one, and stop only what no task "
                              "still needs:"),
@@ -48,6 +50,7 @@ GAP = {
 }
 FIELDS = {
     "not_back_alert.md": ["name"], "not_back_tab.md": ["name", "report"], "popups_saved.md": ["path"],
+    "held_alert.md": ["name", "verb"], "hard_interrupt_alert.md": ["name"],
     "leftovers_heading.md": [], "leftovers_skipped.md": ["command", "command"],
     "leftovers_failed.md": ["code", "command"], "progress_kept.md": ["path"], "gap_tab.md": ["name", "time"],
     "gap_plan.md": ["name", "ids", "seconds"], "gap_skipped.md": ["ids", "name"], "gap_ok.md": ["id"],

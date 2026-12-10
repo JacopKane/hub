@@ -67,16 +67,20 @@ stops at the first clean turn boundary without the hold, which loses no work
 since the boundary is a finished turn. After restart.hard_interrupt_after_minutes,
 when the only thing left holding it is its own streaming turn, it presses Esc
 to end that turn so it can stop, which discards the in-flight turn and fires
-the restart.alert notification. Every other reason to wait, a dialog, text in
-the box, an unsent draft or unreleased background work, still holds it at every
-rung. A caller that exited by hand but whose own tab is gone is resumed in the
-background with its kept flags, rather than left not back.
+the restart.alert notification. A wait that would end at that point runs on
+for HARD_MARGIN, so the hard interrupt is reached. Every other reason to wait,
+a dialog, text in the box, an unsent draft or unreleased background work,
+still holds it at every rung. A caller that exited by hand but whose own tab
+is gone is resumed in the background with its kept flags, rather than left
+not back, unless the chat already runs again somewhere, in which case it is
+left where it runs.
 
 Extras. Lines on a chat's screen that look like a pop-up or a side note
 (POPUP) are saved to popups.txt in the run folder before the stop, and the
 report names that file. With restart.alert on, a calling chat that ends NOT
 BACK gets a notification with a sound on macOS, and, when only a shell is in
-front in its tab, a no-op `: '<line>'` typed there that names the report.
+front in its tab, a no-op `: '<line>'` typed there that names the report. A
+calling chat that ends HELD gets the notification only, since it still runs.
 restart.progress_file, an absolute path, gets a progress record at each
 stage, written only while the file is missing or already holds one.
 restart.leftovers_command runs once at the end, without a shell, and only
@@ -163,6 +167,7 @@ RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this 
 CLOSE_WAIT = timing("HUB_RESTART_CLOSE_WAIT", 5)  # after a shutdown stop, how long a tab may take to show only its shell
 RESUME_IDLE_WAIT = timing("HUB_RESTART_RESUME_IDLE_WAIT", 10)  # how long a tab may take to reach an idle shell prompt before the resume is typed
 CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab must stay a bare shell this long, with nothing launching, before it is closed
+HARD_MARGIN = SETTLE * 2  # how long the caller's wait runs past the hard-interrupt point: Esc, the lag after it, a stop
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 TYPED = "text is typed in its input box"
@@ -1214,7 +1219,19 @@ class Run:
         it back in the background instead, using its cwd and kept flags, so it is never left simply down. The
         row is marked background so wait_resumed looks for it by session, not in a terminal. If even the
         background resume does not come back, NOT BACK with the by-hand resume command is the honest outcome.
+
+        A chat that already runs again, under its session (in the background too, whatever its name) or under
+        its name, is left where it runs, so no second copy of it is started.
         """
+        listed = sessions.listing(max_age=0) or []
+        running = sessions.live_rows_of(row["session"], listed) or sessions.live_chats(row["name"], listed)
+        if running:
+            where = running[0]
+            log(f"{row['name']}: its tab is gone, but it already runs again (pid {where['pid']}), so it was "
+                "left there")
+            self.forget(row)
+            return f"back, it already ran again as {where['name'] or row['name']} (pid {where['pid']}), " \
+                   "so no second copy was started"
         log(f"{row['name']}: its tab is gone, so it is resumed in the background")
         row["kind"] = "background"
         result = self.resume_background(row, prompt, seconds)
@@ -1470,6 +1487,7 @@ class Run:
             if self.problems:
                 self.results[name] = (f"HELD, not {self.verb}: an earlier step failed ({', '.join(self.problems)}), "
                                       "so this chat stays up to deal with it")
+                self.held_alert(row)
                 return
             self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
                 "restarted last (the calling chat)"
@@ -1484,6 +1502,7 @@ class Run:
             if why and runs(row["pid"]):
                 self.results[name] = f"HELD, not {self.verb}: " + (
                     "it left the chat listing, so it could not be checked" if why == "gone" else why)
+                self.held_alert(row)
                 return
         if self.shutdown:
             self.caller_down(row)
@@ -1555,6 +1574,10 @@ class Run:
         end = start + self.options.wait * 60
         force_at = start + self.caller_after("force_after", 2)
         hard_at = start + self.caller_after("hard_interrupt_after", 10)
+        if hard_at <= end:
+            # The loop runs only while time < end, so a hard-interrupt point at the very end of the wait (10 and
+            # 10 minutes by default) would never be reached. Give it a margin for Esc, the lag after it, and a stop.
+            end = max(end, hard_at + HARD_MARGIN)
         handled = checked = self.started
         why, last = "it was not safe to stop at any check while the restart waited", None
         while time.time() < end:
@@ -1577,10 +1600,11 @@ class Run:
                     if why is None or row["session"] in self.stopped or not why.endswith("taken back"):
                         return why
                 elif why == "busy" and due_hard and self.streaming_only(row):
-                    stopped = self.hard_interrupt(row)
-                    if stopped is None or row["session"] in self.stopped or not stopped.endswith("taken back"):
-                        return stopped
-                    why = stopped
+                    tried_stop, why = self.hard_interrupt(row)
+                    # Only a stop that ran ends the wait. A hold reason seen after Esc, such as a chat still
+                    # busy a moment later or a dialog that opened, is waited on like any other.
+                    if tried_stop and (why is None or row["session"] in self.stopped or not why.endswith("taken back")):
+                        return why
                 if why == "gone" or why.startswith(FINAL):
                     return why
                 if why == JOBS_RUN:
@@ -1594,8 +1618,10 @@ class Run:
         return why
 
     def caller_after(self, name, default):
-        """The force or hard-interrupt point, in seconds from the start of the caller's wait."""
-        return float(getattr(self.options, name, None) or default) * 60
+        """The force or hard-interrupt point, in seconds from the start of the caller's wait. 0 means at once,
+        so only a missing value takes the default."""
+        value = getattr(self.options, name, None)
+        return (default if value is None else float(value)) * 60
 
     def streaming_only(self, row):
         """True when the one thing stopping the caller is its own streaming turn, so a hard interrupt may
@@ -1624,37 +1650,53 @@ class Run:
             return False
         if JOBS.search(footer) and not row["jobs_may_stop"]:
             return False
-        return "esc to interrupt" in screen
+        return "esc to interrupt" in live
 
     def hard_interrupt(self, row):
         """Last resort: the caller is still streaming its own turn and that stream is the only thing left
         stopping it. Press Esc to end the turn, discarding its in-flight work, then stop it the normal way,
-        so type_exit's commit gate still runs. Returns stop_now's result (None when it exited), or a hold
-        reason when the chat did not become safe after Esc. On a clean stop it fires the notification, since
-        work was thrown away.
+        so type_exit's commit gate still runs.
+
+        A chat may stay busy for a moment after Esc, so it is watched for up to SETTLE seconds before it is
+        judged. Returns (tried_stop, why): (True, stop_now's result) when the stop ran, else (False, the hold
+        reason), which the caller's wait goes on with. The notification fires whenever Esc was sent, since
+        the in-flight turn is thrown away whatever follows.
         """
         log(f"{row['name']}: still streaming past the hard-interrupt point; Esc ends its turn so it can stop")
-        terminal.press(row["location"], "esc")
+        if terminal.press(row["location"], "esc"):
+            self.hard_interrupt_notify(row)
+        lag_end = time.time() + SETTLE
+        while self.caller_why(row) == "busy" and time.time() < lag_end:
+            time.sleep(min(0.5, POLL))
         why = self.settle(row, forcing=True)
         if why is None:
             why = self.save_and_check(row)
             why = KEPT if why is None and self.kept(row) else why
         if why is not None:
-            return why
-        stopped = self.stop_now(row)
-        if stopped is None:
-            self.hard_interrupt_notify(row)
-        return stopped
+            log(f"{row['name']}: not safe after Esc, {why}; the wait goes on")
+            return False, why
+        return True, self.stop_now(row)
 
     def hard_interrupt_notify(self, row):
-        """Tell the user a hard interrupt discarded the caller's in-flight turn to restart it. A notification
-        only, never a line typed into the box: alert_not_back's tab line would land in the caller's own live
-        box, so it is not reused here. Shares restart.alert, the run's one notification switch.
+        """Tell the user a hard interrupt discarded the caller's in-flight turn to restart it, once per run.
+        A notification only, never a line typed into the box: alert_not_back's tab line would land in the
+        caller's own live box, so it is not reused here. Shares restart.alert, the run's one notification switch.
+        """
+        if row.get("hard_notified") or self.values.get(f"{PART}.alert") != "on":
+            return
+        row["hard_notified"] = True
+        if terminal.notify(ALERT_TITLE, text("hard_interrupt_alert.md", name=row["name"])):
+            log(f"{row['name']}: hard-interrupt notification shown")
+
+    def held_alert(self, row):
+        """Tell the user the calling chat ends HELD. Nobody reads the report while waiting on the restart, so
+        a silent hold looks like a restart that never happened. A notification only, never a tab line: the
+        chat is still up, and a line would land in its live box. Shares restart.alert.
         """
         if self.values.get(f"{PART}.alert") != "on":
             return
-        if terminal.notify(ALERT_TITLE, text("hard_interrupt_alert.md", name=row["name"])):
-            log(f"{row['name']}: hard-interrupt notification shown")
+        if terminal.notify(ALERT_TITLE, text("held_alert.md", name=row["name"], verb=self.verb)):
+            log(f"{row['name']}: HELD notification shown")
 
     def kept(self, row):
         """Whether the box still holds the text that a /exit check already found real."""
@@ -1860,10 +1902,11 @@ def main(argv):
         return 1
     if options.wait is None:
         options.wait = float(values.get(f"{PART}.wait_minutes") or 10)
-    if getattr(options, "force_after", None) is None:
-        options.force_after = float(values.get(f"{PART}.force_after_minutes") or 2)
-    if getattr(options, "hard_interrupt_after", None) is None:
-        options.hard_interrupt_after = float(values.get(f"{PART}.hard_interrupt_after_minutes") or 10)
+    # 0 is a real value (at once), so only a missing one takes the default
+    for option, default in (("force_after", 2), ("hard_interrupt_after", 10)):
+        if getattr(options, option, None) is None:
+            configured = values.get(f"{PART}.{option}_minutes")
+            setattr(options, option, float(default if configured is None else configured))
     rows = plan(options, values)
     if options.verb == "plan":
         if options.json:
