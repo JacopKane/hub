@@ -4,10 +4,13 @@ The coordinator's chats are the chats it started with a `claude -n` launch,
 brought back with chats resume, or sent work with the idle notice. The
 coordinator itself is never one of them. The state lives in one file:
 
-    {"prompt": n, "refused": [sessions], "held": bool, "launching": {name: time},
-     "names": {name: {"prompt", "time"}}, "chats": {session: {"name", "wait", "acted", "kind"}}}
+    {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
+     "held": bool, "launching": {name: time}, "names": {name: {"prompt", "time"}},
+     "chats": {session: {"name", "wait", "acted", "kind", "raised"}}}
 
-prompt counts the coordinator's user prompts. refused holds the chats whose
+prompt counts the coordinator's prompts. typed says whether the user typed
+the last one, heard holds the chats whose own message or idle notice it
+carried, and named the chats its line named. refused holds the chats whose
 send without the idle notice was refused in this prompt, and held whether the
 turn end was held in it. launching holds the `claude -n` launches of this
 prompt that were allowed to run, and when. names holds those launches that ran
@@ -15,7 +18,11 @@ and that the listing does not show yet. Only the one live chat with that name
 that started after the launch becomes the coordinator's, so a chat of the user's
 with the same name never does. wait is when a send with the idle notice went out, or None.
 acted is the prompt in which the coordinator last gave the chat a step, asked
-the user about it, or closed it, and kind says which.
+the user about it, or closed it, and kind says which. raised says the chat was
+named, at a prompt or a turn end, since the user last typed or the
+coordinator last sent it a step. A raised chat is named only on a typed
+prompt, so one step brings a chat up once and other chats' messages bring up
+nothing.
 
 A wait ends when the chat's message or idle notice reaches a prompt, when the
 chat is seen working, or WAIT_SECONDS after the send at the next check. There
@@ -23,6 +30,7 @@ is no timer: checks run only on the coordinator's own prompts, sends and turn
 ends. The functions here are pure. The edge that reads the listing, the clock
 and the file is in the coordinator's handler and chats_cli.
 """
+import functools
 import re
 
 from hub import sessions
@@ -44,7 +52,12 @@ def clean_chat(chat):
     chat = chat if isinstance(chat, dict) else {}
     name = chat.get("name")
     return {"name": name if isinstance(name, str) else None, "wait": number(chat.get("wait")),
-            "acted": number(chat.get("acted")), "kind": chat.get("kind") if isinstance(chat.get("kind"), str) else None}
+            "acted": number(chat.get("acted")), "kind": chat.get("kind") if isinstance(chat.get("kind"), str) else None,
+            "raised": chat.get("raised") is True}
+
+
+def session_list(value):
+    return [session for session in value if isinstance(session, str)] if isinstance(value, list) else []
 
 
 def cleaned(data):
@@ -53,9 +66,11 @@ def cleaned(data):
     chats = data.get("chats") if isinstance(data.get("chats"), dict) else {}
     names = data.get("names") if isinstance(data.get("names"), dict) else {}
     launching = data.get("launching") if isinstance(data.get("launching"), dict) else {}
-    refused = data.get("refused") if isinstance(data.get("refused"), list) else []
     return {"prompt": number(data.get("prompt")) or 0,
-            "refused": [session for session in refused if isinstance(session, str)],
+            "typed": data.get("typed") is not False,
+            "heard": session_list(data.get("heard")),
+            "named": session_list(data.get("named")),
+            "refused": session_list(data.get("refused")),
             "held": data.get("held") is True,
             "launching": {name: at for name, at in launching.items()
                           if isinstance(name, str) and number(at) is not None},
@@ -97,10 +112,13 @@ def busy_sessions(tasks):
 
 
 def idle_managed(state, rows, busy):
-    """HUB's chats the listing shows idle with no open task, sorted by name."""
+    """HUB's chats the listing shows idle with no open task, one row per session, sorted by name.
+
+    A chat open in two terminals is listed twice with one session, and is named once."""
     found = [row for row in rows if row["sessionId"] in state["chats"] and row.get("status") == "idle"
              and row["sessionId"] not in busy]
-    return sorted(found, key=lambda row: (row["name"].lower(), row["sessionId"]))
+    first = {row["sessionId"]: row for row in reversed(found)}
+    return sorted(first.values(), key=lambda row: (row["name"].lower(), row["sessionId"]))
 
 
 def chats_text(rows):
@@ -165,13 +183,20 @@ def heard_from(prompt_text, chats):
     return {session for session, chat in chats.items() if heard(chat)}
 
 
-def begin_prompt(state, prompt_text, rows, now):
-    """A new user prompt: count it, end the waits of chats it heard from, and, with a listing, drop gone chats."""
+def begin_prompt(state, prompt_text, rows, now, typed=True):
+    """A new prompt: count it, end the waits of chats it heard from, and, with a listing, drop gone chats.
+
+    A typed prompt clears every raised mark, so it names every idle chat again."""
     heard = heard_from(prompt_text, state["chats"])
     prompt = state["prompt"] + 1
-    chats = {session: dict(chat, wait=None) if session in heard else chat for session, chat in state["chats"].items()}
+
+    def started(session, chat):
+        return dict(chat, wait=None if session in heard else chat["wait"], raised=chat["raised"] and not typed)
+
+    chats = {session: started(session, chat) for session, chat in state["chats"].items()}
     names = {key: mark for key, mark in state["names"].items() if prompt - mark["prompt"] <= NAME_PROMPTS}
-    fresh = dict(state, prompt=prompt, refused=[], held=False, launching={}, chats=chats, names=names)
+    fresh = dict(state, prompt=prompt, typed=typed, heard=sorted(heard), named=[], refused=[], held=False,
+                 launching={}, chats=chats, names=names)
     if rows is None:
         return fresh
     live = {row["sessionId"] for row in rows}
@@ -179,17 +204,37 @@ def begin_prompt(state, prompt_text, rows, now):
     return dict(kept, chats={session: chat for session, chat in kept["chats"].items() if session in live})
 
 
+def raised(state, rows):
+    """The state with these chats marked as named."""
+    return functools.reduce(lambda done, row: with_chat(done, row["sessionId"], raised=True), rows, state)
+
+
 def due_at_prompt(state, rows, busy):
-    return [row for row in idle_managed(state, rows, busy) if state["chats"][row["sessionId"]]["wait"] is None]
+    """(new state, rows to name): the idle chats with no open wait that this prompt may raise, now marked.
+
+    A typed prompt may raise every one. Any other prompt only the chats whose own message or notice it carries."""
+    def may_raise(chat, session):
+        return chat["wait"] is None and not chat["raised"] and (state["typed"] or session in state["heard"])
+
+    due = [row for row in idle_managed(state, rows, busy)
+           if may_raise(state["chats"][row["sessionId"]], row["sessionId"])]
+    return dict(raised(state, due), named=[row["sessionId"] for row in due]), due
 
 
 def due_at_turn_end(state, rows, busy):
-    return [row for row in idle_managed(state, rows, busy)
-            if state["chats"][row["sessionId"]]["acted"] != state["prompt"]]
+    """(new state, rows that hold the turn end): those not acted on in this prompt, now marked.
+
+    After a typed prompt every idle chat counts, else only the chats this prompt named."""
+    due = [row for row in idle_managed(state, rows, busy)
+           if state["chats"][row["sessionId"]]["acted"] != state["prompt"]
+           and (state["typed"] or row["sessionId"] in state["named"])]
+    return raised(state, due), due
 
 
 def acted(state, session, name, kind, wait=None):
-    return with_chat(state, session, name=name, acted=state["prompt"], kind=kind, wait=wait)
+    """The coordinator acted on a chat. Only a step clears its raised mark, so its next message names it again."""
+    values = dict(name=name, acted=state["prompt"], kind=kind, wait=wait)
+    return with_chat(state, session, **(dict(values, raised=False) if kind == "step" else values))
 
 
 def launch_allowed(state, name, now):

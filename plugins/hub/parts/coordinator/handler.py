@@ -35,11 +35,17 @@
   the resend. The rules are in lib/hub/closed_chats.py.
 - idle_sweep: the coordinator's chats are the ones it started with a
   `claude -n` launch, brought back with chats resume, or sent work with the
-  idle notice. The coordinator is never one of them. A user prompt names
-  those that the listing shows idle with no open task and no open wait. If
-  one of them got no next step, dialog or dispose in this prompt, the turn
-  end is held once. A send to one without the idle notice is refused
-  once per chat in a prompt. A wait opens with a send that has the idle
+  idle notice. The coordinator is never one of them. Their record is kept
+  whatever the switch says, so chats dispose works with it off; the switch
+  turns on only the reminders below. A prompt the user typed names those
+  that the listing shows idle with no open task and no open wait. Any other
+  prompt, such as a chat's message or idle notice, names only the chats whose
+  own message or notice it carries, and only when the coordinator sent them a
+  step since they were last named (lib/hub/prompts.py tells the two apart).
+  If a chat the rule covers got no next step, dialog or dispose in this
+  prompt, the turn end is held once: after a typed prompt for every idle
+  chat, else only for the chats that prompt named. A send to one without the
+  idle notice is refused once per chat in a prompt. A wait opens with a send that has the idle
   notice and ends with the chat's message or notice, when the chat is seen
   working, or five minutes later at the next check. Nothing runs on a timer.
   The rules are in lib/hub/idle_chats.py.
@@ -81,7 +87,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, claims, clock, closed_chats, files, idle_chats, schedule, sessions, step_calls  # noqa: E402
+from hub import board, claims, clock, closed_chats, files, idle_chats, prompts, schedule, sessions, step_calls  # noqa: E402
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -634,13 +640,17 @@ def close_clause(flags):
     return " " + part_text("idle_close.md") if flags.runs("restart") else ""
 
 
-def idle_prompt(hook_input, flags, answer):
+def idle_prompt(hook_input, flags, answer, remind):
+    """Keep the record on every prompt. Name the due chats only while the reminders are on."""
     rows = idle_rows(flags)
     now = clock.epoch()
+    prompt = hook_input.get("prompt")
 
     def change(state):
-        new_state = idle_chats.begin_prompt(state, hook_input.get("prompt"), rows, now)
-        return new_state, [] if rows is None else idle_chats.due_at_prompt(new_state, rows, busy_chats(flags))
+        new_state = idle_chats.begin_prompt(state, prompt, rows, now, typed=prompts.typed(prompt))
+        if rows is None or not remind:
+            return new_state, []
+        return idle_chats.due_at_prompt(new_state, rows, busy_chats(flags))
 
     due = changed_idle_state(change)
     if due:
@@ -749,7 +759,9 @@ def idle_turn_end(hook_input, flags, answer):
 
     def change(state):
         new_state = idle_chats.refreshed(state, rows, now)
-        due = [] if new_state["held"] else idle_chats.due_at_turn_end(new_state, rows, busy_chats(flags))
+        if new_state["held"]:
+            return new_state, []
+        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy_chats(flags))
         return (dict(new_state, held=True) if due else new_state), due
 
     due = changed_idle_state(change)
@@ -771,21 +783,26 @@ def idle_logged(step, *args):
 
 
 def idle_sweep(event, hook_input, flags, answer):
-    """The idle check on a coordinator prompt, call or turn end, while the switch is on and the coordinator runs."""
-    if not flags.runs(IDLE) or not awake():
+    """The idle check on a coordinator prompt, call or turn end, while the coordinator runs.
+
+    The record of the coordinator's chats is kept whatever the switch says, so dispose works with it off. The
+    switch turns on only the reminders: the prompt line, the turn-end hold and the send check."""
+    if not awake():
         return
+    remind = flags.runs(IDLE)
     if event == "UserPromptSubmit":
-        idle_logged(idle_prompt, hook_input, flags, answer)
+        idle_logged(idle_prompt, hook_input, flags, answer, remind)
         return
     data = sessions.record(hook_input.get("session_id")) or {}
     if not data.get("coordinator"):
         return
     if event == "Stop":
-        idle_logged(idle_turn_end, hook_input, flags, answer)
+        if remind:
+            idle_logged(idle_turn_end, hook_input, flags, answer)
     elif event == "PostToolUse" and hook_input.get("tool_name") == "Bash":
         idle_logged(idle_launch_ran, hook_input, flags, answer)
     elif event == "PreToolUse" and hook_input.get("tool_name") in ("SendMessage", "Bash", "AskUserQuestion"):
-        if hook_input.get("tool_name") == "SendMessage":
+        if remind and hook_input.get("tool_name") == "SendMessage":
             idle_logged(idle_send_check, hook_input, flags, answer)
         answer.after_all(lambda final: idle_logged(idle_marks, hook_input, flags, final))
 
