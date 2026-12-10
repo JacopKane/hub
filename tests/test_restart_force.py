@@ -261,6 +261,44 @@ def test_a_streaming_caller_with_anything_else_to_lose_is_never_hard_interrupted
         assert_notified(world, "HUB is HELD, not restarted.")
 
 
+# where "esc to interrupt" sits on the screen
+
+def test_a_caller_streaming_with_the_busy_line_above_its_box_is_hard_interrupted(world):
+    with given("HUB streams without pause in tmux, drawn the way older Claude Code draws it, with "
+               "esc to interrupt in a spinner line above the box and not under it"):
+        world.start("HUB", "tmux")
+        world.status("HUB", "above", ".busy-line")
+        set_busy(world, "HUB")
+        wait_for(lambda: "✻ Working… (esc to interrupt)" in world.screen("HUB"), "the busy line above HUB's box")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself and streams past the hard-interrupt point"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.3",
+                                                    "--force-after", "0", "--hard-interrupt-after", "0.02")
+    with then("Esc ended its turn, then it exited and came back"):
+        assert interrupts(world, started)
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+
+
+def test_esc_to_interrupt_in_older_output_far_up_the_screen_never_counts_as_the_stream(world):
+    with given("HUB is busy in the listing but shows no busy line, and its older output far up the screen "
+               "says esc to interrupt"):
+        world.start("HUB", "tmux")
+        world.status("HUB", "\n".join(["the restart presses esc to interrupt a caller that streams",
+                                       *[f"older output line {number}" for number in range(12)]]), ".history")
+        world.status("HUB", "none", ".busy-line")
+        set_busy(world, "HUB")
+        wait_for(lambda: (world.row("HUB") or {}).get("status") == "busy", "HUB to be busy")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself and stays busy well past the hard-interrupt point"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                                                    "--force-after", "0", "--hard-interrupt-after", "0.02")
+    with then("no Esc was pressed, HUB is held, and nothing reached it"):
+        assert not interrupts(world, started)
+        assert results["HUB"].startswith("HELD, not restarted")
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+
 # a caller that exited by hand with its tab gone comes back in the background
 
 def test_a_caller_whose_tab_is_gone_is_resumed_in_the_background(world):
@@ -309,3 +347,29 @@ def test_a_caller_whose_tab_is_gone_but_already_runs_again_is_not_started_twice(
         assert not [line for line in world.events(started) if line["event"] == "resume"
                     and line.get("session") == SESSIONS["HUB"]]
         assert world.row("HUB")["pid"] == running
+
+
+def test_a_caller_whose_tab_is_gone_is_not_resumed_when_the_chat_listing_fails(world):
+    with given("WEB is busy and HUB runs the restart of itself, each in tmux"):
+        world.start("WEB", "tmux")
+        world.start("HUB", "tmux")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready")
+    with when("the user exits HUB by hand and closes its tab, and then the chat listing starts to fail"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.5")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.close_tab("HUB")
+        with open(os.path.join(world.chats, "listing-fails"), "w"):
+            pass
+        started, report, results = world.finish(begun)
+    with then("no background copy of HUB was started, since nothing showed whether it already runs"):
+        assert not [line for line in world.events(started) if line["event"] == "resume"
+                    and line.get("session") == SESSIONS["HUB"]]
+    with and_("HUB is NOT BACK with the reason and its resume command, and a notification says so"):
+        assert results["HUB"].startswith("restarted last (the calling chat): NOT BACK")
+        assert "the chat listing (claude agents --json) failed" in results["HUB"]
+        assert "Resume it by hand: " in results["HUB"]
+        assert_notified(world, "HUB is NOT BACK.")
+        assert "NOT BACK line typed in its tab" not in run_log(begun)

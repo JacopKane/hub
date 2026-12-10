@@ -921,6 +921,8 @@ class Run:
             return
         if terminal.notify(ALERT_TITLE, text("not_back_alert.md", name=row["name"])):
             log(f"{row['name']}: NOT BACK alert shown")
+        if row.get("tab_gone"):
+            return  # notification only, since whatever now sits where its tab was does not belong to the chat
         if self.tab_line(row, text("not_back_tab.md", name=row["name"], report=self.path("report.md"))):
             log(f"{row['name']}: NOT BACK line typed in its tab")
 
@@ -1221,9 +1223,15 @@ class Run:
         background resume does not come back, NOT BACK with the by-hand resume command is the honest outcome.
 
         A chat that already runs again, under its session (in the background too, whatever its name) or under
-        its name, is left where it runs, so no second copy of it is started.
+        its name, is left where it runs, so no second copy of it is started. When the chat listing fails,
+        nothing shows whether it runs, so nothing is started and it is NOT BACK with its resume command.
         """
-        listed = sessions.listing(max_age=0) or []
+        row["tab_gone"] = True  # so the NOT BACK alert never types a line where the tab was
+        listed = sessions.listing(max_age=0)
+        if listed is None:
+            return self.not_back(row, "its tab is gone and the chat listing (claude agents --json) failed, so hub "
+                                      "could not tell whether it already runs again, and started nothing. Check "
+                                      "that it is not running first")
         running = sessions.live_rows_of(row["session"], listed) or sessions.live_chats(row["name"], listed)
         if running:
             where = running[0]
@@ -1650,7 +1658,10 @@ class Run:
             return False
         if JOBS.search(footer) and not row["jobs_may_stop"]:
             return False
-        return "esc to interrupt" in live
+        # Claude Code 2.1 shows "esc to interrupt" under the input box, and older versions showed it in a
+        # spinner line above it. So the check reads the bottom 14 lines, as screen_state does, and never older
+        # output further up.
+        return "esc to interrupt" in "\n".join(lines)
 
     def hard_interrupt(self, row):
         """Last resort: the caller is still streaming its own turn and that stream is the only thing left

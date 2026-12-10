@@ -18,6 +18,11 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
+    status/<name>.history   lines of older output drawn at the top of the screen, above everything else
+    status/<name>.busy-line where a busy chat shows "esc to interrupt". By default it is in the line under
+                            the box, as Claude Code 2.1 draws it. "above" puts it in a spinner line above
+                            the box, as older versions drew it. "none" draws no busy line at all, as when a
+                            narrow terminal cuts that line short, while the listing still says busy
     status/<name>.esc-lag   seconds the chat stays busy after an Esc that ends its turn
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
@@ -154,13 +159,15 @@ def session_start(session, name, source):
 
 def draw(name, text):
     status = read(name, "idle")
-    lines = [f"chat {name}", ""]
+    lines = [f"chat {name}", *read(name + ".history").splitlines(), ""]
+    busy_line = read(name + ".busy-line", "below") if status == "busy" else ""
     if status == "waiting":
         lines += ["Do you want to proceed?", f"{PROMPT} 1. Yes", "  2. No", "Enter to select · Esc to cancel"]
     else:
         lines += [read(name + ".note"), ""] if read(name + ".note") else []
+        lines += ["✻ Working… (esc to interrupt)", ""] if busy_line == "above" else []
         lines += [RULE, f"{PROMPT} {text}", RULE]
-        footer = "✻ Working (esc to interrupt)" if status == "busy" else "? for shortcuts"
+        footer = "✻ Working (esc to interrupt)" if busy_line == "below" else "? for shortcuts"
         if read(name + ".footer"):
             footer += f" · {read(name + '.footer')}"
         if os.path.exists(os.path.join(FOLDER, "status", name + ".jobs")):
