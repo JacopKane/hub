@@ -94,6 +94,9 @@ class World:
             self.tmux(server, "new-window", "-t", "main", "sh")
         except subprocess.CalledProcessError:
             self.tmux(server, "new-session", "-d", "-s", "main", "-x", "120", "-y", "30", "sh")
+            # Windows that hub opens, as chats resume does, run sh too. tmux would start a login shell there,
+            # and Debian's /etc/profile sets PATH from scratch, which drops the fake claude.
+            self.tmux(server, "set-option", "-g", "default-command", "sh")
         pane, tty = self.tmux(server, "display-message", "-p", "-t", "main", "#{pane_id} #{pane_tty}").split()
         self.panes[name] = (server, pane, tty)
         if where == "iterm":
