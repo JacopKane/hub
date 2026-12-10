@@ -1,7 +1,8 @@
 """The task list shows what each chat started or waits on, with its state and cost so far.
 
-It uses the standard library only, so a setup without hub can copy this one
-file and call `tasks.py --store <folder> hook` from its own hooks.
+It uses the standard library only, so a setup without hub can copy this
+file, with prompts.py beside it, and call `tasks.py --store <folder> hook`
+from its own hooks.
 
 Each task is one file, <store>/tasks/<id>.json, where the id is the agent id,
 the shell's backgroundTaskId or the monitor's taskId. Hook events open and
@@ -49,6 +50,19 @@ import sys
 import tempfile
 import time
 
+
+def sibling(name):
+    """A module from this file's own folder, so a copy of the two files works without hub."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"hub_tasks_{name}", os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+prompts = sibling("prompts")
+
 TEXTS = {
     "empty": "No tasks yet. Agents, background jobs, questions, waits and timers show up here when they start.",
     "empty_brief": "No tasks yet.",
@@ -81,7 +95,6 @@ NOTICE = re.compile(r"<task-notification>(?:\s|\\n)*<task-id>([\w-]+)</task-id>(
 STATUS = re.compile(r"<status>(\w+)</status>")
 MESSAGE = re.compile(r'<cross-session-message from="([^"]*)"(?: from-name="([^"]*)")?')
 IDLE = re.compile(r'\[Cross-session idle notice\] "([^"]*)"')
-NOT_TYPED = ("<task-notification>", "<cross-session-message", "[Cross-session idle notice]")
 LOOK_BACK = 256 * 1024  # how far before a prompt opened its own tool call may sit in the transcript
 NOTICE_OUTCOMES = {"completed": "ok", "failed": "failed", "killed": "stopped"}
 GLYPHS = {
@@ -335,7 +348,7 @@ def on_event(folder, event, hook_input, owner_name=""):
                 for key, outcome in notices(prompt):
                     close(store, key, outcome)
                 close_waits(store, session, prompt)
-                if not any(mark in prompt for mark in NOT_TYPED):
+                if prompts.typed(prompt):
                     close_questions(store, session, None)  # a typed prompt means no dialog is open
     elif event in ("Stop", "SubagentStop"):
         crons = hook_input.get("session_crons") if event == "Stop" else None
