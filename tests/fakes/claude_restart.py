@@ -20,6 +20,9 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
+    status/<name>.exit-move  two lines, a source and a target path. On /exit the chat moves
+                            the source over the target just before it exits. The change is in
+                            place once its process is gone, and no program in its tab made it
     events.jsonl            start, resume, stop, sent, upgrade, in the order they happened
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
@@ -97,6 +100,13 @@ def drop_row(session):
         os.unlink(os.path.join(ROWS, session + ".json"))
     except FileNotFoundError:
         pass
+
+
+def move_on_exit(name):
+    """Move the source named in status/<name>.exit-move over its target in one step, while the chat still runs."""
+    paths = read(name + ".exit-move").splitlines()
+    if len(paths) == 2:
+        os.replace(*paths)
 
 
 def read(name, default=""):
@@ -200,6 +210,7 @@ def interactive(words):
                     if text == "/exit":
                         event("stop", name=name, session=session, pid=os.getpid())
                         drop_row(session)
+                        move_on_exit(name)
                         return
                     if text.startswith("/rename "):
                         name = row["name"] = text.split(" ", 1)[1]

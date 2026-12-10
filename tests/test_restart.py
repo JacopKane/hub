@@ -1138,11 +1138,13 @@ def test_a_shutdown_leaves_a_tab_open_when_something_else_runs_in_front_or_the_t
     with given("WEB's tab runs a command after the chat, and DOCS's iTerm tab gives its terminal to a new tab "
                "as soon as DOCS exits"):
         world.start("WEB", "tmux", after="; sleep 60")
-        world.start("DOCS", "iterm", after=f"; cp {changed} {listing}")
+        world.start("DOCS", "iterm")
         with open(listing) as handle:
             tabs = json.load(handle)
         with open(changed, "w") as handle:
             json.dump([["ITERM-OTHER", world.panes["DOCS"][2]]] + tabs, handle)
+        # DOCS itself swaps the listing as it exits, so no program runs in its tab for the shutdown to see
+        world.status("DOCS", f"{changed}\n{listing}", suffix=".exit-move")
         for name in ("WEB", "DOCS"):
             world.answer(name, "ready", "--for", "shutdown")
     with when("the shutdown runs"):
