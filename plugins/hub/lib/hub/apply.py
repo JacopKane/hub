@@ -32,6 +32,12 @@ resolved.json stale, so the newer copy builds the run's changes on its next
 run. Its hooks get the flags resolved in memory for its own parts, so they
 still follow the settings.
 
+A copy that an update replaced never builds either. Claude Code writes
+.orphaned_at into the old copy's folder, while chats started before the
+update keep running its hooks. Its run returns one line and marks
+resolved.json stale. Its hooks get the flags resolved in memory, as above.
+When no current copy has built yet, the files stay as they are.
+
 After the step's uninstall, apply changes nothing until a new copy of hub is
 installed (see uninstall.is_out), and ensure_fresh raises Uninstalled.
 
@@ -79,6 +85,10 @@ SESSION_LINK_KEY = "attribution.sessionUrl"  # false keeps the claude.ai link ou
 # The Remote Control docs treat both the same, so either one keeps hub from turning it on.
 REMOTE_OPT_OUT = ("DO_NOT_TRACK", "DISABLE_TELEMETRY")
 OLD_SLOT_TOOL = "cursor"  # an earlier hub wrote start text slots for Cursor, which apply removes
+# Claude Code writes this file into a plugin copy that an update replaced.
+ORPHANED_MARK = ".orphaned_at"
+REPLACED_LINE = ("An update replaced this copy of hub, so it built nothing. "
+                 "The current copy builds at its next hook.")
 in_setup = False  # True while setup applies the user's replies (see setup_run)
 
 
@@ -96,6 +106,9 @@ def setup_run():
 def run(tree=None):
     if uninstall.is_out():
         return [uninstall.OUT]
+    if replaced():
+        mark_stale()
+        return [REPLACED_LINE]
     newer = newest.newer_build()
     if newer:
         mark_stale()
@@ -252,6 +265,8 @@ def ensure_fresh(session=None):
     data = files.read_json(path)
     if is_fresh(data):
         return data
+    if replaced():
+        return own_flags()
     with files.locked():
         data = files.read_json(path)
         if is_fresh(data):
@@ -265,6 +280,11 @@ def ensure_fresh(session=None):
                 files.write_json(files.state_path(links.AGENTS_FOLDER_MADE), dict(note, session=session))
             return data
     return own_flags()
+
+
+def replaced():
+    """Whether an update replaced this copy, so Claude Code marked its folder orphaned."""
+    return os.path.exists(os.path.join(files.PLUGIN_ROOT, ORPHANED_MARK))
 
 
 def mark_stale():
