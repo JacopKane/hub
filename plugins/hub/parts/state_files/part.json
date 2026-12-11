@@ -11,7 +11,7 @@
   "does": "Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead.",
   "children": [
     {"id": "check", "kind": "behavior", "default": "on", "signals": ["refused"], "cost": "per use",
-     "does": "A Write, an Edit that makes a file, or a plain shell form (>, >>, tee, touch, cp, mv) with a literal path is refused when it would make a new .md file in the folder of the chat's transcript whose name has a state word, such as notes, findings, progress, log or todo. The ledger, memory/, existing files and paths on the allowed list pass. A chat's set on the allowed list is refused, and so is allow-file outside the coordinator or without the user's own words for the path."},
+     "does": "A Write, an Edit that makes a file, or a plain shell form (>, >>, tee, touch, cp, mv) with a literal path is refused when it would make a new .md file in the folder of the chat's transcript whose name has a state word, such as notes, findings, progress, log or todo. The ledger, memory/, existing files and paths on the allowed list pass. A chat's set on the allowed list is refused, and so is allow-file outside the coordinator or without the user's own words for the path. A chat's off, set to off or undo that would lower the guard is refused too, unless the coordinator runs it and the user's newest message there names the guard."},
     {"id": "allowed", "kind": "option", "type": "list", "default": [],
      "does": "Full paths of state files that may be made anyway. The user sets it outside a chat, or the coordinator adds a path with allow-file and the user's words."},
     {"id": "refusal", "kind": "instruction", "default": "on", "text": "text/refusal.md", "cost": "per use",
@@ -19,6 +19,10 @@
     {"id": "list_refusal", "kind": "instruction", "default": "on", "text": "text/list_refusal.md", "cost": "per use",
      "does": "The refusal for a chat that changes the allowed list itself, which names the two ways a path gets on it."},
     {"id": "words_refusal", "kind": "instruction", "default": "on", "text": "text/words_refusal.md", "cost": "per use",
-     "does": "The refusal for allow-file in the coordinator when the words are not the user's or do not name the path."}
+     "does": "The refusal for allow-file in the coordinator when the words are not the user's or do not name the path."},
+    {"id": "lower_refusal", "kind": "instruction", "default": "on", "text": "text/lower_refusal.md", "cost": "per use",
+     "does": "The refusal for a chat or agent that lowers the guard. It names the two ways the guard gets lowered."},
+    {"id": "lower_words_refusal", "kind": "instruction", "default": "on", "text": "text/lower_words_refusal.md", "cost": "per use",
+     "does": "The refusal for the coordinator when the user's newest message there does not name the state files guard."}
   ]
 }
