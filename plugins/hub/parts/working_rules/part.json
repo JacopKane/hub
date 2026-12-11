@@ -191,6 +191,14 @@
           "text": "text/writing_paste_ready.md",
           "cost": "start text",
           "does": "Shows text to paste cleanly between two rules."
+        },
+        {
+          "id": "save_reply_drafts",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/writing_save_reply_drafts.md",
+          "cost": "start text",
+          "does": "Saves a reply the user will send as a draft in that platform's own reply box, in a new tab of the user's Chrome, and never presses Send."
         }
       ]
     },
