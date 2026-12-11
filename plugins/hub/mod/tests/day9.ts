@@ -16,7 +16,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 12,
-    "parts_total": 31,
+    "parts_total": 32,
     "start_text": 2472
   },
   "strip": [
@@ -471,7 +471,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "gates",
       "parts_on": 2,
-      "parts_total": 3,
+      "parts_total": 4,
       "parts": [
         {
           "id": "chrome_lock",
@@ -532,6 +532,23 @@ export const DAY9: HubScreen = /* json */ {
           "value": "on",
           "effective": "on",
           "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "state_files",
+          "name": "state_files",
+          "depth": 0,
+          "does": "Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead.",
+          "value": "off",
+          "effective": "off",
+          "runs": false,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
