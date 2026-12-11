@@ -17,7 +17,8 @@
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
     "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find, chats resume and chats dispose. Resume starts nothing when the chat listing fails, so it never opens a second copy of a running chat. Dispose closes one or more idle chats safely"},
-    "schedule": {"script": "schedule_cli.py", "does": "recurring jobs the coordinator sends to other chats, with schedule add, list and remove, and the start and done marks a chat runs for its job"}
+    "schedule": {"script": "schedule_cli.py", "does": "recurring jobs the coordinator sends to other chats, with schedule add, list and remove, and the start and done marks a chat runs for its job"},
+    "ledger": {"script": "ledger_cli.py", "does": "adds a line to a section of a ledger, or removes finished lines, under a lock, so two chats that write at once never lose a line. The first line makes a missing ledger, but only in the project folder of the chat that runs it"}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",
   "children": [
@@ -79,6 +80,8 @@
        {"id": "catch_up_hours", "kind": "option", "type": "number", "default": 12,
         "does": "A missed run later than this many hours is skipped, not run late."}
      ]},
+    {"id": "ledger_append", "kind": "instruction", "default": "on", "text": "text/ledger_append.md", "cost": "start text",
+     "does": "Every chat's start text says to add and remove ledger lines with ledger append and ledger remove, never with Edit or Write, which take no lock."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {
