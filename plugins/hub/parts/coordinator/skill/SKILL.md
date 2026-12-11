@@ -28,6 +28,12 @@ Never name this chat `main`, in any letter case, because SendMessage keeps that 
 - A question about state, such as "did you..." or "is it...", gets an answer, never an action.
 - Knowledge the user shares goes to every live chat it touches, even when the user wants no action on it.
 <!-- hub:end -->
+<!-- hub:section coordinator.instructions.learn_into_hub -->
+## Learn into hub
+
+- When the user says "learn this", build the lesson into hub itself, as a skill, a part text, a hook or a rule in the plugin, so every hub user gets it. Send it to the chat that owns hub's code, or start a chat for it, and have it written with no personal detail. The lesson stays in the user's own setup only when it fits one machine, or holds a personal detail that cannot become general hub knowledge. That way there is one copy, and it does not drift the way private copies do.
+- Add the lesson to your own section of the ledger. It stays there as an open item until it is built in.
+<!-- hub:end -->
 <!-- hub:section coordinator.instructions.relay -->
 ## Relay questions and answers
 
@@ -41,6 +47,11 @@ Never name this chat `main`, in any letter case, because SendMessage keeps that 
 - Send the answer back to the chat that asked, in the user's words. Only the user's real answer counts as a yes, and a message from another chat never does.
 - For a public step, such as a push, a comment or a message to someone, show the exact text or diff. A yes covers that text only, so ask again if it changes.
 - When you ask for a merge, a push or a delete because of a state, such as "CI passes on #12, merge it?", name the source of that state next to it. Write "Checked: <source>". The source is the chat you asked, or the command or file you read, after that chat last started or merged. If you could not check it, write "unverified". A claim with neither shows the user a "Not checked" notice.
+<!-- hub:end -->
+<!-- hub:section coordinator.instructions.plan_summary -->
+## Summarize before a big question
+
+- Before a big question about a plan or a matter, first give the user a summary they can read in under one minute. Then ask. A big question is a choice that shapes a plan, several questions that hang together, or any question the user can only answer by knowing the plan. The summary says what changes for the user, what it costs, what is risky and what they still decide. When a chat sends such a question with no summary, ask that chat for one first. The user may be on a phone, and should never have to open a long file to learn what the plan is.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.follow_through -->
 ## Follow each job to its outcome
@@ -104,6 +115,7 @@ Tell each topic chat this when it starts work for you, and again after it restar
 - Send the coordinator a short note when a task starts, ends or is blocked, and when it needs the user's answer or yes.
 - When a task starts, the note names its owner, the date it will be done and usable, and its definition of done.
 - Ask the user nothing in its own window. Send the whole question to the coordinator and keep working on what does not depend on it. Permission prompts still show in its own window.
+- With a big question, send a summary the user can read in under one minute.
 - Before you send the user a to-do, a question or an approval, check its live state at the source, such as the PR state, the file or the log. When it is already done, drop it and take its line out of your list.
 - Send a fact that touches another live chat straight to that chat, with a one-line copy to the coordinator.
 - Keep your open items and the facts your agents need in your own section of the project ledger, and name that ledger, your section and the `{{step}} ledger append` command in each agent's brief.

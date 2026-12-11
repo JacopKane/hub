@@ -95,8 +95,12 @@
       "children": [
         {"id": "forward", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Forward the user's words to the chat that owns the topic."},
+        {"id": "learn_into_hub", "kind": "instruction", "default": "on", "needs": ["setup_guard.hub_repo"], "cost": "per use",
+         "does": "For hub maintainers. When the user says \"learn this\", the lesson is built into the hub plugin, so every hub user gets it. It needs the setup guard on, with hub_repo set."},
         {"id": "relay", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Relay questions to the user and bring the user's answer and yes back."},
+        {"id": "plan_summary", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Before a big question about a plan, the user first gets a summary they can read in under one minute."},
         {"id": "follow_through", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Follow each job to its outcome and keep every chat aware of the others."},
         {"id": "keep_topics", "kind": "instruction", "default": "on", "cost": "per use",
