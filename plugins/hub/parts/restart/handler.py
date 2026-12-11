@@ -30,6 +30,18 @@ def handle(event, hook_input, flags, answer):
     if event == "UserPromptSubmit" and flags.runs("restart.gap_steps") and hook_input.get("session_id"):
         for line in gap_reminders(hook_input["session_id"]):
             answer.add_context(line)
+    if event in ("SessionStart", "UserPromptSubmit") and flags.runs("restart.release_watch") \
+            and not hook_input.get("agent_id"):
+        for line in release_lines(flags, hook_input):
+            answer.add_context(line)
+
+
+def release_lines(flags, hook_input):
+    """The calling chat's release notice when this hook announced a newer Claude Code. A prompt never fails on it."""
+    try:
+        return load("release_watch.py", "hub_part_restart_release_watch").check(flags, hook_input)
+    except Exception:  # noqa: BLE001  a broken watch must not take every part's prompt output with it
+        return []
 
 
 def gap_reminders(session):
@@ -60,4 +72,7 @@ def doctor(flags):
     restart = load_restart()
     values = {flag_id: flags.value(flag_id) for flag_id in
               (restart.PART, *(f"{restart.PART}.{child}" for child in restart.CHILDREN))}
-    return restart.doctor_lines(values)
+    found = restart.doctor_lines(values)
+    if values.get(f"{restart.PART}.release_watch") is not None:
+        found += load("release_watch.py", "hub_part_restart_release_watch").doctor_lines()
+    return found

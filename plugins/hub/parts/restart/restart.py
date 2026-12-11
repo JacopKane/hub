@@ -159,6 +159,17 @@ def load_gap_runner():
 
 
 GAP = load_gap_runner()
+
+
+def load_release_watch():
+    """release_watch.py, beside this file, by its path. Its install_of is the one copy apply uses too."""
+    spec = importlib.util.spec_from_file_location("hub_part_restart_release_watch",
+                                                  os.path.join(HERE, "release_watch.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 ANSWERS = os.path.join(FOLDER, "answers")
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
 
@@ -247,7 +258,7 @@ def call(args, timeout=60, **options):
 # flags and answers
 
 CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "force_after_minutes",
-            "hard_interrupt_after_minutes", "alert", "progress_file", "leftovers_command", "gap_steps")
+            "hard_interrupt_after_minutes", "alert", "progress_file", "leftovers_command", "gap_steps", "release_watch")
 
 
 def flag_values(cwd=None):
@@ -1495,11 +1506,10 @@ class Run:
 
     def upgrade(self):
         """Upgrade Claude Code only. Returns the note for the resume prompts."""
-        program = os.path.realpath(shutil.which("claude") or "claude")
-        cask = re.search(r"/Caskroom/([^/]+)/", program)
-        formula = re.search(r"/Cellar/([^/]+)/", program)
-        command = (["brew", "upgrade", "--cask", cask.group(1)] if cask else
-                   ["brew", "upgrade", formula.group(1)] if formula else ["claude", "update"])
+        watch = load_release_watch()
+        install = watch.install_of(os.path.realpath(shutil.which("claude") or "claude")) or {}
+        command = {"cask": ["brew", "upgrade", "--cask", install.get("name")],
+                   "formula": ["brew", "upgrade", install.get("name")]}.get(install.get("shape"), ["claude", "update"])
         before = self.version()
         log(f"upgrade: {' '.join(command)} (now {before or 'unreadable'})")
         code, output = call(command, timeout=900, env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1"))
@@ -1514,6 +1524,7 @@ class Run:
             self.upgrade_line = f"Claude Code upgrade: no new version ({after})"
             return ""
         self.upgrade_line = f"Claude Code upgrade: {before} -> {after}"
+        watch.record_seen(after)  # the chats this round brings back run it, so the watch raises nothing for them
         return f" on Claude Code {after}"
 
     @staticmethod

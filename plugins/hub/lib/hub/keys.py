@@ -269,11 +269,17 @@ def is_set(value):
 def users_value(key):
     """The user's own value at key. The settings file comes first, then ~/.claude.json, which Claude Code still reads.
 
+    For an env. key, a variable exported in the shell comes between the two. It is the user's choice too, and a
+    value in the settings env block would override it at launch, so stand_down holds the part back instead.
+
     Raises ValueError when the settings file does not parse.
     """
     current = get(load(settings_file())[0], key)
     if current is not MISSING:
         return current
+    name = key[len("env."):] if key.startswith("env.") else None
+    if name and name in os.environ:
+        return os.environ[name]
     try:
         data = files.read_json(global_config_file(), {})
     except (ValueError, OSError):

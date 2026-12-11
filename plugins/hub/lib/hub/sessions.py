@@ -16,6 +16,7 @@ test, so a reused pid never counts as alive.
 A listing that is slow or fails returns None and writes one line to the
 doctor log, and callers then go on without it.
 """
+import calendar
 import json
 import os
 import re
@@ -94,6 +95,26 @@ def process_info(pid):
     tty = _ps("tty", pid)
     return {"ppid": int(ppid) if ppid.isdigit() else 0, "start": start, "name": _ps("comm", pid),
             "tty": "" if tty in ("", "??", "?") else tty, "args": _ps("args", pid).split(" ")}
+
+
+def start_epoch(start):
+    """A start from process_info in epoch seconds, or None if it is not one.
+
+    A Linux start counts clock ticks since boot, so it is measured from now minus the uptime."""
+    if not isinstance(start, str) or not start:
+        return None
+    kind, _, value = start.partition(":")
+    try:
+        if kind == "us":
+            return float(value)
+        if kind == "ticks":
+            with open("/proc/uptime") as handle:
+                uptime = float(handle.read().split()[0])
+            return time.time() - uptime + int(value) / os.sysconf("SC_CLK_TCK")
+        # the lstart of ps, which _ps reads in UTC
+        return float(calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y")))
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def alive(pid, start):

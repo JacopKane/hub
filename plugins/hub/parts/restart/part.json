@@ -33,6 +33,8 @@
     {"id": "leftovers_command", "kind": "option", "type": "text", "default": "",
      "does": "A command whose output the final report lists, such as one that lists processes that ended chats left running. It runs without a shell, and only when permissions.allow in Claude Code's settings.json holds exactly Bash(<command>). Empty is off."},
     {"id": "gap_steps", "kind": "behavior", "default": "on", "cost": "per use",
-     "does": "Steps armed for the calling chat run while it is down, before it comes back. Each runs only with its exact allow rule in settings.json and within its time limit. If a step leaves a process running, the chat stays down and is marked NOT BACK. A chat that a step waits for gets a reminder."}
+     "does": "Steps armed for the calling chat run while it is down, before it comes back. Each runs only with its exact allow rule in settings.json and within its time limit. If a step leaves a process running, the chat stays down and is marked NOT BACK. A chat that a step waits for gets a reminder."},
+    {"id": "release_watch", "kind": "behavior", "default": "on", "cost": "per use",
+     "does": "When a newer Claude Code is on disk and older chats still run, the user gets one note and one notification per version. The coordinator chat shows it, or every running chat when no coordinator runs."}
   ]
 }
