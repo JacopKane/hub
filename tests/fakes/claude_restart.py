@@ -18,6 +18,12 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.drops-name  a resume of that chat ignores -n, so it comes back named
                             after the last 8 characters of its session until /rename
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
+    status/<name>.history   lines of older output drawn at the top of the screen, above everything else
+    status/<name>.busy-line where a busy chat shows "esc to interrupt". By default it is in the line under
+                            the box, as Claude Code 2.1 draws it. "above" puts it in a spinner line above
+                            the box, as older versions drew it. "none" draws no busy line at all, as when a
+                            narrow terminal cuts that line short, while the listing still says busy
+    status/<name>.esc-lag   seconds the chat stays busy after an Esc that ends its turn
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
     status/<name>.exit-move  two lines, a source and a target path. On /exit the chat moves
@@ -34,7 +40,12 @@ An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 -n NAME ...`) runs in its own terminal, the way Claude Code does: it runs
 its SessionStart hook as a child through sh, draws an input box, reads keys
 in raw mode, and exits when the box reads exactly /exit and Return comes.
-`/rename NAME` and Return renames it. When its status leaves busy, its turn has
+`/rename NAME` and Return renames it. Esc while it is busy ends the turn it is
+streaming, the way it interrupts a real chat: an "interrupted" event is logged,
+and its status drops to idle, which runs the turn-end hook. With
+status/<name>.esc-lag holding a number of seconds, it stays busy that long
+after Esc before it drops to idle, as a real chat can lag.
+When its status leaves busy, its turn has
 ended, and it runs hub's Stop hook (pre_check.sh, beside the dispatcher) the
 way Claude Code runs it, and logs a turn-end event.
 `claude --bg ...` starts a background chat with a short id (the last 8
@@ -148,13 +159,15 @@ def session_start(session, name, source):
 
 def draw(name, text):
     status = read(name, "idle")
-    lines = [f"chat {name}", ""]
+    lines = [f"chat {name}", *read(name + ".history").splitlines(), ""]
+    busy_line = read(name + ".busy-line", "below") if status == "busy" else ""
     if status == "waiting":
         lines += ["Do you want to proceed?", f"{PROMPT} 1. Yes", "  2. No", "Enter to select · Esc to cancel"]
     else:
         lines += [read(name + ".note"), ""] if read(name + ".note") else []
+        lines += ["✻ Working… (esc to interrupt)", ""] if busy_line == "above" else []
         lines += [RULE, f"{PROMPT} {text}", RULE]
-        footer = "✻ Working (esc to interrupt)" if status == "busy" else "? for shortcuts"
+        footer = "✻ Working (esc to interrupt)" if busy_line == "below" else "? for shortcuts"
         if read(name + ".footer"):
             footer += f" · {read(name + '.footer')}"
         if os.path.exists(os.path.join(FOLDER, "status", name + ".jobs")):
@@ -195,8 +208,13 @@ def interactive(words):
     descriptor = sys.stdin.fileno()
     saved = termios.tcgetattr(descriptor)
     tty.setraw(descriptor)
+    idle_at = None  # when an Esc that ended a busy turn lets the chat go idle
     try:
         while True:
+            if idle_at is not None and time.time() >= idle_at:
+                with open(os.path.join(FOLDER, "status", name), "w") as handle:
+                    handle.write("idle")
+                idle_at = None
             was = row["status"]
             row["status"] = draw(name, text)
             write_row(row)
@@ -220,6 +238,10 @@ def interactive(words):
                     text = ""
                 elif character == "\x7f":
                     text = text[:-1]
+                elif character == "\x1b":  # Esc ends the turn it is streaming, as it interrupts a real chat
+                    if read(name) == "busy" and idle_at is None:
+                        idle_at = time.time() + float(read(name + ".esc-lag") or 0)
+                        event("interrupted", name=name, session=session)
                 elif character >= " ":
                     text += character
     finally:
@@ -234,8 +256,11 @@ def background(words):
     if options.get("-n"):
         with open(os.path.join(names, session), "w") as handle:
             handle.write(options["-n"])
-    with open(os.path.join(names, session)) as handle:
-        name = handle.read()
+    try:
+        with open(os.path.join(names, session)) as handle:
+            name = handle.read()
+    except FileNotFoundError:  # a resume of a chat never started in the background, such as the tab-gone fallback
+        name = session[-8:]
     if os.fork():
         return
     os.setsid()
