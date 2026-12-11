@@ -197,7 +197,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
 | live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
-| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. Only you can allow such a file, with hub's set command typed outside a chat | off | "turn on the state files guard" |
+| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat | off | "turn on the state files guard" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
