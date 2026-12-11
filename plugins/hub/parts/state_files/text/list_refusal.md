@@ -1,0 +1,1 @@
+hub refused this call, because no chat or agent changes the state files guard's allowed list on its own. A path gets on the list in two ways. The coordinator chat ({coordinator}) runs hub's `allow-file` command with the user's own words that name the path, or the user types hub's set command outside a chat. Any other chat sends the path to the coordinator.

@@ -14,39 +14,72 @@ from test_setup_guard_texts import PRIVATE_PATH, one_line, read, row_after, tabl
 
 REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "refusal.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
-FILLED = {"{path}": "project/findings.md", "{ledger}": "project/ledger.md", "{memory}": "project/memory"}
+LIST_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "list_refusal.md")
+WORDS_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "words_refusal.md")
+FILLED = {"{path}": "project/findings.md", "{ledger}": "project/ledger.md", "{memory}": "project/memory",
+          "{coordinator}": "HUB"}
 REFUSAL_LINE = (
     "hub refused this call, because project/findings.md would be a new working-state file in the project's Claude "
     "folder. Put open items, dated state and notes for agents in the ledger (project/ledger.md) with hub's `ledger "
-    "append` command, and lasting facts in a memory note (project/memory). Chats made extra knowledge files nobody asked for, and each one drifts and has "
-    "to be loaded, so working state stays in those two places. If the user wants this file anyway, ask the user to "
-    "allow its path. Only the user can, with hub's set command typed outside a chat. No chat or agent adds a path to "
-    "the allowed list, even when asked to in a chat.")
+    "append` command, and lasting facts in a memory note (project/memory). Chats made extra knowledge files nobody "
+    "asked for, and each one drifts and has to be loaded, so working state stays in those two places. If the user "
+    "wants this file anyway, send its path to the coordinator chat (HUB). The coordinator adds it with hub's "
+    "`allow-file` command, and only with the user's own words that name the path. The user can also add it with "
+    "hub's set command, typed outside a chat.")
+LIST_REFUSAL_LINE = (
+    "hub refused this call, because no chat or agent changes the state files guard's allowed list on its own. A path "
+    "gets on the list in two ways. The coordinator chat (HUB) runs hub's `allow-file` command with the user's own "
+    "words that name the path, or the user types hub's set command outside a chat. Any other chat sends the path to "
+    "the coordinator.")
+WORDS_REFUSAL_LINE = (
+    "hub refused this call, because the user did not write these --words in this chat, or they do not name "
+    "project/findings.md in full. Ask the user about this path. Then run `allow-file` again with the user's words "
+    "copied exactly, or with the answer they picked in a question dialog.")
 STATE_FILES_ROW = (
     "| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, "
-    "and points the chat to the ledger or memory instead. Only you can allow such a file, with hub's set command "
-    "typed outside a chat | off | \"turn on the state files guard\" |")
+    "and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed "
+    "outside a chat, or in your own words to the coordinator chat | off | \"turn on the state files guard\" |")
 
 
-def test_the_refusal_names_both_homes_and_says_only_the_user_can_allow_a_file():
+def filled(line):
+    line = line.rstrip("\n")
+    for value, example in FILLED.items():
+        line = line.replace(value, example)
+    return line
+
+
+def test_the_refusal_names_both_homes_and_the_two_ways_the_user_allows_a_file():
     with when("the refusal is read"):
         line = read(REFUSAL)
-    with then("it is one line that fills the new file, the ledger and the memory folder"):
+    with then("it is one line that fills the new file, the ledger, the memory folder and the coordinator's name"):
         assert one_line(line)
-        assert VALUE.findall(line) == ["path", "ledger", "memory"]
+        assert VALUE.findall(line) == ["path", "ledger", "memory", "coordinator"]
     with and_("it has no em dash and no home or temp folder path"):
         assert DASH not in line
         assert not PRIVATE_PATH.search(line)
-    with and_("with a file, a ledger and a memory folder filled in, it reads as the agreed line"):
-        filled = line.rstrip("\n")
-        for value, example in FILLED.items():
-            filled = filled.replace(value, example)
-        assert filled == REFUSAL_LINE
-    with and_("it says that only the user allows a path, by a command outside a chat, and that no chat adds one"):
-        assert "Only the user can, with hub's set command typed outside a chat." in line
-        assert "No chat or agent adds a path to the allowed list" in line
+    with and_("with each value filled in, it reads as the agreed line"):
+        assert filled(line) == REFUSAL_LINE
+    with and_("it sends the path to the coordinator, which needs the user's own words, or to the user's set command"):
+        assert "send its path to the coordinator chat ({coordinator})" in line
+        assert "only with the user's own words that name the path" in line
+        assert "hub's set command, typed outside a chat" in line
     with and_("it names hub's command that adds a line to the ledger"):
         assert "with hub's `ledger append` command" in line
+
+
+def test_a_change_to_the_allowed_list_and_words_that_do_not_name_the_path_each_get_their_own_line():
+    with when("the line for a chat that changes the allowed list, and the line for the coordinator's words, are read"):
+        lines = {"list": read(LIST_REFUSAL), "words": read(WORDS_REFUSAL)}
+    with then("each is one line with no em dash and no home or temp folder path"):
+        for line in lines.values():
+            assert one_line(line)
+            assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("the list line fills only the coordinator's name, and the words line only the path"):
+        assert VALUE.findall(lines["list"]) == ["coordinator"]
+        assert VALUE.findall(lines["words"]) == ["path"]
+    with and_("with each value filled in, they read as the agreed lines"):
+        assert filled(lines["list"]) == LIST_REFUSAL_LINE
+        assert filled(lines["words"]) == WORDS_REFUSAL_LINE
 
 
 def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
@@ -54,7 +87,7 @@ def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
         readme = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
         rows = table_rows(readme)
-    with then("the state_files row comes right after the context_budget row, starts off and says only the user allows a file"):
+    with then("the state_files row comes right after the context_budget row, starts off and names both ways to allow a file"):
         assert row_after(rows, "| context_budget |") == STATE_FILES_ROW
     with and_("the row has no em dash"):
         assert DASH not in STATE_FILES_ROW
