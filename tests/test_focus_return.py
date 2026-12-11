@@ -42,12 +42,28 @@ def window_of_pane(world, name):
     return world.tmux(server, "display-message", "-p", "-t", pane, "#{window_id}")
 
 
+def device(tty):
+    """The major:minor of a tty, so a session record and a pane can be compared on macOS and Linux alike.
+
+    On Linux the record holds the major:minor that /proc gives, such as 136:4,
+    and on macOS the name ps gives, such as ttys004. tmux and iTerm give a path.
+    """
+    if ":" in tty and tty.replace(":", "").isdigit():
+        return tty
+    path = tty if tty.startswith("/dev/") else "/dev/" + tty
+    try:
+        number = os.stat(path).st_rdev
+    except OSError:
+        return path
+    return f"{os.major(number)}:{os.minor(number)}"
+
+
 def window_of_chat(world, name):
     """The tmux window that holds the chat's tty now, found from its session record."""
-    tty = os.path.basename(world.record(name)["tty"])
+    tty = device(world.record(name)["tty"])
     for line in world.tmux("r", "list-panes", "-a", "-F", "#{pane_tty} #{window_id}").splitlines():
         pane_tty, window = line.split()
-        if os.path.basename(pane_tty) == tty:
+        if device(pane_tty) == tty:
             return window
     return None
 
@@ -298,4 +314,4 @@ def test_in_iterm_with_no_current_window_a_resume_still_types_in_its_new_tab(wor
         with open(os.path.join(world.tools, "iterm.json")) as handle:
             new_tab = next(row for row in json.load(handle) if row[0] == hub_window["sessions"][1])
         record = wait_for(lambda: world.record("WEB"), "WEB's session record")
-        assert os.path.basename(record["tty"]) == os.path.basename(new_tab[1])
+        assert device(record["tty"]) == device(new_tab[1])
