@@ -13,6 +13,10 @@ test imports. At the end of the run, hub's real settings and state folders
 must still be absent if they were absent at the start, and the real Claude
 Code folders must hold no hub- entry they did not hold at the start, or the
 run fails.
+
+A run ends the private tmux servers it started when it finishes or gets
+SIGTERM or SIGINT. It starts by ending the servers that runs which have
+ended left behind (tests/tmux_servers.py).
 """
 import itertools
 import json
@@ -24,6 +28,8 @@ import subprocess
 import sys
 
 import pytest
+
+import tmux_servers
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(REPO, "tests", "fixtures")
@@ -94,16 +100,21 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_sessionstart(session):
+    tmux_servers.end_stale_servers()
+    tmux_servers.end_own_servers_on_signals()
     session.config.hub_absent = [folder for folder in watched_folders() if not os.path.exists(folder)]
     session.config.hub_entries = hub_entries(real_home())
 
 
 def pytest_sessionfinish(session, exitstatus):
-    leaked = [folder for folder in getattr(session.config, "hub_absent", []) if os.path.exists(folder)]
-    leaked += new_hub_entries(getattr(session.config, "hub_entries", set()), hub_entries(real_home()))
-    if leaked:
-        print("\nA test wrote into a real hub folder: " + ", ".join(leaked), file=sys.stderr)
-        session.exitstatus = 1
+    try:
+        tmux_servers.end_own_servers()
+    finally:
+        leaked = [folder for folder in getattr(session.config, "hub_absent", []) if os.path.exists(folder)]
+        leaked += new_hub_entries(getattr(session.config, "hub_entries", set()), hub_entries(real_home()))
+        if leaked:
+            print("\nA test wrote into a real hub folder: " + ", ".join(leaked), file=sys.stderr)
+            session.exitstatus = 1
 
 
 class HookResult:
@@ -157,6 +168,8 @@ class Home:
             "HUB_FAKE_TOOLS": os.path.join(root, "fake-tools"),
             "XDG_RUNTIME_DIR": os.path.join(root, "run"),
             **{name: os.path.join(root, folder) for name, folder in XDG_FOLDERS.items()},
+            # tmux sockets stay where tmux_servers looks for them
+            **({"TMUX_TMPDIR": os.environ["TMUX_TMPDIR"]} if os.environ.get("TMUX_TMPDIR") else {}),
         }
         os.makedirs(self.work)
         self.git("init", "-q", cwd=self.work)

@@ -11,13 +11,14 @@ import pytest
 
 from chats import Chats
 from steps import and_, given, then, when
+from tmux_servers import server_name
 
 PARTS = ["chat_names", "coordinator", "restart"]
 
 
 @pytest.fixture
 def chats(home):
-    home.env["HUB_TMUX_SERVER"] = f"zztest{os.getpid()}none"
+    home.env["HUB_TMUX_SERVER"] = server_name("none")
     chats = Chats(home)
     yield chats
     chats.close()
