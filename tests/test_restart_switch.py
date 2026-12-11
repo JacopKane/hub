@@ -13,7 +13,7 @@ import pytest
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_restart import World, run_log, wait_for
+from test_restart import World, run_log, set_busy, wait_for
 
 
 @pytest.fixture
@@ -30,6 +30,12 @@ def resumed_args(world, started):
         if line["event"] == "resume":
             found.setdefault(line["name"], line["args"])
     return found
+
+
+def resumed_session(world, started, session):
+    """The args of the first resume of a session since started, whatever name it came back under."""
+    return next(line["args"] for line in world.events(started) if line["event"] == "resume"
+                and line.get("session") == session)
 
 
 def flags_of(args, session, name=None):
@@ -93,13 +99,15 @@ def test_a_bad_or_forbidden_value_is_refused_before_any_chat_is_touched(world):
                  ("run", "--model", "-p"), ("run", "--model", "opus;touch x"), ("run", "--effort", "turbo"),
                  ("run", "--autocompact", "50"), ("run", "--autocompact", "100; rm -rf /"),
                  ("run", "--autocompact", "99k"), ("plan", "--shutdown", "--model", "fable"),
-                 ("shutdown", "--model", "fable")]
+                 ("shutdown", "--model", "fable"), ("run", "--model=-p"), ("run", "--model=--settings=x")]
         refused = {" ".join(words): world.restart(*words, check=False) for words in tries}
     with then("every try is refused with a reason"):
         for words, done in refused.items():
             assert done.returncode != 0 and done.stderr.strip(), words
     with and_("a bad value names what the option takes"):
         assert "--model takes" in refused["run --model opus --dangerously-skip-permissions"].stderr
+        assert "--model takes" in refused["run --model=-p"].stderr  # the = spelling gets past argparse
+        assert "--model takes" in refused["run --model=--settings=x"].stderr
         assert "--effort takes" in refused["run --effort turbo"].stderr
         assert "--autocompact takes" in refused["run --autocompact 50"].stderr
         assert "A shutdown resumes no chat" in refused["plan --shutdown --model fable"].stderr
@@ -143,9 +151,15 @@ def test_a_switch_reports_what_it_could_not_change_and_leaves_the_calling_chat_a
         pids = {name: world.record(name)["pid"] for name in ("API", "HUB")}
         for name in ("WEB", "LOBBY", "API"):
             world.answer(name, "ready")
-    with when("HUB runs a switch to fable at ultracode effort"):
-        started, report, results = world.run_to_end("--model", "fable", "--effort", "ultracode",
-                                                    "--caller", SESSIONS["HUB"], "--wait", "0.1")
+    with when("HUB reads the plan for a switch to fable at ultracode effort"):
+        switch = ("--model", "fable", "--effort", "ultracode")
+        plan = {row["name"]: row for row in
+                json.loads(world.restart("plan", *switch, "--caller", SESSIONS["HUB"], "--json").stdout)}
+    with then("only WEB and LOBBY get the switch, and API and HUB keep the flags they were started with"):
+        assert plan["WEB"]["flags"] == ["--model", "fable", "--effort", "ultracode"]
+        assert plan["API"]["flags"] == plan["HUB"]["flags"] == ["--model", "opus", "--effort", "high"]
+    with when("HUB runs the switch"):
+        started, report, results = world.run_to_end(*switch, "--caller", SESSIONS["HUB"], "--wait", "0.1")
     with then("WEB and LOBBY come back on fable at ultracode"):
         assert results["WEB"] == "back" and results["LOBBY"] == "back"
         resumed = resumed_args(world, started)
@@ -162,3 +176,37 @@ def test_a_switch_reports_what_it_could_not_change_and_leaves_the_calling_chat_a
     with and_("the report says what was asked, and that ultracode must be checked by hand"):
         assert "Switch asked: model fable, effort ultracode." in report
         assert "can not read back --effort ultracode" in report
+
+
+def test_a_switch_reaches_a_calling_chat_named_by_only_with_auto_a_1m_model_and_its_tab_gone(world):
+    with given("DOCS, WEB and HUB, the calling chat, run in tmux on opus at high effort, and WEB is busy"):
+        for name in ("DOCS", "WEB", "HUB"):
+            world.start(name, "tmux")
+        set_busy(world, "WEB")
+        for name in ("DOCS", "WEB"):
+            world.answer(name, "ready")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB runs a switch to opus[1m] at max effort in auto mode with an upgrade, names itself with --only, "
+              "and the run has stopped DOCS and waits on busy WEB"):
+        # with an upgrade every chat stays down until all are stopped, so DOCS can be resumed by hand first
+        begun = world.begin("--only", "DOCS,WEB,HUB", "--model", "opus[1m]", "--effort", "max", "--auto",
+                            "--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+    with and_("the user resumes DOCS by hand on its old flags, exits HUB by hand and closes HUB's tab"):
+        world.type("DOCS", f"cd {world.home.work} && claude --resume {SESSIONS['DOCS']} -n DOCS")
+        wait_for(lambda: "DOCS: back, resumed by hand" in run_log(begun), "the run to see DOCS back")
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.close_tab("HUB")
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    new = ["--permission-mode", "auto", "--model", "opus[1m]", "--effort", "max"]
+    with then("WEB comes back on the switch, in auto mode, with the [1m] name as one word"):
+        assert results["WEB"] == "back"
+        assert flags_of(resumed_args(world, started)["WEB"], SESSIONS["WEB"], "WEB") == new
+    with and_("HUB, named by --only, comes back in the background on the same switch, though its tab was gone"):
+        assert results["HUB"].endswith("in the background because its tab was gone")
+        assert flags_of(resumed_session(world, started, SESSIONS["HUB"]), SESSIONS["HUB"]) == new
+        assert world.row("HUB")["pid"] != hub_pid
+    with and_("DOCS, back by hand on its old flags, is named as having missed the switch"):
+        assert results["DOCS"] == "back, resumed by hand, without the switch"

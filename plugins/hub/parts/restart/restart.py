@@ -203,7 +203,7 @@ AUTO = ["--permission-mode", "auto"]
 MODE_FLAGS = {"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
 # A switch may set these three flags and nothing else, so it can never widen what a chat may do.
 SWITCH = ("model", "effort", "autocompact")
-MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\[1m\])?")  # opus[1m] asks for the 1M window
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultracode")
 COMPACT = re.compile(r"([0-9]{1,7})([kKmM]?)")
 COMPACT_FLOOR = 100000  # Claude Code takes auto or a window of at least this many tokens
@@ -1179,6 +1179,11 @@ class Run:
         self.report(self.rows)
         return self.results[row["name"]]
 
+    def missed_switch(self, result):
+        """The result of a chat that came back without this run's resume line, so on its old flags. With a
+        switch asked, it says the chat missed it."""
+        return result + (", without the switch" if switch_of(self.options) else "")
+
     def watch_stopped(self):
         """About every WATCH seconds, look at each chat that is down: a closed tab, or a chat back by hand, shows now."""
         if self.shutdown or time.time() < self.watched + WATCH:
@@ -1191,7 +1196,7 @@ class Run:
             now = self.row_now(row)
             if now and now.get("pid") != row["pid"]:
                 self.forget(row)
-                self.results[row["name"]] = "back, resumed by hand"
+                self.results[row["name"]] = self.missed_switch("back, resumed by hand")
                 log(f"{row['name']}: back, resumed by hand")
                 changed = True
             elif self.where_now(row) is None:
@@ -1329,8 +1334,8 @@ class Run:
             log(f"{row['name']}: its tab is gone, but it already runs again (pid {where['pid']}), so it was "
                 "left there")
             self.forget(row)
-            return f"back, it already ran again as {where['name'] or row['name']} (pid {where['pid']}), " \
-                   "so no second copy was started"
+            return self.missed_switch(f"back, it already ran again as {where['name'] or row['name']} "
+                                      f"(pid {where['pid']}), so no second copy was started")
         log(f"{row['name']}: its tab is gone, so it is resumed in the background")
         row["kind"] = "background"
         result = self.resume_background(row, prompt, seconds)
@@ -1611,7 +1616,7 @@ class Run:
         if row["session"] not in self.stopped:  # it exited by hand
             now = self.row_now(row)
             if now and now.get("pid") != row["pid"]:
-                self.results[name] = "back, resumed by hand (the calling chat)"
+                self.results[name] = self.missed_switch("back, resumed by hand (the calling chat)")
                 log(f"{name}: back, resumed by hand")
                 return
             busy = program_in_front(row)
