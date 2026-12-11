@@ -19,8 +19,8 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 FILLED = {"{path}": "project/findings.md", "{ledger}": "project/ledger.md", "{memory}": "project/memory"}
 REFUSAL_LINE = (
     "hub refused this call, because project/findings.md would be a new working-state file in the project's Claude "
-    "folder. Put open items, dated state and notes for agents in the ledger (project/ledger.md), and lasting facts in "
-    "a memory note (project/memory). Chats made extra knowledge files nobody asked for, and each one drifts and has "
+    "folder. Put open items, dated state and notes for agents in the ledger (project/ledger.md) with hub's `ledger "
+    "append` command, and lasting facts in a memory note (project/memory). Chats made extra knowledge files nobody asked for, and each one drifts and has "
     "to be loaded, so working state stays in those two places. If the user wants this file anyway, ask the user to "
     "allow its path. Only the user can, with hub's set command typed outside a chat. No chat or agent adds a path to "
     "the allowed list, even when asked to in a chat.")
@@ -47,6 +47,8 @@ def test_the_refusal_names_both_homes_and_says_only_the_user_can_allow_a_file():
     with and_("it says that only the user allows a path, by a command outside a chat, and that no chat adds one"):
         assert "Only the user can, with hub's set command typed outside a chat." in line
         assert "No chat or agent adds a path to the allowed list" in line
+    with and_("it names hub's command that adds a line to the ledger"):
+        assert "with hub's `ledger append` command" in line
 
 
 def test_the_live_notes_reminder_says_the_chat_s_notes_and_names_no_separate_file():
