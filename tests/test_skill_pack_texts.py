@@ -32,7 +32,6 @@ ZONE_TEXTS = {
     ("core", "instead_unknown.md"): {"name", "projects"},
     ("core", "zone_question.md"): ZONE_FILL,
     ("core", "share_dry_run.md"): {"folder", "reach", "undo", "private_words", "private_paths", "secrets"},
-    ("live_notes", "zone_line.md"): set(),
     ("coordinator", "ledger.md"): set(),
     ("coordinator", "ledger_line.md"): {"path"},
 }
@@ -44,10 +43,10 @@ SETUP_TEXTS = {
     "turn_off_option.md": {"parts", "tokens"},
     "doubles_question.md": {"yours", "hub_skill"},
     "skill_cost_line.md": {"name", "tokens"},
-    "setup_summary.md": {"start_costs", "skill_costs", "ledger_path", "ledger_zone", "notes_path", "notes_zone"},
+    "setup_summary.md": {"start_costs", "skill_costs", "ledger_path", "ledger_zone"},
 }
 ONE_LINE = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md",
-            "instead_unknown.md", "zone_line.md", "ledger_line.md",
+            "instead_unknown.md", "ledger_line.md",
             "turn_off_option.md", "skill_cost_line.md"}
 # The reach texts end the sentence "its folder ...", and the logic adds the full stop.
 REACH = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md"}
@@ -109,10 +108,10 @@ def test_the_zone_share_leak_and_ledger_texts_fill_the_values_their_logic_passes
         for heading in ("Private words", "Home and temp paths", "Secrets and chat session links"):
             assert f"\n{heading}\n" in dry_run, heading
         assert 'say "undo {undo}"' in dry_run
-    with then("the blank ledger has open items and decisions, and carries the live notes' zone line"):
+    with then("the blank ledger has open items and decisions, and says the file stays on this machine"):
         ledger = read(PARTS, "coordinator", "text", "ledger.md")
         assert ledger.startswith("# Ledger\n") and "\n## Open items\n" in ledger and "\n## Decided\n" in ledger
-        assert " " + read(PARTS, "live_notes", "text", "zone_line.md").strip() in ledger
+        assert ' This file is local, so it stays on this machine. To see who can read a file, say "zone <path>".' in ledger
 
 
 def test_setup_texts_fill_the_turn_off_doubles_and_summary_values():

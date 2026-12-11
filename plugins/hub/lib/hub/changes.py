@@ -345,6 +345,9 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None):
             history.add_action("undo_take_offer", door, undoes=line["id"], part=line["part"])
             apply.run()
         return line
+    if files.is_dropped_flag(line.get("flag", "")):
+        raise ChangeError(f"{line['id']} changed {line['flag']}, which hub no longer has, so there is "
+                          "nothing to undo.")
     # Undo only while the flag still holds what this change set. Otherwise an older line
     # would overwrite a newer change.
     set_flag(line["flag"], line["old"], by="user", scope=line.get("scope", "user"), door=door, cwd=cwd,

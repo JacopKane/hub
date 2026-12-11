@@ -23,12 +23,30 @@ NEW_AGENTS = {
 GENERIC = ["no_public_steps", "report_short", "no_agents"]
 SECTIONS = {
     "researcher": ["read_only", "sources", "read_in_full", "links"],
-    "worker": ["follow_plan", "stop_when_plan_fails", "read_back"],
-    "reviewer": ["read_only", "proof", "rank_by_harm"],
+    "worker": ["follow_plan", "stop_when_plan_fails", "read_back", "tested_before_hand_back"],
+    "reviewer": ["read_only", "proof", "rank_by_harm", "untested_is_a_finding"],
     "planner": ["plan_file_only", "read_first", "plan_shape"],
-    "critic": ["security", "data_loss", "proof"],
+    "critic": ["security", "data_loss", "proof", "read_only", "untested_is_a_finding"],
 }
+ALL_TIERS = ["scout", "builder", "researcher", "worker", "reviewer", "planner", "critic"]
 MARKER = "<!-- hub:"
+SECTION = re.compile(r"<!-- hub:section (\S+) -->\n(.*?)<!-- hub:end -->", re.DOTALL)
+PROGRESS_LINES = "in progress lines as well as the report"
+HAND_BACK = ["Before you hand back a commit that will be pushed for review", "smoke run",
+             "what was not tested and why"]
+UNTESTED = ["no recorded passing test run", "what was not tested and why", "is a finding"]
+REAL_FLOW = "a few large scenarios that walk the real flow"
+# The checks each tier gained, as {section: phrases its text must hold}.
+CHECKS = {
+    "builder": {"test_first": [REAL_FLOW], "tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES]},
+    "worker": {"tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES]},
+    "critic": {"read_only": ["You are read-only.", "run only commands that read"], "untested_is_a_finding": UNTESTED,
+               "report_short": [PROGRESS_LINES]},
+    "reviewer": {"untested_is_a_finding": UNTESTED, "report_short": [PROGRESS_LINES]},
+    "researcher": {"read_in_full": ["list the open questions"], "report_short": [PROGRESS_LINES]},
+    "planner": {"plan_shape": [REAL_FLOW, "smoke run and what it leaves untested"], "report_short": [PROGRESS_LINES]},
+    "scout": {"no_public_steps": ["Never run a public step yourself", "Send the main chat the exact text or command"]},
+}
 
 
 def rows(text):
@@ -124,8 +142,8 @@ def test_each_new_agent_has_its_model_tools_and_one_marked_section_per_instructi
 
 
 def test_the_new_agent_texts_stay_generic():
-    with given("the five shipped agent files"):
-        texts = {name: read(os.path.join(PLUGIN, "parts", name, "agent.md")) for name in NEW_AGENTS}
+    with given("the seven shipped agent files, one per tier"):
+        texts = {name: read(os.path.join(PLUGIN, "parts", name, "agent.md")) for name in ALL_TIERS}
     with then("none names a private tool, a lock, live notes or a home folder path"):
         for name, text in texts.items():
             lowered = text.lower()
@@ -144,6 +162,109 @@ def test_the_shipped_agent_parts_are_off_by_default_with_no_offer_condition():
         for name, data in manifests.items():
             assert (data["kind"], data["family"], data["default"]) == ("agent", "tiers", "off"), name
             assert "offer_when" not in data, name
+
+
+# the checks each tier carries
+
+def sections_of(path):
+    """{section id: its text} of an agent file that still has its markers."""
+    return {name: body.strip() for name, body in SECTION.findall(read(path))}
+
+
+def clashes(home):
+    with open(os.path.join(home.state, "clashes.json")) as handle:
+        return json.load(handle)["clashes"]
+
+
+def test_every_tier_carries_its_new_checks_as_switches_and_keeps_its_ledger_notes(home):
+    with given("hub is installed and the user turned every tier on"):
+        home.switch_on(*[name for name in ALL_TIERS if name != "scout"])
+        home.install()
+        home.step("apply")
+        flags = home.show()["flags"]
+    for name, checks in CHECKS.items():
+        with then(f"~/.claude/agents/hub-{name}.md links to the shipped file, with each new check in its own section"):
+            link = agent_link(home, name)
+            assert os.readlink(link) == os.path.join(home.plugin, "parts", name, "agent.md")
+            assert front_matter(link)["name"] == name
+            sections = sections_of(link)
+            for section, phrases in checks.items():
+                for phrase in phrases:
+                    assert phrase in sections[f"{name}.instructions.{section}"], (name, section, phrase)
+        with and_("each section is a switch that runs by default, and the ledger notes section is still there"):
+            assert f"{name}.instructions.chat_notes" in sections
+            for section in sections:
+                assert flags[section]["runs"], section
+
+
+def test_critic_on_xhigh_and_planner_on_max_keep_their_names_tools_and_every_section(home):
+    with given("hub is installed and the user turned critic and planner on"):
+        home.switch_on("critic", "planner")
+        home.install()
+    with when("the user sets critic.effort to xhigh and planner.effort to max"):
+        home.step("set", "critic.effort", "xhigh")
+        home.step("set", "planner.effort", "max")
+    for name, effort in (("critic", "xhigh"), ("planner", "max")):
+        link = agent_link(home, name)
+        with then(f"hub-{name}.md points at a built copy that says effort {effort}, with the shipped name and tools"):
+            assert os.readlink(link) == os.path.join(home.state, "built", "agents", f"{name}.md")
+            head = front_matter(link)
+            assert (head["name"], head["model"], head["effort"]) == (name, "opus", effort)
+            assert head["disallowedTools"] == NEW_AGENTS[name][2]
+        with and_("the copy keeps the text of every shipped section, the new checks too, and no marker"):
+            copy = section_lines(link)
+            assert MARKER not in copy
+            for section, body in sections_of(os.path.join(PLUGIN, "parts", name, "agent.md")).items():
+                assert body in copy, section
+            for phrases in CHECKS[name].values():
+                assert all(phrase in copy for phrase in phrases)
+    with when("the user switches off critic.instructions.untested_is_a_finding"):
+        before = section_lines(agent_link(home, "critic"))
+        home.step("off", "critic.instructions.untested_is_a_finding")
+    with then("the critic copy drops that section only, and keeps effort xhigh and the name critic"):
+        after = section_lines(agent_link(home, "critic"))
+        dropped = sections_of(os.path.join(PLUGIN, "parts", "critic", "agent.md"))[
+            "critic.instructions.untested_is_a_finding"]
+        assert dropped in before and dropped not in after
+        assert [line for line in after.splitlines() if line.strip()] == \
+            [line for line in before.splitlines() if line.strip() and line != dropped]
+        head = front_matter(agent_link(home, "critic"))
+        assert (head["name"], head["effort"]) == ("critic", "xhigh")
+
+
+def test_hubs_builder_takes_over_by_name_when_the_users_own_file_goes_and_steps_back_when_it_returns(home):
+    mine = os.path.join(home.root, ".claude", "agents", "builder.md")
+    text = "---\nname: builder\ndescription: My builder\nmodel: opus\n---\n\nMine.\n"
+    link = agent_link(home, "builder")
+    clash = {"part": "builder", "tool": "claude_code", "path": mine, "skipped": link}
+    with given("the user's own ~/.claude/agents/builder.md has the name builder, and the user turned hub's builder on"):
+        os.makedirs(os.path.dirname(mine))
+        with open(mine, "w") as handle:
+            handle.write(text)
+        home.switch_on("builder")
+        home.install()
+        home.step("apply")
+    with then("hub makes no hub-builder.md, and clashes.json names the user's file"):
+        assert not os.path.lexists(link)
+        assert clashes(home) == [clash]
+    with when("the user's file is removed and apply runs"):
+        os.remove(mine)
+        home.step("apply")
+    with then("hub-builder.md is made with the name builder, its model and effort, and the hand-back check"):
+        assert os.path.islink(link)
+        head = front_matter(link)
+        assert (head["name"], head["model"], head["effort"]) == ("builder", "opus", "high")
+        assert all(phrase in read(link) for phrase in HAND_BACK)
+    with and_("clashes.json is empty"):
+        assert clashes(home) == []
+    with when("the user's file comes back and apply runs"):
+        with open(mine, "w") as handle:
+            handle.write(text)
+        home.step("apply")
+    with then("hub-builder.md is gone, the user's file is as it was, and clashes.json names it again"):
+        assert not os.path.lexists(link)
+        assert read(mine) == text
+        assert clashes(home) == [clash]
 
 
 CALL_IDS = itertools.count(1)
@@ -176,11 +297,11 @@ def test_a_handler_that_names_an_unknown_tool_to_run_in_is_a_tree_error(home):
     with given("hub is installed"):
         home.install()
     with when("a manifest's handler says it runs in a tool hub does not know"):
-        home.edit_manifest("live_notes", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
+        home.edit_manifest("chat_names", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
         result = home.step("apply", check=False)
     with then("apply stops and names the part and the field"):
         assert result.returncode == 1
-        assert "live_notes" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
+        assert "chat_names" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
 
 
 # the context budget
