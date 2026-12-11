@@ -97,16 +97,16 @@ def test_the_user_answers_two_rows_by_name_in_one_message_and_the_third_stays_op
         assert (deck["state"], deck["answer"], deck["pick"], deck["by"]) == ("answered", "swap it.", "swap it", TYPED)
         assert (retry["state"], retry["answer"], retry["by"]) == ("answered", "five and tell them today", TYPED)
         assert "pick" not in retry
-    with and_("the coordinator gets one forward line each, in the user's words, with reopen as the undo"):
+    with and_("the coordinator gets one forward line each, in the user's words and lines, with reopen as the undo"):
         assert f'The waiting row "deck order" of WEB is answered, and {TYPED} recorded it.' in context
         assert f'"From the user ({local(T)}, needs you "deck order"): swap it."' in context
-        assert 'needs you "retry limit"): five and tell them today"' in context
+        assert 'needs you "retry limit"): five\nand tell them today"' in context
         assert 'board task reopen "deck order" --chat "WEB"' in context
         assert 'board task reopen "retry limit" --chat "WEB"' in context
-    with and_("the third row stays open, and the still-open line names it with the typed time"):
+    with and_("the third row stays open, the still-open line names it, and no typed time follows an answer"):
         assert states(home, "WEB")["font choice"] == "needs_you"
-        assert f'The user typed this message at {local(T)}. The rows still waiting on the user are "font choice" (WEB).' \
-            in context
+        assert 'The rows still waiting on the user are "font choice" (WEB).' in context
+        assert "The user typed this message at" not in context
     with when("the match was wrong, and LOBBY runs the undo"):
         in_chat(home, lobby, "board", "task", "reopen", "retry limit", "--chat", "WEB")
     with then("the row waits on the user again with no answer"):
@@ -207,8 +207,75 @@ def test_only_the_users_own_typed_message_in_the_coordinator_answers_and_nothing
         assert row(home, "WEB", "font choice")["by"] == "WEB"
     with when("the user types once more, with no row open"):
         quiet = typed(chats, "thanks")
-    with then("no answer line comes at all"):
+    with then("only the typed time comes, with no answer or still-open line"):
+        assert f"The user typed this message at {local(T)}." in quiet
         assert "still waiting" not in quiet and "is answered" not in quiet
+
+
+def ledger_path(home, name):
+    return os.path.join(home.state, "board", "tasks", SESSIONS[name] + ".json")
+
+
+def test_an_answer_reaches_its_chat_whole_and_never_goes_to_the_wrong_row(home, chats):
+    whole = "swap it" + ", and keep the old cover" * 30
+    with given("LOBBY is the coordinator, and WEB asks two rows"):
+        lobby, web = start(home, chats)
+        ask(home, web, "deck order", "swap it", "keep it")
+        ask(home, web, "retry limit", "three", "five")
+    with when("the user types an answer of more than 600 characters over two lines"):
+        context = typed(chats, f"deck order: {whole}\nthen tell the team")
+    with then("the row keeps a short copy, and the forward line carries every word, line break included"):
+        kept = row(home, "WEB", "deck order")["answer"]
+        assert len(kept) == 600 and kept.endswith("…")
+        assert f'needs you "deck order"): {whole}\nthen tell the team"' in context
+    with when("a step outside any chat, such as the user's own terminal, records a long answer"):
+        forward = home.step("board", "task", "answer", "retry limit", "five" + ", then wait an hour" * 40).stdout
+    with then("the forward line names an unknown chat as the one who recorded it, never a chat on the board"):
+        assert 'The waiting row "retry limit" of WEB is answered, and an unknown chat recorded it.' in forward
+        assert row(home, "WEB", "retry limit")["by"] == "an unknown chat"
+    with and_("it carries every word too"):
+        assert "five" + ", then wait an hour" * 40 + '"' in forward
+    with given("WEB asks two more rows, and a line the coordinator gets fails after the match"):
+        ask(home, web, "font choice", "serif", "sans")
+        ask(home, web, "budget cap", "low", "high")
+        still_open = os.path.join(home.plugin, "parts", "coordinator", "text", "answer_still_open.md")
+        os.rename(still_open, still_open + ".gone")
+    with when("the user answers one of them by name"):
+        failed = typed(chats, "font choice: serif")
+    with then("the row is not marked answered, since its chat would never get the words"):
+        assert row(home, "WEB", "font choice")["state"] == "needs_you" and "is answered" not in failed
+    with when("the line works again, and the user answers once more"):
+        os.rename(still_open + ".gone", still_open)
+        answered = typed(chats, "font choice: serif")
+    with then("the row is answered, and its forward line comes"):
+        assert row(home, "WEB", "font choice")["state"] == "answered" and "is answered" in answered
+    with when("API asks a row of the same name, and LOBBY tries to reopen WEB's answered one"):
+        api = chats.start("API", title="API", live=True, commands=True)
+        ask(home, api, "font choice", "serif", "sans")
+        code, _, err = in_chat(home, lobby, "board", "task", "reopen", "font choice", "--chat", "WEB", check=False)
+    with then("the reopen is refused with its reason, so two waiting rows never share a name"):
+        assert code == 1 and "did not reopen" in err and '"font choice" (API)' in err
+        assert row(home, "WEB", "font choice")["state"] == "answered"
+    with when("a ledger written by hand, as an older hub could, holds a second waiting row of that name"):
+        twin = dict(row(home, "API", "font choice"), time=T)
+        with open(ledger_path(home, "DOCS"), "w", encoding="utf-8") as handle:
+            json.dump({"session": SESSIONS["DOCS"], "name": "DOCS", "tasks": [twin]}, handle)
+        shared = typed(chats, "font choice: sans")
+    with then("nothing is recorded, and the several line names both rows"):
+        assert row(home, "API", "font choice")["state"] == "needs_you"
+        assert row(home, "DOCS", "font choice")["state"] == "needs_you"
+        assert "names several waiting rows" in shared and '"font choice" (API)' in shared
+        assert '"font choice" (DOCS)' in shared and "is answered" not in shared
+    with and_("the typed time comes, since nothing was answered"):
+        assert f"The user typed this message at {local(T)}." in shared
+    with when("every row is ended, and the user types a message"):
+        in_chat(home, web, "board", "task", "drop", "budget cap")
+        in_chat(home, api, "board", "task", "drop", "font choice")
+        os.unlink(ledger_path(home, "DOCS"))
+        quiet = typed(chats, "how is the deploy going")
+    with then("the coordinator still gets the time the user typed it, and no still-open line"):
+        assert f"The user typed this message at {local(T)}." in quiet and "still waiting" not in quiet
+        assert home.errors() == "" and DASH not in quiet
 
 
 def test_a_row_put_off_leaves_the_band_and_the_waiting_lines_until_then(home, chats):

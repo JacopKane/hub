@@ -158,6 +158,10 @@ def match(text, rows, at):
     if not rows or not text.strip():
         return ("none", None)
     lines = by_lines(text, rows)
+    shared = [row for row in rows if any(same_name(row[1]["text"], named[1]["text"]) for named, _ in lines)
+              and sum(same_name(row[1]["text"], other[1]["text"]) for other in rows) > 1]
+    if shared:  # a name that two rows share, as an older hub or a hand-written ledger could leave, picks neither
+        return ("several", shared)
     if lines:
         return ("answers", [answer_of(row, "\n".join(said), text) for row, said in lines])
     named = [row for row in rows if re.search(name_pattern(row[1]["text"]), plain(text))]

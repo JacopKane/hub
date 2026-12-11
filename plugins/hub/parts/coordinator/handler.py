@@ -632,31 +632,32 @@ def row_names(rows):
 
 
 def record_answers(ledgers, answers, at):
-    """Record each answer in its chat's rows and write each changed ledger once. Returns the forward lines."""
+    """Record each answer in its chat's rows, in memory only. Returns the forward lines and the changed chats."""
     lines, changed = [], []
     for session, task, words, pick in answers:
         ledgers[session], answered = board.record_answer(ledgers[session], task, words, ANSWERED_BY, at, pick)
-        lines.append(board.answer_forward(session, answered, at))
+        lines.append(board.answer_forward(session, answered, at, words))
         changed += [] if session in changed else [session]
-    for session in changed:
-        board.write_ledger(session, ledgers[session])
-    return lines
+    return lines, changed
 
 
 def match_lines(prompt, ledgers, at):
-    """The lines for one typed prompt: a forward line per answer, else the several or the unclear line, then the
-    typed time with the rows still open."""
+    """The lines for one typed prompt and the chats whose rows changed in memory: a forward line per answer, else
+    the several or the unclear line and the typed time, then the rows still open. Nothing is written here, so a
+    line that fails leaves every row as it was."""
     outcome = needs_you.match(prompt, all_waiting_rows(ledgers), at)
-    lines = record_answers(ledgers, outcome[1], at) if outcome[0] == "answers" else []
+    lines, changed = record_answers(ledgers, outcome[1], at) if outcome[0] == "answers" else ([], [])
     if outcome[0] == "several":
         lines.append(part_text("answer_several.md", names=row_names(outcome[1])))
     still_open = needs_you.counted(all_waiting_rows(ledgers), at)
     if outcome[0] == "unclear":
         lines.append(part_text("answer_unclear.md", reply=board.clean(needs_you.plain(prompt), board.TEXT_CHARS),
                                names=row_names(still_open)))
+    if outcome[0] != "answers":
+        lines.append(part_text("answer_typed_at.md", time=mail.time_of(at)))
     if still_open:
-        lines.append(part_text("answer_still_open.md", time=mail.time_of(at), names=row_names(still_open)))
-    return lines
+        lines.append(part_text("answer_still_open.md", names=row_names(still_open)))
+    return lines, changed
 
 
 def answer_match(hook_input, flags, answer):
@@ -669,7 +670,9 @@ def answer_match(hook_input, flags, answer):
         with board.tasks_locked():
             at = board.now()
             ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
-            lines = match_lines(prompt, ledgers, at)
+            lines, changed = match_lines(prompt, ledgers, at)
+            for session in changed:  # written last, once every line is built
+                board.write_ledger(session, ledgers[session])
     except (OSError, ValueError, TypeError, KeyError):
         return
     if lines:

@@ -499,12 +499,19 @@ def record_answer(tasks, task, words, by, at, pick=None):
     return [answered if row is task else row for row in tasks], answered
 
 
-def answer_forward(session, task, at):
-    """The line that says where to send an answered row's answer, in the user's words, with reopen as the undo."""
+def without_hidden(value):
+    """The text with hidden characters gone. Line breaks and length stay, unlike clean."""
+    return "".join(character for character in str(value)
+                   if character.isspace() or unicodedata.category(character) not in HIDDEN).strip()
+
+
+def answer_forward(session, task, at, words):
+    """The line that says where to send an answered row's answer, with reopen as the undo. It carries the user's
+    words whole, line breaks included, since the row keeps only a short copy."""
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
-                           words=task["answer"])
+                           words=without_hidden(words))
 
 
 def task_mark(task):

@@ -23,7 +23,8 @@ VALUES = {
     "answer_forward.md": (COORDINATOR_TEXT, ["name", "chat", "by", "chat", "time", "name", "words", "name", "chat"]),
     "answer_several.md": (COORDINATOR_TEXT, ["names"]),
     "answer_unclear.md": (COORDINATOR_TEXT, ["reply", "names"]),
-    "answer_still_open.md": (COORDINATOR_TEXT, ["time", "names"]),
+    "answer_still_open.md": (COORDINATOR_TEXT, ["names"]),
+    "answer_typed_at.md": (COORDINATOR_TEXT, ["time"]),
     "schedule_waits.md": (COORDINATOR_TEXT, ["job"]),
     "alarm_count.md": (COORDINATOR_TEXT, ["count"]),
 }
