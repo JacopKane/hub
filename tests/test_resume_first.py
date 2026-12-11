@@ -34,6 +34,7 @@ WEB = "00000000-0000-4000-8000-0000000000b4"
 UNNAMED = "00000000-0000-4000-8000-0000000000b5"
 BILLING = "00000000-0000-4000-8000-0000000000b6"
 BROKEN = "00000000-0000-4000-8000-0000000000b7"
+AUDIT = "00000000-0000-4000-8000-0000000000b9"
 ITERM_TAB = "00000000-0000-4000-8000-0000000000c1"
 MODEL = "claude-opus-4-5"
 SENTINELS = ["zebracorn", "quokkafern", "marmotlilac", "ibexplume", "okapimint"]
@@ -237,6 +238,29 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         assert launch == {"args": ["--bg", "--resume", ORDERS, "--permission-mode", "auto", "--model", MODEL],
                           "cwd": seeded["shop"]}
         assert "ORDERS is back" in out
+
+
+def test_a_chat_closed_inside_the_transcripts_folder_comes_back_in_home(home, chats):
+    # A short project folder name, so the dashed name of the folder below stays within the file name limit
+    transcripts = os.path.join(home.root, ".claude", "projects", "-w", ORDERS)
+    os.makedirs(transcripts)
+    with given("LOBBY coordinates, and AUDIT was started inside another chat's transcripts folder and closed"):
+        lobby_coordinates(home, chats)
+        seed(home, transcripts, AUDIT, [user(AUDIT, transcripts), assistant(AUDIT, transcripts),
+                                        title(AUDIT, "AUDIT")], HOUR)
+        chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP)])
+    with when("in a plain terminal, LOBBY brings AUDIT back"):
+        launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+        env = {name: value for name, value in home.env.items() if name not in ("TERM_PROGRAM", "TMUX")}
+        code, out, err = resume_while_it_comes_back(home, chats, AUDIT, "AUDIT",
+                                                    lambda: os.path.exists(launches), env)
+    with then("it resumes in home, since a chat in the transcripts folder can reach nothing else"):
+        assert code == 0, err
+        with open(launches) as handle:
+            launch = json.loads(handle.readline())
+        assert launch == {"args": ["--bg", "--resume", AUDIT, "--permission-mode", "auto", "--model", MODEL],
+                          "cwd": home.root}
+        assert "AUDIT is back" in out
 
 
 def test_looking_first_means_no_stop(home, chats):

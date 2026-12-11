@@ -16,7 +16,7 @@ import os
 import re
 import stat
 
-from . import links, sessions
+from . import files, links, sessions
 
 TAIL_BYTES = 256 * 1024
 HEAD_BYTES = 64 * 1024
@@ -315,6 +315,16 @@ def in_projects_folder(path, projects=None):
     projects = os.path.realpath(projects or projects_folder())
     real = os.path.realpath(path)
     return real == projects or real.startswith(projects + os.sep)
+
+
+def resume_folder(session, *folders, projects=None):
+    """The folder a chat comes back in, which is the folder it started in, else the first of folders, else home.
+
+    A folder inside Claude Code's projects folder is skipped, since a chat there can reach only the transcripts.
+    `claude --resume` still finds a transcript that is filed under another project folder."""
+    candidates = (launch_folder(session, projects), *folders)
+    return next((folder for folder in candidates if folder and not in_projects_folder(folder, projects)),
+                files.home())
 
 
 def live_names(rows):

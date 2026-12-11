@@ -388,27 +388,37 @@ def test_a_chat_comes_back_in_the_folder_it_started_in_not_the_one_its_shell_mov
             assert now["cwd"] == folder
 
 
-def test_a_chat_started_in_the_transcripts_folder_comes_back_in_home(world):
+def test_a_chat_is_never_brought_back_inside_the_transcripts_folder(world):
     # A short project folder name, so the dashed name of the folder below stays within the file name limit
     transcripts = os.path.join(world.home.root, ".claude", "projects", "-work", SESSIONS["HUB"])
     os.makedirs(transcripts)
+    sub = os.path.join(world.home.work, "sub")
+    os.makedirs(sub)
     with given("API was started in tmux inside another chat's transcripts folder, and its transcript is filed there"):
         world.start("API", "tmux", cwd=transcripts)
         write_transcript(world, "API", transcripts, transcripts)
         assert world.record("API")["cwd"] == world.row("API")["cwd"] == transcripts
-        before = world.record("API")["pid"]
+    with and_("WEB runs in sub, and its newest transcript is filed under the transcripts folder from an older resume"):
+        world.start("WEB", "tmux")
+        move_shell(world, "WEB", sub)
+        write_transcript(world, "WEB", transcripts, transcripts)
+        assert world.record("WEB")["cwd"] == sub
+        before = {name: world.record(name)["pid"] for name in ("API", "WEB")}
     with when("the restart is planned"):
         planned = {row["name"]: row["cwd"] for row in json.loads(world.restart("plan", "--json").stdout)}
-    with then("API is planned in home, since a chat in the transcripts folder can reach nothing else"):
-        assert planned == {"API": world.home.root}
-    with when("API answers ready and the restart runs"):
-        world.answer("API", "ready")
+    with then("API is planned in home, since a chat in the transcripts folder can reach nothing else, "
+              "and WEB in the folder its record names"):
+        assert planned == {"API": world.home.root, "WEB": sub}
+    with when("both answer ready and the restart runs"):
+        for name in ("API", "WEB"):
+            world.answer(name, "ready")
         _started, _report, results = world.run_to_end("--wait", "0.1")
-    with then("API is back, in home"):
-        assert results == {"API": "back"}
-        now = wait_for(lambda: (world.record("API") or {}).get("pid") not in (None, before) and world.record("API"),
-                       "API's new record")
-        assert now["cwd"] == world.home.root
+    with then("API is back in home, and WEB in sub"):
+        assert results == {"API": "back", "WEB": "back"}
+        for name, folder in (("API", world.home.root), ("WEB", sub)):
+            now = wait_for(lambda name=name: (world.record(name) or {}).get("pid") not in (None, before[name])
+                           and world.record(name), f"{name}'s new record")
+            assert now["cwd"] == folder
 
 
 def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(world):
