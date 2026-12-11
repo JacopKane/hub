@@ -166,7 +166,7 @@ def test_an_armed_step_runs_while_the_calling_chat_is_down_and_one_without_its_r
         assert "After HUB stops, gap steps backup, tidy run for up to 75 s before it comes back." in planned, planned
         assert "web-step" not in planned
     with when("the restart runs"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3")
         _started, report, results = world.finish(begun)
     with then("HUB and WEB are back"):
         assert results["HUB"] == "restarted last (the calling chat): back", results["HUB"]
@@ -308,7 +308,7 @@ def test_gap_steps_are_skipped_when_the_run_or_the_switch_says_so_and_still_run_
         arm(world, {"backup": write_step(world, "backup", [python_step(str(tmp_path), "marker.py", MARKER, marker)],
                                          5)})
     with when("the restart runs with --no-gap-steps"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3", "--no-gap-steps")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3", "--no-gap-steps")
         _started, report, results = world.finish(begun)
     with then("the plan, the report and the resume prompt say the steps were skipped, and backup did not run"):
         assert "  " + skipped in run_log(begun)
@@ -319,7 +319,7 @@ def test_gap_steps_are_skipped_when_the_run_or_the_switch_says_so_and_still_run_
     with when("the restart.gap_steps switch is off and the restart runs again"):
         wait_for(lambda: world.record("HUB"), "HUB's new record")
         world.home.step("off", "restart.gap_steps")
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3")
         _started, report, results = world.finish(begun)
     with then("the steps are skipped the same way"):
         assert skipped in report and "  " + skipped in run_log(begun)
@@ -332,7 +332,7 @@ def test_gap_steps_are_skipped_when_the_run_or_the_switch_says_so_and_still_run_
         set_busy(world, "WEB")
         world.answer("WEB", "ready")
     with when("the user exits HUB by hand while the run waits on WEB"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.5")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
         wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
         world.type("HUB", "/exit")
         wait_for(lambda: not world.row("HUB"), "HUB to exit")

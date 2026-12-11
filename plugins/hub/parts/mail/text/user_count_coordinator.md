@@ -1,1 +1,1 @@
-The user has {notes} waiting. Run `{{step}} mail list user`, then open each one with `{{step}} mail read <id>` and show it to the user.
+The user has {notes} waiting. Run `{{step}} mail list user`, then open each one with `{{step}} mail read <id>` and show it to the user. Before it goes to the user, check any to-do in it at its source, and leave out one that is already done.

@@ -126,7 +126,7 @@ def test_a_calling_chat_that_ends_not_back_raises_the_alert_and_the_run_keeps_ev
         world.home.step("set", "restart.leftovers_command", lister)
         allow(world, f"Bash({lister})")
     with when("the restart runs and HUB does not come back"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3")
         started, report, results = world.finish(begun)
     with then("HUB is NOT BACK, WEB is back, and the report was written before the alert"):
         assert results["HUB"].startswith("restarted last (the calling chat): NOT BACK"), results["HUB"]
@@ -207,7 +207,7 @@ def test_with_no_extras_set_a_run_writes_only_its_usual_files_and_never_writes_o
         world.answer("WEB", "ready")
         world.home.step("off", "restart.alert")
     with when("the restart runs and HUB does not come back"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.3")
+        begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3")
         _started, report, results = world.finish(begun)
     with then("HUB is NOT BACK, with no notification and no line in its tab"):
         assert "NOT BACK" in results["HUB"]
@@ -220,7 +220,7 @@ def test_with_no_extras_set_a_run_writes_only_its_usual_files_and_never_writes_o
     with when("the progress file is set to a relative path"):
         world.home.step("set", "restart.progress_file", "band/restart.json")
         world.answer("WEB", "ready")
-        begun = world.begin("--wait", "0.1")
+        begun = world.begin("--no-upgrade", "--wait", "0.1")
         _started, report, results = world.finish(begun)
     with then("nothing is written for it, the log says why, and WEB is back all the same"):
         assert "progress file band/restart.json is not an absolute path, so no progress is written" in run_log(begun)
@@ -232,7 +232,7 @@ def test_with_no_extras_set_a_run_writes_only_its_usual_files_and_never_writes_o
             handle.write("my own notes\n")
         world.home.step("set", "restart.progress_file", notes)
         world.answer("WEB", "ready")
-        _started, report, results = world.run_to_end("--wait", "0.1")
+        _started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("the file is left byte for byte, and the report says so"):
         assert open(notes).read() == "my own notes\n"
         assert (f"Progress file left as it was, because {notes} holds something other than a restart progress "

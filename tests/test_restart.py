@@ -341,7 +341,7 @@ def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(
         for name in ("WEB", "DOCS", "API"):
             world.answer(name, "ready")
     with when("the restart runs"):
-        started, report, results = world.run_to_end("--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("WEB comes back with both flags"):
         resumed = [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "WEB"]
         assert resumed[0]["args"][:9] == ["--resume", SESSIONS["WEB"], "-n", "WEB", "--model", "opus",
@@ -372,7 +372,7 @@ def test_a_chat_with_anything_to_lose_is_held_untouched(world):
         assert plan["API"]["terminal"] == "plain"
         assert "it did not answer ready" in plan["DOCS"]["why"] and plan["DOCS"]["action"] == "leave"
     with when("the restart runs"):
-        started, report, results = world.run_to_end("--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("no chat stopped, and each is named with its reason"):
         assert steps_of(world.events(started), {"WEB", "DOCS", "API"}) == []
         assert all(world.record(name)["pid"] == pid for name, pid in pids.items())
@@ -384,7 +384,7 @@ def test_a_chat_with_anything_to_lose_is_held_untouched(world):
         assert box == ["❯ half a thought"]
     with when("asking first is switched off and only DOCS restarts"):
         world.home.step("off", "restart.ask_first")
-        started, report, results = world.run_to_end("--only", "DOCS", "--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--only", "DOCS", "--wait", "0.1")
     with then("DOCS, idle with nothing to lose, restarts without an answer"):
         assert steps_of(world.events(started), {"WEB", "DOCS", "API"}) == [("stop", "DOCS"), ("resume", "DOCS")]
         assert results["DOCS"] == "back"
@@ -397,6 +397,64 @@ def test_a_chat_with_anything_to_lose_is_held_untouched(world):
         assert not [line for line in world.events() if line["event"] == "upgrade"]
 
 
+def test_every_restart_round_upgrades_while_the_upgrade_behavior_is_on(world):
+    with given("WEB and DOCS run in tmux, answer ready, and restart.upgrade is on, as it is by default"):
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+            world.answer(name, "ready")
+    with when("the plan is read and the restart runs with no upgrade flag"):
+        planned = world.restart("plan").stdout
+        started, report, results = world.run_to_end("--wait", "0.1")
+    with then("the plan says it upgrades, and the upgrade runs once, between the last stop and the first resume"):
+        assert "plan, with Claude Code upgrade" in planned
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [
+            ("stop", "DOCS"), ("stop", "WEB"), ("upgrade", None), ("resume", "DOCS"), ("resume", "WEB")]
+        assert results["WEB"] == results["DOCS"] == "back"
+        assert "Claude Code upgrade: 2.1.319 -> 2.1.320" in report
+    with when("both answer ready again and the next round runs with --no-upgrade"):
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+        planned = world.restart("plan", "--no-upgrade").stdout
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("that round alone skips the upgrade, and each chat comes back as soon as it stopped"):
+        assert "plan, no Claude Code upgrade" in planned
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [
+            ("stop", "DOCS"), ("resume", "DOCS"), ("stop", "WEB"), ("resume", "WEB")]
+        assert results["WEB"] == results["DOCS"] == "back"
+        assert "Claude Code upgrade" not in report
+    with when("a run asks for both --upgrade and --no-upgrade"):
+        refused = world.restart("run", "--upgrade", "--no-upgrade", check=False)
+    with then("it is refused before anything is typed"):
+        assert refused.returncode != 0 and "--no-upgrade" in refused.stderr
+    with when("both answer ready, and a round of WEB alone, or of all but DOCS, is planned and run with no flag"):
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+        planned = world.restart("plan", "--only", "WEB").stdout + world.restart("plan", "--skip", "DOCS").stdout
+        started, report, results = world.run_to_end("--only", "WEB", "--wait", "0.1")
+    with then("no upgrade runs, since DOCS stays up on the old version, and the plan says why and how to force it"):
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [("stop", "WEB"), ("resume", "WEB")]
+        assert results["WEB"] == "back" and "Claude Code upgrade" not in report
+        assert planned.count("plan, no Claude Code upgrade: some chats stay up; pass --upgrade to force") == 2
+    with when("WEB answers ready again and the round of WEB alone runs with --upgrade"):
+        world.answer("WEB", "ready")
+        planned = world.restart("plan", "--only", "WEB", "--upgrade").stdout
+        started, report, results = world.run_to_end("--only", "WEB", "--upgrade", "--wait", "0.1")
+    with then("the asked-for upgrade runs, between WEB's stop and its resume"):
+        assert "plan, with Claude Code upgrade" in planned
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [
+            ("stop", "WEB"), ("upgrade", None), ("resume", "WEB")]
+        assert results["WEB"] == "back" and "Claude Code upgrade: " in report
+    with when("restart.upgrade is turned off, and both answer ready and restart with no flag"):
+        world.home.step("off", "restart.upgrade")
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+        started, report, results = world.run_to_end("--wait", "0.1")
+    with then("no round upgrades any more"):
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [
+            ("stop", "DOCS"), ("resume", "DOCS"), ("stop", "WEB"), ("resume", "WEB")]
+        assert not [line for line in world.events() if line["event"] == "upgrade" and line["time"] >= started]
+
+
 def test_a_failed_upgrade_still_resumes_every_stopped_chat_and_keeps_the_caller_up(world):
     with given("API runs in the background, WEB and HUB in tmux, and DOCS says its tests must finish"):
         world.start("API", "background")
@@ -406,10 +464,10 @@ def test_a_failed_upgrade_still_resumes_every_stopped_chat_and_keeps_the_caller_
             world.answer(name, "ready")
         world.answer("DOCS", "hold", "the tests still run")
         hub_pid = world.record("HUB")["pid"]
-    with and_("the Claude Code upgrade will fail"):
+    with and_("restart.upgrade is on, as it is by default, and the Claude Code upgrade will fail"):
         open(os.path.join(world.chats, "update-fails"), "w").close()
-    with when("HUB runs the restart with --upgrade"):
-        started, report, results = world.run_to_end("--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.1")
+    with when("HUB runs the restart with no upgrade flag"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1")
     with then("API and WEB still come back, each in its own mode"):
         assert steps_of(world.events(started), {"API", "WEB", "DOCS", "HUB"}) == [
             ("stop", "API"), ("stop", "WEB"), ("upgrade", None), ("resume", "API"), ("resume", "WEB")]
@@ -433,7 +491,7 @@ def test_a_background_chat_is_stopped_only_when_its_work_is_done_or_it_let_the_w
             world.answer(name, "ready")
         pids = {name: world.row(name)["pid"] for name in ("API", "LOBBY")}
     with when("the restart runs"):
-        started, report, results = world.run_to_end("--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("neither chat is stopped, and each is named with its reason"):
         assert steps_of(world.events(started), {"API", "LOBBY"}) == []
         assert all(world.row(name)["pid"] == pid for name, pid in pids.items())
@@ -445,7 +503,7 @@ def test_a_background_chat_is_stopped_only_when_its_work_is_done_or_it_let_the_w
         world.answer("LOBBY", "ready")
         world.status("LOBBY", "idle")
         wait_for(lambda: world.row("LOBBY").get("status") == "idle", "LOBBY's row to show a status")
-        started, report, results = world.run_to_end("--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("both are stopped and come back in the background"):
         assert steps_of(world.events(started), {"API", "LOBBY"}) == [
             ("stop", "API"), ("resume", "API"), ("stop", "LOBBY"), ("resume", "LOBBY")]
@@ -472,7 +530,7 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
     with then("the old answer does not count, so WEB is still to be asked and may not stop its work"):
         assert plan["WEB"]["why"] == "it is asked first" and plan["WEB"]["jobs_may_stop"] is False
     with when("the restart runs"):
-        started, report, results = world.run_to_end("--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("WEB is left running, because it did not answer ready in this round"):
         assert steps_of(world.events(started), {"WEB", "DOCS"}) == []
         assert results["WEB"] == "it did not answer ready" and world.record("WEB")["pid"] == pids["WEB"]
@@ -490,11 +548,13 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
     with when("the next restart runs"):
         started, report, results = world.run_to_end("--wait", "0.1")
     with then("WEB's answer went with the run that was cut off, so WEB is left running as a chat that did not answer"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+      with then("WEB's answer went with the run that was cut off, so WEB is left running"):
         assert steps_of(world.events(started), {"WEB", "DOCS"}) == []
         assert results["WEB"] == "it did not answer ready" and world.record("WEB")["pid"] == pids["WEB"]
     with when("WEB answers ready in this round, and the restart runs"):
         world.answer("WEB", "ready")
-        started, report, results = world.run_to_end("--only", "WEB", "--wait", "0.1")
+        started, report, results = world.run_to_end("--no-upgrade", "--only", "WEB", "--wait", "0.1")
     with then("WEB restarts"):
         assert steps_of(world.events(started), {"WEB"}) == [("stop", "WEB"), ("resume", "WEB")]
         assert results["WEB"] == "back"
@@ -1000,20 +1060,23 @@ def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_
             ("API", "stop"), ("DOCS", "stop"), ("LOBBY", "stop"), ("WEB", "stop"), ("HUB", "stop")]
         assert not [line for line in world.events() if line["event"] in ("stop", "sent")]
         assert len(os.listdir(os.path.join(world.home.state, "restart", "answers"))) == 4
-    with when("a shutdown is asked for with --upgrade, or with --auto"):
+    with when("a shutdown is asked for with --upgrade or with --auto, or planned with --no-upgrade"):
         refused = [world.restart("shutdown", flag, "--caller", SESSIONS["HUB"], check=False) for flag in
                    ("--upgrade", "--auto")]
+        refused.append(world.restart("plan", "--shutdown", "--no-upgrade", "--caller", SESSIONS["HUB"], check=False))
     with then("each is refused before anything is typed, and no run folder is made"):
-        assert [result.returncode for result in refused] == [1, 1]
+        assert [result.returncode for result in refused] == [1, 1, 1]
         assert "--upgrade" in refused[0].stderr and "--auto" in refused[1].stderr
+        assert "--no-upgrade" in refused[2].stderr
         assert all("Nothing was done" in result.stderr for result in refused)
         assert not [line for line in world.events() if line["event"] in ("stop", "sent", "upgrade")]
         assert not [name for name in os.listdir(os.path.join(world.home.state, "restart")) if name[:1].isdigit()]
-    with when("the shutdown runs"):
+    with when("the shutdown runs, while restart.upgrade is on, as it is by default"):
         started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1", verb="shutdown")
     with then("each safe chat gets the stop, HUB last, and none comes back and nothing upgrades"):
         assert steps_of(world.events(started), {"WEB", "DOCS", "API", "LOBBY", "HUB"}) == [
             ("stop", "DOCS"), ("stop", "LOBBY"), ("stop", "WEB"), ("stop", "HUB")]
+        assert "Claude Code was not upgraded" in report and "Claude Code upgrade" not in report
         for name in ("WEB", "DOCS", "LOBBY", "HUB"):
             assert not world.row(name)
     with and_("WEB's pane, DOCS's iTerm tab and HUB's pane are closed, each by its own id"):
