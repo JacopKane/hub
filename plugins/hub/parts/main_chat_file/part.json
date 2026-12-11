@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "main_chat_file",
+  "family": "rules",
+  "kind": "rule",
+  "default": "on",
+  "never_offered": true,
+  "runs_in": [
+    "claude_code"
+  ],
+  "cost": "start text",
+  "text_from_option": "main_chat_file.path",
+  "does": "Adds a file of your own to the start text of each main chat, after hub's own start text. Agents never get it.",
+  "children": [
+    {
+      "id": "path",
+      "kind": "option",
+      "type": "text",
+      "default": "~/.claude/main-chat.md",
+      "privacy": "guard",
+      "does": "The file to add. Only your own settings choose it, never a repo's."
+    }
+  ]
+}

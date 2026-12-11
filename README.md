@@ -94,7 +94,7 @@ More agents is not always better. For work that goes step by step, one chat ofte
 
 ## Start small
 
-Nine parts start on, and the rest wait for you. The nine are the coordinator, mail, the status band, the pull request rules, GIFs for pull requests, scout, setup and tuning, remote control, and core, which holds the settings. hub's own list leaves core out of its count.
+Ten parts start on, and the rest wait for you. The ten are the coordinator, mail, the status band, the pull request rules, GIFs for pull requests, scout, setup and tuning, remote control, the main chat file, and core, which holds the settings. hub's own list leaves core out of its count.
 
 On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn on more parts. After that, the tuner may turn off what you keep going past and offer a part you may need. It never turns a part on by itself.
 
@@ -172,7 +172,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 28 parts and one planned part, and how they start</summary>
+<summary>Core, 29 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -183,6 +183,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | "turn off pr_gif" |
 | path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | off | "turn on the path rules" |
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | "turn on the working rules" |
+| main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` unless you set another path. Subagents never get it, so rules that only the main chat needs stay out of their context. While the default path holds no file, it adds nothing and the doctor stays quiet. Teammates in split panes are not tested | on | "turn off the main chat file" |
 | pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
 | own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | "turn on own repos" |
 | setup_guard | For hub maintainers. Once you set its hub_repo option, it stops a commit or push that puts a new hook, script, agent, command or shared skill into your personal Claude config repo, unless the commit says why the change is personal. Without hub_repo it does nothing | on | "turn off the setup guard" |

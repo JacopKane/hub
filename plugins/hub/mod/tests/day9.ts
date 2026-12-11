@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 12,
-    "parts_total": 29,
+    "parts_on": 13,
+    "parts_total": 30,
     "start_text": 2980
   },
   "strip": [
@@ -511,8 +511,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "rules",
-      "parts_on": 2,
-      "parts_total": 6,
+      "parts_on": 3,
+      "parts_total": 7,
       "parts": [
         {
           "id": "hub_style",
@@ -544,6 +544,23 @@ export const DAY9: HubScreen = /* json */ {
           "relevant": true,
           "hidden_because": null,
           "cost": "",
+          "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "main_chat_file",
+          "name": "main_chat_file",
+          "depth": 0,
+          "does": "Adds a file of your own to the start text of each main chat, after hub's own start text. Agents never get it.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "start text",
           "next_session": true,
           "stage": null,
           "children": []

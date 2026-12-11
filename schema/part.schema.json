@@ -102,6 +102,10 @@
       "type": "string",
       "description": "A text file in the part's folder, for an instruction."
     },
+    "text_from_option": {
+      "type": "string",
+      "description": "The id of a text option that holds the path of a file of the user's own, used as the start text instead of a text file."
+    },
     "privacy": {
       "enum": [
         "guard",
@@ -362,6 +366,10 @@
         "text": {
           "type": "string",
           "description": "A text file in the part's folder, for an instruction."
+        },
+        "text_from_option": {
+          "type": "string",
+          "description": "The id of a text option that holds the path of a file of the user's own, used as the start text instead of a text file."
         },
         "privacy": {
           "enum": [
