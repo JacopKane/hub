@@ -200,6 +200,11 @@ def is_alive(data):
     return bool(data) and alive(data.get("pid"), data.get("start"))
 
 
+def live_coordinators():
+    """The records of the running chats marked as the coordinator, in record order."""
+    return [data for data in records() if data.get("coordinator") and is_alive(data)]
+
+
 # the listing
 
 def doctor_line(text):

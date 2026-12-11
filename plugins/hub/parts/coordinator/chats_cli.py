@@ -15,7 +15,8 @@ lists nothing, since it can not tell which chats run.
 
 `chats resume` brings one back under its own name, in its own folder, with its
 last permission mode and model. In tmux it opens a new window next to the
-caller's pane, and in iTerm a new tab next to the caller's tab. Anywhere else,
+caller's pane, and in iTerm a new tab next to the caller's tab, both behind
+the tab the user has in front, so the view stays where it was. Anywhere else,
 or when no tab opens, it resumes in the background. It waits until the chat
 listing shows the chat and prints where to send the work. A chat counts as
 running when a live row has its session, in the background too and under any
@@ -302,8 +303,7 @@ def shut_down(ready, restart_path):
         for session, name in ready:
             current = idle_chats.acted(current, session, name, "dispose")
         files.write_json(path, current)
-    caller = next((data["session"] for data in sessions.records()
-                   if data.get("coordinator") and sessions.is_alive(data)), None)
+    caller = next((data["session"] for data in sessions.live_coordinators()), None)
     command = [sys.executable, "-I", restart_path, "shutdown", "--only", ",".join(name for _, name in ready),
                *(["--caller", caller] if caller else [])]
     result = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
