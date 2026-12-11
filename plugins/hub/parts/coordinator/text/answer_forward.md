@@ -1,0 +1,1 @@
+The waiting row "{name}" of {chat} is answered, and {by} recorded it. Send {chat} the answer as "From the user ({time}, needs you "{name}"): {words}". If it answered the wrong row, undo it with `{{step}} board task reopen "{name}" --chat "{chat}"`.

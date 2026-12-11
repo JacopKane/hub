@@ -1,0 +1,185 @@
+"""The rules for rows that wait on the user, as pure functions.
+
+A waiting row has a short name the user types to answer it, such as "deck order". The name rules keep that
+answer clear. A name is 1 to MAX_NAME_WORDS plain words, never a bare reply such as yes, never only digits, and
+never the same as or inside the name of another open row.
+
+match reads one typed message against the waiting rows. A line that starts with a row's name answers that row,
+and the lines after it belong to the same answer. Otherwise a message that names exactly one row answers it, and
+a message that names several answers none. A row put off with until is answered only by its name until that
+time. A bare reply such as yes never picks a row. A short reply that is the label of one decision's option
+answers that decision, but an approval's label never does.
+"""
+import re
+
+MAX_NAME_WORDS = 6
+HEADER_CHARS = 12
+SHORT_REPLY_WORDS = 8  # a reply this short or shorter may be an option's label
+LINE_START = r"^[\s\"'*>-]*"  # marks a line may start with before a row's name, such as a quote or a list dash
+DASHES = chr(0x2013) + chr(0x2014)  # the en and em dash, by code point so the source holds neither
+SEPARATOR = re.compile(r"^[\s:,;.\->" + DASHES + "]*")  # what may come between a row's name and its answer
+YES = {
+    "yes", "y", "yep", "yeah", "yup", "ok", "okay", "k", "go", "go ahead", "do it", "sure", "fine", "sounds good",
+    "agreed", "approve", "approved", "recommended", "the recommended one", "recommended one", "first", "the first one",
+    "first one", "lgtm", "ship it",
+}
+NO = {"no", "nope", "n", "hold", "skip", "not now", "later", "wait", "stop"}
+POLITE = re.compile(r"\s+(?:please|pls|thanks|thank you|thx)$")
+NAME_CHARS = re.compile(r"^[\w' -]+$")
+
+
+def plain(text):
+    """Lower case, curly quotes made straight, one space between words, no punctuation at either end."""
+    text = str(text).replace("’", "'").replace("‘", "'").lower()
+    return " ".join(text.split()).strip(" .,;:!?\"'")
+
+
+def bare(text):
+    """"yes" or "no" when the text is only a bare reply of that kind, else None."""
+    text = POLITE.sub("", plain(text)).strip(" .,;:!?")
+    return "yes" if text in YES else "no" if text in NO else None
+
+
+def name_pattern(name):
+    """A pattern that finds the name as whole words, with any spacing between them."""
+    return r"(?<![\w])" + r"\s+".join(re.escape(word) for word in plain(name).split()) + r"(?![\w])"
+
+
+def same_name(one, other):
+    return plain(one) == plain(other)
+
+
+def overlaps(name, other):
+    """Whether one name sits inside the other, so a typed answer could name both."""
+    return bool(re.search(name_pattern(name), plain(other)) or re.search(name_pattern(other), plain(name)))
+
+
+def name_problem(name, open_names):
+    """Why the name can not name a waiting row, as a short key, or None when it can."""
+    words = plain(name).split()
+    if not words:
+        return "empty"
+    if len(words) > MAX_NAME_WORDS or not NAME_CHARS.match(plain(name)):
+        return "words"
+    if bare(name):
+        return "bare"
+    if all(word.isdigit() for word in words):
+        return "digits"
+    if any(overlaps(name, other) for other in open_names):
+        return "taken"
+    return None
+
+
+def option_of(label, leads, preview=None):
+    """One option of a waiting row, with what it leads to and an optional preview."""
+    option = {"label": " ".join(str(label).split()), "leads": " ".join(str(leads).split())}
+    return dict(option, preview=str(preview)) if preview else option
+
+
+def ask_problem(name, question, options, header, open_names):
+    """Why a waiting row can not be added, or None when it can."""
+    return name_problem(name, open_names) or (
+        "question" if not " ".join(str(question or "").split()) else
+        "option" if not options or not all(option["label"] for option in options) else
+        "header" if header is not None and not 0 < len(header.strip()) <= HEADER_CHARS else None)
+
+
+def waiting_row(name, question, options, at, header=None, approval=False, asked=None):
+    """A new row that waits on the user."""
+    row = {"text": " ".join(str(name).split()), "state": "needs_you", "time": at, "from": "hub",
+           "question": " ".join(str(question).split()), "options": options,
+           "kind": "approval" if approval else "decision", "asked": asked if asked is not None else at}
+    return dict(row, header=header.strip()) if header else row
+
+
+# answers by name: rows are (session, row) pairs, and at is now
+
+def is_time(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def put_off(task, at):
+    """Whether the row waits for a later time it was put off to."""
+    return is_time(task.get("until")) and task["until"] > at
+
+
+def counted(rows, at):
+    """The waiting rows that count now: those not put off, and those whose time has come."""
+    return [(session, task) for session, task in rows if not put_off(task, at)]
+
+
+def waiting_since(task, at):
+    """When the row began to wait: when it was asked, or the time it was put off to once that time came."""
+    asked = next((task[key] for key in ("asked", "time") if is_time(task.get(key))), at)
+    return max(asked, min(task["until"], at)) if is_time(task.get("until")) else asked
+
+
+def picked(task, words):
+    """The label of the row's option that the words are, or None."""
+    return next((option["label"] for option in task.get("options") or []
+                 if plain(option.get("label", "")) == plain(words)), None)
+
+
+def named_line(line, rows, taken):
+    """(row, the words after its name) when the line starts with the name of a row not taken yet, else None."""
+    for row in rows:
+        found = re.match(LINE_START + name_pattern(row[1]["text"]), line, re.I)
+        if found and not any(row is other for other in taken):
+            return row, SEPARATOR.sub("", line[found.end():])
+    return None
+
+
+def by_lines(text, rows):
+    """[(row, its lines)] for each row whose name starts a line. The lines after a named line belong to it, and
+    the lines before the first one to none. Longer names are tried first, so one never hides inside another."""
+    longest_first = sorted(rows, key=lambda row: -len(plain(row[1]["text"])))
+    answers = []
+    for line in text.splitlines():
+        named = named_line(line, longest_first, [row for row, _ in answers])
+        if named:
+            answers.append((named[0], [named[1]]))
+        elif answers:
+            answers[-1][1].append(line)
+    return answers
+
+
+def answer_of(row, words, text):
+    """One answer as (session, row, the user's words, the picked label or None). A name with no words after it
+    takes the whole message."""
+    session, task = row
+    said = words.strip() or text.strip()
+    return session, task, said, picked(task, said)
+
+
+def match(text, rows, at):
+    """What one typed message does to the waiting rows: ("answers", [answer_of]), ("several", rows),
+    ("unclear", rows, why) with why "bare", "label" or "approval", or ("none", None). It reads, and changes nothing."""
+    text = str(text)
+    if not rows or not text.strip():
+        return ("none", None)
+    lines = by_lines(text, rows)
+    shared = [row for row in rows if any(same_name(row[1]["text"], named[1]["text"]) for named, _ in lines)
+              and sum(same_name(row[1]["text"], other[1]["text"]) for other in rows) > 1]
+    if shared:  # a name that two rows share, as an older hub or a hand-written ledger could leave, picks neither
+        return ("several", shared)
+    if lines:
+        return ("answers", [answer_of(row, "\n".join(said), text) for row, said in lines])
+    named = [row for row in rows if re.search(name_pattern(row[1]["text"]), plain(text))]
+    if len(named) == 1:
+        return ("answers", [answer_of(named[0], text, text)])
+    if named:
+        return ("several", named)
+    waiting = counted(rows, at)
+    if not waiting:
+        return ("none", None)
+    if bare(text):
+        return ("unclear", waiting, "bare")
+    if len(plain(text).split()) > SHORT_REPLY_WORDS:
+        return ("none", None)
+    labelled = [row for row in waiting if picked(row[1], text)]
+    if len(labelled) == 1 and labelled[0][1].get("kind") != "approval":
+        return ("answers", [answer_of(labelled[0], text, text)])
+    if labelled:
+        return ("unclear", labelled, "approval" if any(task.get("kind") == "approval" for _, task in labelled)
+                else "label")
+    return ("none", None)

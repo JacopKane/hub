@@ -1,1 +1,0 @@
-Keep your task line on the chat board current, so the user and the coordinator see what you are doing. When you start a task, run `{{step}} board task now "<task>"`. Add a task for later with `{{step}} board task add "<task>"`, and run `{{step}} board task done "<task>"` when you finish it. Name each task in a few words, such as "fix the login test".

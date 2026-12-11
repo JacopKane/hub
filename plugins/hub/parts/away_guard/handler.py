@@ -13,13 +13,11 @@ Claude Code only.
 import importlib.util
 import os
 
-from hub import files
+from hub import files, prompts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PART = "away_guard"
 TOOL = "AskUserQuestion"
-# Prompts that come from a session or the harness, not from the user's keyboard.
-NOT_TYPED = ("<task-notification>", "<system-reminder>", "Another Claude session")
 
 NOTE = ("{state} The question still reaches the user, but they may answer late. "
         "Keep working on what does not need the answer.")
@@ -78,7 +76,7 @@ def handle(event, hook_input, flags, answer):
         away.mark_active(prompt=False)
     elif event == "UserPromptSubmit":
         prompt = hook_input.get("prompt")
-        if not isinstance(prompt, str) or prompt.lstrip().startswith(NOT_TYPED):
+        if not isinstance(prompt, str) or not prompts.typed(prompt):
             return
         if not flags.runs(f"{PART}.release_on_return"):
             away.mark_active(prompt=True)

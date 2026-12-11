@@ -1,0 +1,1 @@
+The user's message names several waiting rows, {names}, so hub recorded nothing. Work out which words answer which row, and record each with `{{step}} board task answer "<name>" "<the user's words>"`. If a part stays unclear, ask the user in one line which row it answers.

@@ -1,0 +1,1 @@
+{count} rows wait on the user, the oldest for {oldest}, named {names}. Bring them to the user now, as descriptive question dialogs of at most 4 rows each, or as one status line that does not block. Never ask whether to ask.

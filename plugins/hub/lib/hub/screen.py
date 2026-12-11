@@ -188,8 +188,7 @@ def viewer_unread(all_flags, counts, data):
     if not is_coordinator and mail.coordinator_running(all_flags):
         return own
     if counts["stale"]:
-        data = data or board_module.load(at=board_module.now(), notice=False, unread=counts,
-                                         keep_open=board_module.close_runs(all_flags))
+        data = data or board_module.load(at=board_module.now(), notice=False, unread=counts)
     names = [card["name"] for card in data["cards"]] if data else []
     return own + board_module.unread_for_user(counts, names)
 
@@ -229,7 +228,7 @@ def board_zones(flags, all_flags=None):
     unread = 0
     wants_board = flags["runs"] and (flags["chats"] or flags["tasks"])
     counts = mail.unread_counts(all_flags, at=board_module.now())
-    data = board_module.load(unread=counts, keep_open=board_module.close_runs(all_flags)) if wants_board else None
+    data = board_module.load(unread=counts, flags=all_flags or None) if wants_board else None
     if flags["runs"] and flags["tasks"]:
         tasks = board_module.band_tasks(data)
     if flags["runs"] and flags["chats"]:

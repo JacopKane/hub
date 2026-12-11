@@ -58,7 +58,7 @@ def test_a_chats_tasks_come_from_the_ledger_and_land_in_the_right_columns(home, 
     with and_("hub board tasks shows fix under working, PR under queued and README under done"):
         columns = json.loads(home.step("board", "tasks", "--json").stdout)["columns"]
         assert {column["state"]: [(task["text"], task["chat"]) for task in column["tasks"]] for column in columns} == {
-            "needs_you": [], "working": [("fix", "WEB")], "queued": [("PR", "WEB")], "done": [("README", "DOCS")],
+            "needs_you": [], "working": [("fix", "WEB")], "queued": [("PR", "WEB")], "later": [], "done": [("README", "DOCS")],
             "closed": []}
     with and_("each command found its chat through its parent process"):
         listed = in_chat(home, web, "board", "task", "list", "--json")

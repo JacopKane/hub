@@ -29,21 +29,14 @@
     {"id": "list_agents_mirror", "kind": "behavior", "default": "on", "cost": "none",
      "does": "Keeps a copy of each ListAgents result, so the board needs no extra call."},
     {"id": "tasks", "kind": "behavior", "default": "on", "cost": "none",
-     "does": "Keeps a task list for each chat. Each chat writes its own.",
-     "children": [
-       {"id": "auto_close", "kind": "behavior", "default": "on", "text": "text/auto_closed.md", "cost": "per use",
-        "does": "A task that does not change for 7 days closes on its own and shows as closed, not done. A working task waits until its chat has also been quiet for 7 days. The chat is told once."}
-     ]},
+     "does": "Keeps the rows of each chat on the board. A row is work, needs you (a question the user answers by its name) or later (never on the band). No row closes on its own."},
     {
       "id": "instructions",
       "kind": "group",
       "does": "What the board tells each chat.",
       "children": [
-        {"id": "keep_task_line", "kind": "instruction", "default": "on", "text": "text/keep_task_line.md",
-         "cost": "start text", "does": "The chat keeps its task line and task list on the board current."},
-        {"id": "auto_close_rule", "kind": "instruction", "default": "on", "text": "text/auto_close_rule.md",
-         "needs": ["chat_board.tasks.auto_close"], "cost": "start text",
-         "does": "The chat knows that a task left unchanged for 7 days closes on its own, while the close is on."}
+        {"id": "keep_task_line", "kind": "instruction", "default": "on", "text": "text/task_kinds_line.md",
+         "cost": "start text", "does": "The chat keeps its rows on the board current, as work, needs you or later, and asks the user by a row's name."}
       ]
     }
   ]

@@ -79,6 +79,46 @@ def test_as_a_hub_user_away_when_claude_asks_me_a_question_it_reaches_me_with_at
         assert after.ran and after.context == ""
 
 
+AGENT_MESSAGES = (
+    '<agent-message from="worker">The tests pass.</agent-message>',
+    '<cross-session-message from="WEB">The build is green.</cross-session-message>',
+    '<task-notification id="job-7">The export finished.</task-notification>',
+)
+
+
+def test_a_message_from_an_agent_or_another_chat_never_counts_as_the_user_typing(home):
+    with given("away_guard is on, and Alex typed at 08:00"):
+        home.install()
+        home.step("on", "away_guard")
+        set_clock(home, "2026-03-02T08:00:00Z")
+        prompt(home, "Add the layout test, then wait for me.")
+    with when("an agent's message, another chat's message and a task notice with attributes arrive at 08:30"):
+        set_clock(home, "2026-03-02T08:30:00Z")
+        arrived = [prompt(home, words) for words in AGENT_MESSAGES]
+    with then("none of them asks the chat to judge anything"):
+        assert not any(result.context for result in arrived)
+    with when("the clock reaches 09:01, and a chat opens a dialog"):
+        set_clock(home, "2026-03-02T09:01:00Z")
+        asked = ask(home, [question()])
+    with then("Alex counts as silent since his own prompt at 08:00, since the messages were not his typing"):
+        assert reaches_with_note(asked), asked.context
+        assert "silent since" in asked.context
+
+
+def test_while_the_user_is_away_a_message_from_an_agent_or_another_chat_does_not_bring_them_back(home):
+    with given('away_guard is on, and Alex is away for "train"'):
+        home.install()
+        home.step("on", "away_guard")
+        set_clock(home, "2026-03-02T08:00:00Z")
+        home.step("away", "set", "train", "--hours", "2")
+    with when("an agent's message, another chat's message and a task notice with attributes arrive"):
+        arrived = [prompt(home, words) for words in AGENT_MESSAGES]
+    with then("no prompt asks the chat to judge whether Alex is back, and he still counts as away"):
+        assert not any(result.context for result in arrived)
+        assert "train" in home.step("away", "status").stdout
+        assert reaches_with_note(ask(home, [question()]))
+
+
 def test_quiet_hours_count_as_away_in_the_time_zone_the_user_set(home):
     with given("away_guard is on with quiet hours 22:00-07:00 in Asia/Tokyo, nine hours ahead of UTC"):
         home.install()

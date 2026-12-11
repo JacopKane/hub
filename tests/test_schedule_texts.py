@@ -20,7 +20,7 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 VALUES = {"fire": "f-0001", "attempt": 2, "title": "daily read", "work": "Read the new followers and report.",
           "event": "daily-read", "target": "READER", "cron": "4 10 * * *", "next": "2026-12-08 10:04",
           "minutes": 10, "line": "the export was empty", "reason": "its folder is gone", "slot": "2026-12-08 10:04",
-          "hours": 12, "deadline": "2026-12-09", "count": 1, "open": 0}
+          "hours": 12, "deadline": "2026-12-09", "count": 1, "open": 0, "job": "daily read"}
 PLACEHOLDERS = {
     "schedule_work.md": ["fire", "title", "attempt", "fire", "fire", "work"],
     "schedule_started.md": ["fire", "fire"],
@@ -40,6 +40,7 @@ PLACEHOLDERS = {
     "schedule_note_unreachable.md": ["target", "title", "fire", "reason", "fire", "fire"],
     "schedule_note_decision.md": ["title", "target", "slot", "deadline", "fire", "fire"],
     "schedule_start_line.md": ["count", "next", "open"],
+    "schedule_waits.md": ["job"],
 }
 REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found"}
 

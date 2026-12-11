@@ -9,7 +9,8 @@ whatever comes later. A prompt with no text counts as typed, as before.
 """
 
 NOT_TYPED = (
-    "<task-notification>",
+    "<task-notification",  # with no ">", so a tag with attributes counts too
+    "<agent-message",
     "<cross-session-message",
     "[Cross-session idle notice]",
     "<system-reminder>",
