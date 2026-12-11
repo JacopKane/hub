@@ -10,15 +10,18 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
     board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
+    board task defer <name> --until "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" [--chat <name>]
     board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
     board task list [--json] [--session <id> | --chat <name>]
 
 A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. Nothing ends a row on its
 own. done and drop end it, and so does answer, which also prints where to send
-the user's words. reopen brings an ended row back as it was. answer without
---chat looks through every chat's rows. A chat that ended keeps its rows under
-"chat ended", and --chat finds it by the name its rows kept.
+the user's words. defer puts a waiting row off until a later time. Until then
+it stays off the band and the coordinator's waiting lines, and only its name
+answers it. reopen brings an ended row back as it was. answer and defer
+without --chat look through every chat's rows. A chat that ended keeps its
+rows under "chat ended", and --chat finds it by the name its rows kept.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
@@ -34,17 +37,17 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, files, mail, needs_you, resolve, sessions  # noqa: E402
+from hub import board, files, needs_you, resolve, sessions  # noqa: E402
 
 PART = "chat_board"
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
-ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
-VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "reopen", "list")
+VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
-ENDED_KEYS = ("was", "answer", "pick", "by", "closed", "told")  # what a reopened row no longer carries
+ENDED_KEYS = ("was", "answer", "pick", "by", "closed", "told", "until")  # what a reopened row no longer carries
 NAMED = 10  # rows a refusal names, the rest as a count
 ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
+UNTIL_FORMATS = ASKED_FORMATS + ("%Y-%m-%d",)
 NO_CHAT = ("board task could not find its chat, because none of its parent processes is a chat hub knows. "
            "Name the chat with --session <id>.")
 BAD_SESSION = ("This session id has no letter, digit, - or _ in it. "
@@ -57,6 +60,7 @@ HEADER_LONG = ('hub did not add the waiting row "{name}", because its --header i
 SEVERAL = 'More than one chat has a row named "{name}" ({chats}), so nothing changed. Name the chat with --chat <name>.'
 NO_QUESTION = '"{name}" has no question, so it can not wait on the user again. Reopen it as queued, working or later.'
 BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing changed.'
+BAD_UNTIL = '--until takes a later local date or time such as "2026-01-02" or "2026-01-02 10:15", so nothing changed.'
 NEEDS_WORDS = ("board task answer needs the row's name and the user's words, "
                "such as board task answer \"deck order\" \"swap it\".")
 
@@ -145,6 +149,19 @@ def asked_time(value, at):
     raise Refused(BAD_TIME)
 
 
+def until_time(value, at):
+    """The time from --until, a local date or a date and time, which has to be later than now."""
+    for shape in UNTIL_FORMATS:
+        try:
+            when = time.mktime(time.strptime((value or "").strip(), shape))
+        except ValueError:
+            continue
+        if when > at:
+            return when
+        break
+    raise Refused(BAD_UNTIL)
+
+
 def ask(tasks, args, words, at):
     waiting = rows_where({session: rows for session, (_, rows) in board.task_ledgers().items()},
                          lambda task: task["state"] == "needs_you")
@@ -194,13 +211,14 @@ def change_rows(targets, args, words, by):
         elif args.verb == "reopen":
             home, task = one_row(ledgers, "reopen", words, lambda row: not board.is_open(row))
             reopen(ledgers[home], task, args, at)
+        elif args.verb == "defer":
+            home, task = one_row(ledgers, "defer", words, lambda row: row["state"] == "needs_you")
+            task["until"] = until_time(args.until, at)
         else:
-            name, said = args.words[0], board.clean(" ".join(args.words[1:]), board.LONG_CHARS)
+            name, said = args.words[0], " ".join(args.words[1:])
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
-            pick = {"pick": board.clean(args.pick, 80)} if args.pick else {}
-            end(task, "answered", at, answer=said, by=by, **pick)
-            printed = text(ANSWER_FORWARD, name=task["text"], chat=board.chat_name(home), by=by,
-                           time=mail.time_of(at), words=said)
+            ledgers[home], answered = board.record_answer(ledgers[home], task, said, by, at, args.pick)
+            printed = board.answer_forward(home, answered, at)
         board.write_ledger(home, ledgers[home])
     return printed
 
@@ -228,7 +246,7 @@ def targets_of(args, own):
         if not board.safe(args.session):
             raise Refused(BAD_SESSION)
         return [args.session]
-    if args.verb == "answer":
+    if args.verb in ("answer", "defer"):
         return sorted(board.task_ledgers())
     if not own:
         raise Refused(NO_CHAT)
@@ -282,6 +300,7 @@ def task_parser():
     parser.add_argument("--approval", action="store_true")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
+    parser.add_argument("--until")
     parser.add_argument("--as", dest="as_state", choices=REOPEN_AS)
     return parser
 

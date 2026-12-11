@@ -25,7 +25,7 @@ import socket
 import time
 import unicodedata
 
-from . import closed_chats, files, mail, sessions
+from . import closed_chats, files, mail, needs_you, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
@@ -55,6 +55,7 @@ LEDGER_DAYS = 7
 TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
+ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
 STRIP_LINES = 5
@@ -434,6 +435,23 @@ def closed_marker():
         return handle.read().strip()
 
 
+def record_answer(tasks, task, words, by, at, pick=None):
+    """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
+    picked option and who recorded it, and the state it had before, so reopen brings it back."""
+    picked = {"pick": clean(pick, 80)} if pick else {}
+    answered = {**task, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
+                "by": clean(by, LONG_CHARS), **picked}
+    return [answered if row is task else row for row in tasks], answered
+
+
+def answer_forward(session, task, at):
+    """The line that says where to send an answered row's answer, in the user's words, with reopen as the undo."""
+    with open(ANSWER_FORWARD, encoding="utf-8") as handle:
+        template = files.fill_step(handle.read().strip())
+    return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
+                           words=task["answer"])
+
+
 def task_mark(task):
     """The key of a task's glyph and column. A dropped or answered row shows as done, and a row the old timer
     closed as closed, never done."""
@@ -687,16 +705,19 @@ def band_tasks(data):
     """The band's task rows from every chat on the board.
 
     The tasks that wait on the user come first, then the running ones, the queue and the done ones. Later rows
-    never show. A chat that ended adds only its waiting rows, after the live chats' ones, and names no next task.
-    At most BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts.
-    None when no chat has a task.
+    never show, and neither does a waiting row put off to a later time until that time. A chat that ended adds
+    only its waiting rows, after the live chats' ones, and names no next task. At most BAND_TASK_ROWS rows, plus
+    the count of the open rows that did not fit, so a done row never counts. None when no chat has a task.
     """
     table = icons()
-    found = [(task, card) for state in BAND_TASK_ORDER for card in data["cards"]
-             for task in card.get("shown_tasks", []) if task.get("state") == state]
+    at = data.get("time") if is_number(data.get("time")) else now()
+    shown = [(card, [task for task in card.get("shown_tasks", []) if not needs_you.put_off(task, at)])
+             for card in data["cards"]]
+    found = [(task, card) for state in BAND_TASK_ORDER for card, tasks in shown
+             for task in tasks if task.get("state") == state]
     waiting = sum(1 for task, _ in found if task.get("state") == "needs_you")
     ended = [(task, dict(chat, shown_tasks=[])) for chat in data.get("ended", [])
-             for task in chat["shown_tasks"] if task.get("state") == "needs_you"]
+             for task in chat["shown_tasks"] if task.get("state") == "needs_you" and not needs_you.put_off(task, at)]
     found = found[:waiting] + ended + found[waiting:]
     if not found:
         return None
