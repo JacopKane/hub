@@ -18,6 +18,23 @@ of a private tmux server that stands in for the tab. A close script closes
 that session, killing its pane, only while it still holds the tty the script
 names, and answers CHANGED otherwise. tmux always says no
 server runs, for tests that must not reach a real tmux.
+
+iTerm's windows and the tab in front of each are in $HUB_FAKE_TOOLS/front.json,
+a list of {"sessions": [ids], "current": id} with the frontmost window first.
+Without it, iTerm has no current window. A script that asks for the current
+session of the current window gets the front window's current session.
+Each tab holds one session. A select works by position, as iTerm's loop
+does: `select each_window` moves the window at the found window's place to
+the front, and `select each_tab` makes the session at the found tab's place in
+the window now at that place the current one. `select each_session` only
+picks the pane inside its tab, as in iTerm, so it changes no current tab.
+`create tab` adds a session, on a new window of the row's tmux server, makes
+it current, brings its window to the front, and takes the write text; `select
+kept_tab` then makes the earlier one current again, and `select kept_window`
+brings back the window that was in front. A close drops the session from its
+window. With $HUB_FAKE_TOOLS/no-current-window there, iTerm has windows but no
+current window, so `set kept_window to current window` and `select
+kept_window` each stop the script unless a try holds them.
 """
 import json
 import os
@@ -92,6 +109,28 @@ if TOOL == "osascript":
     import re
     import subprocess
     script = " ".join(ARGS) + stdin
+    front = load("front.json", None)
+
+    def save_front():
+        if front is not None:
+            with open(os.path.join(FOLDER, "front.json"), "w") as handle:
+                json.dump(front, handle)
+
+    def window_of(session):
+        return next((window for window in front or [] if session in window["sessions"]), None)
+
+    no_current_window = not front or os.path.exists(os.path.join(FOLDER, "no-current-window"))
+
+    def fails_outside_try(step):
+        """Whether the script runs step with no current window and no try around it, which stops the script."""
+        return no_current_window and step in script and not re.search(r"try\s+" + step + r"\s+end try", script)
+
+    if "current session of current window" in script and "each_session" not in script:
+        if no_current_window:
+            print("execution error: Can't get current window. (-1728)", file=sys.stderr)
+            sys.exit(1)
+        print(front[0]["current"])
+        sys.exit(0)
     if "tty of" in script and "close each_session" not in script:
         # Answer the way iTerm does. `log` writes to stderr, and each line holds whatever the script puts between
         # the id and the tty. Inside a tell to iTerm2, a bare `tab` is iTerm's tab class, so it prints as the word.
@@ -150,8 +189,66 @@ if TOOL == "osascript":
         left = [row for row in load("iterm.json", []) if row[0] != wanted.group(1)]
         with open(os.path.join(FOLDER, "iterm.json"), "w") as handle:
             json.dump(left, handle)
+        window = window_of(wanted.group(1))
+        if window:
+            window["sessions"].remove(wanted.group(1))
+            if not window["sessions"]:
+                front.remove(window)
+            elif window["current"] == wanted.group(1):
+                window["current"] = window["sessions"][-1]
+            save_front()
         print("OK")
         sys.exit(0)
+    if "create tab" in script:
+        # The new tab is a new window of the row's tmux server, listed in iterm.json and made current in its
+        # iTerm window. The write text that follows goes to it.
+        if fails_outside_try("set kept_window to current window"):
+            print("execution error: Can't get current window. (-1728)", file=sys.stderr)
+            sys.exit(1)
+        made = tmux("new-window", "-d", "-P", "-F", "#{pane_id} #{pane_tty}").split()
+        rows_now = load("iterm.json", [])
+        new_session = f"ITERM-NEW{len(rows_now) + 1}"
+        if len(made) == 2:
+            rows_now.append([new_session, made[1], {"tmux": pane["tmux"], "pane": made[0]}])
+        else:
+            rows_now.append([new_session, f"/dev/ttys9{len(rows_now):02d}"])
+        with open(os.path.join(FOLDER, "iterm.json"), "w") as handle:
+            json.dump(rows_now, handle)
+        window = window_of(wanted.group(1))
+        if window:
+            kept = window["current"]
+            keeps_window = "set kept_window to current window" in script and not no_current_window
+            kept_window = front[0] if keeps_window else None
+            window["sessions"].append(new_session)
+            window["current"] = kept if "select kept_tab" in script else new_session
+            front.remove(window)  # iTerm brings the window of a new tab to the front
+            front.insert(0, window)
+            if kept_window is not None and "select kept_window" in script:
+                front.remove(kept_window)
+                front.insert(0, kept_window)
+            save_front()
+        if fails_outside_try("select kept_window"):  # the new tab stays, empty
+            print("execution error: The variable kept_window is not defined. (-2753)", file=sys.stderr)
+            sys.exit(1)
+        pane = rows_now[-1][2] if len(rows_now[-1]) > 2 else None
+    else:
+        window = window_of(wanted.group(1))
+        if window:
+            # The loop holds each_window as an index into iTerm's windows and each_tab as an index into that
+            # window's tabs, so each select acts on whatever window sits at that index when it runs.
+            place, tab = front.index(window), window["sessions"].index(wanted.group(1))
+            for step in re.findall(r"select (each_window|each_tab|each_session)\b", script):
+                at = front[place]
+                if step == "each_window":
+                    front.remove(at)
+                    front.insert(0, at)
+                elif tab < len(at["sessions"]):
+                    if step == "each_tab":  # selecting a session changes only its own tab's active pane
+                        at["current"] = at["sessions"][tab]
+                else:
+                    print("execution error: Can't get tab of window. Invalid index. (-1719)", file=sys.stderr)
+                    sys.exit(1)
+            save_front()
     text = re.search(r'write text "((?:[^"\\]|\\.)*)"( newline NO)?', script)
     key = re.search(r"write text \(character id (\d+)\) newline NO", script)
     if "contents of each_session" in script:

@@ -5,8 +5,10 @@
     type_into(location, text)   types text and Enter there (enter=False: no Enter)
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
-    open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there
-    focus(location)             brings that pane or tab to the front
+    open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there,
+                                and keeps the tab that was in front there
+    focus(location)             brings that pane or tab to the front of its terminal
+    in_front(location)          whether that pane or tab is the one the user sees in its terminal
     close(location, tty)        closes that pane or tab, only while it still holds that tty
     notify(title, text)         shows a notification with a sound on macOS; elsewhere it does nothing
     processes_on(tty)           [(pid, words)] of every process in that terminal now
@@ -244,11 +246,23 @@ def open_tab(next_to, line):
         window = _tmux(server, "display-message", "-p", "-t", next_to["pane"], "#{window_id}")  # new-window takes no pane
         if window is None or window.returncode != 0 or not window.stdout.strip():
             return False
-        made = _tmux(server, "new-window", "-a", "-t", window.stdout.strip(), "-P", "-F", "#{pane_id}")
+        made = _tmux(server, "new-window", "-d", "-a", "-t", window.stdout.strip(), "-P", "-F", "#{pane_id}")
         pane = made.stdout.strip() if made is not None and made.returncode == 0 else ""
         return bool(pane) and type_into({"kind": "tmux", "server": server, "pane": pane}, typed)
     if next_to["kind"] == "iterm":
-        return _iterm(next_to["session"], 'tell each_window to set new_tab to (create tab with default profile)\n'
+        # iTerm makes a new tab the current one and brings its window to the front, so the tab and the window that
+        # were in front are selected again before the write. iTerm can have no current window, such as after its
+        # front window closed while it sat behind another app, so both steps on that window sit in a try, and the
+        # write still runs.
+        return _iterm(next_to["session"], 'try\n'
+                                          '     set kept_window to current window\n'
+                                          '    end try\n'
+                                          '    set kept_tab to current tab of each_window\n'
+                                          '    tell each_window to set new_tab to (create tab with default profile)\n'
+                                          '    select kept_tab\n'
+                                          '    try\n'
+                                          '     select kept_window\n'
+                                          '    end try\n'
                                           f'    tell current session of new_tab to write text {_applescript_string(typed)}')
     return False
 
@@ -291,7 +305,12 @@ def screen(location):
 
 
 def focus(location):
-    """Bring the location to the front. Written for the board's go button; no v0.1 part calls it."""
+    """Bring the location to the front of its terminal: its tmux window and pane, or its iTerm window, tab and
+    session. It sends iTerm no activate.
+
+    The iTerm script selects the session and the tab before the window. The loop holds the window as an index into
+    iTerm's windows, which run front to back, so selecting the window first would move it to the front and point
+    that index at another window."""
     if not location:
         return False
     if location["kind"] == "tmux":
@@ -300,7 +319,25 @@ def focus(location):
         chosen = _tmux(server, "select-pane", "-t", pane)
         return bool(window) and bool(chosen) and window.returncode == 0 and chosen.returncode == 0
     if location["kind"] == "iterm":
-        return _iterm(location["session"], "select each_session")
+        return _iterm(location["session"], "select each_session\n    select each_tab\n    select each_window")
+    return False
+
+
+def in_front(location):
+    """Whether the location is what the user sees in its terminal: the active pane of the active window of an
+    attached tmux session, or the current session of iTerm's front window. False when that can not be read."""
+    if not location:
+        return False
+    if location["kind"] == "tmux":
+        found = _tmux(location.get("server"), "display-message", "-p", "-t", location["pane"],
+                      "#{pane_active} #{window_active} #{session_attached}")
+        if found is None or found.returncode != 0:
+            return False
+        flags = found.stdout.split()
+        return len(flags) == 3 and flags[:2] == ["1", "1"] and flags[2].isdigit() and int(flags[2]) > 0
+    if location["kind"] == "iterm":
+        found = _run(["osascript", "-e", 'tell application "iTerm2" to return id of current session of current window'])
+        return bool(found) and found.returncode == 0 and found.stdout.strip() == location["session"]
     return False
 
 

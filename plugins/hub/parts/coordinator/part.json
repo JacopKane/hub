@@ -86,6 +86,8 @@
      "does": "While the coordinator runs, a main chat that sends an agent a message with a new rule in it gets one line that asks it to add the rule to its section of the project ledger and pass it to every other running agent. A message to another chat or session, and a subagent's message, get nothing."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
+    {"id": "return_focus", "kind": "behavior", "default": "on", "needs": ["restart"], "cost": "none",
+     "does": "When hub closes the tab or pane the user sees, the view goes back to the coordinator chat, but only while one coordinator runs. hub sends iTerm no activate."},
     {
       "id": "instructions",
       "kind": "group",

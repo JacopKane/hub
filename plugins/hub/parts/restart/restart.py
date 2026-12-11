@@ -58,7 +58,9 @@ resumes none. It never upgrades, so --upgrade, --no-upgrade and --auto are refus
 anything is typed. Its run folder ends in -shutdown. After a chat exits on
 the run's own /exit, its pane or tab is closed, but only while it is still
 the one the plan saw and only a shell is in front in it, which is waited on
-for up to HUB_RESTART_CLOSE_WAIT seconds. A held chat, one that exited by
+for up to HUB_RESTART_CLOSE_WAIT seconds. When the closed tab was in view,
+the view goes back to the one coordinator chat (coordinator.return_focus).
+A held chat, one that exited by
 hand, one still running after /exit and a background chat keep their tabs,
 and a restart never closes one.
 
@@ -140,6 +142,7 @@ from hub import files, resolve, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
+RETURN_FOCUS = "coordinator.return_focus"
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
 GAP_RUNNER = os.path.join(HERE, "gap_steps.py")
@@ -248,10 +251,11 @@ CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "force_after_min
 
 
 def flag_values(cwd=None):
-    """{flag id: value or None} for the restart part and its children, None when a flag does not run."""
+    """{flag id: value or None} for the restart part, its children and coordinator.return_focus, None when a flag
+    does not run."""
     section = resolve.current(cwd)["tools"]["claude_code"]["flags"]
     found = {}
-    for flag_id in (PART, *(f"{PART}.{child}" for child in CHILDREN)):
+    for flag_id in (PART, *(f"{PART}.{child}" for child in CHILDREN), RETURN_FOCUS):
         record = section.get(flag_id) or {}
         found[flag_id] = record.get("value") if record.get("runs") else None
     return found
@@ -586,6 +590,7 @@ def plan(options, values, rows=None):
         if kind == "interactive":
             entry["flags"] = kept_flags((data or {}).get("args"))
             entry["tty"] = (data or {}).get("tty", "")
+            entry["coordinator"] = bool((data or {}).get("coordinator"))
             entry["location"] = terminal.locate(data, server, kinds) if data else None
             entry["terminal"] = entry["location"]["kind"] if entry["location"] else "plain"
             entry["shell"] = started_from_shell(entry["pid"])
@@ -1227,6 +1232,30 @@ class Run:
     def kept_tab(self):
         return ", not resumed, and its tab was left open" if self.shutdown else ""
 
+    def close_and_return(self, row):
+        """Close the chat's tab while it still holds its tty. Returns whether it closed.
+
+        When the closed tab was the one the user saw, the view goes back to the
+        coordinator, but only while coordinator.return_focus is on, exactly one
+        coordinator runs and the closed tab did not belong to a coordinator. Two
+        coordinators leave no way to tell which one the user wants, and when a
+        coordinator's tab closes, the terminal decides what shows next. A
+        calling chat that is not a coordinator still sends the view back.
+        """
+        location = row["location"]
+        coordinators = sessions.live_coordinators() if self.values.get(RETURN_FOCUS) == "on" else []
+        coordinator = coordinators[0] if len(coordinators) == 1 else None
+        was_in_front = bool(coordinator) and coordinator["session"] != row["session"] \
+            and not row.get("coordinator") and terminal.in_front(location)
+        if not terminal.close(location, row.get("tty")):
+            return False
+        if was_in_front:
+            back = terminal.locate(coordinator, self.server)
+            focused = terminal.focus(back)
+            log(f"{row['name']}: the view went back to the coordinator" if focused
+                else f"{row['name']}: the view could not go back to the coordinator")
+        return True
+
     def close_tab(self, row):
         """Shutdown only: close the tab of a chat that exited on the run's own /exit. Returns the report's note.
 
@@ -1247,7 +1276,7 @@ class Run:
                     f"({os.path.basename(job[0])})")
         elif self.where_now(row) != row["location"]:
             note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
-        elif terminal.close(row["location"], row.get("tty")):
+        elif self.close_and_return(row):
             note = "its tab was closed"
         else:
             note = "its tab was left open, because it changed or did not answer the close"
@@ -1427,7 +1456,7 @@ class Run:
                     f"({os.path.basename(job[0])})")
         elif self.where_now(row) != row["location"]:
             note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
-        elif terminal.close(row["location"], row.get("tty")):
+        elif self.close_and_return(row):
             note = "its tab was closed after the resume did not bring it back"
         else:
             note = "its tab was left open, because it changed or did not answer the close"
