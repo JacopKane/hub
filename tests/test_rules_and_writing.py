@@ -147,6 +147,59 @@ def test_the_rule_to_do_an_ordered_job_now_loads_by_default_and_turning_it_off_d
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_limits_reach_agent_briefs_and_switch_off_one_at_a_time(home):
+    flags = {"send_the_sign_in_code": "working_rules.judgement.send_the_sign_in_code",
+             "check_before_blocked": "working_rules.judgement.check_before_blocked"}
+    with given("working_rules is on, and the user never switched its judgement rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        judgement = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "judgement")
+        rules = {child["id"]: child for child in judgement["children"] if child["id"] in flags}
+        assert sorted(rules) == sorted(flags), "both rules sit under working_rules.judgement"
+        assert all(rule["default"] == "on" for rule in rules.values())
+        sign_in = text_of(home, "working_rules", os.path.basename(rules["send_the_sign_in_code"]["text"]))
+        blocker = text_of(home, "working_rules", os.path.basename(rules["check_before_blocked"]["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".judgement." in name and name not in flags.values()]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold both rules under the judgement heading, with the other judgement rules"):
+        heading = before.index(text_of(home, "working_rules", "judgement.md"))
+        assert sign_in in before and heading < before.index(sign_in)
+        assert blocker in before and heading < before.index(blocker)
+        assert all(text in before for text in other_rules)
+    with and_("the sign-in rule sends the code itself, asks only for the code, and never covers a payment"):
+        assert "SMS" in sign_in and "mTAN" in sign_in and "sends the code" in sign_in
+        assert "only for the code" in sign_in and "expires" in sign_in
+        assert "payment" in sign_in and "transfer" in sign_in and "order" in sign_in
+    with and_("it never types a password, never fetches the code from another app, and asks when a code's use is unclear"):
+        assert "never type a password" in sign_in
+        assert "Never fetch the code yourself" in sign_in
+        assert all(app in sign_in for app in ("mail", "Messages", "any other app"))
+        assert "not sure" in sign_in and "ask the user" in sign_in
+    with and_("for passwords and codes it wins over the rule to do local steps yourself"):
+        assert "wins over" in sign_in and "local steps yourself" in sign_in
+    with and_("the blocker rule checks first and tries a next step only the user ordered exactly"):
+        assert "really blocks" in blocker and "required" in blocker
+        assert "ordered that exact step" in blocker and "already ordered" not in blocker
+    with and_("it never presses any button that ends something for good just to test it, whatever its label"):
+        assert all(word in blocker for word in
+                   ("sends", "submits", "pays", "books", "confirms", "publishes", "deletes"))
+        assert "whatever its label" in blocker
+    with and_("both rules tell the main chat to pass them on in agent briefs, since agents sign in too"):
+        assert "brief of every agent" in sign_in
+        assert "brief of every agent" in blocker
+    with when("the user turns the sign-in rule off and the next chat starts"):
+        home.step("off", flags["send_the_sign_in_code"])
+        after, _ = session_start(home)
+    with then("only that rule is gone, the blocker check and every other judgement rule stay"):
+        assert sign_in not in after
+        assert blocker in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning_it_off_drops_only_that_rule(home):
     flag = "working_rules.published.reason_not_who_asked"
     with given("working_rules is on, and the user never switched its published rules one by one"):

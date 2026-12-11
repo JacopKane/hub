@@ -328,6 +328,22 @@
           "does": "Does local steps itself, and checks in each plan and before each handover that the user can do their steps from a phone."
         },
         {
+          "id": "send_the_sign_in_code",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_send_the_sign_in_code.md",
+          "cost": "start text",
+          "does": "Sends an SMS sign-in code itself and asks the user only for the code. Never types a password, fetches the code from another app or covers a payment."
+        },
+        {
+          "id": "check_before_blocked",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_check_before_blocked.md",
+          "cost": "start text",
+          "does": "Checks that a step really blocks before calling it blocked, without pressing a button that sends, pays or deletes something to test it."
+        },
+        {
           "id": "never_defer_ordered_jobs",
           "kind": "instruction",
           "default": "on",
