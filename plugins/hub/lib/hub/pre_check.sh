@@ -157,8 +157,8 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
       setup_guard)
         [ "$2" = Bash ] || return 1
         case $input in *git*|*gh*) return 1 ;; esac ;;
-      state_files)  # it acts only on a .md path, the allowed list or the allow-file command
-        case $input in *.[mM][dD]*|*state_files*|*allow-file*) return 1 ;; esac ;;
+      state_files)  # it acts only on a .md path, its own flags, the allow-file command or hub's undo
+        case $input in *.[mM][dD]*|*state_files*|*allow-file*|*undo*) return 1 ;; esac ;;
       *) return 1 ;;
     esac
   done < "$1"

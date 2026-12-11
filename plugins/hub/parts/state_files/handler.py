@@ -24,8 +24,17 @@ coordinator chat, never from its agents, and only when its --words name the
 path and are the user's own: a prompt typed in this chat, or an answer picked
 in this chat's question dialog, read from the last part of its transcript.
 Words that only an assistant wrote, or that came in a message from another
-chat, do not count. Like every hub check, this is a hint, not a boundary: a
-chat could still write hub's settings file itself.
+chat, do not count.
+
+No chat or agent lowers the guard on its own either. A shell call that runs
+hub's off or set to off on a state_files flag, or an undo that would turn one
+off or put a path back on the allowed list, is refused. The coordinator chat,
+not its agents, may run it when the user's newest message there, typed or
+picked in its dialog, names the state files guard. An on passes. The user's
+own off, set or undo, typed outside a chat, fires no hook.
+
+Like every hub check, this is a hint, not a boundary: a chat could still
+write hub's settings file itself.
 """
 import importlib.util
 import os
@@ -115,17 +124,89 @@ def allow_command():
 # the allowed list: only the user's own words add a path
 
 def list_refusal(hook_input, flags, command):
-    """The refusal for a shell call that changes the allowed list without the user's words, or None."""
+    """The refusal for a shell call that changes the allowed list without the user's words, or that lowers
+    the guard without them, or None."""
     for words in segments(command):
         if ALLOW_COMMAND in words:
             text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
         elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
             text = text_with(flags, "list_refusal")
+        elif lowers_guard(words):
+            text = lower_refusal(hook_input, flags)
         else:
             text = None
         if text:
             return text
     return None
+
+
+# lowering the guard: only the user's own step, or the coordinator with the user's newest words
+
+SWITCH_PROGRAM = "hub_switch.py"
+SWITCH_OPTIONS_WITH_VALUE = frozenset(["--scope"])
+NAMES_GUARD = re.compile(r"state[\s_-]*files?(?![a-z])", re.IGNORECASE)
+
+
+def guard_flag(flag_id):
+    return isinstance(flag_id, str) and (flag_id == PART or flag_id.startswith(PART + "."))
+
+
+def switch_words(words):
+    """The verb and its plain words when the simple command runs hub's switch step, else None."""
+    for index, word in enumerate(words):
+        if os.path.basename(word) == SWITCH_PROGRAM:
+            plain, rest = [], iter(words[index + 1:])
+            for argument in rest:
+                if argument in SWITCH_OPTIONS_WITH_VALUE:
+                    next(rest, None)
+                elif not argument.startswith("-"):
+                    plain.append(argument)
+            return plain or None
+    return None
+
+
+def lowers_guard(words):
+    """Whether hub's off, set or undo in these words would lower a state_files flag."""
+    plain = switch_words(words)
+    if not plain:
+        return False
+    verb, arguments = plain[0], plain[1:]
+    if verb == "off":
+        return bool(arguments) and guard_flag(arguments[0])
+    if verb == "set":
+        return len(arguments) == 2 and guard_flag(arguments[0]) and arguments[1] == "off"
+    if verb == "undo":
+        return undo_lowers(arguments[0] if arguments else None)
+    return False
+
+
+def undo_lowers(line_id):
+    """Whether undoing this change, or the newest one, would turn a state_files flag off or add a path back."""
+    from hub import history
+    try:
+        line = history.undoable(line_id) if line_id else history.last_undoable()
+    except ValueError:
+        return False  # the switch step itself says why it can not undo
+    if not line or not guard_flag(line.get("flag")):
+        return False
+    old, new = line.get("old"), line.get("new")
+    if isinstance(old, list):
+        return any(item not in (new if isinstance(new, list) else []) for item in old)
+    return old == "off" and new != "off"
+
+
+def lower_refusal(hook_input, flags):
+    """The coordinator, not its agents, lowers the guard when the user's newest message there names it."""
+    if hook_input.get("agent_id") or not coordinator().is_coordinator(hook_input, flags):
+        return text_with(flags, "lower_refusal")
+    transcript = hook_input.get("transcript_path")
+    try:
+        texts = user_texts(transcript) if isinstance(transcript, str) else []
+    except OSError:
+        texts = []
+    if texts and NAMES_GUARD.search(texts[-1]):
+        return None
+    return text_with(flags, "lower_words_refusal")
 
 
 def text_with(flags, name, path=None):

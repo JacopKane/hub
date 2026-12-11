@@ -146,7 +146,7 @@ Tell Claude what to change in plain words.
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. Setup and the tuner never lower a protection or change a hub value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. Setup and the tuner never lower a protection or change a hub value you set yourself.
 
 ## Known limits
 

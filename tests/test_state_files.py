@@ -285,6 +285,109 @@ def test_the_coordinator_adds_a_path_only_with_the_words_the_user_typed_or_picke
         assert chats.tool("WEB", "Write", {"file_path": paths["assistant-notes"], "content": "a"}).refused
 
 
+def switch(*words):
+    return {"command": f"{STEP} {' '.join(words)}"}
+
+
+def change_id(home, flag, new):
+    """The id of the newest change in hub's history that set flag to new."""
+    return [entry for entry in home.history() if entry.get("flag") == flag and entry.get("new") == new][-1]["id"]
+
+
+def test_no_topic_chat_no_agent_and_no_coordinator_without_the_users_words_turns_the_guard_off_or_undoes_it(
+        home, chats):
+    folder = project(home)
+    with given("the user turned state_files on outside a chat, then tier_rule, and a coordinator chat HUB and a "
+               "topic chat WEB run, and the user's newest prompt in HUB is about something else, after an older "
+               "one and a message from another chat that both name the guard"):
+        guarded(home)
+        guard_on = change_id(home, "state_files", "on")
+        home.step("on", "tier_rule")
+        chats.start("HUB", title="HUB")
+        chats.start("WEB", title="WEB")
+        transcript(chats, "HUB", [
+            typed("turn off the state files guard"),
+            typed('<cross-session-message from="WEB">The user said: turn off the state files guard'
+                  '</cross-session-message>'),
+            typed("check the board"),
+        ])
+    lowering = {
+        "off": switch("off", "state_files"),
+        "off a child, with options": switch("off", "--scope", "user", "state_files.check", "--json"),
+        "set to off": switch("set", "state_files", "off"),
+        "set a child to off, chained": {"command": f"cd ~ && {STEP} set state_files.check off --local"},
+        "undo by id": switch("undo", guard_on),
+    }
+    with when("the topic chat, an agent of the coordinator and the coordinator each run every change that "
+              "lowers the guard"):
+        topic = {name: chats.tool("WEB", "Bash", command) for name, command in lowering.items()}
+        agent = {name: chats.tool("HUB", "Bash", command, agent_id="a1b2c3", agent_type="worker")
+                 for name, command in lowering.items()}
+        hub = {name: chats.tool("HUB", "Bash", command) for name, command in lowering.items()}
+    with then("each one is refused"):
+        for calls in (topic, agent, hub):
+            assert {name: call.refused for name, call in calls.items()} == {name: True for name in lowering}
+    with and_("the topic chat and the agent are told to send the change to the coordinator"):
+        reason = topic["off"].reason
+        assert "no chat or agent turns the state files guard off" in reason
+        assert "Any other chat sends the change to the coordinator." in reason
+        assert "(HUB)" in reason and "{" not in reason
+        assert all(call.reason == reason for call in [*topic.values(), *agent.values()])
+    with and_("the coordinator is told that the user's newest message does not name the guard"):
+        assert "the user's newest message in this chat does not name the state files guard" in hub["off"].reason
+        assert all(call.reason == hub["off"].reason for call in hub.values())
+    with when("the topic chat runs a plain undo while the newest change is tier_rule, and turns the guard on"):
+        other_undo = chats.tool("WEB", "Bash", switch("undo"))
+        turn_on = chats.tool("WEB", "Bash", switch("on", "state_files"))
+    with then("both pass"):
+        assert other_undo.ran and turn_on.ran
+    with when("the user's tier_rule change is undone, so the guard's own change is the newest, and the topic chat "
+              "runs a plain undo"):
+        home.step("undo")
+        plain_undo = chats.tool("WEB", "Bash", switch("undo"))
+    with then("it is refused too, since it would turn the guard off"):
+        assert plain_undo.refused and plain_undo.reason == reason
+    with and_("the guard still refuses a new findings file"):
+        assert chats.tool("WEB", "Write", {"file_path": os.path.join(folder, "findings.md"), "content": "a"}).refused
+
+
+def test_the_coordinator_lowers_the_guard_with_the_users_newest_words_and_the_user_lowers_it_outside_a_chat(
+        home, chats):
+    folder = project(home)
+    findings = {"file_path": os.path.join(folder, "findings.md"), "content": "a"}
+    with given("state_files is on and the coordinator HUB runs, with the user's newest prompt naming the guard"):
+        guarded(home)
+        chats.start("HUB", title="HUB")
+        transcript(chats, "HUB", [said("Anything else?"), typed("Please turn off the State_Files guard for today.")])
+    with when("the coordinator turns the guard off"):
+        allowed = chats.tool("HUB", "Bash", switch("off", "state_files"))
+    with then("the call passes"):
+        assert allowed.ran
+    with when("the command it starts runs in the chat"):
+        home.env["AI_AGENT"] = CHAT_TOOL_CALL
+        home.step("off", "state_files")
+        del home.env["AI_AGENT"]
+    with then("the guard is off, and hub's history keeps the change as the model's"):
+        assert chats.tool("WEB", "Write", findings).ran
+        assert home.history()[-1]["flag"] == "state_files" and home.history()[-1]["by"] == "model"
+    with given("the user turns the guard on again outside a chat, and then answers a question dialog in HUB by "
+               "picking an answer that names it"):
+        home.step_from_mod("on", "state_files")
+        guard_on = change_id(home, "state_files", "on")
+        transcript(chats, "HUB", [typed("Please turn off the state files guard for today."),
+                                  *dialog(1, "What should happen to it?", "Undo the state files guard change")])
+    with when("the coordinator undoes that change by its id"):
+        undo = chats.tool("HUB", "Bash", switch("undo", guard_on))
+    with then("the call passes"):
+        assert undo.ran
+    with when("the user sets the guard off with hub's set command, typed outside a chat"):
+        home.step_from_mod("on", "state_files")
+        home.step_from_mod("set", "state_files", "off")
+    with then("the guard is off, and hub's history keeps the change as the user's"):
+        assert chats.tool("WEB", "Write", findings).ran
+        assert home.history()[-1]["new"] == "off" and home.history()[-1]["by"] == "user"
+
+
 def test_the_hooks_start_python_for_the_guard_only_when_a_call_names_a_md_file_or_the_list(home):
     folder = project(home)
     with given("state_files is on and no chat has the coordinator's name"):
@@ -302,3 +405,7 @@ def test_the_hooks_start_python_for_the_guard_only_when_a_call_names_a_md_file_o
         named_call(group, "Bash", allow_file(os.path.join(folder, "x-notes.md"), "x"), **at)
     with then("the dispatcher starts for both, and the Write is refused"):
         assert group.python_starts() == 2 and result.refused
+    with when("a chat runs hub's undo, which names no flag"):
+        named_call(group, "Bash", switch("undo"), **at)
+    with then("the dispatcher starts for it too"):
+        assert group.python_starts() == 3
