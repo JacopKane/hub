@@ -1,0 +1,1 @@
+This chat auto-compacted {count} times in {minutes} minutes without a prompt from you. Each time it reads its whole context again and gets little done, so Claude was told to stop if it is repeating work.

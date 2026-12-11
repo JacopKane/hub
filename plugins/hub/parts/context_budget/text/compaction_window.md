@@ -1,0 +1,1 @@
+{model} has autoCompactWindow {window:,} in the Claude Code settings, so it compacts at about {point:,} tokens. But {who} {start:,} right after a compaction. That leaves {room:,} tokens for work, so the chat would compact again after a few replies. Before any long work, tell the user in your first reply (through the coordinator chat when this chat works for one).

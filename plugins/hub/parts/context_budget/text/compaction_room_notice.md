@@ -1,0 +1,1 @@
+This chat starts at {start:,} tokens after a compaction and compacts again at about {point:,}. That leaves only {room:,} tokens for work, so it will keep compacting, and Claude was told to stop. Raise autoCompactWindow in the Claude Code settings, or start the chat with less context.
