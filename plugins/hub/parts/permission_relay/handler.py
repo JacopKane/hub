@@ -4,9 +4,10 @@
   and PermissionDenied one of the call auto mode blocked (list.blocks).
 - PostToolUse of the same session, agent, tool and input clears a prompt,
   since the user answered it. Stop and UserPromptSubmit in the main thread
-  clear the main thread's prompts. SessionEnd clears every record of the
-  chat. A block stays until the user keeps it blocked, the chat ends or an
-  hour passes.
+  clear the main thread's prompts, and SubagentStop clears that subagent's
+  prompts. SessionEnd clears every record and hold of the chat. A block
+  stays until the user keeps it blocked, the chat ends or an hour passes
+  after the last block of its tool.
 
 The hook never answers a prompt, never refuses a call and never adds text
 for the model.
@@ -43,5 +44,9 @@ def handle(event, hook_input, flags, answer):
             and record["input_hash"] == hashed))
     elif event in ("Stop", "UserPromptSubmit") and not agent:
         relay_store.clear(session, keep=lambda record: record["kind"] != relay_store.PROMPT or record["agent"])
+    elif event == "SubagentStop" and agent:
+        relay_store.clear(session, keep=lambda record: record["kind"] != relay_store.PROMPT
+                          or record["agent"] != agent)
     elif event == "SessionEnd":
         relay_store.clear(session)
+        relay_store.end_holds(session)

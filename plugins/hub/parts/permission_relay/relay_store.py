@@ -1,9 +1,15 @@
 """The permission relay's records, shared by its hook handler and its command.
 
 A record is one file <state>/relay/waiting/<id>.json for one permission
-prompt or auto mode block in one chat. It keeps a cleaned one-line preview
-and a hash of the tool input, never the input itself. The relay folder and
-its waiting folder are 0700 and every file in them is 0600.
+prompt in one chat, or for the auto mode blocks of one tool in one chat. A
+new block of that tool raises the record's count and replaces its preview
+with the newest call, whatever the input or the agent. It keeps a cleaned
+one-line preview and a hash of the tool input, never the input itself. The
+relay folder and its waiting folder are 0700 and every file in them is 0600.
+
+holds.json lists the chats and tools the user kept blocked. A hold lasts
+while that chat runs as the same process. Its blocks are still recorded and
+counted, and the coordinator shows no dialog for them.
 
 Each record is signed with an HMAC key that hub keeps in <state>/relay/key.
 A file that is not a regular file, whose name is not its id, or whose
@@ -36,11 +42,13 @@ LOCK = os.path.join(FOLDER, "lock")
 KEY = os.path.join(FOLDER, "key")
 OWNER = os.path.join(FOLDER, "owner.json")
 MARKS = os.path.join(FOLDER, "marks.json")
+HOLDS = os.path.join(FOLDER, "holds.json")
 PROMPT, BLOCK = "prompt", "block"
 PER_CHAT, IN_ALL = 20, 200
 PREVIEW_LIMIT = 2000
 BLOCK_SECONDS = 3600
 PROMPT_SECONDS = 12 * 3600
+LATER_SECONDS = 30 * 60
 ID = re.compile(r"[0-9a-f]{16}\Z")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, such as a colour or a cleared screen
                   r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, such as a window title, to BEL or ST
@@ -71,6 +79,14 @@ def store():
     private_folders()
     with files.locked(LOCK):
         yield
+
+
+def now():
+    """The time, or hub's fixed test clock when HUB_NOW is set."""
+    try:
+        return float(os.environ["HUB_NOW"])
+    except (KeyError, ValueError):
+        return time.time()
 
 
 def seconds(name, default):
@@ -210,12 +226,12 @@ def too_old(record, now):
 def all_records(secret, check_chats=False):
     """Every valid record, oldest first. Files that fail a check are removed. Call it under store()."""
     found = []
-    now = time.time()
+    moment = now()
     for name in sorted(os.listdir(waiting_folder())):
         if name.startswith(".hub-"):
             continue  # a write that is under way
         record = read_valid(name, secret)
-        if record is None or too_old(record, now) or (check_chats and not chat_is_back(record)):
+        if record is None or too_old(record, moment) or (check_chats and not chat_is_back(record)):
             remove(name)
             continue
         found.append(record)
@@ -235,7 +251,11 @@ def chat_record(hook_input):
 
 
 def add(kind, hook_input, reason=""):
-    """Keep one record for a prompt or a block. The same prompt twice is kept once."""
+    """Keep one record for a prompt, or one for the blocks of a tool in a chat.
+
+    The same prompt twice is kept once. Another block of the same tool in the
+    same chat raises the count of its record and takes the newest preview.
+    """
     session = str(hook_input.get("session_id") or "")
     if not session:
         return None
@@ -243,16 +263,22 @@ def add(kind, hook_input, reason=""):
     agent = str(hook_input.get("agent_id") or "")
     tool = clean(hook_input.get("tool_name") or "", 200)
     hashed = input_hash(tool_input)
-    dedupe = hashlib.sha256("\0".join([session, agent, tool, hashed, kind]).encode()).hexdigest()[:16]
+    fold = [session, tool, kind] if kind == BLOCK else [session, agent, tool, hashed, kind]
+    dedupe = hashlib.sha256("\0".join(fold).encode()).hexdigest()[:16]
     chat = chat_record(hook_input)
     with store():
         secret = key()
         records = all_records(secret)
-        if any(record.get("key") == dedupe for record in records):
+        same = next((record for record in records if record.get("key") == dedupe), None)
+        if same is not None and kind != BLOCK:
             return None
-        record = {"id": secrets.token_hex(8), "key": dedupe, "kind": kind, "session": session, "agent": agent,
-                  "tool": tool, "input_hash": hashed, "preview": preview(tool_input), "pid": chat.get("pid"),
-                  "start": chat.get("start"), "at": time.time(), "seq": time.monotonic_ns()}
+        if same is not None:
+            records.remove(same)
+            record = dict(same, count=int(same.get("count") or 1) + 1)
+        else:
+            record = {"id": secrets.token_hex(8), "key": dedupe, "kind": kind, "session": session, "count": 1}
+        record.update(agent=agent, tool=tool, input_hash=hashed, preview=preview(tool_input), pid=chat.get("pid"),
+                      start=chat.get("start"), at=now(), seq=time.monotonic_ns())
         if kind == BLOCK:
             record["reason"] = clean(reason)
         record["sig"] = signature(record, secret)
@@ -311,3 +337,43 @@ def save_marks(data, records):
     if os.path.islink(path):
         os.unlink(path)
     files.write_json(path, {name: value for name, value in data.items() if name in ids})
+
+
+# the holds that Keep it blocked leaves
+
+def holds():
+    """The holds whose chat still runs as the same process. Call it under store()."""
+    path = files.state_path(HOLDS)
+    try:
+        data = files.read_json(path) if os.path.isfile(path) and not os.path.islink(path) else None
+    except ValueError:
+        data = None
+    return [hold for hold in data if isinstance(hold, dict) and chat_is_back(hold)] \
+        if isinstance(data, list) else []
+
+
+def save_holds(data):
+    path = files.state_path(HOLDS)
+    if os.path.islink(path):
+        os.unlink(path)
+    files.write_json(path, data)
+
+
+def same_place(first, second):
+    return first.get("session") == second.get("session") and first.get("tool") == second.get("tool")
+
+
+def hold(record):
+    """Keep the blocks of this record's tool in its chat out of the dialogs until that chat ends."""
+    kept = [entry for entry in holds() if not same_place(entry, record)]
+    save_holds(kept + [{name: record.get(name) for name in ("session", "tool", "pid", "start")}])
+
+
+def held(record, found):
+    return record.get("kind") == BLOCK and any(same_place(entry, record) for entry in found)
+
+
+def end_holds(session):
+    with store():
+        if os.path.lexists(files.state_path(HOLDS)):
+            save_holds([entry for entry in holds() if entry.get("session") != session])

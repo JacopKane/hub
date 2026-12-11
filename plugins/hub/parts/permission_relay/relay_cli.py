@@ -17,8 +17,9 @@ buttons. It passes over each --skip id, the prompts the mod put off in
 memory after a dismissed dialog or a typed answer, but still counts them.
 pick takes only the exact labels of that dialog's buttons, and none of them
 answers a prompt: "Open the tab" brings the chat's own tab or pane to
-the front, "Later" puts the dialog off, and "Keep it blocked" removes a
-block.
+the front. "Later" puts the dialog off for 30 minutes, or until `relay
+again`. "Keep it blocked" removes a block and holds that tool in that chat.
+Until the chat ends, new blocks of that tool are counted with no dialog.
 """
 import argparse
 import json
@@ -38,7 +39,7 @@ import relay_store  # noqa: E402
 
 PART = relay_store.PART
 OPEN, LATER, KEEP = "Open the tab", "Later", "Keep it blocked"
-LATER_MARK, OPENED_MARK = "later", "opened"
+OPENED_MARK = "opened"  # a Later mark is the time its dialog may show again
 
 
 def flags():
@@ -67,6 +68,9 @@ def dialog_text(record, flag_values):
     chat = chat_name(record)
     template = "block.md" if record["kind"] == relay_store.BLOCK else "prompt.md"
     shown = text(template).format(chat=chat, tool=record["tool"])
+    count = record.get("count")
+    if isinstance(count, int) and count > 1:
+        shown += " " + text("times.md").format(count=count)
     limit = flag_values.value(f"{PART}.list.preview_chars")
     limit = limit if isinstance(limit, int) else 300
     preview = relay_store.clean(record.get("preview") or "", min(limit, relay_store.PREVIEW_LIMIT))
@@ -88,18 +92,25 @@ def others(session, secret):
     return [record for record in relay_store.all_records(secret, check_chats=True) if record["session"] != session]
 
 
+def snooze_over(mark, moment):
+    """Whether a Later mark, the time its dialog may show again, has passed."""
+    return isinstance(mark, (int, float)) and not isinstance(mark, bool) and mark <= moment
+
+
 def next_dialog(args, flag_values):
     with relay_store.store():
         if not coordinator(args.session, flag_values):
             return {"hub": False}
         records = others(args.session, relay_store.key())
-        marks = relay_store.marks()
+        moment = relay_store.now()
+        marks = {name: value for name, value in relay_store.marks().items() if not snooze_over(value, moment)}
         relay_store.save_marks(marks, records)
+        held = relay_store.holds()
         shown = None
         if flag_values.runs(f"{PART}.dialogs"):
             skipped = set(args.skip)
-            shown = next((record for record in records if record["id"] not in marks and record["id"] not in skipped),
-                         None)
+            shown = next((record for record in records if record["id"] not in marks and record["id"] not in skipped
+                          and not relay_store.held(record, held)), None)
         dialog = None if shown is None else {"id": shown["id"], "text": dialog_text(shown, flag_values),
                                              "buttons": buttons(shown, flag_values)}
         return {"hub": True, "waiting": len(records), "dialog": dialog}
@@ -125,9 +136,10 @@ def pick(args, flag_values):
         marks = relay_store.marks()
         if args.label == KEEP:
             relay_store.remove(record["id"] + ".json")
+            relay_store.hold(record)
             return 0
         if args.label == LATER:
-            marks[record["id"]] = LATER_MARK
+            marks[record["id"]] = relay_store.now() + relay_store.LATER_SECONDS
             relay_store.save_marks(marks, [record, *[{"id": name} for name in marks]])
             return 0
         if args.label != OPEN:
@@ -149,7 +161,7 @@ def again(args, flag_values):
         if not coordinator(args.session, flag_values):
             return refuse("Only the coordinator that holds the relay can ask again.")
         records = others(args.session, relay_store.key())
-        marks = {name: value for name, value in relay_store.marks().items() if value != LATER_MARK}
+        marks = {name: value for name, value in relay_store.marks().items() if value == OPENED_MARK}
         relay_store.save_marks(marks, records)
     print(len(records))
     return 0

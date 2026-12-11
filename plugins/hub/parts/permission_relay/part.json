@@ -13,6 +13,7 @@
     "PostToolUse": {"tools": []},
     "Stop": {"tools": []},
     "UserPromptSubmit": {"tools": []},
+    "SubagentStop": {"tools": []},
     "SessionEnd": {"tools": []}
   },
   "commands": {
