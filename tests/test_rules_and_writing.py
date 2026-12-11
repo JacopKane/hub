@@ -200,6 +200,55 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_loads_by_default_holds_its_limits_and_switches_off_alone(home):
+    flag = "working_rules.writing.save_reply_drafts"
+    with given("working_rules is on, and the user never switched its writing rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        writing = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                       if behavior["id"] == "writing")
+        ids = [child["id"] for child in writing["children"]]
+        assert "save_reply_drafts" in ids, "the rule sits under working_rules.writing"
+        assert ids.index("save_reply_drafts") == ids.index("paste_ready") + 1, "it follows the paste rule"
+        rule = writing["children"][ids.index("save_reply_drafts")]
+        assert rule["default"] == "on"
+        drafts = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        paste_ready = text_of(home, "working_rules", "writing_paste_ready.md")
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".writing." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule under the writing heading, right after the paste rule"):
+        heading = before.index(text_of(home, "working_rules", "writing.md"))
+        assert drafts in before and heading < before.index(paste_ready) < before.index(drafts)
+        assert all(text in before for text in other_rules)
+    with and_("any reply the user will send, on any platform, is also saved there as a draft for one click"):
+        assert "any platform" in drafts
+        assert all(platform in drafts for platform in ("mail", "LinkedIn", "Slack", "PR comment"))
+        assert "as a draft" in drafts and "one click" in drafts
+    with and_("it works in a new tab of the user's own connected Chrome and closes that tab after saving"):
+        assert "new tab" in drafts and "own connected Chrome profile" in drafts
+        assert "close the tab" in drafts and "read it back" in drafts
+    with and_("it never sends, and the text never travels in a URL"):
+        assert all(button in drafts for button in ("Send", "Post", "Submit"))
+        assert "Never press" in drafts
+        assert "never put it or any other private data in a URL" in drafts
+    with and_("a platform with no draft feature is left alone, and the user is told"):
+        assert "no draft feature" in drafts and "leave it" in drafts and "tell the user" in drafts
+    with and_("it covers replies the user sends, never text the agent posts in its own voice"):
+        assert "never text you post in your own voice" in drafts
+    with and_("it reaches every agent that drafts such a reply"):
+        assert "brief of every agent" in drafts
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("only that rule is gone, the paste rule and every other writing rule stay"):
+        assert drafts not in after
+        assert paste_ready in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning_it_off_drops_only_that_rule(home):
     flag = "working_rules.published.reason_not_who_asked"
     with given("working_rules is on, and the user never switched its published rules one by one"):

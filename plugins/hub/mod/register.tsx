@@ -917,16 +917,30 @@ export function keptAfterFailure(named: string, failed: string, error: string) {
 // and every RELAY_TICK while the step says this chat is the coordinator. It opens one dialog at a
 // time, only while the chat is idle. The buttons only open that chat's tab or put the prompt off.
 const RELAY_TICK = 2000
-// Each prompt the user dismissed or answered with typed text, passed over until /hub relay.
-const skipped = new Set<string>()
+// Each prompt the user dismissed or answered with typed text, with the count its dialog showed. It is skipped
+// for SKIP_TIME (30 minutes, the same as Later). After that it is skipped until a newer block raises its count,
+// or until /hub relay.
+const SKIP_TIME = 30 * MINUTE
+const skipped = new Map<string, { count: number; until: number }>()
+
+async function putOff($: EngineInterface, dialog: HubRelayDialog) {
+  let until = Infinity
+  try {
+    until = (await $.clock.now()) + SKIP_TIME
+  } catch {
+    // The clock can not be read, so the prompt is skipped until /hub relay, with no time limit.
+  }
+  skipped.set(dialog.id, { count: dialog.count ?? 1, until })
+}
 let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
 let questionsOpen = 0
 
-// Tells the band whether a dialog is open, after each change of the two counts above.
+// Tells the band whether a dialog is open, after each change of the two counts above. A dialog can close
+// after the mod unloaded. Then there is no state and no band, so a failed write is dropped.
 function noteDialogs($: EngineInterface) {
-  return update($, dialogShown, () => dialogOpen || questionsOpen > 0)
+  return update($, dialogShown, () => dialogOpen || questionsOpen > 0).catch(() => {})
 }
 // Claude Code's commands that can open another conversation. /continue is /resume, and /new and /reset
 // are /clear. Claude Code queues a call made meanwhile and runs it in the conversation that comes after.
@@ -984,8 +998,10 @@ async function pollRelay($: EngineInterface) {
 // A relay that fails or prints something else counts as "not the coordinator", so a chat
 // where the part is off or broken shows nothing and runs no timer.
 async function relayNext($: EngineInterface, session: string): Promise<HubRelayNext> {
-  const args = ['relay', 'next', '--session', session, '--json', ...[...skipped].flatMap(id => ['--skip', id])]
   try {
+    const time = await $.clock.now()
+    const skips = [...skipped].flatMap(([id, mark]) => ['--skip', time < mark.until ? id : `${id}@${mark.count}`])
+    const args = ['relay', 'next', '--session', session, '--json', ...skips]
     const done = await runStep($, args, undefined, SCREEN_TIMEOUT)
     if (done.exitCode !== 0) {
       return { hub: false }
@@ -1009,9 +1025,10 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
   if (dialog.buttons.length < 2) {
     // Claude Code pads a dialog with fewer than two labels with Yes and No, so a prompt with
     // only Later gets no dialog. It is passed over, so the next prompt can show.
-    skipped.add(dialog.id)
+    await putOff($, dialog)
     return
   }
+  skipped.delete(dialog.id)
   // The dialog counts as open until its pick has run, so a tick in between can not show the
   // same prompt again.
   dialogOpen = true
@@ -1020,7 +1037,7 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
     try {
       const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
       if (label === null || !dialog.buttons.includes(label)) {
-        skipped.add(dialog.id)
+        await putOff($, dialog)
         return
       }
       const done = await runStep($, ['relay', 'pick', dialog.id, label, '--session', session])
@@ -1196,8 +1213,8 @@ async function offerAlarm($: EngineInterface) {
   })()
 }
 
-// /hub relay shows again what the user put off, with Later or in this session. It answers with
-// only a count, because Claude Code may show the command's text to the model.
+// /hub relay shows again what the user put off, with Later or in this session, and lifts every Keep it
+// blocked hold. It answers with only a count, because Claude Code may show the command's text to the model.
 async function relayAgain($: EngineInterface): Promise<{ text: string }> {
   const { screen } = await read($, band)
   if (screen !== null && !screen.relay) {
@@ -1216,7 +1233,7 @@ async function relayAgain($: EngineInterface): Promise<{ text: string }> {
     return { text: 'No prompts wait in other chats.' }
   }
   const waits = count === 1 ? '1 prompt waits' : `${count} prompts wait`
-  return { text: `${waits} in other chats. The ones you put off show again.` }
+  return { text: `${waits} in other chats. The prompts you put off show again, and Keep it blocked no longer hides any tool.` }
 }
 
 // Runs the words after a command through hub's step and answers with what it printed. A change
