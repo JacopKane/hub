@@ -546,10 +546,8 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
         wait_for(lambda: has_ended(run_pid), "the run to be gone")
         os.unlink(hangs)
     with when("the next restart runs"):
-        started, report, results = world.run_to_end("--wait", "0.1")
-    with then("WEB's answer went with the run that was cut off, so WEB is left running as a chat that did not answer"):
         started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
-      with then("WEB's answer went with the run that was cut off, so WEB is left running"):
+    with then("WEB's answer went with the run that was cut off, so WEB is left running as a chat that did not answer"):
         assert steps_of(world.events(started), {"WEB", "DOCS"}) == []
         assert results["WEB"] == "it did not answer ready" and world.record("WEB")["pid"] == pids["WEB"]
     with when("WEB answers ready in this round, and the restart runs"):
