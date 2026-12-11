@@ -29,7 +29,8 @@ NEW_LINES = {
     "notice_coordinator.md": (
         ["sender", "title", "id", "id"],
         "{sender} left a note for the user, \"{title}\" ({id}). "
-        f"Run `{STEP} mail read {{id}}` and show it to the user in your next reply."),
+        f"Run `{STEP} mail read {{id}}` and show it to the user in your next reply. Before it goes to the user, "
+        "check any to-do in it at its source, and leave out one that is already done."),
     "notice_no_coordinator.md": (
         ["sender", "title", "id", "id"],
         "{sender} left a note for the user, \"{title}\" ({id}). No coordinator chat is running, so every running "
@@ -56,7 +57,8 @@ NEW_LINES = {
     "user_count_coordinator.md": (
         ["notes"],
         f"The user has {{notes}} waiting. Run `{STEP} mail list user`, then open each one with "
-        f"`{STEP} mail read <id>` and show it to the user."),
+        f"`{STEP} mail read <id>` and show it to the user. Before it goes to the user, check any to-do in it at "
+        "its source, and leave out one that is already done."),
     "read_header.md": (
         ["id", "sender", "to", "time"],
         "Note {id} from {sender} to {to}, left at {time}."),
