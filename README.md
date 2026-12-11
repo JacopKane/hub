@@ -20,7 +20,7 @@ hub is at version 0.20.74. It is early software for macOS and Linux, and an upda
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+- Own repos, a guard for working-state files and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -172,7 +172,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 30 parts and one planned part, and how they start</summary>
+<summary>Core, 30 parts and two planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -197,6 +197,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
 | live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
+| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. Only you can allow such a file, with hub's set command typed outside a chat | off | "turn on the state files guard" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
@@ -211,7 +212,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 
-own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
+own_repos and state_files are planned. Their rows show how they will start and what they will do, but you cannot turn them on yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 
