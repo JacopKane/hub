@@ -9,7 +9,9 @@
 # Usage: tests/manual/two-chats.sh [wait_seconds]
 set -eu
 
-socket="zztest"
+# The name has the shape of the test suite's own servers (tests/tmux_servers.py), so if this script is
+# killed with SIGKILL, the next pytest run ends its server.
+socket="zzt$$m"
 wait_seconds="${1:-45}"
 workdir="$(mktemp -d)"
 tmux_private() { tmux -L "$socket" "$@"; }
@@ -19,16 +21,13 @@ cleanup() {
   rm -rf "$workdir"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 show_pane() {
   echo "----- $1 -----"
   tmux_private capture-pane -p -t "$1" | sed -e 's/[[:space:]]*$//' | tail -n 40
 }
-
-if tmux_private has-session 2>/dev/null; then
-  echo "A tmux server named $socket is already running. Stop it first." >&2
-  exit 1
-fi
 
 tmux_private new-session -d -s chats -n HUB -x 160 -y 50 -c "$workdir" "claude --name HUB"
 tmux_private new-window -t chats -n WEB -c "$workdir" "claude --name WEB"

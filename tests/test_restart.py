@@ -26,6 +26,7 @@ import pytest
 from chats import SESSIONS
 from conftest import FIXTURES, REPO, load_fixture
 from steps import and_, given, then, when
+from tmux_servers import server_name
 
 FAKES = os.path.join(REPO, "tests", "fakes")
 REAL_TMUX = shutil.which("tmux")
@@ -69,7 +70,7 @@ class World:
         os.chmod(os.path.join(replay_bin, "claude"), 0o755)
         with open(os.path.join(self.chats, "session_start.json"), "w") as handle:
             json.dump(load_fixture("claude_code", "SessionStart.json"), handle)
-        self.servers = {kind: f"zzt{os.getpid()}{kind}" for kind in ("r", "i", "p")}
+        self.servers = {kind: server_name(kind) for kind in ("r", "i", "p")}
         home.env.update(TIMINGS, HUB_FAKE_CHATS=self.chats, HUB_FAKE_TOOLS=self.tools,
                         HUB_FAKE_DISPATCH=os.path.join(home.plugin, "lib", "hub", "dispatch.py"),
                         HUB_TMUX_SERVER=self.servers["r"],
