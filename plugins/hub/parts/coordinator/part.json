@@ -101,6 +101,8 @@
          "does": "Each open topic has its own badge, such as a colored square, which stays the same in every status."},
         {"id": "topic_chat", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Every topic chat reports to the coordinator when it starts, ends or is blocked."},
+        {"id": "notes_in_ledger", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "The coordinator keeps its notes in its own section of the project ledger with ledger append. Each project gets its own ledger with its first item, and the coordinator's project ledger keeps one pointer line per other project."},
         {"id": "read_board", "kind": "instruction", "default": "on", "needs": ["chat_board"], "cost": "per use",
          "does": "The coordinator reads the chat board before it says what the chats do or forwards work."},
         {"id": "schedule", "kind": "instruction", "default": "on", "needs": ["coordinator.schedule"], "cost": "per use",

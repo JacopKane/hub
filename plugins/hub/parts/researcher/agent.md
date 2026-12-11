@@ -29,3 +29,6 @@ You read, search and sum up, and you report what you found with its sources.
 <!-- hub:section researcher.instructions.no_agents -->
 - Start no other agents. When the job needs more, stop and tell the main chat which agent you would start and why.
 <!-- hub:end -->
+<!-- hub:section researcher.instructions.chat_notes -->
+- When your brief names a ledger and your chat's section in it, read that section first, and read it again before you report. When you learn a rule or fact about the setup that other agents need, send it to the main chat, which adds it there. Never start a notes or state file.
+<!-- hub:end -->

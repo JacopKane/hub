@@ -25,3 +25,6 @@ You carry out a plan someone else made.
 <!-- hub:section worker.instructions.no_agents -->
 - Start no other agents. When the job needs more, stop and tell the main chat which agent you would start and why.
 <!-- hub:end -->
+<!-- hub:section worker.instructions.chat_notes -->
+- When your brief names a ledger and your chat's section in it, read that section first, and read it again before each file write or public step and before you report. When you learn a rule or fact about the setup that other agents need, add it as one dated line to that section with the `ledger append` command your brief names, and send it to the running agents and the main chat. Never start a notes or state file.
+<!-- hub:end -->

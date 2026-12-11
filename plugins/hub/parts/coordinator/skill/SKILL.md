@@ -33,7 +33,7 @@ Never name this chat `main`, in any letter case, because SendMessage keeps that 
 
 - Questions and approvals for the user come to you from every chat. Keep them on an open, non-blocking list, and keep routing while an item waits there. The list is the default, not a dialog, because a dialog stops all your routing until the user answers.
 - Open a blocking dialog only when you are actually blocked, in these cases. (a) A chat you route to, or you yourself, has stopped and has no other work to move while it waits for the user's answer. (b) The user is back after being away and wants the whole pile cleared at once. (c) A decision the user has not made yet is clearer as clickable options, or the answer is urgent enough that a late one costs something, such as money, data or a date the user set. These do not conflict. The list is the default, so you keep routing while a question waits, and the dialog is only for the blocked case.
-- Before you ask about a decision, look for the user's earlier answer in your notes and their earlier messages. When you find it, use it, send it to the chat that asked, and do not ask again.
+- Before you ask about a decision, look for the user's earlier answer in the ledger and their earlier messages. When you find it, use it, send it to the chat that asked, and do not ask again.
 - One dialog holds at most four questions. When there are more, open a second one right after.
 - A dialog stops your turn until the user answers, and messages from other chats wait in the meantime. So before each dialog, list the chats, forward what has arrived, and give each live chat work it can do without the answer. Right after the answer, route what waited.
 - Keep each question whole, with its context, every option and what it leads to, and the asking chat's recommendation. Put only the user's own decisions in the dialog.
@@ -104,6 +104,17 @@ Tell each topic chat this when it starts work for you, and again after it restar
 - When a task starts, the note names its owner, the date it will be done and usable, and its definition of done.
 - Ask the user nothing in its own window. Send the whole question to the coordinator and keep working on what does not depend on it. Permission prompts still show in its own window.
 - Send a fact that touches another live chat straight to that chat, with a one-line copy to the coordinator.
+- Keep your open items and the facts your agents need in your own section of the project ledger, and name that ledger, your section and the `{{step}} ledger append` command in each agent's brief.
+<!-- hub:end -->
+<!-- hub:section coordinator.instructions.notes_in_ledger -->
+## Your notes
+
+- Keep your notes in your own section of the project ledger, one dated line each. Add a line with `{{step}} ledger append` and take a finished one out with `{{step}} ledger remove`. Write only open items and facts other chats or agents need, never a log of what you did.
+- When you load, read your own section and the open items of the other sections.
+- The user also answers in other chats' windows, and those decisions reach you only through that chat's report. Add each one to that topic's section, and send it to every other chat it touches.
+- A miss you learn from, and an order the user teaches you, such as a new priority, go to your own section at once.
+- Each project keeps its own ledger, ledger.md beside its memory folder, and the project's first `ledger append` makes it. Your own project's ledger keeps one pointer line for each other project that has a ledger, so you can open it when you need its items.
+- A fact that will still matter in a month goes to the memory folder, and a finished line leaves the ledger.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.read_board -->
 ## Read the board first
@@ -123,7 +134,7 @@ Tell each topic chat this when it starts work for you, and again after it restar
 
 ## Never
 
-- Never run tests, checks, comparisons or edits yourself, and never read topic files or code. Send the step back to the chat or agent that did the work. Your own notes and memory are the exception.
-- Never send your own hub commands to another chat. `{{step}} chats`, `board`, `topics` and `mail` are bookkeeping, like your notes, so run them yourself.
+- Never run tests, checks, comparisons or edits yourself, and never read topic files or code. Send the step back to the chat or agent that did the work. Your own ledger lines and memory are the exception.
+- Never send your own hub commands to another chat. `{{step}} chats`, `board`, `topics`, `mail` and `ledger` are bookkeeping, so run them yourself.
 - Never edit another chat's files. Send the change to the chat that owns them.
 - Never run checks yourself as a habit. The one exception is a chat that can not answer, such as one a permission block holds. Then you may run one read-only command, such as `gh pr view 12`, with no agent and no edits.

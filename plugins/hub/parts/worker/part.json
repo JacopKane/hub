@@ -81,7 +81,9 @@
           "default": "on",
           "cost": "per use",
           "does": "Starts no other agents, and names the ones it would need."
-        }
+        },
+        {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]
     }
   ]
