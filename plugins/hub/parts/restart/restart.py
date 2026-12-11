@@ -1637,9 +1637,13 @@ class Run:
         the box, an unsent draft, unreleased background work, a changed process or tab, or a non-shell
         terminal. The reasons here are why_not_safe's, re-checked from the same primitives, so a hard
         interrupt never lands on anything but the stream.
+
+        The chat listing must say the caller is busy too, because the screen alone can mislead. A caller
+        idle in the listing can still show "esc to interrupt" just above its box, quoted in its own last
+        reply, and Esc must never go into an idle box.
         """
         now = self.row_now(row)
-        if not now or now.get("pid") != row["pid"] or now.get("status") == "waiting":
+        if not now or now.get("pid") != row["pid"] or now.get("status") != "busy":
             return False
         if row["kind"] == "background" or not row.get("shell"):
             return False
@@ -1659,8 +1663,8 @@ class Run:
         if JOBS.search(footer) and not row["jobs_may_stop"]:
             return False
         # Claude Code 2.1 shows "esc to interrupt" under the input box, and older versions showed it in a
-        # spinner line above it. So the check reads the bottom 14 lines, as screen_state does, and never older
-        # output further up.
+        # spinner line above it. So the check reads the bottom 14 lines, as screen_state does. Those lines can
+        # also hold the end of the last reply, so the listing's busy status is checked above.
         return "esc to interrupt" in "\n".join(lines)
 
     def hard_interrupt(self, row):

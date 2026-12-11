@@ -299,6 +299,28 @@ def test_esc_to_interrupt_in_older_output_far_up_the_screen_never_counts_as_the_
         assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
 
 
+def test_an_idle_caller_whose_last_reply_says_esc_to_interrupt_just_above_its_box_gets_no_esc(world):
+    with given("HUB is idle in the listing, and its last reply, just above its box, quotes esc to interrupt"):
+        world.start("HUB", "tmux")
+        world.status("HUB", "\n".join(["HUB: the PR is ready for review.",
+                                       "At the last step the restart presses esc to interrupt a caller that streams.",
+                                       "Nothing else changed."]), ".history")
+        wait_for(lambda: "presses esc to interrupt" in world.screen("HUB"), "the reply above HUB's box")
+        wait_for(lambda: (world.row("HUB") or {}).get("status") == "idle", "HUB to be idle in the listing")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts itself, and the screen check keeps reading it as busy past the hard-interrupt point"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.1",
+                            "--force-after", "0", "--hard-interrupt-after", "0.02")
+        started, report, results = world.finish(begun)
+    with then("no Esc went into its idle box, and no notification says its turn was discarded"):
+        assert "Esc ends its turn" not in run_log(begun)
+        assert not interrupts(world, started)
+        assert not [call for call in world.osascript_calls() if "its turn was interrupted" in call]
+    with and_("HUB is held and nothing reached it"):
+        assert results["HUB"].startswith("HELD, not restarted")
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+
+
 # a caller that exited by hand with its tab gone comes back in the background
 
 def test_a_caller_whose_tab_is_gone_is_resumed_in_the_background(world):
