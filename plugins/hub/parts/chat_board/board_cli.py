@@ -17,7 +17,8 @@ A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. Nothing ends a row on its
 own. done and drop end it, and so does answer, which also prints where to send
 the user's words. reopen brings an ended row back as it was. answer without
---chat looks through every chat's rows.
+--chat looks through every chat's rows. A chat that ended keeps its rows under
+"chat ended", and --chat finds it by the name its rows kept.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
@@ -309,7 +310,8 @@ def main(argv):
         return 0
     if args.json:
         if args.view == "tasks":
-            print(json.dumps({"time": data["time"], "columns": data["columns"]}, ensure_ascii=False))
+            print(json.dumps({"time": data["time"], "columns": data["columns"], "ended": data["ended"]},
+                             ensure_ascii=False))
         else:
             print(json.dumps(data, ensure_ascii=False))
         return 0

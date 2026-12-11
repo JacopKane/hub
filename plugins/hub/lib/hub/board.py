@@ -11,6 +11,7 @@ A chat is offline when its recorded process ended, or a new process took its
 pid. A chat hub holds no record of follows the newest listing row. An
 offline card leaves the board a day after it went offline, or sooner once
 its session ended and hub holds neither its record nor a listing row for it.
+Its rows stay, under "chat ended", until someone ends them.
 The newest listing is the newer of the copy of the chat's own ListAgents
 result and the sessions cache, so a listing the chat already has costs
 nothing.
@@ -24,13 +25,14 @@ import socket
 import time
 import unicodedata
 
-from . import files, mail, sessions
+from . import closed_chats, files, mail, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
 TASKS = os.path.join(FOLDER, "tasks")
 LISTING = os.path.join(FOLDER, "listing.json")
 STRIP = os.path.join(FOLDER, "strip.jsonl")
+TITLES = os.path.join(FOLDER, "titles.json")  # the titles found in ended chats' transcripts
 DOCTOR_LAST = "doctor-last.json"
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
 
@@ -41,10 +43,10 @@ STORED = TASK_STATES + ["dropped", "answered"]  # every state a ledger row can h
 COLUMNS = TASK_STATES + ["closed"]  # the task columns. A done row that the old timer closed goes under closed
 ICON_OF = {"closed": "closed", "needs_you": "needs_you", "busy": "busy", "idle": "waiting", "offline": "offline", "working": "busy",
            "queued": "waiting", "later": "time", "done": "done", "dropped": "done", "answered": "done", "failed": "failed",
-           "unread": "unread", "time": "time"}
+           "unread": "unread", "time": "time", "ended": "offline"}
 WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "offline", "working": "working",
          "queued": "queued", "later": "later", "done": "done", "dropped": "dropped", "answered": "answered",
-         "closed": "closed", "unread": "unread"}
+         "closed": "closed", "unread": "unread", "ended": "chat ended"}
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",
                   "needs_input": "needs_you", "blocked": "needs_you"}
 DONE_HOURS = 24
@@ -60,6 +62,7 @@ REMOTE_TASKS = "tasks show only for chats on this machine"
 # /hub prints at most 15 body lines (surfaces.md, the /hub zones). A card takes 3.
 BODY_LINES = 15
 CARD_LINES = 3
+ENDED_SHOWN = 5  # /hub board shows this many ended chats, and --all shows every one
 EMPTY = "No chats yet. A Claude Code chat shows here after its first prompt."
 NAME_CELLS = 40  # a chat or machine name is cut to this many terminal cells
 TEXT_CHARS = 120  # a question, a task or a strip reason is cut to this many characters
@@ -323,10 +326,60 @@ def ledger(session):
 
 
 def write_ledger(session, tasks, changed=None):
-    """Write the chat's ledger. A write that is not the chat's own, such as the close, passes changed, the time the
-    chat last changed it, so the close does not count as a change."""
-    data = {"session": safe(session), "time": now(), "tasks": tasks}
+    """Write the chat's ledger with the chat's name, so its rows keep a name after the chat ended. A write that is
+    not the chat's own, such as the close, passes changed, the time the chat last changed it, so the close does not
+    count as a change."""
+    name = live_name(session) or ledger_name(read(ledger_path(session)) if ledger_path(session) else None)
+    data = {"session": safe(session), "time": now(), "tasks": tasks, **({"name": name} if name else {})}
     write(ledger_path(session), data if changed is None else dict(data, changed=changed))
+
+
+def ledger_name(data):
+    """The chat's name a ledger file's data kept, or ""."""
+    name = data.get("name") if isinstance(data, dict) else None
+    return clean(name, cell_limit=NAME_CELLS) if isinstance(name, str) else ""
+
+
+def transcript_title(session):
+    """The title in the chat's transcript, or "" when it has none or no transcript is found."""
+    projects = closed_chats.projects_folder()
+    for folder in closed_chats.listed(projects):
+        chat = closed_chats.named_chat(projects, folder, safe(session) + ".jsonl")
+        if chat:
+            return clean(chat["name"], cell_limit=NAME_CELLS)
+    return ""
+
+
+def found_titles():
+    """{session: title} of the transcript titles earlier loads found. A chat that ended keeps its title, so each
+    transcript is read once and not on every load."""
+    data = read(files.state_path(TITLES))
+    return {session: title for session, title in data.items() if isinstance(title, str) and title} \
+        if isinstance(data, dict) else {}
+
+
+def keep_titles(titles, sessions_kept):
+    """Store the found titles of the chats that still have a ledger. A store that fails costs only speed."""
+    try:
+        write(files.state_path(TITLES), {session: title for session, title in titles.items()
+                                         if session in sessions_kept})
+    except OSError:
+        pass
+
+
+def ended_name(session, data, titles=None):
+    """The name of a chat that ended, from its ledger's data: the name the ledger kept, else its transcript's
+    title, else the first 8 characters of its id. titles holds the titles found before, and a newly found one
+    is added to it."""
+    titles = found_titles() if titles is None else titles
+    if ledger_name(data):
+        return ledger_name(data)
+    if safe(session) not in titles:
+        title = transcript_title(session)
+        if not title:
+            return safe(session)[:8]
+        titles[safe(session)] = title
+    return titles[safe(session)]
 
 
 def tasks_locked():
@@ -499,7 +552,30 @@ def load(at=None, notice=True, unread=None):
         card["shown_tasks"] = [task for task in card["tasks"]
                                if not ended_long_ago(task, at)]
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
-            "columns": columns, "listing_age": max(0, time.time() - listing_time)}
+            "columns": columns, "ended": ended_chats(cards, at, here),
+            "listing_age": max(0, time.time() - listing_time)}
+
+
+def ended_chats(cards, at, here):
+    """The chats whose ledger has rows but which have no card, because they exited or their offline card left.
+    A chat shows while it has an open row or a row that ended less than a day ago, so no row leaves unseen.
+    Each one has its name, its rows and the rows the board shows, sorted by name."""
+    on_board = {safe(session) for session in cards}
+    ledgers = read_folder(TASKS)
+    titles = found_titles()
+    known = len(titles)
+    found = []
+    for session, data in ledgers:
+        if session in on_board:
+            continue
+        tasks = ordered(tasks_of(data, ledger_time_of(data, ledger_path(session)) or at))
+        shown = [task for task in tasks if not ended_long_ago(task, at)]
+        if shown:
+            found.append({"session": session, "name": ended_name(session, data, titles), "machine": here,
+                          "state": "ended", "tasks": tasks, "shown_tasks": shown})
+    if len(titles) > known:
+        keep_titles(titles, {safe(session) for session, _ in ledgers})
+    return sorted(found, key=lambda chat: (chat["name"].lower(), chat["session"]))
 
 
 def ended_long_ago(task, at):
@@ -611,12 +687,17 @@ def band_tasks(data):
     """The band's task rows from every chat on the board.
 
     The tasks that wait on the user come first, then the running ones, the queue and the done ones. Later rows
-    never show. At most BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row
-    never counts. None when no chat has a task.
+    never show. A chat that ended adds only its waiting rows, after the live chats' ones, and names no next task.
+    At most BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts.
+    None when no chat has a task.
     """
     table = icons()
     found = [(task, card) for state in BAND_TASK_ORDER for card in data["cards"]
              for task in card.get("shown_tasks", []) if task.get("state") == state]
+    waiting = sum(1 for task, _ in found if task.get("state") == "needs_you")
+    ended = [(task, dict(chat, shown_tasks=[])) for chat in data.get("ended", [])
+             for task in chat["shown_tasks"] if task.get("state") == "needs_you"]
+    found = found[:waiting] + ended + found[waiting:]
     if not found:
         return None
     lines = [(band_task_line(task, card, table), task["state"]) for task, card in found[:BAND_TASK_ROWS]]
@@ -709,8 +790,22 @@ def render(data, plain=False, every=False):
         lines += [title.rstrip(), "  " + now_text(card), "  " + task_row(card, plain)]
     if len(cards) > shown:
         lines.append(f"{len(cards) - shown} more chats. /hub board --all shows every chat.")
+    lines += render_ended(data.get("ended", []), plain, every, dot, table)
     lines.append(f"next: /hub board tasks{dot}/hub board show <chat>")
     return "\n".join(lines) + "\n"
+
+
+def render_ended(chats, plain, every, dot, table):
+    """The "chat ended" part of /hub board: each chat that ended with its rows, at most ENDED_SHOWN of them."""
+    if not chats:
+        return []
+    shown = len(chats) if every else ENDED_SHOWN
+    lines = [f"{WORDS['ended']}{dot}{len(chats)} chats"]
+    for chat in chats[:shown]:
+        lines += [("" if plain else glyph("ended", table=table) + " ") + chat["name"], "  " + task_row(chat, plain)]
+    if len(chats) > shown:
+        lines.append(f"{len(chats) - shown} more chats. /hub board --all shows every chat.")
+    return lines
 
 
 def render_tasks(data, plain=False):
@@ -719,24 +814,39 @@ def render_tasks(data, plain=False):
     for column in data["columns"]:
         lines.append(f"{glyph(column['state'], plain, table)} {WORDS[column['state']]} {len(column['tasks'])}")
         lines += [f"  {task_label(task):<19} {task['chat']}" for task in column["tasks"]]
+    rows = [(task, chat) for chat in data.get("ended", []) for task in chat["shown_tasks"]]
+    if rows:
+        lines.append(f"{glyph('ended', plain, table)} {WORDS['ended']} {len(rows)}")
+        lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task):<19} {chat['name']}"
+                  for task, chat in rows]
     return "\n".join(lines) + "\n"
 
 
-def chat_name(session):
-    """The chat's name: its title, else the name on its board card, else "a chat"."""
+def live_name(session):
+    """The chat's title, else the name on its board card, or "" when hub holds neither."""
     record = record_of(session) or {}
     card = read(card_path(session)) if card_path(session) else None
     name = record.get("title") or (card.get("name") if isinstance(card, dict) else None)
-    return clean(name, cell_limit=NAME_CELLS) or "a chat"
+    return clean(name, cell_limit=NAME_CELLS)
+
+
+def chat_name(session):
+    """The chat's name: its title or card name, else for a chat that ended the name ended_name gives it, else
+    "a chat"."""
+    path = ledger_path(session)
+    data = read(path) if path else None
+    return live_name(session) or (ended_name(session, data) if isinstance(data, dict) else "") or "a chat"
 
 
 def render_show(data, name, plain=False):
-    card = next((card for card in data["cards"] if sessions.same_name(card["name"], name)
+    """One chat and its rows, also a chat that ended, or None when no chat of that name or session is found."""
+    card = next((card for card in data["cards"] + data.get("ended", []) if sessions.same_name(card["name"], name)
                  or card["session"] == name), None)
     if card is None:
         return None
     table = icons()
-    lines = [f"{glyph(card['state'], plain, table)} {card['name']}  {WORDS[card['state']]}", "  " + now_text(card)]
+    lines = [f"{glyph(card['state'], plain, table)} {card['name']}  {WORDS[card['state']]}"]
+    lines += [] if card["state"] == "ended" else ["  " + now_text(card)]
     lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task)}" for task in card["tasks"]]
     return "\n".join(lines) + "\n"
 
