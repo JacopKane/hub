@@ -1,1 +1,1 @@
-{sender} left a note for the user, "{title}" ({id}). Run `{{step}} mail read {id}` and show it to the user in your next reply.
+{sender} left a note for the user, "{title}" ({id}). Run `{{step}} mail read {id}` and show it to the user in your next reply. Before it goes to the user, check any to-do in it at its source, and leave out one that is already done.
