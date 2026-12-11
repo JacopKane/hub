@@ -29,8 +29,7 @@ OLD_STATE_NAME = "hubctl"
 # now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
 # serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), the
 # permission relay's guard, which refused calls that named the relay's folder, the coordinator's work
-# guard, which only refused calls, the tier guard, and the live notes brief check, whose two children now
-# sit under live_notes itself.
+# guard, which only refused calls, and the tier guard.
 # Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
@@ -39,20 +38,16 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
                  "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
                  "coordinator.work_guard", "coordinator.work_guard.allowed", "tier_rule.guard",
-                 "tier_rule.guard.allowed", "live_notes.brief_names_file",
-                 "live_notes.brief_names_file.create_file", "live_notes.brief_names_file.size_warning")
+                 "tier_rule.guard.allowed")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
-                 "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock")
+                 "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock",
+                 "live_notes")
 # Flags that moved to a new id. Loading the settings gives the value to the new id, unless the settings
 # already set it, before the old id is dropped. The work guard's paths now belong to the delegate nudge, and
-# the brief check's two children sit under live_notes itself.
+# the rule broadcast of the removed live notes part is the coordinator's now.
 MOVED_FLAGS = {"coordinator.work_guard.allowed": "coordinator.delegate_nudge.allowed",
-               "live_notes.brief_names_file.create_file": "live_notes.create_file",
-               "live_notes.brief_names_file.size_warning": "live_notes.size_warning"}
-# Dropped parents whose moved children ran only while the parent ran. When the settings turned such a parent
-# off, each of its moved children takes that off, so a child that never ran does not start after the move.
-OFF_HOLDS_MOVED = ("live_notes.brief_names_file",)
+               "live_notes.broadcast": "coordinator.broadcast"}
 
 
 def is_dropped_flag(name):
@@ -66,18 +61,9 @@ def without_dropped_flags(flags):
         return flags
     kept = {name: entry for name, entry in flags.items() if not is_dropped_flag(name)}
     for old, new in MOVED_FLAGS.items():
-        held_off = off_parent_entry(flags, old)
-        if new not in kept and (held_off or old in flags):
-            kept[new] = held_off or flags[old]
+        if new not in kept and old in flags:
+            kept[new] = flags[old]
     return kept
-
-
-def off_parent_entry(flags, old):
-    """The off entry the moved flag old takes from a parent in OFF_HOLDS_MOVED that the settings turned off, or None."""
-    parents = [parent for parent in OFF_HOLDS_MOVED if old.startswith(parent + ".")]
-    entries = [flags.get(parent) for parent in parents]
-    return next((dict(entry, value="off") for entry in entries
-                 if isinstance(entry, dict) and entry.get("value") in ("off", None, False)), None)
 
 
 def home():

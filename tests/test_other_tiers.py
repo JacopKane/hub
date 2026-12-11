@@ -297,11 +297,11 @@ def test_a_handler_that_names_an_unknown_tool_to_run_in_is_a_tree_error(home):
     with given("hub is installed"):
         home.install()
     with when("a manifest's handler says it runs in a tool hub does not know"):
-        home.edit_manifest("live_notes", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
+        home.edit_manifest("chat_names", lambda data: data["handlers"]["PreToolUse"].update(runs_in=["vim"]))
         result = home.step("apply", check=False)
     with then("apply stops and names the part and the field"):
         assert result.returncode == 1
-        assert "live_notes" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
+        assert "chat_names" in result.stderr and "runs_in" in result.stderr and "vim" in result.stderr
 
 
 # the context budget

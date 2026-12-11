@@ -225,7 +225,7 @@ def test_the_dispatcher_does_less_than_200_ms_of_work_with_every_part_on(home):
         home.step("set", "core.private_words", "Quillbrook")
         manifests = [name for name in os.listdir(parts) if os.path.isfile(os.path.join(parts, name, "part.json"))]
         header = json.loads(home.step("screen", "--json").stdout)["header"]
-        assert len(manifests) > 29 and header["parts_on"] == header["parts_total"] == len(manifests) - 1, header
+        assert len(manifests) > 28 and header["parts_on"] == header["parts_total"] == len(manifests) - 1, header
         data = home.hook_input("claude_code", "PreToolUse", commit("A clean message"))
         home.send("claude_code", "PreToolUse", data)
     with when("the dispatcher runs 15 times as a real process on a recorded PreToolUse input"):

@@ -12,7 +12,7 @@
     "SessionEnd": {"tools": []},
     "Stop": {"tools": []},
     "PreToolUse": {"tools": ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]},
-    "PostToolUse": {"tools": ["Bash", "Skill"]}
+    "PostToolUse": {"tools": ["Bash", "SendMessage", "Skill"]}
   },
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
@@ -37,7 +37,7 @@
         {"id": "every", "kind": "option", "type": "number", "default": 3,
          "does": "The line comes on every this many Read, Grep, Glob, Bash, Edit or Write calls."},
         {"id": "allowed", "kind": "option", "type": "list",
-         "default": ["*/live_notes.md", "~/.claude/projects/*/memory/*", "{state}/*"],
+         "default": ["~/.claude/projects/*/memory/*", "{state}/*"],
          "does": "Paths the coordinator keeps its own notes in, as globs, so work on them is not counted. {state} is hub's state folder."}
       ]
     },
@@ -82,6 +82,8 @@
      ]},
     {"id": "ledger_append", "kind": "instruction", "default": "on", "text": "text/ledger_append.md", "cost": "start text",
      "does": "Every chat's start text says to add and remove ledger lines with ledger append and ledger remove, never with Edit or Write, which take no lock."},
+    {"id": "broadcast", "kind": "behavior", "default": "on", "text": "text/broadcast.md", "cost": "per use",
+     "does": "While the coordinator runs, a main chat that sends an agent a message with a new rule in it gets one line that asks it to add the rule to its section of the project ledger and pass it to every other running agent. A message to another chat or session, and a subagent's message, get nothing."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
     {

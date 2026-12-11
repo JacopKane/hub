@@ -16,7 +16,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 12,
-    "parts_total": 30,
+    "parts_total": 29,
     "start_text": 2980
   },
   "strip": [
@@ -127,7 +127,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "tiers",
       "parts_on": 3,
-      "parts_total": 10,
+      "parts_total": 9,
       "parts": [
         {
           "id": "builder",
@@ -177,23 +177,6 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
-          "stage": null,
-          "children": []
-        },
-        {
-          "id": "live_notes",
-          "name": "live_notes",
-          "depth": 0,
-          "does": "Each agent a chat starts gets the chat's live notes file, so new rules reach agents the chat would forget.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
           "stage": null,
           "children": []
         },

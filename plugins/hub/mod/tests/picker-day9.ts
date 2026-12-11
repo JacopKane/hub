@@ -209,7 +209,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     {
       "family": "tiers",
       "parts_on": 3,
-      "parts_total": 10,
+      "parts_total": 9,
       "parts": [
         {
           "id": "builder",
@@ -397,31 +397,6 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "next_session": true,
           "stage": null,
           "kind": "agent",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
-        {
-          "id": "live_notes",
-          "name": "live_notes",
-          "depth": 0,
-          "does": "Each agent a chat starts gets the chat's live notes file, so new rules reach agents the chat would forget.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
           "type": "switch",
           "values": [
             "off",
@@ -860,12 +835,10 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "depth": 2,
               "does": "Paths the coordinator keeps its own notes in, as globs, so work on them is not counted. {state} is hub's state folder.",
               "value": [
-                "*/live_notes.md",
                 "~/.claude/projects/*/memory/*",
                 "{state}/*"
               ],
               "effective": [
-                "*/live_notes.md",
                 "~/.claude/projects/*/memory/*",
                 "{state}/*"
               ],

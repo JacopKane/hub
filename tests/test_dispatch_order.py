@@ -320,10 +320,23 @@ def tool_marker(home, tool):
     return marker(home, os.path.join(TOOL_PARTS, tool))
 
 
+def agent_part(home):
+    """A part that is off and whose PreToolUse hook names Agent, as no shipped part that starts off does."""
+    folder = os.path.join(home.plugin, "parts", "agent_note")
+    os.makedirs(folder)
+    home.write_json(os.path.join(folder, "part.json"), {
+        "id": "agent_note", "family": "tools", "kind": "hook", "default": "off", "runs_in": ["claude_code"],
+        "handlers": {"PreToolUse": {"tools": ["Agent"]}}, "does": "Looks at each agent a chat starts."})
+    with open(os.path.join(folder, "handler.py"), "w") as handle:
+        handle.write("def handle(event, hook_input, flags, answer):\n    pass\n")
+
+
 def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_part_names(home):
-    with given("hub is installed as it ships, where live_notes is off and the coordinator runs, but no chat has "
-               "the coordinator's name"):
+    with given("hub is installed with one more part that is off and names Agent, and the coordinator runs, but "
+               "no chat has the coordinator's name"):
         home.install()
+        agent_part(home)
+        home.step("apply")
         group = EveryToolGroup(home, "PreToolUse", 1)
     with then("apply marks only the coordinator's tools"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
@@ -341,12 +354,11 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
         named_call(group, "Agent", {"description": "Read the docs", "prompt": "Read them", "subagent_type": "worker"})
     with then("Python does not start, because the coordinator sleeps and no other running part names Agent"):
         assert group.python_starts() == 0
-    with when("the user switches live_notes on, which names Agent, and the main chat starts an agent"):
-        home.step("set", "live_notes.path", "~/notes/{session}.md")
-        home.step("on", "live_notes")
+    with when("the user switches that part on, and the main chat starts an agent"):
+        home.step("on", "agent_note")
         named_call(group, "Agent", {"description": "Read the docs", "prompt": "Read them", "subagent_type": "worker"})
-    with then("apply marks Agent for live_notes too, and the group starts the dispatcher for it"):
-        assert tool_marker(home, "Agent") == ["live_notes", "coordinator"]
+    with then("apply marks Agent for that part too, and the group starts the dispatcher for it"):
+        assert sorted(tool_marker(home, "Agent")) == ["agent_note", "coordinator"]
         assert group.python_starts() == 1
 
     with when("a chat named HUB starts, which wakes the coordinator's hooks, and a read and a large Write come"):

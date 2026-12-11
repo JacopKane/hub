@@ -36,8 +36,8 @@ def part_text(home, name):
         return handle.read().strip()
 
 
-def notes_path(home, name):
-    return os.path.join(home.root, ".claude", "projects", "demo", SESSIONS[name], "live_notes.md")
+def memory_path(home, name):
+    return os.path.join(home.root, ".claude", "projects", "demo", "memory", name)
 
 
 QUESTION = {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
@@ -147,7 +147,7 @@ def test_the_coordinator_loads_its_skill_and_is_reminded_to_delegate(home, chats
         assert nudge not in chats.start("WEB", title="WEB").context
     with when("LOBBY makes three Read or Bash calls on one prompt, outside its bookkeeping"):
         chats.send("LOBBY", "UserPromptSubmit", prompt="look at the repo")
-        bookkeeping = chats.tool("LOBBY", "Read", {"file_path": notes_path(home, "LOBBY")})
+        bookkeeping = chats.tool("LOBBY", "Read", {"file_path": memory_path(home, "MEMORY.md")})
         calls = [chats.tool("LOBBY", "Read", {"file_path": os.path.join(home.work, "a.py")}),
                  chats.tool("LOBBY", "Bash", {"command": "ls"}),
                  chats.tool("LOBBY", "Read", {"file_path": os.path.join(home.work, "b.py")})]
