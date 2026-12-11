@@ -565,6 +565,17 @@ def one_row_per_chat(rows):
     return [row for row in session_rows if in_terminal(row) or row["sessionId"] not in sessions_in_terminal]
 
 
+def resume_folder(session, record, row):
+    """The folder to bring the chat back in: the folder it started in, not the one its shell last moved to.
+
+    Then the folder in its record or listing row, then home. A folder inside Claude Code's projects folder is
+    skipped, since a chat there can reach only the transcripts. `claude --resume` still finds a transcript that
+    is filed under another project folder."""
+    folders = (closed_chats.launch_folder(session), (record or {}).get("cwd"), row.get("cwd"))
+    return next((folder for folder in folders if folder and not closed_chats.in_projects_folder(folder)),
+                files.home())
+
+
 def plan(options, values, rows=None):
     """Every chat with what a restart does to it and why. rows is the listing, read fresh when not given."""
     rows = one_row_per_chat((sessions.listing(max_age=0) if rows is None else rows) or [])
@@ -585,10 +596,7 @@ def plan(options, values, rows=None):
             data = None  # a record of an earlier process of this session
         entry = {"name": row.get("name") or (data or {}).get("title") or session[:8], "session": session,
                  "pid": row.get("pid"), "kind": kind, "status": row.get("status"), "caller": session == caller,
-                 # The folder the chat started in, not the one its shell last moved to. A cd into a
-                 # subagents folder would otherwise bring the chat back there, with its file reach cut.
-                 "cwd": (closed_chats.launch_folder(session) or (data or {}).get("cwd") or row.get("cwd")
-                         or files.home()), "flags": [],
+                 "cwd": resume_folder(session, data, row), "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
         if kind == "interactive":
             entry["flags"] = kept_flags((data or {}).get("args"))

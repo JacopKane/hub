@@ -301,8 +301,20 @@ def launch_folder(session, projects=None):
     if not found:
         return None
     _written, folder, path = max(found)
+    # The last matching cwd line in the transcript's last 256 KB, else the last one in its first 64 KB. Every
+    # matching line maps to the same project folder, so which one it is rarely matters. A transcript whose
+    # first record alone is over 64 KB and whose tail names no matching cwd gives None.
     cwd = working_folder({"path": path, "folder": folder})
     return cwd if cwd and os.path.isdir(cwd) else None
+
+
+def in_projects_folder(path, projects=None):
+    """Whether the path lies in Claude Code's projects folder, where transcripts live, real paths compared.
+
+    A chat started or resumed there can only reach that folder, so it is never a folder to bring a chat back in."""
+    projects = os.path.realpath(projects or projects_folder())
+    real = os.path.realpath(path)
+    return real == projects or real.startswith(projects + os.sep)
 
 
 def live_names(rows):
