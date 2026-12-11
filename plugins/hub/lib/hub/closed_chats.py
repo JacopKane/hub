@@ -279,6 +279,32 @@ def chat_by_session(projects, session):
     return None
 
 
+def launch_folder(session, projects=None):
+    """The folder the chat was started in, from its transcript, or None.
+
+    Claude Code files a transcript under the project folder of the folder the chat started in, and only a
+    folder that maps to that project folder counts. So a later cd, such as into a subagents folder, never
+    becomes the chat's folder. When two project folders hold the session, the one written last is where the
+    chat runs now. None also when no line names the folder or the folder is gone, so a caller can fall back."""
+    if not isinstance(session, str) or not session or sessions.SAFE_ID.search(session):
+        return None
+    projects = projects or projects_folder()
+    found = []
+    for folder in listed(projects):
+        path = os.path.join(projects, folder, session + ".jsonl")
+        try:
+            status = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode):
+            found.append((status.st_mtime, folder, path))
+    if not found:
+        return None
+    _written, folder, path = max(found)
+    cwd = working_folder({"path": path, "folder": folder})
+    return cwd if cwd and os.path.isdir(cwd) else None
+
+
 def live_names(rows):
     """The names of the listing's rows whose process still runs."""
     return [row["name"] for row in rows or []

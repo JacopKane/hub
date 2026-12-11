@@ -14,6 +14,7 @@ or tmux session is touched.
 """
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -329,6 +330,61 @@ def test_restart_asks_first_and_resumes_each_chat_in_its_own_terminal(world):
         assert os.listdir(os.path.join(world.home.state, "restart", "answers")) == []
     with and_("no chat was marked as restarting, since nothing holds a message for a chat that stops"):
         assert not os.path.exists(os.path.join(world.home.state, "sessions", "restarting"))
+
+
+def move_shell(world, name, folder):
+    """The chat's shell moves into the folder: its next prompt's hook input names that folder as its cwd."""
+    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+    prompt.update(session_id=SESSIONS[name], cwd=folder)
+    world.home.send("claude_code", "UserPromptSubmit", prompt)
+
+
+def write_transcript(world, name, project, *folders):
+    """The chat's transcript as Claude Code files it, under the project folder named after the folder it
+    started in, with one prompt line per folder its shell was in."""
+    folder = os.path.join(world.home.root, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", project))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, SESSIONS[name] + ".jsonl")
+    with open(path, "w") as handle:
+        for cwd in folders:
+            handle.write(json.dumps({"type": "user", "sessionId": SESSIONS[name], "cwd": cwd,
+                                     "message": {"role": "user", "content": "Go on."}}) + "\n")
+    return path
+
+
+def test_a_chat_comes_back_in_the_folder_it_started_in_not_the_one_its_shell_moved_to(world):
+    sub = os.path.join(world.home.work, "sub")
+    gone = os.path.join(world.home.root, "work", "gone")
+    os.makedirs(sub)
+    with given("DOCS, WEB and LOBBY start in the work folder in tmux, and then each one's shell moves into sub"):
+        for name in ("DOCS", "WEB", "LOBBY"):
+            world.start(name, "tmux")
+            move_shell(world, name, sub)
+        assert {world.record(name)["cwd"] for name in ("DOCS", "WEB", "LOBBY")} == {sub}
+        before = {name: world.record(name)["pid"] for name in ("DOCS", "WEB", "LOBBY")}
+    with and_("DOCS's transcript is filed under the work folder's project, its last line from sub"):
+        write_transcript(world, "DOCS", world.home.work, world.home.work, sub)
+    with and_("an older copy of it sits under the project of another folder that still exists"):
+        archive = os.path.join(world.home.root, "work", "archive")
+        os.makedirs(archive)
+        older = write_transcript(world, "DOCS", archive, archive)
+        os.utime(older, (time.time() - 3600, time.time() - 3600))
+    with and_("WEB has no transcript, and LOBBY's names only a folder that is gone"):
+        write_transcript(world, "LOBBY", gone, gone)
+    with when("the restart is planned"):
+        planned = {row["name"]: row["cwd"] for row in json.loads(world.restart("plan", "--json").stdout)}
+    with then("DOCS is planned in the work folder, and WEB and LOBBY fall back to the folder their record names"):
+        assert planned == {"DOCS": world.home.work, "WEB": sub, "LOBBY": sub}
+    with when("each chat answers ready and the restart runs"):
+        for name in ("DOCS", "WEB", "LOBBY"):
+            world.answer(name, "ready")
+        _started, _report, results = world.run_to_end("--wait", "0.1")
+    with then("each chat is back, DOCS in the work folder and WEB and LOBBY in sub"):
+        assert results == {"DOCS": "back", "WEB": "back", "LOBBY": "back"}
+        for name, folder in (("DOCS", world.home.work), ("WEB", sub), ("LOBBY", sub)):
+            now = wait_for(lambda name=name: (world.record(name) or {}).get("pid") not in (None, before[name])
+                           and world.record(name), f"{name}'s new record")
+            assert now["cwd"] == folder
 
 
 def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(world):
