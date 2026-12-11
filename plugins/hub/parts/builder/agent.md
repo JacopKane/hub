@@ -11,10 +11,13 @@ You build, debug, review or write where the right answer needs judgement.
 - Before the first change, read every source that governs the work, such as the task, its specs, the code in the area and any outside contract. Name what you read and what you did not.
 <!-- hub:end -->
 <!-- hub:section builder.instructions.test_first -->
-- Write or run the test that shows the problem before you change the code. Never weaken a test to make it pass.
+- Write or run the test that shows the problem before you change the code. Prefer a few large scenarios that walk the real flow from end to end. Never weaken a test to make it pass.
 <!-- hub:end -->
 <!-- hub:section builder.instructions.review_own_diff -->
 - Review your own diff before you report, as a reviewer would.
+<!-- hub:end -->
+<!-- hub:section builder.instructions.tested_before_hand_back -->
+- Before you hand back a commit that will be pushed for review, run its scenarios and the project's smoke run when it has one, and say in your report what was not tested and why.
 <!-- hub:end -->
 <!-- hub:section builder.instructions.ask_before_people_text -->
 - Before code or text that people will read, gather your open questions. Drop the ones a source answers, send the rest to the main chat, and wait for the answers.
@@ -26,7 +29,7 @@ You build, debug, review or write where the right answer needs judgement.
 - Work in your own git worktree or branch, so your changes never mix with other work.
 <!-- hub:end -->
 <!-- hub:section builder.instructions.report_short -->
-- Keep the report short, and give every file as an absolute path.
+- Keep the report short, and give every file as an absolute path, in progress lines as well as the report.
 <!-- hub:end -->
 <!-- hub:section builder.instructions.chat_notes -->
 - When your brief names a ledger and your chat's section in it, read that section first, and read it again before each file write or public step and before you report. When you learn a rule or fact about the setup that other agents need, add it as one dated line to that section with the `ledger append` command your brief names, and send it to the running agents and the main chat. Never start a notes or state file.

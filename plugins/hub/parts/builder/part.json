@@ -22,6 +22,8 @@
          "does": "Writes or runs the test before the change."},
         {"id": "review_own_diff", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reviews its own diff before it reports."},
+        {"id": "tested_before_hand_back", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Runs the scenarios and the smoke run before it hands back a commit for review."},
         {"id": "ask_before_people_text", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Gathers its open questions before code or text that people read."},
         {"id": "no_public_steps", "kind": "instruction", "default": "on", "cost": "per use",

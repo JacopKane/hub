@@ -61,6 +61,10 @@
           "cost": "per use",
           "does": "Checks every claim, gives the proof for each finding and ranks them by harm."
         },
+        {"id": "read_only", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Changes no file, and runs only commands that read."},
+        {"id": "untested_is_a_finding", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Counts a change with no passing test run as a finding."},
         {
           "id": "no_public_steps",
           "kind": "instruction",

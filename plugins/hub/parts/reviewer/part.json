@@ -54,6 +54,8 @@
           "cost": "per use",
           "does": "Checks every claim and gives the proof for each finding."
         },
+        {"id": "untested_is_a_finding", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Counts a change with no passing test run as a finding."},
         {
           "id": "rank_by_harm",
           "kind": "instruction",
