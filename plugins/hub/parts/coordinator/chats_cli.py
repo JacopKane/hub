@@ -14,15 +14,16 @@ The JSON form lists only the closed chats. When the chat listing fails, it
 lists nothing, since it can not tell which chats run.
 
 `chats resume` brings one back under its own name, in its own folder, with its
-last permission mode and model. In tmux it opens a new window next to the
-caller's pane, and in iTerm a new tab next to the caller's tab, both behind
-the tab the user has in front, so the view stays where it was. Anywhere else,
-or when no tab opens, it resumes in the background. It waits until the chat
-listing shows the chat and prints where to send the work. A chat counts as
-running when a live row has its session, in the background too and under any
-name, or has its name. Resume starts nothing while the chat runs, while the
-chat listing fails, or while a restart or shutdown runs, so it never starts a
-second copy of one chat.
+last permission mode and model. A folder inside Claude Code's projects folder
+is never used, and the chat comes back in home instead. In tmux it opens a new
+window next to the caller's pane, and in iTerm a new tab next to the caller's
+tab, both behind the tab the user has in front, so the view stays where it
+was. Anywhere else, or when no tab opens, it resumes in the background. It
+waits until the chat listing shows the chat and prints where to send the work.
+A chat counts as running when a live row has its session, in the background
+too and under any name, or has its name. Resume starts nothing while the chat
+runs, while the chat listing fails, or while a restart or shutdown runs, so it
+never starts a second copy of one chat.
 
 `chats dispose` closes the coordinator's idle chats in one restart shutdown,
 which chats resume undoes. Each chat is a session id or the name of one live
@@ -179,6 +180,7 @@ def resume(session):
         print(f"No named chat with session {session} and a known folder was found. Run chats find to see them.",
               file=sys.stderr)
         return 1
+    chat = dict(chat, cwd=closed_chats.resume_folder(session, chat["cwd"]))
     if not os.path.isdir(chat["cwd"]):
         print(f"The folder of {chat['name']}, {chat['cwd']}, is gone, so it was not resumed.", file=sys.stderr)
         return 1
