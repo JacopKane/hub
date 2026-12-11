@@ -867,3 +867,77 @@ def test_a_chat_hub_brought_back_through_a_shell_variable_can_be_disposed(home, 
     with and_("HELD, which only an agent and a wrong variable named, is refused"):
         assert refused.returncode == 1 and "started, brought back or gave work to" in refused.stderr
         assert home.errors() == ""
+
+
+WALLET = "00000000-0000-4000-8000-0000000000f1"
+WALLET_TWIN = "00000000-0000-4000-8000-0000000000f2"
+
+
+def test_a_chat_started_outside_hub_that_hub_gave_work_to_is_disposed_by_its_name_and_find_says_it_runs(
+        home, chats):
+    with given("HUB coordinates with restart on, the user started WALLET and OWN outside hub, and HUB gave WALLET "
+               "work with the idle notice but never touched OWN"):
+        hub_coordinates(home, chats)
+        listing(chats, started_before_now(idle(chats, "WALLET", session=WALLET)), idle(chats, "OWN", session=OWN))
+        prompt(chats)
+        send(chats, "WALLET")
+        prompt(chats)
+        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+    with when("HUB asks to dispose WALLET by its name, in another letter case"):
+        by_name = dispose(home, "wallet")
+    with then("dispose finds WALLET's session and prints the ask for it, as it does for the session id"):
+        assert (by_name.returncode, by_name.stderr) == (0, "")
+        assert by_name.stdout.strip() == text(home, "idle_dispose_ask.md", chat="WALLET", restart=restart_py,
+                                              session=WALLET)
+    with when("HUB looks for wallet with chats find"):
+        found = home.step("chats", "find", "wallet", check=False)
+    with then("find says WALLET runs now and gives its session, so HUB is not left with nothing"):
+        assert found.returncode == 0
+        assert f"WALLET runs now (session {WALLET}), so it is not in this list of closed chats." in found.stdout
+        assert "OWN" not in found.stdout and "HUB" not in found.stdout
+    with when("HUB asks to dispose OWN by its name, and a name no live chat has"):
+        own, nobody = dispose(home, "OWN"), dispose(home, "NOBODY")
+    with then("OWN is still left alone, and the unknown name says there is nothing to close"):
+        assert own.returncode == 1 and "started, brought back or gave work to" in own.stderr
+        assert nobody.returncode == 1 and len(nobody.stderr.strip().splitlines()) == 1
+        assert nobody.stderr.strip() == "No live chat has the session id or name NOBODY, so there is nothing to close."
+    with when("a second live chat is also named WALLET, and HUB asks for WALLET by name"):
+        listing(chats, idle(chats, "WALLET", session=WALLET), idle(chats, "WALLET", session=WALLET_TWIN))
+        twins = dispose(home, "WALLET")
+    with then("dispose is refused, since it can not tell which chat the name means"):
+        assert twins.returncode == 1 and twins.stdout == ""
+        assert twins.stderr.strip() == ("More than one live chat is named WALLET, so dispose can not tell which one "
+                                        "is meant. Name it by its session id.")
+        assert home.errors() == ""
+
+
+def test_a_ready_chat_closes_by_its_name_and_chats_find_then_lists_it_to_bring_back(home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    world = World(home, tmp_path)
+    try:
+        with given("API, LOBBY and HUB run in tmux panes, all started outside hub, and HUB gave API work with the "
+                   "idle notice"):
+            start_idle(world, "API", "LOBBY", "HUB")
+            hub_sends(home, "API")
+            seed_transcript(home, SESSIONS["API"], "API")
+        with when("HUB asks chats find for api while API runs"):
+            running = home.step("chats", "find", "api", check=False)
+        with then("find says API runs now, with its session"):
+            assert f"API runs now (session {SESSIONS['API']})" in running.stdout
+        with when("API answers ready for a shutdown and HUB disposes it by its name"):
+            world.answer("API", "ready", "--for", "shutdown")
+            started = time.time()
+            done = dispose(home, "API")
+        with then("restart's shutdown stops API alone, and LOBBY and HUB keep running"):
+            assert done.returncode == 0 and "Report:" in done.stdout
+            wait_for(lambda: not world.row("API"), "API to stop", seconds=60)
+            assert steps_of(world.events(started), {"API", "LOBBY", "HUB"}) == [("stop", "API")]
+            assert world.row("LOBBY") and world.row("HUB")
+            assert state(home)["chats"][SESSIONS["API"]]["kind"] == "dispose"
+        with and_("chats find now lists API as a closed chat, so chats resume can bring it back for the answer"):
+            closed = home.step("chats", "find", "api", "--json")
+            assert SESSIONS["API"] in [row["session"] for row in json.loads(closed.stdout)]
+            assert home.errors() == ""
+    finally:
+        world.close()
