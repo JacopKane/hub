@@ -23,7 +23,9 @@
         {"id": "report_shape", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reports a short list or count, with absolute paths."},
         {"id": "stop_background", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "Stops every background process it started."}
+         "does": "Stops every background process it started."},
+        {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]
     }
   ]

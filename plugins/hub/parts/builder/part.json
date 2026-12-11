@@ -29,7 +29,9 @@
         {"id": "own_worktree", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Works in its own git worktree or branch."},
         {"id": "report_short", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "Keeps the report short, with absolute paths."}
+         "does": "Keeps the report short, with absolute paths."},
+        {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]
     }
   ]

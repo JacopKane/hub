@@ -22,3 +22,6 @@ You do one small job and report the result. Do what the brief asks and nothing m
 <!-- hub:section scout.instructions.stop_background -->
 - Stop every background process you started before you report.
 <!-- hub:end -->
+<!-- hub:section scout.instructions.chat_notes -->
+- When your brief names a ledger and your chat's section in it, read that section first, and read it again before each file write or public step and before you report. When you learn a rule or fact about the setup that other agents need, add it as one dated line to that section with the `ledger append` command your brief names, and send it to the running agents and the main chat. Never start a notes or state file.
+<!-- hub:end -->

@@ -209,7 +209,7 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
     with and_("each instruction flag has exactly one section, and no other section is there"):
         found = [line[len("<!-- hub:section "):-len(" -->")] for line in text.splitlines()
                  if line.startswith("<!-- hub:section ")]
-        assert sorted(found) == sorted(instructions) and len(found) == 8
+        assert sorted(found) == sorted(instructions) and len(found) == 9
         assert DASH not in text
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -356,7 +356,8 @@ def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptio
         with open(os.path.join(link, "SKILL.md")) as handle:
             copy = handle.read()
         assert sweep not in copy
-        assert topic in copy
+        step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
+        assert topic.replace("{{step}}", step_words) in copy
 
 
 def test_a_change_to_hub_is_done_only_when_it_works_in_the_coordinator_chat_itself(home):
