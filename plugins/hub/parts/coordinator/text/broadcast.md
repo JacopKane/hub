@@ -1,0 +1,1 @@
+If this message carries a new rule, correction or fact others need, add one dated line to the chat's own section of the project ledger, then send it to every other running agent it could touch. Say in your reply which agents got it.

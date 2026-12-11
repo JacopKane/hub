@@ -11,7 +11,7 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-hub is at version 0.20.77. It is early software for macOS and Linux, and an update can break things.
+hub is at version 0.20.78. It is early software for macOS and Linux, and an update can break things.
 
 ![A terminal replay. The user asks HUB to put the DJ sets in mix order. HUB passes it to the MUSIC chat, shows its question, and the user picks "Show it". The result says that 529 lists were checked, 437 were rewritten, 92 were already in order and 0 differences were found.](docs/media/real-job.gif)
 
@@ -172,7 +172,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 30 parts and one planned part, and how they start</summary>
+<summary>Core, 28 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -196,11 +196,9 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | sweeper | A read-only agent that reads one source for a sweep and hands back what matters (Sonnet, medium effort) | off | "turn on sweeper" |
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
-| live_notes | Gives each agent the chat's live notes file, so new rules reach it | off | "turn on live notes" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
-| chrome_lock | Lets one chat at a time drive Chrome | off | "turn on the Chrome lock" |
-| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop only the reminders about idle chats, and chats dispose still works. Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two chats that write at once never lose a line. A project's first line makes its ledger | on | "turn off the coordinator" |
+| coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop only the reminders about idle chats, and chats dispose still works. Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two chats that write at once never lose a line. A project's first line makes its ledger. While it runs, a chat that sends one of its agents a new rule is reminded to add the rule to its section of the ledger and pass it to its other running agents. Say "turn off the rule broadcast" to stop that | on | "turn off the coordinator" |
 | chat_board | Shows every chat as busy, idle, offline or needs you. A task that does not change for 7 days closes on its own and shows as closed, not done. Say "turn off auto close" to stop that | off | "turn on the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | sweep | Reads your sources in one step and brings back only what needs you, through read-only reader agents. Nothing in any source is written, posted or marked read. On demand | off | "turn on the sweep" |

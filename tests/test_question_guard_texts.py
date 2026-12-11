@@ -31,8 +31,10 @@ COORDINATOR_ROW = ("| coordinator | One chat you talk to, which forwards work an
                    "gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "
                    "\"turn off the idle sweep\" to stop only the reminders about idle chats, and chats dispose still works. "
                    "Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two "
-                   "chats that write at once never lose a line. A project's first line makes its ledger "
-                   "| on | \"turn off the coordinator\" |")
+                   "chats that write at once never lose a line. A project's first line makes its ledger. While it "
+                   "runs, a chat that sends one of its agents a new rule is reminded to add the rule to its section of "
+                   "the ledger and pass it to its other running agents. Say \"turn off the rule broadcast\" to stop "
+                   "that | on | \"turn off the coordinator\" |")
 
 
 def read(path):

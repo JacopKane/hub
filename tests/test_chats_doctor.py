@@ -1,6 +1,6 @@
 """Slice 10: what hub doctor says about the chat parts.
 
-For each of the coordinator, chat_names, live_notes and restart that is on,
+For each of the coordinator, chat_names and restart that is on,
 the doctor says whether the chat listing it reads works.
 When the restart looks for tmux panes, it asks a private tmux server that
 does not run, so no test reads the user's own panes.
@@ -12,7 +12,7 @@ import pytest
 from chats import Chats
 from steps import and_, given, then, when
 
-PARTS = ["chat_names", "coordinator", "live_notes", "restart"]
+PARTS = ["chat_names", "coordinator", "restart"]
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, cha
     with and_("its one note on the coordinator says that no chat named HUB runs now"):
         assert len(lines_about(lines, "coordinator")) == 1
         assert "no chat named HUB runs now" in lines_about(lines, "coordinator")[0]
-    with given("the coordinator, chat_names, live_notes and restart are on, and the listing shows a live LOBBY"):
+    with given("the coordinator, chat_names and restart are on, and the listing shows a live LOBBY"):
         every_part_on(home)
         chats.set_listing([chats.row("LOBBY", pid=os.getpid()), chats.row("WEB", pid=os.getpid())])
     with when("the user runs hub doctor"):
@@ -60,7 +60,6 @@ def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, cha
         assert "LOBBY" in lines_about(lines, "coordinator")[0]
         assert "runs now" in lines_about(lines, "coordinator")[0]
         assert "listing works" in lines_about(lines, "chat_names")[0]
-        assert "{transcript_folder}/{session}/live_notes.md" in lines_about(lines, "live_notes")[0]
         assert "listing works" in lines_about(lines, "restart")[0]
     with when("no chat named LOBBY runs"):
         chats.set_listing([chats.row("WEB", pid=os.getpid())])

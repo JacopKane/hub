@@ -23,7 +23,6 @@ A browser source reads through the user's own browser, so the sweep proves the p
 
 Before it reads any browser source, the sweep:
 
-- takes the shared Chrome lock,
 - selects the configured profile, never one picked by its name or by the account it shows,
 - checks the browser's time zone and signed-in account against the configured account,
 - does one tiny real read, such as one chat title, and confirms it returns the user's own data.

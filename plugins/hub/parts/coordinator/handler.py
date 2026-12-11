@@ -49,6 +49,13 @@
   notice and ends with the chat's message or notice, when the chat is seen
   working, or five minutes later at the next check. Nothing runs on a timer.
   The rules are in lib/hub/idle_chats.py.
+- broadcast: after a main chat's SendMessage whose words carry a rule, such
+  as "never" or "from now on", the chat is reminded to add it to its own
+  section of the project ledger and pass it to every other running agent. A
+  message to another chat's inbox (uds:) or to another session, such as a
+  Remote Control one, is skipped, because the coordinator passes rules
+  between chats. It moved here from a removed part, and files.MOVED_FLAGS
+  carries the value an older install set there over to this switch.
 
 Calls from a subagent carry agent_id and are left alone, except a Bash
 launch of a new named chat by the coordinator's own agents, which
@@ -78,6 +85,7 @@ session start drops the marks of chats that are gone.
 """
 import fnmatch
 import functools
+import json
 import os
 import re
 import shlex
@@ -97,6 +105,13 @@ MARKS = "coordinator_chats"  # pre_check.sh reads the same folder
 VERIFY = f"{PART}.verify_claims"
 RESUME_FIRST = f"{PART}.resume_first"
 IDLE = f"{PART}.idle_sweep"
+BROADCAST = f"{PART}.broadcast"
+# Words that mark a message as one that carries a rule, a correction or a fact others need.
+RULE = re.compile(
+    r"\b(?:never|must|rule|stop|do not|don't|from now on|instead|only use|not allowed|always"
+    r"|correction|turned out|found that|is actually)\b", re.I)
+# What SendMessage says when the message went to another Claude session rather than an agent of this chat.
+OTHER_SESSION = re.compile(r"Claude session|Remote Control|cloud session")
 # The words of a call that runs the schedule's pick step, through hub's step or the schedule script itself,
 # with or without quotes around each word. pre_check.sh wakes the hooks for any Bash call with "pick" in it.
 SCHEDULE_PICK = re.compile(r"""\bschedule(?:_cli\.py)?['"]?\s+['"]?pick\b""")
@@ -807,6 +822,21 @@ def idle_sweep(event, hook_input, flags, answer):
         answer.after_all(lambda final: idle_logged(idle_marks, hook_input, flags, final))
 
 
+def broadcast(hook_input, flags, answer):
+    """After a main chat's message to one of its agents that carries a rule, ask it to note the rule and pass it on."""
+    tool_input = hook_input.get("tool_input")
+    if not flags.runs(BROADCAST) or not isinstance(tool_input, dict):
+        return
+    message = tool_input.get("message")
+    if not isinstance(message, str) or not RULE.search(message):
+        return
+    if str(tool_input.get("to") or "").startswith("uds:"):
+        return
+    if OTHER_SESSION.search(json.dumps(hook_input.get("tool_response"), ensure_ascii=False)):
+        return
+    answer.add_context(text(flags, "broadcast"))
+
+
 def typed_skill(prompt):
     return isinstance(prompt, str) and prompt.strip().split(" ", 1)[0] in ("/" + SKILL, "/hub:" + PART)
 
@@ -863,6 +893,8 @@ def handle(event, hook_input, flags, answer):
         skill = (hook_input.get("tool_input") or {}).get("skill")
         if tool == "Skill" and skill in (SKILL, "hub:" + PART):
             sessions.update(session, skill_loaded=True)
+        if tool == "SendMessage":
+            broadcast(hook_input, flags, answer)
         idle_sweep(event, hook_input, flags, answer)
         return
     if event not in ("PreToolUse", "Stop"):
