@@ -11,7 +11,7 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-hub is at version 0.20.86. It is early software for macOS and Linux, and an update can break things.
+hub is early software for macOS and Linux, and an update can break things. The current version is in [plugin.json](plugins/hub/.claude-plugin/plugin.json).
 
 ![A terminal replay. The user asks HUB to put the DJ sets in mix order. HUB passes it to the MUSIC chat, shows its question, and the user picks "Show it". The result says that 529 lists were checked, 437 were rewritten, 92 were already in order and 0 differences were found.](docs/media/real-job.gif)
 

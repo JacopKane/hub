@@ -170,7 +170,7 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert blocker in before and heading < before.index(blocker)
         assert all(text in before for text in other_rules)
     with and_("the sign-in rule sends the code itself, asks only for the code, and never covers a payment"):
-        assert "SMS" in sign_in and "sends the code" in sign_in
+        assert "SMS" in sign_in and "mTAN" in sign_in and "sends the code" in sign_in
         assert "only for the code" in sign_in and "expires" in sign_in
         assert "payment" in sign_in and "transfer" in sign_in and "order" in sign_in
     with and_("it never types a password, never fetches the code from another app, and asks when a code's use is unclear"):
