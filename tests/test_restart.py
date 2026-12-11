@@ -1075,7 +1075,9 @@ def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(
         world.type("HUB", "/exit")
         wait_for(lambda: not world.row("HUB"), "HUB to exit")
         world.type("HUB", "sleep 120")
-        time.sleep(1)
+        server, pane, _tty = world.panes["HUB"]
+        wait_for(lambda: world.tmux(server, "display-message", "-p", "-t", pane, "#{pane_current_command}") == "sleep",
+                 "the command to run in HUB's tab")
         world.status("WEB", "idle")
     with when("the run ends"):
         started, report, results = world.finish(begun)
