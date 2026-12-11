@@ -25,7 +25,7 @@ import socket
 import time
 import unicodedata
 
-from . import closed_chats, files, mail, needs_you, sessions
+from . import alarms, closed_chats, files, mail, needs_you, schedule, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
@@ -56,6 +56,9 @@ TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds 
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
+SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
+ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
+SCHEDULE_FLAG = "coordinator.schedule"
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
 STRIP_LINES = 5
@@ -435,6 +438,58 @@ def closed_marker():
         return handle.read().strip()
 
 
+@functools.lru_cache(maxsize=None)
+def part_text(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+# what else waits on the user, the proposed jobs and the blocked alarms
+
+def schedule_rows(flags=None):
+    """The jobs a chat proposed that wait for the user's Add or Skip in the coordinator's dialog, as read-only
+    waiting rows, oldest first. Each one names the job by its title and the chat it would run in.
+
+    Only that click ends such a row, so no `board task` verb changes it. None show while the schedule is off,
+    because then no dialog could end them. A broken job file is left out, as the schedule itself leaves it out,
+    and a setup that can not be read shows none. flags are the resolved flags, read here when they are None.
+    """
+    try:
+        if flags is None:
+            from . import resolve  # only a caller without the flags pays for resolving them
+            flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+        if not mail.runs(flags, SCHEDULE_FLAG):
+            return []
+        events = schedule.read_events()
+    except Exception:  # noqa: BLE001  the schedule's files and the setup never break the board
+        return []
+    rows = []
+    for event in events:
+        if event.get("proposed") is not True:
+            continue
+        title = clean(event["title"])
+        created = {key: event["created"] for key in ("time", "asked") if is_number(event.get("created"))}
+        rows.append({"text": part_text(SCHEDULE_WAITS).format(job=title), "name": title, "state": "needs_you",
+                     "from": "schedule", "job": event["id"], "chat": clean(event["target"], 80, NAME_CELLS),
+                     **created})
+    return rows
+
+
+def blocked_alarms():
+    """How many blocked alarms the band's alarm row shows now, so without those put off with Later. 0 when the alarm
+    file can not be read, since the alarm row then shows its own error about the file."""
+    try:
+        return sum(1 for alarm in alarms.open_alarms() if alarm["level"] == "blocked")
+    except Exception:  # noqa: BLE001  a count is a hint, so a broken alarm file never breaks the board
+        return 0
+
+
+def alarm_count_line(data):
+    """The one line that counts the blocked alarms, or None when there are none."""
+    count = data.get("alarms_blocked") or 0
+    return part_text(ALARM_COUNT).format(count=count) if count > 0 else None
+
+
 def record_answer(tasks, task, words, by, at, pick=None):
     """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
     picked option and who recorded it, and the state it had before, so reopen brings it back."""
@@ -507,11 +562,13 @@ def unread_for_user(counts, names):
                                 if not any(sessions.same_name(to, name) for name in names))
 
 
-def load(at=None, notice=True, unread=None):
+def load(at=None, notice=True, unread=None, flags=None):
     """The board as data. With notice, a chat that just went offline gets its strip line once.
 
     unread is mail.unread_counts(), which load reads itself when it is None. Each card gets its
-    chat's unread notes, and counters["unread"] the user's (unread_for_user)."""
+    chat's unread notes, and counters["unread"] the user's (unread_for_user). schedule holds the
+    jobs that wait for the user's Add (schedule_rows, which reads flags when they are None), and they
+    join the waiting column. alarms_blocked counts the blocked alarms on the band's alarm row."""
     at = now() if at is None else at
     unread = mail.unread_counts(at=at) if unread is None else unread
     here = machine()
@@ -561,17 +618,19 @@ def load(at=None, notice=True, unread=None):
     strip = [{"mark": "!", "text": f"{card['name']} asks", "why": now_text(card, words=False), "time": card["age"],
               "buttons": ["open"], "chat": card["name"]} for card in ordered_cards if card["state"] == "needs_you"]
     strip += [dict(line, time=at - line.get("time", at), buttons=[]) for line in reversed(kept_strip(at))]
+    jobs = schedule_rows(flags)
     columns = []
     for state in COLUMNS:
         tasks = [dict(task, chat=card["name"]) for card in ordered_cards for task in card["tasks"]
                  if task_mark(task) == state and not ended_long_ago(task, at)]
+        tasks += jobs if state == "needs_you" else []
         columns.append({"state": state, "tasks": [column_entry(task) for task in tasks]})
     for card in ordered_cards:
         card["shown_tasks"] = [task for task in card["tasks"]
                                if not ended_long_ago(task, at)]
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
-            "columns": columns, "ended": ended_chats(cards, at, here),
-            "listing_age": max(0, time.time() - listing_time)}
+            "columns": columns, "ended": ended_chats(cards, at, here), "schedule": jobs,
+            "alarms_blocked": blocked_alarms(), "listing_age": max(0, time.time() - listing_time)}
 
 
 def ended_chats(cards, at, here):
@@ -603,8 +662,9 @@ def ended_long_ago(task, at):
 
 def column_entry(task):
     """A task in a column. A task that closed on its own also carries why, a waiting row its question and options,
-    and a dropped or answered row its state and answer."""
+    a dropped or answered row its state and answer, and a proposed job's row the job's id."""
     entry = {"text": task["text"], "chat": task["chat"], "from": task.get("from", "hub")}
+    entry.update({"job": task["job"]} if "job" in task else {})
     kept = {key: task[key] for key in WAITING_KEYS if key in task}
     ended = {"state": task["state"]} if task.get("state") in ("dropped", "answered") else {}
     return {**entry, **kept, **ended, **({"closed": task["closed"]} if task.get("closed") else {})}
@@ -706,8 +766,10 @@ def band_tasks(data):
 
     The tasks that wait on the user come first, then the running ones, the queue and the done ones. Later rows
     never show, and neither does a waiting row put off to a later time until that time. A chat that ended adds
-    only its waiting rows, after the live chats' ones, and names no next task. At most BAND_TASK_ROWS rows, plus
-    the count of the open rows that did not fit, so a done row never counts. None when no chat has a task.
+    only its waiting rows, after the live chats' ones, and names no next task. The jobs that wait for the user's
+    Add come after those, each under the chat it would run in. Blocked alarms stay on the alarm row. At most
+    BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts. None when
+    nothing has a row.
     """
     table = icons()
     at = data.get("time") if is_number(data.get("time")) else now()
@@ -718,7 +780,8 @@ def band_tasks(data):
     waiting = sum(1 for task, _ in found if task.get("state") == "needs_you")
     ended = [(task, dict(chat, shown_tasks=[])) for chat in data.get("ended", [])
              for task in chat["shown_tasks"] if task.get("state") == "needs_you" and not needs_you.put_off(task, at)]
-    found = found[:waiting] + ended + found[waiting:]
+    jobs = [(task, {"name": task["chat"], "shown_tasks": []}) for task in data.get("schedule", [])]
+    found = found[:waiting] + ended + jobs + found[waiting:]
     if not found:
         return None
     lines = [(band_task_line(task, card, table), task["state"]) for task, card in found[:BAND_TASK_ROWS]]
@@ -811,7 +874,9 @@ def render(data, plain=False, every=False):
         lines += [title.rstrip(), "  " + now_text(card), "  " + task_row(card, plain)]
     if len(cards) > shown:
         lines.append(f"{len(cards) - shown} more chats. /hub board --all shows every chat.")
+    lines += [f"{glyph('needs_you', plain, table)} {job['text']}{dot}{job['chat']}" for job in data.get("schedule", [])]
     lines += render_ended(data.get("ended", []), plain, every, dot, table)
+    lines += [line for line in [alarm_count_line(data)] if line]
     lines.append(f"next: /hub board tasks{dot}/hub board show <chat>")
     return "\n".join(lines) + "\n"
 
@@ -840,6 +905,7 @@ def render_tasks(data, plain=False):
         lines.append(f"{glyph('ended', plain, table)} {WORDS['ended']} {len(rows)}")
         lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task):<19} {chat['name']}"
                   for task, chat in rows]
+    lines += [line for line in [alarm_count_line(data)] if line]
     return "\n".join(lines) + "\n"
 
 

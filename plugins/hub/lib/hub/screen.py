@@ -228,7 +228,7 @@ def board_zones(flags, all_flags=None):
     unread = 0
     wants_board = flags["runs"] and (flags["chats"] or flags["tasks"])
     counts = mail.unread_counts(all_flags, at=board_module.now())
-    data = board_module.load(unread=counts) if wants_board else None
+    data = board_module.load(unread=counts, flags=all_flags or None) if wants_board else None
     if flags["runs"] and flags["tasks"]:
         tasks = board_module.band_tasks(data)
     if flags["runs"] and flags["chats"]:

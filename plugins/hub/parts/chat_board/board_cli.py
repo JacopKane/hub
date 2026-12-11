@@ -107,12 +107,21 @@ def rows_where(ledgers, keep):
     return [(session, task) for session, tasks in ledgers.items() for task in tasks if keep(task)]
 
 
+def not_found(verb, name, rows):
+    """The refusal for a name no row of the ledgers has. A job that waits for the user's Add has its own, since
+    only the Add or Skip click in the coordinator's dialog ends its row."""
+    job = next((job for job in board.schedule_rows()
+                if needs_you.same_name(job["name"], name) or needs_you.same_name(job["text"], name)), None)
+    if job is not None:
+        return Refused(text(os.path.join(TEXT, "schedule_row_refused.md"), name=job["name"]))
+    return Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=verb, name=name, open=named_rows(rows)))
+
+
 def one_row(ledgers, verb, name, keep):
     """The one row the verb changes, as (session, row). The newest row of that name counts for each chat."""
     found = {session: task for session, task in rows_where(ledgers, keep) if needs_you.same_name(task["text"], name)}
     if not found:
-        raise Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=verb, name=name,
-                           open=named_rows(rows_where(ledgers, keep))))
+        raise not_found(verb, name, rows_where(ledgers, keep))
     if len(found) > 1:
         raise Refused(SEVERAL.format(name=name, chats=", ".join(board.chat_name(session) for session in found)))
     return next(iter(found.items()))
@@ -271,7 +280,7 @@ def task_command(args):
         if args.verb == "list":
             return list_rows(targets[0], args)
         if not targets:
-            raise Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=args.verb, name=args.words[0], open="none"))
+            raise not_found(args.verb, args.words[0], [])
         by = board.chat_name(own) if own else board.chat_name(targets[0])
         printed = change_rows(targets, args, words, by)
     except Refused as refusal:
@@ -329,7 +338,7 @@ def main(argv):
         return 0
     if args.json:
         if args.view == "tasks":
-            print(json.dumps({"time": data["time"], "columns": data["columns"], "ended": data["ended"]},
+            print(json.dumps({key: data[key] for key in ("time", "columns", "ended", "schedule", "alarms_blocked")},
                              ensure_ascii=False))
         else:
             print(json.dumps(data, ensure_ascii=False))
