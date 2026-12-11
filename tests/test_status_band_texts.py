@@ -13,7 +13,7 @@ from steps import and_, given, then
 
 DOES = ("Rows above the prompt. The top row shows your other chats and the features button. "
         "Below it come a question from another chat or the newest change or offer with its buttons, "
-        "then every chat's tasks. Done tasks stay for a day. These rows fold away after a few minutes, unless you are away.")
+        "then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away.")
 README_CELL = "Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers"
 FIXTURES = ("day9.ts", "picker-day9.ts")
 

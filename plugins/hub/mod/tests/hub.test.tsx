@@ -2257,6 +2257,29 @@ test("the band lists every chat's tasks under the top row, folds them after stat
   await ui.unmount()
 })
 
+// A chat asked "deck order" with board task ask, so its ledger holds a waiting row, and it also keeps a later row.
+// board.band_tasks leaves the later row out and does not count it, so the band gets only the waiting row and the work.
+const STORED_TASKS: NonNullable<HubScreen['board']['tasks']> = {
+  rows: [
+    { line: '! deck order · WEB · waits on you · next: tidy the export', cells: 54, state: 'needs_you' },
+    { line: '● ship the export · WEB · running', cells: 33, state: 'working' },
+    { line: '○ tidy the export · WEB · queued', cells: 32, state: 'queued' },
+  ],
+  more: 0,
+  more_line: null,
+}
+
+test('a waiting row a chat stored with board task ask is drawn yellow above its work, with no more line', async ($, on) => {
+  const fake = { screen: withTasks(STORED_TASKS) }
+  await startWithTurns($, on, () => json(fake.screen))
+
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal' })
+  expect(await taskRows(ui)).toEqual(STORED_TASKS.rows.map(task => task.line))
+  expect((await ui.find({ type: 'Text', text: /deck order · WEB · waits on you/ }))?.props.color).toBe('yellow')
+  expect((await ui.find({ type: 'Text', text: /ship the export/ }))?.props.color).toBeUndefined()
+  await ui.unmount()
+})
+
 test('while away_guard counts the user away the rows stay, and they fold a few minutes after the user is back', async ($, on) => {
   const leftAt = DAY9_NOW / 1000 - 600
   const fake = { screen: withTasks(BOARD_TASKS, {}, leftAt) }

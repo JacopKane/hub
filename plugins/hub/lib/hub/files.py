@@ -38,7 +38,7 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
                  "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
                  "coordinator.work_guard", "coordinator.work_guard.allowed", "tier_rule.guard",
-                 "tier_rule.guard.allowed")
+                 "tier_rule.guard.allowed", "chat_board.tasks.auto_close", "chat_board.instructions.auto_close_rule")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
                  "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock",

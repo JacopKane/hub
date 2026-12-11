@@ -135,9 +135,9 @@ def test_the_band_lists_every_chats_tasks_with_the_one_that_waits_on_the_user_fi
         ]
         assert [row["state"] for row in tasks["rows"]] == ["needs_you", "working", "queued", "queued"]
         assert all(row["cells"] == len(row["line"]) for row in tasks["rows"])
-    with and_("the two done tasks of DOCS wait under one more line that names where the full list is"):
-        assert tasks["more"] == 2
-        assert tasks["more_line"] == "+2 more · /hub board tasks"
+    with and_("the two done tasks of DOCS do not count as more, since only open rows that did not fit count"):
+        assert tasks["more"] == 0
+        assert tasks["more_line"] is None
     with and_("the rows come from the same ledger as the board's task columns, so the two never disagree"):
         columns = json.loads(in_chat(home, running["WEB"], "board", "--json"))["columns"]
         listed = sorted(task["text"] for column in columns for task in column["tasks"])

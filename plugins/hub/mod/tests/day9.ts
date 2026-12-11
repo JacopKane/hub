@@ -627,7 +627,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "status_band",
           "name": "status_band",
           "depth": 0,
-          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's tasks. Done tasks stay for a day. These rows fold away after a few minutes, unless you are away.",
+          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away.",
           "value": "on",
           "effective": "on",
           "runs": true,

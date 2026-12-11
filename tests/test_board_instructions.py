@@ -19,6 +19,8 @@ from steps import and_, given, then, when
 
 T = 1_800_000_000
 KEEP = "chat_board.instructions.keep_task_line"
+PLACEHOLDERS = {"<name>": "deck order", "<question>": "Which deck goes first?", "<label>": "swap it",
+                "<what it leads to>": "the new deck opens"}
 READ_BOARD = "coordinator.instructions.read_board"
 SLOTS = 8
 
@@ -50,7 +52,7 @@ def step_words(home):
 
 
 def keep_text(home):
-    return read(part_file(home, "chat_board", "text", "keep_task_line.md")).strip().replace("{{step}}", step_words(home))
+    return read(part_file(home, "chat_board", "text", "task_kinds_line.md")).strip().replace("{{step}}", step_words(home))
 
 
 def skill_text(home):
@@ -103,18 +105,23 @@ def test_every_command_the_task_line_instruction_names_works_in_a_chat(home, cha
         home.env["HUB_NOW"] = str(T)
         web = chats.start("WEB", title="WEB", live=True, commands=True)
         commands = re.findall(r"`python3 -I \S+ (board task [^`]+)`", keep_text(home))
-    with when("WEB runs each command in the instruction, with a made-up task in place of the placeholder"):
-        results = []
+    with when("WEB runs each command in the instruction, with made-up words in place of each placeholder, and drops"
+              " an old idea rather than the finished task"):
+        step = ["env", f"HUB_NOW={T}", "python3", os.path.join(home.plugin, "lib", "hub_switch.py")]
+        results = [web.run([*step, "board", "task", "add", "old idea"])]
         for command in commands:
+            for placeholder, words in PLACEHOLDERS.items():
+                command = command.replace(placeholder, words)
+            command = command.replace('drop "<task>"', 'drop "old idea"')
             words = shlex.split(command.replace("<task>", "write the README"))
-            results.append(web.run(["env", f"HUB_NOW={T}", "python3", os.path.join(home.plugin, "lib", "hub_switch.py"),
-                                    *words]))
-    with then("the instruction names now, add and done, and each command ends well"):
-        assert {shlex.split(command)[2] for command in commands} >= {"now", "add", "done"}
+            results.append(web.run([*step, *words]))
+    with then("the instruction names every kind of row, and each command ends well"):
+        assert {shlex.split(command)[2] for command in commands} >= {"now", "add", "later", "ask", "done", "drop"}
         assert all(code == 0 for code, _out, _err in results), results
-    with and_("WEB's ledger ends with the task done"):
+    with and_("WEB's ledger ends with the task done and the asked row waiting on the user"):
         tasks = json.loads(home.step("board", "--json").stdout)["cards"][0]["tasks"]
-        assert [(task["text"], task["state"]) for task in tasks] == [("write the README", "done")]
+        assert ("write the README", "done") in [(task["text"], task["state"]) for task in tasks]
+        assert ("deck order", "needs_you") in [(task["text"], task["state"]) for task in tasks]
 
 
 def test_the_coordinator_reads_the_board_only_while_the_board_runs(home):

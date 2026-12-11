@@ -1,36 +1,77 @@
-"""The chat board as text, plain text or JSON, and each chat's task list.
+"""The chat board as text, plain text or JSON, and each chat's rows.
 
 The user reads it with /hub board, the coordinator reads `board --json`, and
-chats write their tasks with `board task`. None of it is a terminal command.
+chats write their rows with `board task`. None of it is a terminal command.
 
     board [--all] [--json] [--plain]
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
-    board task now|add|done <task> [--session <id>]
-    board task list [--json] [--session <id>]
+    board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
+    board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
+        [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
+    board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
+    board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
+    board task list [--json] [--session <id> | --chat <name>]
+
+A row is work (now, add), later (never on the band) or needs you (ask), a
+question the user answers by the row's short name. Nothing ends a row on its
+own. done and drop end it, and so does answer, which also prints where to send
+the user's words. reopen brings an ended row back as it was. answer without
+--chat looks through every chat's rows.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
-chat instead.
+chat by its id instead, and --chat by its name on the board.
 """
 import argparse
 import json
 import os
 import sys
+import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, resolve  # noqa: E402
+from hub import board, files, mail, needs_you, resolve, sessions  # noqa: E402
 
 PART = "chat_board"
+TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
+ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
+VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "reopen", "list")
+STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
+REOPEN_AS = ("queued", "working", "later", "needs_you")
+ENDED_KEYS = ("was", "answer", "pick", "by", "closed", "told")  # what a reopened row no longer carries
+NAMED = 10  # rows a refusal names, the rest as a count
+ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 NO_CHAT = ("board task could not find its chat, because none of its parent processes is a chat hub knows. "
            "Name the chat with --session <id>.")
 BAD_SESSION = ("This session id has no letter, digit, - or _ in it. "
                "Name the chat with --session <id>, using an id from board --json.")
 LEDGER_BUSY = "The task list did not change, because another step was still writing it. Run board task again."
 TASKS_OFF = "The task list is off. The user can turn it on by saying \"turn on chat_board.tasks\"."
+NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing changed. /hub board lists the chats."
+HEADER_LONG = ('hub did not add the waiting row "{name}", because its --header is longer than '
+               f"{needs_you.HEADER_CHARS} characters. Use a shorter header or leave it out.")
+SEVERAL = 'More than one chat has a row named "{name}" ({chats}), so nothing changed. Name the chat with --chat <name>.'
+NO_QUESTION = '"{name}" has no question, so it can not wait on the user again. Reopen it as queued, working or later.'
+BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing changed.'
+NEEDS_WORDS = ("board task answer needs the row's name and the user's words, "
+               "such as board task answer \"deck order\" \"swap it\".")
+
+
+class Refused(Exception):
+    """A step that changes nothing. Its message goes to stderr and the step ends with code 1."""
+
+
+class Preview(argparse.Action):
+    """--preview belongs to the --option just before it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        options = getattr(namespace, "option", None)
+        if not options or len(options[-1]) > 2:
+            parser.error("each --preview follows the --option it belongs to, one --preview per option")
+        options[-1] = [*options[-1], values]
 
 
 def runs(flag_id):
@@ -38,92 +79,233 @@ def runs(flag_id):
     return bool(flags.get(flag_id, {}).get("runs"))
 
 
-def change_tasks(session, verb, text):
-    """Change the chat's ledger. The read and the write hold the task ledgers' lock, so a close that writes the
-    same ledger meanwhile does not lose the change. Raises TimeoutError when another writer holds the lock."""
+def text(path, **values):
+    with open(path, encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip()).format(**values)
+
+
+def named_rows(rows):
+    """Rows as "name" (chat), for a refusal, or "none"."""
+    names = [f'"{task["text"]}" ({board.chat_name(session)})' for session, task in rows[:NAMED]]
+    return ", ".join(names + ([f"and {len(rows) - NAMED} more"] if len(rows) > NAMED else [])) or "none"
+
+
+def chat_sessions(name):
+    """The sessions of the chats with that name: those on the board first, then gone chats whose rows are kept."""
+    cards = board.card_files()
+    found = [session for session in sorted(set(cards) | set(board.task_ledgers()))
+             if sessions.same_name(board.chat_name(session), name)]
+    return sorted(found, key=lambda session: session not in cards)
+
+
+def rows_where(ledgers, keep):
+    return [(session, task) for session, tasks in ledgers.items() for task in tasks if keep(task)]
+
+
+def one_row(ledgers, verb, name, keep):
+    """The one row the verb changes, as (session, row). The newest row of that name counts for each chat."""
+    found = {session: task for session, task in rows_where(ledgers, keep) if needs_you.same_name(task["text"], name)}
+    if not found:
+        raise Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=verb, name=name,
+                           open=named_rows(rows_where(ledgers, keep))))
+    if len(found) > 1:
+        raise Refused(SEVERAL.format(name=name, chats=", ".join(board.chat_name(session) for session in found)))
+    return next(iter(found.items()))
+
+
+def end(task, state, at, **marks):
+    task.update(state=state, time=at, was=task["state"], **marks)
+
+
+def work(tasks, verb, words, at):
+    """now, add, later and done on the chat's open row of that text, or a new row when it has none."""
+    found = next((task for task in tasks if board.is_open(task) and task["text"] == words), None)
+    if verb == "now":
+        for task in tasks:
+            if task["state"] == "working" and task is not found:
+                task.update(state="queued", time=at)
+    if found is None:
+        tasks.append({"text": words, "state": STATE_OF[verb], "time": at, "from": "hub"})
+    elif verb == "done":
+        end(found, "done", at)
+    elif verb != "add":
+        found.update(state=STATE_OF[verb], time=at)
+
+
+def asked_time(value, at):
+    """The asked time from --asked-at, never later than now."""
+    if value is None:
+        return at
+    for shape in ASKED_FORMATS:
+        try:
+            return min(at, time.mktime(time.strptime(value.strip(), shape)))
+        except ValueError:
+            continue
+    raise Refused(BAD_TIME)
+
+
+def ask(tasks, args, words, at):
+    waiting = rows_where({session: rows for session, (_, rows) in board.task_ledgers().items()},
+                         lambda task: task["state"] == "needs_you")
+    options = [needs_you.option_of(*option) for option in args.option or []]
+    problem = needs_you.ask_problem(words, args.question, options, args.header, [task["text"] for _, task in waiting])
+    if problem == "header":
+        raise Refused(HEADER_LONG.format(name=words))
+    if problem:
+        raise Refused(text(os.path.join(TEXT, "ask_refused.md"), name=words, open=named_rows(waiting)))
+    row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
+                                asked=asked_time(args.asked_at, at))
+    index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
+    if index is None:
+        tasks.append(row)
+    else:
+        tasks[index] = dict(row, **{"from": tasks[index]["from"]})
+
+
+def reopen(tasks, task, args, at):
+    state = args.as_state or task.get("was") or ("later" if task.get("closed") else "queued")
+    if state == "needs_you" and not task.get("question"):
+        raise Refused(NO_QUESTION.format(name=task["text"]))
+    if state == "working":
+        for other in tasks:
+            if other["state"] == "working":
+                other.update(state="queued", time=at)
+    for key in ENDED_KEYS:
+        task.pop(key, None)
+    task.update(state=state, time=at)
+
+
+def change_rows(targets, args, words, by):
+    """Change the rows. The reads and the writes hold the task ledgers' lock, so another writer meanwhile does not
+    lose its change. Returns what to print. Raises Refused, and TimeoutError when another writer holds the lock."""
     with board.tasks_locked():
-        tasks = board.ledger(session)
+        ledgers = {session: board.ledger(session) for session in targets}
         at = board.now()
-        found = next((task for task in tasks if task.get("text") == text and task.get("state") != "done"), None)
-        if verb == "add":
-            if found is None:
-                tasks.append({"text": text, "state": "queued", "time": at, "from": "hub"})
-        elif verb == "now":
-            for task in tasks:
-                if task.get("state") == "working" and task is not found:
-                    task.update(state="queued", time=at)
-            if found is None:
-                tasks.append({"text": text, "state": "working", "time": at, "from": "hub"})
-            else:
-                found.update(state="working", time=at)
-        elif verb == "done":
-            if found is None:
-                tasks.append({"text": text, "state": "done", "time": at, "from": "hub"})
-            else:
-                found.update(state="done", time=at)
-        board.write_ledger(session, tasks)
-    return tasks
+        home = targets[0]
+        printed = ""
+        if args.verb in STATE_OF:
+            work(ledgers[home], args.verb, words, at)
+        elif args.verb == "ask":
+            ask(ledgers[home], args, words, at)
+        elif args.verb == "drop":
+            home, task = one_row(ledgers, "drop", words, board.is_open)
+            end(task, "dropped", at)
+        elif args.verb == "reopen":
+            home, task = one_row(ledgers, "reopen", words, lambda row: not board.is_open(row))
+            reopen(ledgers[home], task, args, at)
+        else:
+            name, said = args.words[0], board.clean(" ".join(args.words[1:]), board.LONG_CHARS)
+            home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
+            pick = {"pick": board.clean(args.pick, 80)} if args.pick else {}
+            end(task, "answered", at, answer=said, by=by, **pick)
+            printed = text(ANSWER_FORWARD, name=task["text"], chat=board.chat_name(home), by=by,
+                           time=mail.time_of(at), words=said)
+        board.write_ledger(home, ledgers[home])
+    return printed
+
+
+def list_rows(session, args):
+    tasks = board.ordered(board.ledger(session))
+    if args.json:
+        print(json.dumps({"session": session, "tasks": tasks}, ensure_ascii=False))
+    else:
+        plain = board.plain_wanted(args.plain)
+        print("\n".join(f"{board.glyph(board.task_mark(task), plain)} {board.task_label(task)}" for task in tasks) or
+              "no tasks yet")
+    return 0
+
+
+def targets_of(args, own):
+    """The sessions whose rows the step may change: the named chat's, the given session's, every chat's for an
+    answer with neither, else the chat's own."""
+    if args.chat is not None:
+        found = chat_sessions(args.chat)
+        if not found:
+            raise Refused(NO_SUCH_CHAT.format(name=board.clean(args.chat, 40)))
+        return found
+    if args.session is not None:
+        if not board.safe(args.session):
+            raise Refused(BAD_SESSION)
+        return [args.session]
+    if args.verb == "answer":
+        return sorted(board.task_ledgers())
+    if not own:
+        raise Refused(NO_CHAT)
+    return [own]
 
 
 def task_command(args):
     if not runs(f"{PART}.tasks"):
         print(TASKS_OFF, file=sys.stderr)
         return 1
-    if args.session is not None and not board.safe(args.session):
-        print(BAD_SESSION, file=sys.stderr)
-        return 1
-    session = args.session or board.own_session()
-    if not session:
-        print(NO_CHAT, file=sys.stderr)
-        return 1
-    if args.verb == "list":
-        tasks = board.ordered(board.ledger(session))
-        if args.json:
-            print(json.dumps({"session": session, "tasks": tasks}, ensure_ascii=False))
-        else:
-            plain = board.plain_wanted(args.plain)
-            print("\n".join(f"{board.glyph(board.task_mark(task), plain)} {board.task_label(task)}" for task in tasks) or
-                  "no tasks yet")
-        return 0
-    text = board.clean(" ".join(args.words))
-    if not text:
+    own = board.own_session()
+    words = board.clean(" ".join(args.words))
+    if args.verb == "answer" and (len(args.words) < 2 or not board.clean(" ".join(args.words[1:]))):
+        print(NEEDS_WORDS, file=sys.stderr)
+        return 2
+    if args.verb not in ("list", "answer") and not words:
         print(f"board task {args.verb} needs the task, such as board task {args.verb} \"fix login\".",
               file=sys.stderr)
         return 2
     try:
-        change_tasks(session, args.verb, text)
+        targets = targets_of(args, own)
+        if args.verb == "list":
+            return list_rows(targets[0], args)
+        if not targets:
+            raise Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=args.verb, name=args.words[0], open="none"))
+        by = board.chat_name(own) if own else board.chat_name(targets[0])
+        printed = change_rows(targets, args, words, by)
+    except Refused as refusal:
+        print(str(refusal), file=sys.stderr)
+        return 1
     except TimeoutError:
         print(LEDGER_BUSY, file=sys.stderr)
         return 1
+    if printed:
+        print(printed)
     return 0
 
 
+def task_parser():
+    parser = argparse.ArgumentParser(prog="/hub board task")
+    parser.add_argument("verb", choices=VERBS)
+    parser.add_argument("words", nargs="*")
+    parser.add_argument("--session")
+    parser.add_argument("--chat")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--plain", action="store_true")
+    parser.add_argument("--question")
+    parser.add_argument("--option", action="append", nargs=2, metavar=("LABEL", "LEADS"))
+    parser.add_argument("--preview", action=Preview)
+    parser.add_argument("--header")
+    parser.add_argument("--approval", action="store_true")
+    parser.add_argument("--asked-at")
+    parser.add_argument("--pick")
+    parser.add_argument("--as", dest="as_state", choices=REOPEN_AS)
+    return parser
+
+
 def main(argv):
+    if argv[:1] == ["task"]:
+        return task_command(task_parser().parse_intermixed_args(argv[1:]))
     parser = argparse.ArgumentParser(prog="/hub board")
-    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show", "task"])
+    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show"])
     parser.add_argument("rest", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--plain", action="store_true")
-    parser.add_argument("--session")
     args = parser.parse_args(argv)
-    if args.view == "task":
-        if not args.rest or args.rest[0] not in ("now", "add", "done", "list"):
-            print("usage: board task now|add|done|list [<task>] [--session <id>]", file=sys.stderr)
-            return 2
-        args.verb, args.words = args.rest[0], args.rest[1:]
-        return task_command(args)
-    data = board.load(keep_open=runs(board.CLOSE_FLAG))
+    data = board.load()
     plain = board.plain_wanted(args.plain)
     if args.view == "show":
         if not args.rest:
             print("usage: /hub board show <chat>", file=sys.stderr)
             return 2
-        text = board.render_show(data, args.rest[0], plain)
-        if text is None:
+        text_shown = board.render_show(data, args.rest[0], plain)
+        if text_shown is None:
             print(f"No chat named {args.rest[0]} is on the board. /hub board lists the chats.", file=sys.stderr)
             return 1
-        sys.stdout.write(text)
+        sys.stdout.write(text_shown)
         return 0
     if args.json:
         if args.view == "tasks":
