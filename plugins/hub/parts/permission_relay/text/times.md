@@ -1,1 +1,1 @@
-It happened {count} times. The newest call is quoted.
+It happened {count} times.

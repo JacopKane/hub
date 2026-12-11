@@ -171,8 +171,9 @@ export type HubBand = { screen: HubScreen | null; failure: string | null }
 // and each name it refused, with the reason.
 export type HubCommand = { used: string | null; refused: Record<string, string> }
 
-// One prompt that waits in another chat, as `relay next --json` prints it.
-export type HubRelayDialog = { id: string; text: string; buttons: string[] }
+// One prompt that waits in another chat, as `relay next --json` prints it. count is how many times its
+// record was blocked (1 for a prompt). After a skip's 30 minutes, the mod sends it back with the skip.
+export type HubRelayDialog = { id: string; text: string; buttons: string[]; count?: number }
 
 export type HubRelayNext = { hub: false } | { hub: true; waiting: number; dialog: HubRelayDialog | null }
 

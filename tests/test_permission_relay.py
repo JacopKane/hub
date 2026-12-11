@@ -346,6 +346,147 @@ def test_later_puts_a_folded_block_off_for_30_minutes_and_open_the_tab_still_ope
         assert [record["count"] for record in relay.records()] == [7]
 
 
+def test_an_opened_or_dismissed_folded_block_comes_back_after_30_minutes_only_once_it_was_blocked_again(home, relay):
+    start = int(time.time())
+    with given("the relay is on at a fixed clock, and WEB runs in an iTerm tab on ttys004"):
+        home.env["HUB_NOW"] = str(start)
+        relay.on()
+        relay.start("HUB", "WEB")
+        relay.set_tty("WEB", "ttys004")
+        with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json"), "w") as handle:
+            json.dump([["ITERM-HUB", "ttys001"], ["ITERM-WEB", "/dev/ttys004"]], handle)
+    with when("auto mode blocks two browser scripts in WEB, and HUB picks Open the tab"):
+        relay.blocked("WEB", BROWSER, script(1))
+        relay.blocked("WEB", BROWSER, script(2))
+        dialog = relay.next()["dialog"]
+        assert relay.pick(dialog["id"], OPEN).returncode == 0
+    with and_("three more, riskier ones are blocked ten minutes later"):
+        home.env["HUB_NOW"] = str(start + 600)
+        for number in range(3, 6):
+            relay.blocked("WEB", BROWSER, script(number))
+    with then("no dialog pops up for 30 minutes, so the blocks do not flood HUB, and the band counts the record"):
+        home.env["HUB_NOW"] = str(start + 1799)
+        answer = relay.next()
+        assert answer["dialog"] is None and answer["waiting"] == 1
+    with when("30 minutes have passed since the tab was opened"):
+        home.env["HUB_NOW"] = str(start + 1801)
+        back = relay.next()["dialog"]
+    with then("the same dialog shows again, with the count of all five and the newest script"):
+        assert back["id"] == dialog["id"] and back["count"] == 5
+        assert "5 times" in back["text"] and "links[5]" in back["text"]
+    with when("HUB opens the tab again, and no new block comes for more than 30 minutes"):
+        assert relay.pick(dialog["id"], OPEN).returncode == 0
+        home.env["HUB_NOW"] = str(start + 3700)
+        quiet = relay.next()
+    with then("nothing pops up, since nothing new was blocked"):
+        assert quiet["dialog"] is None and quiet["waiting"] == 1
+    with when("one more script is blocked"):
+        relay.blocked("WEB", BROWSER, script(6))
+        again = relay.next()["dialog"]
+    with then("the dialog shows with the new count"):
+        assert again["id"] == dialog["id"] and again["count"] == 6 and "6 times" in again["text"]
+    with when("the mod passes over the dialog the user dismissed: within 30 minutes by its id, after that by "
+              "its id and the count it showed"):
+        within = relay.next(skip=[dialog["id"]])
+        after = relay.next(skip=[f"{dialog['id']}@6"])
+        relay.blocked("WEB", BROWSER, script(7))
+        newer = relay.next(skip=[f"{dialog['id']}@6"])
+        odd = relay.next(skip=[f"{dialog['id']}@", f"{dialog['id']}@x", f"{dialog['id'].upper()}@1"])
+    with then("the id alone always passes over it, and the id with a count only until a newer block came"):
+        assert within["dialog"] is None and after["dialog"] is None
+        assert newer["dialog"]["id"] == dialog["id"] and "7 times" in newer["dialog"]["text"]
+        assert odd["dialog"]["id"] == dialog["id"]
+    with when("the preview is set to none"):
+        home.step("set", f"{PART}.list.preview_chars", "0")
+        bare = relay.next()["dialog"]["text"]
+    with then("the dialog still gives the count and claims no quoted call"):
+        assert "It happened 7 times." in bare and '"' not in bare and "links[" not in bare
+        assert "newest" not in bare.lower() and "quoted" not in bare.lower()
+
+
+def test_keep_it_blocked_holds_one_tool_in_one_chat_says_so_and_hub_relay_lifts_it(home, relay):
+    with given("the relay is on, and HUB, WEB and API run"):
+        relay.on()
+        relay.start("HUB", "WEB", "API")
+    with when("auto mode blocks two browser scripts in WEB"):
+        relay.blocked("WEB", BROWSER, script(1))
+        relay.blocked("WEB", BROWSER, script(2))
+        dialog = relay.next()["dialog"]
+    with then("the dialog says Keep it blocked holds that tool in that chat until it ends or /hub relay runs"):
+        assert KEEP in dialog["buttons"]
+        assert "until that chat ends or you type /hub relay" in dialog["text"]
+        assert dialog["text"].index("/hub relay") < dialog["text"].index('"')
+    with when("the user keeps it blocked, and auto mode then blocks the same tool in API and again in WEB"):
+        assert relay.pick(dialog["id"], KEEP).returncode == 0
+        relay.blocked("API", BROWSER, script(3))
+        relay.blocked("WEB", BROWSER, script(4))
+        answer = relay.next()
+    with then("API's block shows as a dialog, since the hold is only for WEB"):
+        assert answer["waiting"] == 2 and answer["dialog"]["text"].startswith("Auto mode stopped API ")
+        api = answer["dialog"]["id"]
+    with and_("WEB's block is only counted"):
+        assert relay.next(skip=[api])["dialog"] is None
+    with when("the user types /hub relay, which runs again"):
+        lifted = relay.verb("again", "--session", SESSIONS["HUB"])
+    with then("the hold is gone, and WEB's block shows as a dialog again"):
+        assert lifted.stdout.strip() == "2"
+        shown = relay.next(skip=[api])["dialog"]
+        assert shown is not None and shown["text"].startswith("Auto mode stopped WEB ") and "links[4]" in shown["text"]
+    with and_("a new block in WEB shows too, since nothing holds it now"):
+        relay.blocked("WEB", BROWSER, script(5))
+        assert "2 times" in relay.next(skip=[api])["dialog"]["text"]
+
+
+def test_an_open_the_tab_mark_from_an_older_hub_keeps_its_block_away_until_the_next_block(home, relay):
+    start = int(time.time())
+    with given("the relay is on at a fixed clock, and auto mode blocked two browser scripts in WEB"):
+        home.env["HUB_NOW"] = str(start)
+        relay.on()
+        relay.start("HUB", "WEB")
+        relay.blocked("WEB", BROWSER, script(1))
+        relay.blocked("WEB", BROWSER, script(2))
+        dialog = relay.next()["dialog"]
+    with and_("an older hub left the word opened as its Open the tab mark"):
+        with open(os.path.join(relay.folder, "marks.json"), "w") as handle:
+            json.dump({dialog["id"]: "opened"}, handle)
+    with then("no dialog pops up, not even an hour later, and the band still counts the record"):
+        hidden = relay.next()
+        home.env["HUB_NOW"] = str(start + 3600)
+        later = relay.next()
+        assert hidden["dialog"] is None and hidden["waiting"] == 1
+        assert later["dialog"] is None and later["waiting"] == 1
+    with when("one more script is blocked"):
+        relay.blocked("WEB", BROWSER, script(3))
+        back = relay.next()["dialog"]
+    with then("the dialog shows again with the new count"):
+        assert back["id"] == dialog["id"] and "3 times" in back["text"]
+
+
+def test_hub_relay_brings_back_what_was_put_off_and_keeps_the_tabs_the_user_opened_away(home, relay):
+    with given("the relay is on, WEB runs in an iTerm tab on ttys004, and auto mode blocked a browser script in "
+               "WEB and one in API"):
+        relay.on()
+        relay.start("HUB", "WEB", "API")
+        relay.set_tty("WEB", "ttys004")
+        with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json"), "w") as handle:
+            json.dump([["ITERM-HUB", "ttys001"], ["ITERM-WEB", "/dev/ttys004"]], handle)
+        relay.blocked("WEB", BROWSER, script(1))
+        relay.blocked("API", BROWSER, script(2))
+    with when("HUB opens WEB's tab and puts API's block off with Later"):
+        web = relay.next()["dialog"]
+        assert web["text"].startswith("Auto mode stopped WEB ")
+        assert relay.pick(web["id"], OPEN).returncode == 0
+        api = relay.next()["dialog"]
+        assert api["text"].startswith("Auto mode stopped API ")
+        assert relay.pick(api["id"], LATER).returncode == 0
+        assert relay.next()["dialog"] is None
+    with and_("the user types /hub relay, which runs again"):
+        assert relay.verb("again", "--session", SESSIONS["HUB"]).stdout.strip() == "2"
+    with then("API's block shows again, and WEB's opened tab stays away"):
+        assert relay.next()["dialog"]["id"] == api["id"]
+        assert relay.next(skip=[api["id"]])["dialog"] is None
+
+
 def test_a_subagents_prompt_clears_when_that_subagent_stops(home, relay):
     first, second = "a0000000000000061", "a0000000000000062"
     with given("the relay is on, and HUB and WEB run"):

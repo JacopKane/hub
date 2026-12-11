@@ -3,23 +3,28 @@
 The verbs are internal. The mod calls them, and the user sees what waits in
 the /hub pane and the band, never in a terminal command.
 
-    relay next --session S --json [--skip ID ...]
+    relay next --session S --json [--skip ID[@COUNT] ...]
                                     what the coordinator's mod shows next
     relay pick <id> <label> --session S
                                     the button the user picked
-    relay again --session S         show the prompts put off with Later again
+    relay again --session S         show the prompts put off with Later and
+                                    the tools kept blocked again
 
 next answers {"hub": false} to every chat except the live coordinator that
 holds the relay's lock (relay/owner.json), which it takes when the chat that
 held it no longer runs. For the coordinator it answers the count of prompts
-that wait in other live chats and one dialog: its id, its text and its
-buttons. It passes over each --skip id, the prompts the mod put off in
-memory after a dismissed dialog or a typed answer, but still counts them.
+that wait in other live chats and one dialog: its id, its text, its buttons
+and its record's count. It skips each --skip id, which the mod puts off in
+memory after a dismissed dialog or a typed answer, but still counts it. An
+id with @COUNT is skipped only while the record's count is at most COUNT,
+so a newer block of that tool shows it again.
 pick takes only the exact labels of that dialog's buttons, and none of them
-answers a prompt: "Open the tab" brings the chat's own tab or pane to
-the front. "Later" puts the dialog off for 30 minutes, or until `relay
-again`. "Keep it blocked" removes a block and holds that tool in that chat.
-Until the chat ends, new blocks of that tool are counted with no dialog.
+answers a prompt. "Open the tab" brings the chat's own tab or pane to the
+front. The dialog then stays away for 30 minutes, and after that until a
+newer block of that tool comes. "Later" puts the dialog off for 30 minutes,
+or until `relay again`. "Keep it blocked" removes a block and holds that tool
+in that chat. Until the chat ends or `relay again` runs, new blocks of that
+tool are counted with no dialog.
 """
 import argparse
 import json
@@ -39,7 +44,10 @@ import relay_store  # noqa: E402
 
 PART = relay_store.PART
 OPEN, LATER, KEEP = "Open the tab", "Later", "Keep it blocked"
-OPENED_MARK = "opened"  # a Later mark is the time its dialog may show again
+# A Later mark is the time its dialog may show again. An Open the tab mark is {"until": time, "count": count}.
+# The dialog stays away until that time, and after that until a newer block raises the record's count above
+# count. Before 0.20.95 an Open the tab mark was the word below, with no time limit.
+OLD_OPENED_MARK = "opened"
 
 
 def flags():
@@ -68,15 +76,20 @@ def dialog_text(record, flag_values):
     chat = chat_name(record)
     template = "block.md" if record["kind"] == relay_store.BLOCK else "prompt.md"
     shown = text(template).format(chat=chat, tool=record["tool"])
-    count = record.get("count")
-    if isinstance(count, int) and count > 1:
+    count = count_of(record)
+    if count > 1:
         shown += " " + text("times.md").format(count=count)
     limit = flag_values.value(f"{PART}.list.preview_chars")
     limit = limit if isinstance(limit, int) else 300
     preview = relay_store.clean(record.get("preview") or "", min(limit, relay_store.PREVIEW_LIMIT))
     if preview:
-        shown += " " + text("preview.md").format(preview=preview)
+        shown += " " + text("newest.md" if count > 1 else "preview.md").format(preview=preview)
     return shown + " " + text("question.md")
+
+
+def count_of(record):
+    count = record.get("count")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
 
 
 def coordinator(session, flag_values):
@@ -92,9 +105,37 @@ def others(session, secret):
     return [record for record in relay_store.all_records(secret, check_chats=True) if record["session"] != session]
 
 
-def snooze_over(mark, moment):
-    """Whether a Later mark, the time its dialog may show again, has passed."""
-    return isinstance(mark, (int, float)) and not isinstance(mark, bool) and mark <= moment
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def opened_mark(record):
+    return {"until": relay_store.now() + relay_store.LATER_SECONDS, "count": count_of(record)}
+
+
+def is_opened(mark):
+    return isinstance(mark, dict) and number(mark.get("until")) and number(mark.get("count"))
+
+
+def mark_holds(mark, record, moment):
+    """Whether a mark still keeps the record's dialog away. A mark that no longer does is dropped."""
+    if number(mark):
+        return mark > moment
+    if is_opened(mark):
+        return moment < mark["until"] or count_of(record) <= mark["count"]
+    return False
+
+
+def skips(words):
+    """The --skip words as {id: the count up to which it is passed over}, with no count meaning always."""
+    found = {}
+    for word in words:
+        record_id, at, count = word.partition("@")
+        if not at:
+            found[record_id] = float("inf")
+        elif count.isdigit() and count.isascii():
+            found[record_id] = max(found.get(record_id, 0), int(count))
+    return found
 
 
 def next_dialog(args, flag_values):
@@ -103,16 +144,23 @@ def next_dialog(args, flag_values):
             return {"hub": False}
         records = others(args.session, relay_store.key())
         moment = relay_store.now()
-        marks = {name: value for name, value in relay_store.marks().items() if not snooze_over(value, moment)}
+        by_id = {record["id"]: record for record in records}
+        marks = {}
+        for name, value in relay_store.marks().items():
+            if value == OLD_OPENED_MARK and name in by_id:
+                value = dict(opened_mark(by_id[name]), until=moment)
+            if name in by_id and mark_holds(value, by_id[name], moment):
+                marks[name] = value
         relay_store.save_marks(marks, records)
         held = relay_store.holds()
         shown = None
         if flag_values.runs(f"{PART}.dialogs"):
-            skipped = set(args.skip)
-            shown = next((record for record in records if record["id"] not in marks and record["id"] not in skipped
+            skipped = skips(args.skip)
+            shown = next((record for record in records if record["id"] not in marks
+                          and count_of(record) > skipped.get(record["id"], 0)
                           and not relay_store.held(record, held)), None)
         dialog = None if shown is None else {"id": shown["id"], "text": dialog_text(shown, flag_values),
-                                             "buttons": buttons(shown, flag_values)}
+                                             "buttons": buttons(shown, flag_values), "count": count_of(shown)}
         return {"hub": True, "waiting": len(records), "dialog": dialog}
 
 
@@ -151,18 +199,21 @@ def pick(args, flag_values):
         return refuse("hub could not find that chat's tab or pane, so it stays in the list.")
     with relay_store.store():
         marks = relay_store.marks()
-        marks[record["id"]] = OPENED_MARK
+        marks[record["id"]] = opened_mark(record)
         relay_store.save_marks(marks, [{"id": name} for name in marks])
     return 0
 
 
 def again(args, flag_values):
+    """Drop the Later marks and every hold. The tabs the user opened keep their marks."""
     with relay_store.store():
         if not coordinator(args.session, flag_values):
             return refuse("Only the coordinator that holds the relay can ask again.")
         records = others(args.session, relay_store.key())
-        marks = {name: value for name, value in relay_store.marks().items() if value == OPENED_MARK}
+        marks = {name: value for name, value in relay_store.marks().items()
+                 if is_opened(value) or value == OLD_OPENED_MARK}
         relay_store.save_marks(marks, records)
+        relay_store.lift_holds()
     print(len(records))
     return 0
 
@@ -173,12 +224,13 @@ def parser():
     shown = verbs.add_parser("next", help="what the coordinator's mod shows next")
     shown.add_argument("--session", required=True)
     shown.add_argument("--json", action="store_true")
-    shown.add_argument("--skip", action="append", default=[], help="an id to pass over this time")
+    shown.add_argument("--skip", action="append", default=[],
+                       help="an id to pass over this time, or id@count to pass over until its count is higher")
     picked = verbs.add_parser("pick", help="the button the user picked")
     picked.add_argument("id")
     picked.add_argument("label")
     picked.add_argument("--session", required=True)
-    asked = verbs.add_parser("again", help="show the prompts put off with Later again")
+    asked = verbs.add_parser("again", help="show the prompts put off with Later and the tools kept blocked again")
     asked.add_argument("--session", required=True)
     return top
 

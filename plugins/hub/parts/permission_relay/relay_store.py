@@ -8,8 +8,9 @@ one-line preview and a hash of the tool input, never the input itself. The
 relay folder and its waiting folder are 0700 and every file in them is 0600.
 
 holds.json lists the chats and tools the user kept blocked. A hold lasts
-while that chat runs as the same process. Its blocks are still recorded and
-counted, and the coordinator shows no dialog for them.
+while that chat runs as the same process, or until the user types /hub
+relay. Blocks under a hold are still recorded and counted, but the
+coordinator shows no dialog for them.
 
 Each record is signed with an HMAC key that hub keeps in <state>/relay/key.
 A file that is not a regular file, whose name is not its id, or whose
@@ -364,13 +365,19 @@ def same_place(first, second):
 
 
 def hold(record):
-    """Keep the blocks of this record's tool in its chat out of the dialogs until that chat ends."""
+    """Keep the blocks of this record's tool in its chat out of the dialogs until that chat ends or /hub relay."""
     kept = [entry for entry in holds() if not same_place(entry, record)]
     save_holds(kept + [{name: record.get(name) for name in ("session", "tool", "pid", "start")}])
 
 
 def held(record, found):
     return record.get("kind") == BLOCK and any(same_place(entry, record) for entry in found)
+
+
+def lift_holds():
+    """Remove every hold, as /hub relay does. Call it under store()."""
+    if os.path.lexists(files.state_path(HOLDS)):
+        save_holds([])
 
 
 def end_holds(session):

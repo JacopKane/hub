@@ -663,7 +663,8 @@ test('a session start does not wait for a step that never answers', async ($, on
 
     return <Text>engine</Text>
   })
-  const { clock, screens } = await startSlow($, on, { ms: 60000, screen: DAY9 })
+  const late = { ms: 60000, screen: DAY9 }
+  const { clock, screens } = await startSlow($, on, late)
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
@@ -672,6 +673,11 @@ test('a session start does not wait for a step that never answers', async ($, on
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
   await ui.unmount()
+
+  // The step answers before the test ends, and the late reads answer at once. Otherwise the read runs on after
+  // the test, when the harness lets the held step go, and fails because the mod is no longer loaded.
+  late.ms = 0
+  await clock.advance(60000)
 })
 
 // The chats zone and the failed checks counter, from the board key of the screen model
@@ -1573,7 +1579,7 @@ test('a start without a terminal user adds no late reads', async ($, on) => {
 // stand for `hub relay`, which keeps the prompts, the marks a pick leaves and the lock.
 const HUB_SESSION = 'hub-session-1'
 
-type Waiting = { id: string; text: string; buttons: string[] }
+type Waiting = { id: string; text: string; buttons: string[]; count?: number }
 
 const WEB: Waiting = {
   id: 'a1b2c3d4e5f60718',
@@ -1612,8 +1618,14 @@ function relayFake(waiting: Waiting[]) {
       if (!fake.hub) {
         return ok('{"hub": false}\n')
       }
+      // A skip is an id, passed over always, or id@count, passed over until a newer block raises the count.
       const skipped = rest.filter((_, place) => rest[place - 1] === '--skip')
-      const dialog = fake.waiting.find(shown => !fake.marked.has(shown.id) && !skipped.includes(shown.id)) ?? null
+      const passedOver = (shown: Waiting) =>
+        skipped.some(word => {
+          const [id, count] = word.split('@')
+          return id === shown.id && (count === undefined || (shown.count ?? 1) <= Number(count))
+        })
+      const dialog = fake.waiting.find(shown => !fake.marked.has(shown.id) && !passedOver(shown)) ?? null
       return ok(`${JSON.stringify({ hub: true, waiting: fake.waiting.length, dialog })}\n`)
     }
     if (verb === 'pick') {
@@ -1648,7 +1660,7 @@ async function startRelay(
   $: Engine,
   on: On,
   answer: (args: string[]) => Answer | Promise<Answer>,
-  box: { draft: string; fails: boolean; hold?: Promise<void> } = { draft: '', fails: false },
+  box: { draft: string; fails: boolean; hold?: Promise<void>; clockFails?: () => boolean } = { draft: '', fails: false },
 ) {
   const asked: Asked[] = []
   const toasts: string[] = []
@@ -1680,7 +1692,13 @@ async function startRelay(
     })
   })
   const calls: string[][] = []
-  const clock = mock.clock(on, { now: DAY9_NOW })
+  // A read of the clock fails whenever clockFails says so, as $.clock.now can be refused.
+  const clockOn = ((event: string, hook: (...args: unknown[]) => unknown) =>
+    on(
+      event as never,
+      (event === 'clock.now' ? (...args: unknown[]) => (box.clockFails?.() ? broken('clock.now') : hook(...args)) : hook) as never,
+    )) as unknown as On
+  const clock = mock.clock(clockOn, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
@@ -1863,12 +1881,47 @@ test('a dismissed dialog or a typed answer puts that prompt off in memory, and /
   expect(fake.marked.size).toBe(0)
 
   const result = await $.command.run({ command: 'hub', args: 'relay', origin: TYPED })
-  expect(result.text).toBe('2 prompts wait in other chats. The ones you put off show again.')
+  expect(result.text).toBe('2 prompts wait in other chats. The prompts you put off show again, and Keep it blocked no longer hides any tool.')
   expect(relayCalls(calls)).toContain(`relay again --session ${HUB_SESSION}`)
 
   await clock.advance(2000)
   expect(relayCalls(calls).at(-1)).toBe(NEXT)
   expect(asked.map(one => one.question)).toEqual([WEB.text, API.text, WEB.text])
+})
+
+test('a dismissed block stays away for 30 minutes, and after that it shows again only once a newer block raised its count', async ($, on) => {
+  const { fake, answer } = relayFake([{ ...API, count: 3 }])
+  const { asked, calls, clock } = await startRelay($, on, answer)
+  expect(asked.map(one => one.question)).toEqual([API.text])
+
+  asked[0].reply(null)
+  await clock.advance(2000)
+  expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${API.id}`)
+
+  await clock.advance(29 * MINUTE)
+  expect(asked).toHaveLength(1)
+  expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${API.id}`)
+
+  // After 30 minutes the mod passes the count it showed, so with no newer block nothing pops up.
+  await clock.advance(MINUTE + 2000)
+  expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${API.id}@3`)
+  expect(asked).toHaveLength(1)
+
+  fake.waiting = [{ ...API, count: 4 }]
+  await clock.advance(2000)
+  expect(asked.map(one => one.question)).toEqual([API.text, API.text])
+
+  // A second dismiss starts a new 30 minutes. More blocks in them only raise the count, so they do not
+  // flood the chat, and the dialog comes back once the 30 minutes are over.
+  asked[1].reply(null)
+  await clock.advance(2000)
+  expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${API.id}`)
+  fake.waiting = [{ ...API, count: 9 }]
+  await clock.advance(29 * MINUTE)
+  expect(asked).toHaveLength(2)
+  await clock.advance(MINUTE + 2000)
+  expect(relayCalls(calls)).toContain(`${NEXT} --skip ${API.id}@4`)
+  expect(asked).toHaveLength(3)
 })
 
 test('a prompt with fewer than two buttons opens no dialog, and the next prompt shows', async ($, on) => {
@@ -1878,6 +1931,35 @@ test('a prompt with fewer than two buttons opens no dialog, and the next prompt 
   await clock.advance(2000)
   expect(asked.map(one => [one.question, one.options])).toEqual([[API.text, ['Keep it blocked', 'Later']]])
   expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${WEB.id}`)
+})
+
+test('a prompt with fewer than two buttons is still passed over when the clock can not be read', async ($, on) => {
+  const { fake, answer } = relayFake([])
+  // The clock fails once, right after the step names the prompt, so the time to put it off can not be read.
+  let named = false
+  let broke = false
+  const clockFails = () => {
+    broke ||= named
+    const fails = named
+    named = false
+    return fails
+  }
+  const { asked, calls, clock } = await startRelay(
+    $,
+    on,
+    args => {
+      named = !broke && args[1] === 'next' && fake.waiting.length > 0
+      return answer(args)
+    },
+    { draft: '', fails: false, clockFails },
+  )
+  fake.waiting = [{ ...WEB, buttons: ['Later'] }, API]
+  await clock.advance(2000)
+  expect(relayCalls(calls).at(-1)).toBe(NEXT)
+  await clock.advance(2000)
+  expect(relayCalls(calls).at(-1)).toBe(`${NEXT} --skip ${WEB.id}`)
+  expect(asked.map(one => one.question)).toEqual([API.text])
+  expect(broke).toBe(true)
 })
 
 test('while a pick still runs, the same prompt does not open a second dialog', async ($, on) => {
