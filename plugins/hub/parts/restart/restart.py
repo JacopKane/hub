@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Restart the running chats, each in its own terminal, and the calling chat last.
 
-    restart.py plan [--only A,B] [--skip C] [--upgrade] [--auto] [--caller S] [--leave-caller] [--json]
-                    [--no-gap-steps] [--model NAME|keep] [--effort LEVEL] [--autocompact TOKENS]
-    restart.py plan --shutdown [the same, without --upgrade, --auto and --no-gap-steps]
+    restart.py plan [--only A,B] [--skip C] [--upgrade | --no-upgrade] [--auto] [--caller S] [--leave-caller]
+                    [--json] [--no-gap-steps] [--model NAME|keep] [--effort LEVEL] [--autocompact TOKENS]
+    restart.py plan --shutdown [the same, without --upgrade, --no-upgrade, --auto and --no-gap-steps]
     restart.py run  [the plan's options] [--wait MINUTES]
-    restart.py shutdown [the same, without --upgrade and --auto]
+    restart.py shutdown [the same, without --upgrade, --no-upgrade and --auto]
     restart.py ready [--for restart|shutdown] [--jobs-may-stop] [--session S]
     restart.py hold <why> [--session S]
 
@@ -31,8 +31,10 @@ its own pane or tab, or in the background, under its own name and flags.
 A chat that comes back under another name gets /rename, but only at an
 idle prompt, since Return in a dialog would pick its default. Every other chat is held untouched, and the report names it with its
 reason. A chat with a dialog open, or with text that changes in its box, is
-held at once instead of waited on. With --upgrade, Claude Code is upgraded
-once, between the last stop and the first resume. While the run waits, it
+held at once instead of waited on. While restart.upgrade is on, as it is by
+default, every restart upgrades Claude Code once, between the last stop and
+the first resume, and --no-upgrade skips that for one run. --upgrade is
+refused while restart.upgrade is off. While the run waits, it
 looks at the chats it stopped: a closed tab, or a chat that exited by hand,
 gets its resume command in the log and report.md at once, and a chat already
 resumed by hand is left alone.
@@ -1975,7 +1977,10 @@ def parser():
         each = verbs.add_parser(verb)
         each.add_argument("--only")
         each.add_argument("--skip")
-        each.add_argument("--upgrade", action="store_true")
+        upgrade = each.add_mutually_exclusive_group()
+        upgrade.add_argument("--upgrade", action="store_true")
+        if verb in ("plan", "run"):
+            upgrade.add_argument("--no-upgrade", action="store_true")
         each.add_argument("--auto", action="store_true")
         if verb == "plan":
             each.add_argument("--shutdown", action="store_true")
@@ -2019,6 +2024,9 @@ def main(argv):
     if options.upgrade and values[f"{PART}.upgrade"] != "on":
         print("Upgrades are off for restarts. Say \"turn on restart.upgrade\" to allow them.", file=sys.stderr)
         return 1
+    # While restart.upgrade is on, every restart round upgrades, and --no-upgrade skips it for one run.
+    options.upgrade = (not options.shutdown and values[f"{PART}.upgrade"] == "on"
+                       and not getattr(options, "no_upgrade", False))
     if options.wait is None:
         options.wait = float(values.get(f"{PART}.wait_minutes") or 10)
     # 0 is a real value (at once), so only a missing one takes the default

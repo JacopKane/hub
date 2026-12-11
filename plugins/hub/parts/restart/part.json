@@ -16,7 +16,7 @@
     {"id": "ask_first", "kind": "behavior", "default": "on", "cost": "per use",
      "does": "Each chat is asked first, and only a chat that answered ready is stopped."},
     {"id": "upgrade", "kind": "behavior", "default": "on", "cost": "per use",
-     "does": "A restart may upgrade Claude Code between the last stop and the first resume."},
+     "does": "Every restart upgrades Claude Code between the last stop and the first resume, unless it is run with --no-upgrade. A shutdown never upgrades."},
     {"id": "terminal", "kind": "option", "type": "choice", "values": ["auto", "tmux", "iterm", "plain"],
      "default": "auto",
      "does": "Where to look for chats. auto looks in tmux panes and iTerm tabs, tmux or iterm in only one, and plain in none, which holds every chat."},

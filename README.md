@@ -11,7 +11,7 @@ claude plugin marketplace add JacopKane/hub
 claude plugin install hub@hub
 ```
 
-hub is at version 0.20.79. It is early software for macOS and Linux, and an update can break things.
+hub is at version 0.20.80. It is early software for macOS and Linux, and an update can break things.
 
 ![A terminal replay. The user asks HUB to put the DJ sets in mix order. HUB passes it to the MUSIC chat, shows its question, and the user picks "Show it". The result says that 529 lists were checked, 437 were rewritten, 92 were already in order and 0 differences were found.](docs/media/real-job.gif)
 
@@ -105,7 +105,7 @@ Two parts that start off keep a chat's context small. This helps because each st
 
 ## Install
 
-You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On another version, its setup check shows a warning.
+You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319 and 2.1.341. On another version, its setup check shows a warning.
 
 1. Install the plugin.
 
@@ -206,7 +206,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
 | task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | off | "turn on the permission relay" |
-| restart | Restarts the running chats, each under its own name. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back | off | "turn on restart" |
+| restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down, unless you skip the upgrade for one restart. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back | off | "turn on restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 
