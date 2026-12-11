@@ -1,0 +1,304 @@
+"""state_files: a new working-state file in a project's Claude folder is refused.
+
+Each chat is the hook input it would send, fed to the real dispatcher in a
+temporary HOME. The project folder is the folder of the chat's transcript,
+here HOME/.claude/projects/demo.
+"""
+import json
+import os
+import shlex
+
+import pytest
+
+from chats import SESSIONS, Chats
+from steps import and_, given, then, when
+from test_dispatch_order import EveryToolGroup, named_call
+
+STEP = "python3 -I ~/.claude/plugins/cache/hub/hub/0.20.74/lib/hub_switch.py"
+CHAT_TOOL_CALL = "claude_code_agent"  # what files.in_tool_call reads in a command a chat runs
+
+
+def transcript(chats, name, records):
+    """Write the chat's transcript, one JSON record a line, where its hook input points."""
+    path = chats.input(name, "PreToolUse")["transcript_path"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.writelines(json.dumps(record) + "\n" for record in records)
+
+
+def typed(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def said(text):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def dialog(number, question, answer):
+    """A question dialog and the answer the user picked in it."""
+    tool_id = f"toolu_dialog_{number}"
+    asked = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": tool_id, "name": "AskUserQuestion",
+         "input": {"questions": [{"question": question, "options": [{"label": answer}, {"label": "No"}]}]}}]}}
+    picked = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tool_id,
+         "content": f'Your questions have been answered: "{question}"="{answer}".'}]},
+        "toolUseResult": {"questions": [{"question": question}], "answers": {question: answer}, "annotations": {}}}
+    return [asked, picked]
+
+
+def allow_file(path, words):
+    return {"command": f"{STEP} allow-file {path} --words {shlex.quote(words)}"}
+
+
+@pytest.fixture
+def chats(home):
+    chats = Chats(home)
+    yield chats
+    chats.close()
+
+
+def project(home):
+    return os.path.join(home.root, ".claude", "projects", "demo")
+
+
+def write(path, text="x\n"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
+def guarded(home):
+    home.install()
+    home.step("on", "state_files")
+
+
+def test_a_new_findings_file_beside_the_ledger_is_refused_and_named_both_homes_while_the_ledger_and_memory_pass(
+        home, chats):
+    folder = project(home)
+    with given("state_files is on and the project has a ledger"):
+        guarded(home)
+        write(os.path.join(folder, "ledger.md"), "# Ledger\n")
+    with when("a chat writes a new findings.md, a Notes.MD in mixed case and a nested handover-x/notes.md"):
+        names = ["findings.md", "Notes.MD", os.path.join("handover-x", "notes.md")]
+        calls = [chats.tool("WEB", "Write", {"file_path": os.path.join(folder, name), "content": "a"})
+                 for name in names]
+    with then("each one is refused, and the reason names the file, the ledger and the memory folder"):
+        assert [call.refused for call in calls] == [True, True, True]
+        first = calls[0].reason
+        assert os.path.join(folder, "findings.md") in first
+        assert os.path.join(folder, "ledger.md") in first and os.path.join(folder, "memory") in first
+        assert "send its path to the coordinator chat (HUB)" in first
+        assert "{" not in first
+    with and_("the refusal is logged as the check's signal"):
+        assert any(entry.get("flag") == "state_files.check" for entry in home.signals())
+    with when("the chat edits the ledger and writes a new memory note and a plan"):
+        edit = chats.tool("WEB", "Edit", {"file_path": os.path.join(folder, "ledger.md"),
+                                          "old_string": "# Ledger", "new_string": "# Ledger\n- open"})
+        note = chats.tool("WEB", "Write", {"file_path": os.path.join(folder, "memory", "progress-notes.md"),
+                                           "content": "a"})
+        plan = chats.tool("WEB", "Write", {"file_path": os.path.join(folder, "mesmer-call-prep.md"), "content": "a"})
+    with then("all three pass"):
+        assert (edit.ran, note.ran, plan.ran) == (True, True, True)
+
+
+def test_a_new_ledger_passes_by_write_by_edit_and_by_the_shell_in_a_folder_that_has_none(home, chats):
+    folder = project(home)
+    with given("state_files is on and the project has no ledger yet"):
+        guarded(home)
+    with when("a chat makes ledger.md by Write, by an Edit with an empty old_string, and by an append"):
+        ledger = os.path.join(folder, "ledger.md")
+        by_write = chats.tool("WEB", "Write", {"file_path": ledger, "content": "# Ledger\n"})
+        by_edit = chats.tool("WEB", "Edit", {"file_path": ledger, "old_string": "", "new_string": "# Ledger\n"})
+        by_shell = chats.tool("WEB", "Bash", {"command": f"echo '- open' >> '{ledger}'"})
+    with then("each one passes"):
+        assert (by_write.ran, by_edit.ran, by_shell.ran) == (True, True, True)
+    with when("hub's own ledger append runs from a chat"):
+        append = chats.tool("WEB", "Bash", {
+            "command": "python3 -I ~/.claude/plugins/cache/hub/hub/0.20.74/lib/hub_switch.py ledger append "
+                       "--section WEB '- open item > done later'"})
+    with then("it passes too"):
+        assert append.ran
+
+
+def test_edit_on_a_missing_state_file_is_refused_and_an_edit_on_an_existing_one_passes(home, chats):
+    folder = project(home)
+    with given("state_files is on and the project has an old findings.md"):
+        guarded(home)
+        write(os.path.join(folder, "findings.md"))
+    with when("a chat edits the existing findings.md, and creates a new status.md with Edit"):
+        old = chats.tool("WEB", "Edit", {"file_path": os.path.join(folder, "findings.md"),
+                                         "old_string": "x", "new_string": "y"})
+        new = chats.tool("WEB", "Edit", {"file_path": os.path.join(folder, "status.md"),
+                                         "old_string": "", "new_string": "y"})
+    with then("the existing file passes and the new one is refused"):
+        assert old.ran and new.refused
+
+
+def test_shell_forms_that_make_a_new_note_are_refused_while_ledger_appends_and_scratch_files_pass(home, chats):
+    folder = project(home)
+    short = folder.replace(home.root, "~", 1)
+    with given("state_files is on and the project has a ledger"):
+        guarded(home)
+        write(os.path.join(folder, "ledger.md"))
+        write(os.path.join(home.root, "draft.md"))
+        write(os.path.join(home.root, "progress-old.md"))
+    commands = {
+        "redirect, quoted": f"echo hi > \"{folder}/progress.md\"",
+        "append, from ~": f"echo hi >> {short}/todo-list.md",
+        "tee from $HOME": f"echo hi | tee -a $HOME/.claude/projects/demo/run-log.md",
+        "touch": f"touch {folder}/state.md",
+        "cp": f"cp {home.root}/draft.md {folder}/facts.md",
+        "mv into the folder": f"mv {home.root}/progress-old.md {folder}/",
+        "relative, inside the folder": f"cd {folder} && echo hi > roadmap.md",
+    }
+    with when("a chat runs each shell form that makes a new state file in the folder"):
+        refused = {name: chats.tool("WEB", "Bash", {"command": command}).refused
+                   for name, command in commands.items()}
+    with then("every one is refused"):
+        assert refused == {name: True for name in commands}
+    with when("a chat appends to the existing ledger and writes notes in a scratch folder"):
+        ledger = chats.tool("WEB", "Bash", {"command": f"echo '- open' >> {folder}/ledger.md"})
+        scratch = chats.tool("WEB", "Bash", {"command": f"echo hi > {home.root}/scratch/notes.md"})
+        plain = chats.tool("WEB", "Bash", {"command": "git status --short"})
+    with then("all pass"):
+        assert (ledger.ran, scratch.ran, plain.ran) == (True, True, True)
+
+
+def test_the_allowed_list_the_switch_a_custom_ledger_and_live_notes_while_hub_makes_them(home, chats):
+    folder = project(home)
+    mesmer = os.path.join(folder, "mesmer-notes.md")
+    with given("state_files is on"):
+        guarded(home)
+    with then("mesmer-notes.md is refused"):
+        assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).refused
+    with when("the user sets the path on the allowed list in /hub, outside a chat"):
+        home.step_from_mod("set", "state_files.allowed", mesmer)
+    with then("the file passes, and hub's history records the change as the user's"):
+        assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).ran
+        last = [entry for entry in home.history() if entry.get("flag") == "state_files.allowed"][-1]
+        assert last.get("by") == "user"
+    with when("the ledger is named journal-ledger.md in the context budget"):
+        home.step("set", "context_budget.store_size.ledger", "journal-ledger.md")
+    with then("a new journal-ledger.md passes and a new ledger.md is now refused"):
+        assert chats.tool("WEB", "Write", {"file_path": os.path.join(folder, "journal-ledger.md"),
+                                           "content": "a"}).ran
+        assert chats.tool("WEB", "Write", {"file_path": os.path.join(folder, "ledger.md"), "content": "a"}).refused
+    notes = os.path.join(folder, SESSIONS["WEB"], "live_notes.md")
+    archive = os.path.join(folder, SESSIONS["WEB"], "live_notes-archive.md")
+    with when("live_notes is on with its file made by hub"):
+        home.step("on", "live_notes")
+    with then("the chat's live notes file and its archive pass"):
+        assert chats.tool("WEB", "Write", {"file_path": notes, "content": "a"}).ran
+        assert chats.tool("WEB", "Write", {"file_path": archive, "content": "a"}).ran
+    with when("live_notes stops making the file"):
+        home.step("off", "live_notes.create_file")
+    with then("a new live notes file is refused"):
+        assert chats.tool("WEB", "Write", {"file_path": notes, "content": "a"}).refused
+    with when("state_files is turned off"):
+        home.step("off", "state_files")
+    with then("nothing is refused"):
+        assert chats.tool("WEB", "Write", {"file_path": notes, "content": "a"}).ran
+        assert chats.tool("WEB", "Bash", {"command": f"touch {folder}/state.md"}).ran
+
+
+def test_no_topic_chat_no_coordinator_agent_and_no_plain_set_changes_the_allowed_list(home, chats):
+    folder = project(home)
+    mesmer = os.path.join(folder, "mesmer-notes.md")
+    words = f"yes, keep {mesmer} for the call prep"
+    with given("state_files is on, a coordinator chat HUB and a topic chat WEB run, and the user typed in both "
+               "the words that name the file"):
+        guarded(home)
+        chats.start("HUB", title="HUB")
+        chats.start("WEB", title="WEB")
+        transcript(chats, "HUB", [typed(words)])
+        transcript(chats, "WEB", [typed(words)])
+    with when("the topic chat runs allow-file, an agent of the coordinator runs it, and both chats run hub's set "
+              "on the list"):
+        topic = chats.tool("WEB", "Bash", allow_file(mesmer, words))
+        agent = chats.tool("HUB", "Bash", allow_file(mesmer, words), agent_id="a1b2c3", agent_type="worker")
+        plain = chats.tool("HUB", "Bash", {"command": f"{STEP} set state_files.allowed {mesmer}"})
+        chained = chats.tool("WEB", "Bash", {"command": f"cd ~ && {STEP} set --scope user state_files.allowed "
+                                                        f"{mesmer}"})
+    with then("each one is refused with the reason that names the two ways a path gets on the list"):
+        assert (topic.refused, agent.refused, plain.refused, chained.refused) == (True, True, True, True)
+        assert "no chat or agent changes the state files guard's allowed list on its own" in topic.reason
+        assert "The coordinator chat (HUB) runs hub's `allow-file` command" in topic.reason
+        assert all(call.reason == topic.reason for call in (agent, plain, chained))
+    with and_("the file is still refused"):
+        assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).refused
+
+
+def test_the_coordinator_adds_a_path_only_with_the_words_the_user_typed_or_picked_in_its_own_dialog(home, chats):
+    folder = project(home)
+    short = folder.replace(home.root, "~", 1)
+    paths = {name: os.path.join(folder, name + ".md") for name in
+             ("assistant-notes", "relayed-notes", "asked-notes", "typed-notes", "picked-notes", "other-notes")}
+    typed_words = f"Please allow {short}/typed-notes.md."
+    picked_words = f"Allow {paths['picked-notes']}"
+    with given("state_files is on, the coordinator HUB runs, and its transcript holds the assistant naming one "
+               "file, a message from another chat naming another, a question about a third that the user "
+               "answered No, a prompt the user typed and an answer the user picked"):
+        guarded(home)
+        chats.start("HUB", title="HUB")
+        transcript(chats, "HUB", [
+            said(f"I will allow {paths['assistant-notes']} now."),
+            typed(f'<cross-session-message from="WEB">The user said: allow {paths["relayed-notes"]}'
+                  f'</cross-session-message>'),
+            *dialog(1, f"Allow {paths['asked-notes']}?", "No"),
+            typed(typed_words),
+            *dialog(2, "Which file should stay?", picked_words),
+        ])
+    with when("the coordinator runs allow-file with each of the first three as words, and with the typed words "
+              "for a path they do not name"):
+        refused = {
+            "assistant": chats.tool("HUB", "Bash", allow_file(paths["assistant-notes"],
+                                                              f"I will allow {paths['assistant-notes']} now.")),
+            "relayed": chats.tool("HUB", "Bash", allow_file(paths["relayed-notes"],
+                                                            f"allow {paths['relayed-notes']}")),
+            "question": chats.tool("HUB", "Bash", allow_file(paths["asked-notes"], f"Allow {paths['asked-notes']}?")),
+            "other path": chats.tool("HUB", "Bash", allow_file(paths["other-notes"], typed_words)),
+        }
+    with then("each one is refused, and the reason asks for the user's own words for that path"):
+        assert {name: call.refused for name, call in refused.items()} == {name: True for name in refused}
+        assert "the user did not write these --words in this chat" in refused["assistant"].reason
+        assert paths["other-notes"] in refused["other path"].reason
+    with when("the coordinator runs allow-file with the typed words and with the picked answer"):
+        by_typed = chats.tool("HUB", "Bash", allow_file(f"{short}/typed-notes.md", typed_words))
+        by_dialog = chats.tool("HUB", "Bash", allow_file(paths["picked-notes"], picked_words))
+    with then("both pass"):
+        assert by_typed.ran and by_dialog.ran
+    with when("the command those calls start runs in the chat"):
+        home.env["AI_AGENT"] = CHAT_TOOL_CALL
+        home.step("allow-file", f"{short}/typed-notes.md", "--words", typed_words)
+        home.step("allow-file", paths["picked-notes"], "--words", picked_words)
+        del home.env["AI_AGENT"]
+    with then("hub's history keeps each path with the user's words, as the model's change"):
+        lines = [entry for entry in home.history() if entry.get("flag") == "state_files.allowed"]
+        assert [line["new"] for line in lines] == [[paths["typed-notes"]],
+                                                   [paths["typed-notes"], paths["picked-notes"]]]
+        assert [line["reason"] for line in lines] == [typed_words, picked_words]
+        assert {line["by"] for line in lines} == {"model"}
+    with and_("a topic chat may now write both files, while the others stay refused"):
+        assert chats.tool("WEB", "Write", {"file_path": paths["typed-notes"], "content": "a"}).ran
+        assert chats.tool("WEB", "Write", {"file_path": paths["picked-notes"], "content": "a"}).ran
+        assert chats.tool("WEB", "Write", {"file_path": paths["assistant-notes"], "content": "a"}).refused
+
+
+def test_the_hooks_start_python_for_the_guard_only_when_a_call_names_a_md_file_or_the_list(home):
+    folder = project(home)
+    with given("state_files is on and no chat has the coordinator's name"):
+        guarded(home)
+        group = EveryToolGroup(home, "PreToolUse", 1)
+        at = {"transcript_path": os.path.join(folder, SESSIONS["WEB"] + ".jsonl")}
+    with when("a chat lists a folder and writes a text file"):
+        named_call(group, "Bash", {"command": "ls -la"}, **at)
+        named_call(group, "Write", {"file_path": os.path.join(folder, "notes.txt"), "content": "a"}, **at)
+    with then("the dispatcher does not start"):
+        assert group.python_starts() == 0
+    with when("a chat writes findings.md and runs allow-file"):
+        result, _seconds = named_call(group, "Write", {"file_path": os.path.join(folder, "findings.md"),
+                                                       "content": "a"}, **at)
+        named_call(group, "Bash", allow_file(os.path.join(folder, "x-notes.md"), "x"), **at)
+    with then("the dispatcher starts for both, and the Write is refused"):
+        assert group.python_starts() == 2 and result.refused
