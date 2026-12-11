@@ -38,9 +38,10 @@ NAMED = (f"These chats you started, brought back or gave work to are idle with n
 OUTCOMES = "its next step by SendMessage with `notify_when_idle: true` or ask the user about it in a dialog."
 AGAIN = "A chat is named again only when the user types, or when it writes back after the next step you send it."
 DISPOSE = "chats dispose <session> [<session> ...]"
-CLOSE = (f" You can also close idle chats safely with `{STEP} {DISPOSE}`. Chats that said they are ready close "
-         f"together, and dispose tells you what to ask the rest. `{STEP} chats resume <session>` undoes it. "
-         f"{STILL_DISPOSES}")
+WAITS_ONLY = "Close a chat at once when it has no next step or waits only on the user's answer"
+CLOSE = (f" {WAITS_ONLY}, safely with `{STEP} {DISPOSE}`, which also takes a chat's name. Chats that said they are "
+         f"ready close together, and dispose tells you what to ask the rest. When the user answers, bring the chat "
+         f"back with `{STEP} chats resume <session>` and send it the answer. {STILL_DISPOSES}")
 WITH_RESTART, WITHOUT_RESTART = "restart on", "restart off"
 FILLED = {
     ("idle_sweep.md", WITH_RESTART): f"You are the coordinator, HUB. {NAMED} Before your turn ends, give each one {OUTCOMES}{CLOSE} {AGAIN}",
@@ -71,6 +72,9 @@ SWEEP_DOES = ("None of the coordinator's chats, the ones it started, brought bac
               "and the send check, and chats dispose still works.")
 SKILL_LINE = (f"or close it with `{{{{step}}}} {DISPOSE}`. Name every chat you want to close in one call, so the ready "
               "ones close together.")
+SKILL_CLOSE = (f"{WAITS_ONLY}. Dispose takes its name or its session id. Keep its question on your open list with "
+               "its session, and when the user answers, bring it back with `{{step}} chats resume <session>` and send "
+               "it the answer.")
 NAMES = ("idle_sweep.md", "idle_stop.md", "idle_close.md", "idle_send_refusal.md", "idle_dispose_ask.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 CODE = re.compile(r"`[^`]*`")
@@ -122,10 +126,12 @@ def test_an_idle_chat_is_named_at_its_own_message_or_a_typed_prompt_and_holds_th
             assert "next step by SendMessage with `notify_when_idle: true` or ask the user about it in a dialog." in line
     with and_("the prompt line says a chat comes back only when the user types or it writes after a step"):
         assert sweep.strip().endswith(AGAIN)
-    with and_("the close line takes several sessions, closes the ready ones together and gives its undo"):
-        assert f"close idle chats safely with `{{{{step}}}} {DISPOSE}`" in close
+    with and_("the close line takes several sessions or names, closes the ready ones together and gives its undo"):
+        assert f"safely with `{{{{step}}}} {DISPOSE}`, which also takes a chat's name." in close
         assert "Chats that said they are ready close together, and dispose tells you what to ask the rest." in close
-        assert "`{{step}} chats resume <session>` undoes it." in close
+        assert "bring the chat back with `{{step}} chats resume <session>` and send it the answer." in close
+    with and_("the close line closes a chat at once when it has no next step or waits only on the user's answer"):
+        assert close.startswith(WAITS_ONLY + ",")
     with and_("the close line, which shows only with restart on, says dispose works with the reminders off"):
         assert close.strip().endswith(STILL_DISPOSES)
     with and_("the hold comes once per prompt, only for the chat whose message started it, and ends with the switch"):
@@ -182,8 +188,11 @@ def test_the_switch_says_off_stops_only_the_reminders_and_dispose_and_resume_say
         assert sweep["does"] == SWEEP_DOES
     with and_("the skill gives dispose with several sessions, in one call"):
         assert SKILL_LINE in skill and "chats dispose <session>`" not in skill
+    with and_("the skill closes a chat at once when it has no next step or waits only on the user, and brings it "
+              "back when the user answers"):
+        assert SKILL_LINE + " " + SKILL_CLOSE in skill
     with and_("none of them has an em dash"):
-        assert DASH not in CHATS_DOES + SWEEP_DOES + SKILL_LINE
+        assert DASH not in CHATS_DOES + SWEEP_DOES + SKILL_LINE + SKILL_CLOSE
 
 
 def test_no_idle_text_has_a_dash_a_private_path_or_a_chat_name():

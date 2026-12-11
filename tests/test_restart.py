@@ -534,20 +534,22 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
     with then("WEB is left running, because it did not answer ready in this round"):
         assert steps_of(world.events(started), {"WEB", "DOCS"}) == []
         assert results["WEB"] == "it did not answer ready" and world.record("WEB")["pid"] == pids["WEB"]
-    with given("WEB answers ready now, and a restart of DOCS alone is cut off during its upgrade"):
-        world.answer("WEB", "ready")
+    with given("WEB answers hold now, and a restart of WEB alone is cut off during its upgrade"):
+        world.answer("WEB", "hold", "the tests still run")
         hangs = os.path.join(world.chats, "update-hangs")
         open(hangs, "w").close()
         started = time.time()
-        world.restart("run", "--upgrade", "--only", "DOCS", "--wait", "0.1")
+        world.restart("run", "--upgrade", "--only", "WEB", "--wait", "0.1")
         wait_for(lambda: [line for line in world.events(started) if line["event"] == "upgrade"], "the upgrade")
         run_pid = int(open(os.path.join(world.home.state, "restart", "lock")).read())
         os.kill(run_pid, 9)
         wait_for(lambda: has_ended(run_pid), "the run to be gone")
         os.unlink(hangs)
     with when("the next restart runs"):
+        started, report, results = world.run_to_end("--wait", "0.1")
+    with then("WEB's answer went with the run that was cut off, so WEB is left running as a chat that did not answer"):
         started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
-    with then("WEB's answer went with the run that was cut off, so WEB is left running"):
+      with then("WEB's answer went with the run that was cut off, so WEB is left running"):
         assert steps_of(world.events(started), {"WEB", "DOCS"}) == []
         assert results["WEB"] == "it did not answer ready" and world.record("WEB")["pid"] == pids["WEB"]
     with when("WEB answers ready in this round, and the restart runs"):
