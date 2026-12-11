@@ -124,9 +124,9 @@ def test_an_edit_to_the_file_reaches_the_next_session_and_a_deleted_file_leaves_
     with when("the user deletes the file and a session starts"):
         os.unlink(user_file(home))
         deleted = text_of(home)
-    with then("the start text has no trace of it, and the doctor names the missing file"):
+    with then("the start text has no trace of it, and the doctor says nothing, since the default path may be empty"):
         assert "version of the rules" not in deleted and "## Rules" not in deleted
-        assert "~/.claude/main-chat.md is missing or cannot be read" in doctor(home)
+        assert "main-chat.md" not in doctor(home)
     with when("the file comes back, and then the part is turned off"):
         write(user_file(home), "## Rules\nthird version\n")
         assert "third version" in text_of(home)
@@ -191,11 +191,13 @@ def test_a_long_or_odd_file_spreads_over_the_slots_and_a_piece_too_long_for_any_
 
 def test_a_file_too_big_for_the_slots_leaves_every_hub_start_text_in_place_and_names_the_sections_left_out(home):
     sections = [f"## Part {number}\n" + (f"rule {number}. " * 1000)[:6000].strip() for number in range(1, 11)]
-    with given("hub's own start text with the tier rule and the working rules on, and the part still off"):
+    with given("hub's own start text with the tier rule and the working rules on, and the part turned off"):
         write(user_file(home), "\n\n".join(sections) + "\n")
         home.switch_on("tier_rule", "working_rules")
         home.install()
+        home.step("off", PART)
         hub_only = text_of(home)
+        assert "## Part 1\n" not in hub_only
     with when("the part is turned on with a file of ten sections of 6,000 characters, more than the slots hold"):
         home.step("on", PART)
         text = text_of(home)

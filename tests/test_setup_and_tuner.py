@@ -16,7 +16,7 @@ from steps import and_, given, then, when
 
 ANSWERS = os.path.join(FIXTURES, "agent_answers")
 STARTING_SET = {"core", "tuner", "scout", "demo_gate", "status_band", "pr", "pr_gif", "remote_control", "coordinator", "mail",
-               "setup_guard"}
+               "setup_guard", "main_chat_file"}
 # Parts a new user turns on by hand. Setup never turns them on.
 OPT_IN = {"builder", "tier_rule"}
 

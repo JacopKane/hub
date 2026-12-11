@@ -3,8 +3,8 @@
   "id": "main_chat_file",
   "family": "rules",
   "kind": "rule",
-  "default": "off",
-  "offer_when": "true",
+  "default": "on",
+  "never_offered": true,
   "runs_in": [
     "claude_code"
   ],
