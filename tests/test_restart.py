@@ -156,7 +156,7 @@ class World:
             words = ["claude", "--session-id", session, "-n", name, *flags]
             left = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
                            for program in (self.login, "sleep")) if leftovers else ""
-            self.type(name, left + before + f"cd {self.home.work} && " + " ".join(words) + after)
+            self.type(name, left + before + f"cd {cwd or self.home.work} && " + " ".join(words) + after)
         wait_for(lambda: self.row(name) and (where == "background" or self.record(name)), f"{name} to run")
         return session
 
@@ -385,6 +385,29 @@ def test_a_chat_comes_back_in_the_folder_it_started_in_not_the_one_its_shell_mov
             now = wait_for(lambda name=name: (world.record(name) or {}).get("pid") not in (None, before[name])
                            and world.record(name), f"{name}'s new record")
             assert now["cwd"] == folder
+
+
+def test_a_chat_started_in_the_transcripts_folder_comes_back_in_home(world):
+    # A short project folder name, so the dashed name of the folder below stays within the file name limit
+    transcripts = os.path.join(world.home.root, ".claude", "projects", "-work", SESSIONS["HUB"])
+    os.makedirs(transcripts)
+    with given("API was started in tmux inside another chat's transcripts folder, and its transcript is filed there"):
+        world.start("API", "tmux", cwd=transcripts)
+        write_transcript(world, "API", transcripts, transcripts)
+        assert world.record("API")["cwd"] == world.row("API")["cwd"] == transcripts
+        before = world.record("API")["pid"]
+    with when("the restart is planned"):
+        planned = {row["name"]: row["cwd"] for row in json.loads(world.restart("plan", "--json").stdout)}
+    with then("API is planned in home, since a chat in the transcripts folder can reach nothing else"):
+        assert planned == {"API": world.home.root}
+    with when("API answers ready and the restart runs"):
+        world.answer("API", "ready")
+        _started, _report, results = world.run_to_end("--wait", "0.1")
+    with then("API is back, in home"):
+        assert results == {"API": "back"}
+        now = wait_for(lambda: (world.record("API") or {}).get("pid") not in (None, before) and world.record("API"),
+                       "API's new record")
+        assert now["cwd"] == world.home.root
 
 
 def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(world):
