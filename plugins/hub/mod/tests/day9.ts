@@ -16,7 +16,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 12,
-    "parts_total": 31,
+    "parts_total": 30,
     "start_text": 2980
   },
   "strip": [
@@ -471,25 +471,8 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "gates",
       "parts_on": 2,
-      "parts_total": 3,
+      "parts_total": 2,
       "parts": [
-        {
-          "id": "chrome_lock",
-          "name": "chrome_lock",
-          "depth": 0,
-          "does": "Lets one chat at a time drive Chrome. The others wait for the lock.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "children": []
-        },
         {
           "id": "demo_gate",
           "name": "demo_gate",

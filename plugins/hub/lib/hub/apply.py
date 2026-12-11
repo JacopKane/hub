@@ -73,10 +73,10 @@ OLD_MARKERS = ("post_tool_use_parts",)
 # message queue kept held messages there, with its lock, switch and log, and restart marked each chat it
 # stopped, for the queue only. The hand-back cap kept its count of refusals per agent there, with lock
 # files. The /hub mod wrote its door tickets to doors, before hub stopped telling the user's changes from
-# the model's. Apply deletes them after old_jobs.remove gave back what was held, and one it can not delete
-# stays for the next apply.
+# the model's. chrome_lock kept the chat that held Chrome in locks/chrome. Apply deletes them
+# after old_jobs.remove gave back what was held, and one it can not delete stays for the next apply.
 REMOVED_PARTS_STATE = ("review_loop", "gate", "away_urgent.jsonl", "queue", os.path.join("sessions", "restarting"),
-                       "handback_cap", "doors")
+                       "handback_cap", "doors", os.path.join("locks", "chrome"))
 # The names pre_check.sh reads from hook input. Any other name starts the dispatcher there.
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 STYLE_PART, STYLE_KEY, STYLE_NAME = "hub_style", "outputStyle", "hub-style"  # the name in style.md

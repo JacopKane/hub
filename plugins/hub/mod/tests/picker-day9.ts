@@ -1090,33 +1090,8 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     {
       "family": "gates",
       "parts_on": 1,
-      "parts_total": 2,
+      "parts_total": 1,
       "parts": [
-        {
-          "id": "chrome_lock",
-          "name": "chrome_lock",
-          "depth": 0,
-          "does": "Lets one chat at a time drive Chrome. The others wait for the lock.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
-          "by": "default",
-          "scope": "shipped",
-          "relevant": true,
-          "hidden_because": null,
-          "cost": "",
-          "next_session": false,
-          "stage": null,
-          "kind": "hook",
-          "type": "switch",
-          "values": [
-            "off",
-            "on"
-          ],
-          "waits_for": [],
-          "new": false,
-          "children": []
-        },
         {
           "id": "demo_gate",
           "name": "demo_gate",
