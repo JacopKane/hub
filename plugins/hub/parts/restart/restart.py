@@ -138,7 +138,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files, resolve, sessions  # noqa: E402
+from hub import closed_chats, files, resolve, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -585,7 +585,10 @@ def plan(options, values, rows=None):
             data = None  # a record of an earlier process of this session
         entry = {"name": row.get("name") or (data or {}).get("title") or session[:8], "session": session,
                  "pid": row.get("pid"), "kind": kind, "status": row.get("status"), "caller": session == caller,
-                 "cwd": (data or {}).get("cwd") or row.get("cwd") or files.home(), "flags": [],
+                 # The folder the chat started in, not the one its shell last moved to. A cd into a
+                 # subagents folder would otherwise bring the chat back there, with its file reach cut.
+                 "cwd": (closed_chats.launch_folder(session) or (data or {}).get("cwd") or row.get("cwd")
+                         or files.home()), "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
         if kind == "interactive":
             entry["flags"] = kept_flags((data or {}).get("args"))
