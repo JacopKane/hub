@@ -6,8 +6,13 @@
   "default": "off",
   "offer_when": "true",
   "runs_in": ["claude_code"],
-  "handlers": {"PreToolUse": {"tools": []}},
-  "does": "Tells a chat or an agent when its context gets big, because every step reads all of it again, and the main chat when the project's ledger or memory grows past its limits. It never stops a call.",
+  "handlers": {
+    "PreToolUse": {"tools": []},
+    "PreCompact": {"tools": [], "needs": ["context_budget.compaction_loop"]},
+    "SessionStart": {"tools": [], "needs": ["context_budget.compaction_loop"]},
+    "UserPromptSubmit": {"tools": [], "needs": ["context_budget.compaction_loop"]}
+  },
+  "does": "Tells a chat or an agent when its context gets big, because every step reads all of it again. It also tells the main chat when the project's ledger or memory grows past its limits, or when the chat keeps auto-compacting. It never stops a call or a compaction.",
   "children": [
     {
       "id": "agent_tokens",
@@ -92,6 +97,26 @@
          "does": "The largest size of all memory notes together, in bytes."},
         {"id": "note_days", "kind": "option", "type": "number", "default": 60,
          "does": "How many days a memory note may go unchanged before it counts as stale."}
+      ]
+    },
+    {
+      "id": "compaction_loop",
+      "kind": "behavior",
+      "default": "on",
+      "signals": ["warned"],
+      "cost": "per use",
+      "does": "Warns the main chat and the user at the chat's next start when the chat keeps auto-compacting. It warns about three things: several auto compactions in a short time with no prompt from the user, too little room between the chat's load after a compaction and the point where it compacts, and a compaction window in the Claude Code settings that leaves too little room. A manual /compact or a prompt the user types clears the count. It skips agents and never stops a compaction.",
+      "children": [
+        {"id": "repeats", "kind": "option", "type": "number", "default": 3,
+         "does": "How many auto compactions within the minutes below warn. 0 turns this check off."},
+        {"id": "minutes", "kind": "option", "type": "number", "default": 10,
+         "does": "The time, in minutes, in which those auto compactions count."},
+        {"id": "room", "kind": "option", "type": "number", "default": 20000,
+         "does": "The least room, in tokens, between the load a chat starts at after a compaction and the point it compacts at. 0 turns the room and window checks off."},
+        {"id": "reserve", "kind": "option", "type": "number", "default": 33000,
+         "does": "How far below autoCompactWindow, in tokens, Claude Code compacts. The window check uses it."},
+        {"id": "days", "kind": "option", "type": "number", "default": 7,
+         "does": "How many days a chat's start load after a compaction counts for the window check."}
       ]
     },
     {"id": "skip_models", "kind": "option", "type": "list", "default": [],

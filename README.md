@@ -101,7 +101,7 @@ On the first run, hub reads your setup on your own machine. Then a small Haiku a
 Two parts that start off keep a chat's context small. This helps because each step of a chat reads its whole context again.
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file.
-- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents.
+- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents, and warns you and the chat when the chat keeps auto-compacting.
 
 ## Install
 
@@ -195,7 +195,8 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | "turn on critic" |
 | sweeper | A read-only agent that reads one source for a sweep and hands back what matters (Sonnet, medium effort) | off | "turn on sweeper" |
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
-| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits | off | "turn on the context budget" |
+| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat
+  at the next start. Say "turn off the compaction loop" to stop only that | off | "turn on the context budget" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop only the reminders about idle chats, and chats dispose still works. Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two chats that write at once never lose a line. A project's first line makes its ledger. While it runs, a chat that sends one of its agents a new rule is reminded to add the rule to its section of the ledger and pass it to its other running agents. Say "turn off the rule broadcast" to stop that | on | "turn off the coordinator" |

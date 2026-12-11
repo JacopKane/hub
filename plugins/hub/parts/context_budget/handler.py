@@ -31,7 +31,7 @@ import os
 import re
 import time
 
-from hub import clock, files
+from hub import clock, files, keys, prompts
 from hub.clock import local as zoned_time
 
 PART = "context_budget"
@@ -194,6 +194,13 @@ def number(flags, flag_id):
 
 
 def handle(event, hook_input, flags, answer):
+    if event in LOOP_EVENTS:
+        try:
+            if flags.runs(LOOP) and not hook_input.get("agent_id") and hook_input.get("session_id"):
+                compaction_event(event, hook_input, flags, answer)
+        except (OSError, ValueError, TypeError, KeyError):
+            return
+        return
     if event != "PreToolUse":
         return
     try:
@@ -391,3 +398,201 @@ def line_date(text, now):
 
 def day_start(year, month, day_of_month):
     return datetime.datetime(year, month, day_of_month, tzinfo=datetime.timezone.utc).timestamp()
+
+
+# the compaction loop warning
+#
+# A main chat that auto-compacts again and again reads its whole context each time and gets little done.
+# PreCompact "auto" adds a time to the chat's state, and a manual /compact or a prompt the user typed clears it.
+# PreCompact also reads the transcript for the load the chat started at after its previous compaction and the
+# point it compacts at now. The warnings come at the next SessionStart, because Claude Code drops what a
+# PreCompact hook shows the user and puts its output into the summary. So PreCompact never answers. A start
+# or a resume compares the compaction window in the user's Claude Code settings with the start loads of the
+# last days, so a window that changed shows at the first start. Agents are skipped, since they compact often
+# in normal work.
+
+LOOP = f"{PART}.compaction_loop"
+LOOP_EVENTS = ("PreCompact", "SessionStart", "UserPromptSubmit")
+LOOP_STATE = os.path.join(STATE, "compaction")
+LOOP_TAIL = 8 * 1024 * 1024  # a previous compaction further back than this means there is plenty of room
+STARTS = os.path.join(LOOP_STATE, "starts.json")
+WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
+
+
+def compaction_event(event, hook_input, flags, answer):
+    session = str(hook_input["session_id"])
+    name = os.path.join(LOOP_STATE, state_file(session)[len(STATE) + 1:])
+    now = clock.epoch()
+    if event == "UserPromptSubmit":
+        if prompts.typed(hook_input.get("prompt")):
+            remove_state(name)
+        return
+    with files.locked(os.path.join(LOOP_STATE, "state.lock")):
+        if event == "PreCompact":
+            record_compaction(hook_input, session, name, flags, now)
+            return
+        source = hook_input.get("source")
+        if source == "compact":
+            warnings = after_compaction(read_state(name), flags, now)
+        elif source in ("startup", "resume"):
+            warnings = window_warning(hook_input, session, flags, now)
+        else:
+            warnings = []
+    for for_claude, for_user in warnings:
+        answer.add_context(f"{for_claude} ({LOOP})")
+        answer.notify(for_user)
+    if warnings:
+        answer.signal(LOOP, "warned")
+
+
+def record_compaction(hook_input, session, name, flags, now):
+    start, point, _ = since_compaction(hook_input.get("transcript_path"))
+    if start:
+        write_starts(dict(recent_starts(flags, now), **{session: [start, now]}))
+    if hook_input.get("trigger") == "manual":
+        remove_state(name)
+    elif hook_input.get("trigger") == "auto":
+        if not os.path.exists(files.state_path(name)):
+            prune(files.state_path(LOOP_STATE))
+        times = recent_times(read_state(name), flags, now) + [now]
+        room = {"room": {"start": start, "point": point}} if start else {}
+        files.write_json(files.state_path(name), {"auto": times, **room})
+
+
+def after_compaction(state, flags, now):
+    """The loop and room warnings after an auto compaction, as (for Claude, for the user) pairs."""
+    count, limit = len(recent_times(state, flags, now)), number(flags, f"{LOOP}.repeats")
+    minutes = number(flags, f"{LOOP}.minutes")
+    loop = [(loop_text("compaction_loop", count=count, minutes=minutes),
+             loop_text("compaction_loop_notice", count=count, minutes=minutes))] if limit and count >= limit else []
+    room = state.get("room") if isinstance(state.get("room"), dict) else {}
+    start, point = whole(room.get("start")), whole(room.get("point"))
+    least = number(flags, f"{LOOP}.room")
+    values = dict(start=start, point=point, room=max(point - start, 0))
+    tight = [(loop_text("compaction_room", **values), loop_text("compaction_room_notice", **values))] \
+        if least and start and point - start < least else []
+    return loop + tight
+
+
+def window_warning(hook_input, session, flags, now):
+    """The window warning at a start or a resume, as a list of at most one pair."""
+    model = hook_input.get("model")
+    if not model and hook_input.get("source") == "resume":
+        model = since_compaction(hook_input.get("transcript_path"))[2]
+    window, name = window_for(model, read_settings())
+    starts, least = recent_starts(flags, now), number(flags, f"{LOOP}.room")
+    if not window or not starts or not least:
+        return []
+    own = hook_input.get("source") == "resume" and session in starts
+    start = starts[session][0] if own else max(load for load, _ in starts.values())
+    point = window - number(flags, f"{LOOP}.reserve")
+    if point - start >= least:
+        return []
+    values = dict(model=name, window=window, point=point, start=start, room=max(point - start, 0),
+                  who=loop_text("compaction_window_own" if own else "compaction_window_all"))
+    return [(loop_text("compaction_window", **values), loop_text("compaction_window_notice", **values))]
+
+
+def since_compaction(path):
+    """(start, point, model) since the last compaction in the transcript's tail.
+
+    start is the context of the first main chat reply after it, and point the larger of that compaction's
+    preTokens and the latest reply. Both are None when no compaction is in the tail.
+    """
+    try:
+        with open(path, "rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(0, size - LOOP_TAIL))
+            lines = handle.read().split(b"\n")[1 if size > LOOP_TAIL else 0:]
+    except (OSError, TypeError):
+        return None, None, None
+    start = point = model = None
+    for line in lines:
+        if b'"compact_boundary"' not in line and b'"usage"' not in line:
+            continue
+        record = loads(line)
+        if record.get("isSidechain"):
+            continue
+        if record.get("type") == "system" and record.get("subtype") == "compact_boundary":
+            metadata = record.get("compactMetadata")
+            start, point = None, whole(metadata.get("preTokens") if isinstance(metadata, dict) else 0)
+            continue
+        message = record.get("message") if record.get("type") == "assistant" else None
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if not isinstance(usage, dict) or message.get("model") == "<synthetic>":
+            continue
+        model = message.get("model") or model
+        tokens = sum(whole(usage.get(key)) for key in
+                     ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        if point is not None and tokens:
+            start = tokens if start is None else start
+            point = max(point, tokens)
+    return (start, point, model) if start is not None else (None, None, model)
+
+
+def window_for(model, settings):
+    """(window, model name) from the environment, the model's own settings or the top-level key. 0 for none."""
+    name = str(model or settings.get("model") or "").split("[")[0]
+    if whole(os.environ.get(WINDOW_ENV)):
+        return whole(os.environ.get(WINDOW_ENV)), name or "this model"
+    per_model = settings.get("modelSettings") if isinstance(settings.get("modelSettings"), dict) else {}
+    for key, value in sorted(per_model.items()):
+        if name and isinstance(value, dict) and whole(value.get("autoCompactWindow")) and (key == name or name in key):
+            return whole(value["autoCompactWindow"]), key
+    return whole(settings.get("autoCompactWindow")), name or "this model"
+
+
+def read_settings():
+    return read_object(keys.settings_file())
+
+
+def recent_times(state, flags, now):
+    since = now - number(flags, f"{LOOP}.minutes") * 60
+    times = state.get("auto") if isinstance(state.get("auto"), list) else []
+    return [moment for moment in times if isinstance(moment, (int, float)) and moment > since]
+
+
+def recent_starts(flags, now):
+    since = now - number(flags, f"{LOOP}.days") * DAY
+    return {session: [whole(load), moment] for session, (load, moment) in
+            ((key, value) for key, value in read_object(files.state_path(STARTS)).items()
+             if isinstance(value, list) and len(value) == 2 and isinstance(value[1], (int, float)))
+            if moment > since and whole(load)}
+
+
+def write_starts(starts):
+    files.write_json(files.state_path(STARTS), starts)
+
+
+def read_state(name):
+    return read_object(files.state_path(name))
+
+
+def read_object(path):
+    """The JSON object in the file, or {} when it is missing, broken or not an object."""
+    try:
+        found = files.read_json(path, {})
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def remove_state(name):
+    try:
+        os.unlink(files.state_path(name))
+    except OSError:
+        pass
+
+
+def whole(value):
+    """A count of tokens as an int, or 0 for anything that is not a plain number."""
+    try:
+        return int(value) if not isinstance(value, bool) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def loop_text(name, **values):
+    with open(os.path.join(TEXT, name + ".md"), encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip()).format(**values)
