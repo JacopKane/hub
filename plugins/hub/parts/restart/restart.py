@@ -2,7 +2,7 @@
 """Restart the running chats, each in its own terminal, and the calling chat last.
 
     restart.py plan [--only A,B] [--skip C] [--upgrade] [--auto] [--caller S] [--leave-caller] [--json]
-                    [--no-gap-steps]
+                    [--no-gap-steps] [--model NAME|keep] [--effort LEVEL] [--autocompact TOKENS]
     restart.py plan --shutdown [the same, without --upgrade, --auto and --no-gap-steps]
     restart.py run  [the plan's options] [--wait MINUTES]
     restart.py shutdown [the same, without --upgrade and --auto]
@@ -40,6 +40,14 @@ resumed by hand is left alone.
 With --auto, every chat comes back with --permission-mode auto, in place of
 any permission mode or skip-permissions flag it had. It never gives a chat
 bypassPermissions or dontAsk.
+
+With --model, --effort or --autocompact, a switch, every chat the run brings
+back comes back with those values in place of the ones it had. They are the
+only flags a switch can set. Each value is checked before anything else runs:
+a plain model name, an effort level Claude Code knows, or a compaction window
+of auto or at least 100000 tokens. --model keep resumes a chat with no
+--model, so it stays on the model its session is on. A chat that is left or
+held keeps its flags, and the calling chat is left out unless --only names it.
 
 shutdown stops the chats the same safe way, the calling chat last, and
 resumes none. It never upgrades, so --upgrade and --auto are refused before
@@ -193,6 +201,12 @@ SHELLS = sessions.SHELLS | {"tcsh", "csh"}
 AUTO = ["--permission-mode", "auto"]
 # The flags --auto replaces. It never gives a chat bypassPermissions, dontAsk or a skip-permissions flag.
 MODE_FLAGS = {"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
+# A switch may set these three flags and nothing else, so it can never widen what a chat may do.
+SWITCH = ("model", "effort", "autocompact")
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultracode")
+COMPACT = re.compile(r"([0-9]{1,7})([kKmM]?)")
+COMPACT_FLOOR = 100000  # Claude Code takes auto or a window of at least this many tokens
 TO_DO = ("restart", "stop")  # the plan actions that stop a chat: restart in a run, stop in a shutdown
 RULE_START = "─"
 PROMPT = "❯"
@@ -426,6 +440,76 @@ def auto_flags(flags):
     return keep + AUTO
 
 
+def switch_of(options):
+    """{"model", "effort", "autocompact": value or None} from the run's options, or None when none is given."""
+    switch = {key: getattr(options, key, None) for key in SWITCH}
+    return switch if any(value is not None for value in switch.values()) else None
+
+
+def check_switch(options):
+    """The refusal for a switch value that is not safe to put on a resume line, else None.
+
+    Every value must be one plain word of a known shape, so none can carry a
+    second flag or a shell command into the line typed in a chat's tab.
+    """
+    switch = switch_of(options)
+    if not switch:
+        return None
+    if options.shutdown:
+        return "A shutdown resumes no chat, so it takes no --model, --effort or --autocompact. Nothing was done."
+    model, effort, compact = switch["model"], switch["effort"], switch["autocompact"]
+    if model is not None and model != "keep" and not MODEL_NAME.fullmatch(model):
+        return (f"--model takes keep or one plain model name, such as fable or claude-opus-5-5, and {model!r} is "
+                "not one. Nothing was done.")
+    if effort is not None and effort not in EFFORTS:
+        return f"--effort takes one of {', '.join(EFFORTS)}, and {effort!r} is not one. Nothing was done."
+    if compact is not None and compact != "auto" and (compact_tokens(compact) or 0) < COMPACT_FLOOR:
+        return (f"--autocompact takes auto or a window of at least {COMPACT_FLOOR} tokens, written such as "
+                f"200000, 500k, 1M or 200, and {compact!r} is not one. Nothing was done.")
+    return None
+
+
+def compact_tokens(value):
+    """The tokens a compaction window stands for, read as Claude Code reads it, or None when it is not one.
+    500k is 500000, 1M is 1000000, and a bare 100 to 1000 counts in thousands."""
+    found = COMPACT.fullmatch(value)
+    if not found:
+        return None
+    number, unit = int(found.group(1)), found.group(2).lower()
+    if unit:
+        return number * (1000 if unit == "k" else 1000000)
+    return number * 1000 if 100 <= number <= 1000 else number
+
+
+def set_flags(flags, switch):
+    """The flags with the switch's --model, --effort and --autocompact in place of the ones the chat had.
+
+    Only a flag the switch sets is dropped, in either spelling. --model keep
+    drops --model and adds none, so a resume brings back the model the
+    session is on, such as one changed with /model inside the chat.
+    """
+    dropped = {f"--{key}" for key, value in switch.items() if value is not None}
+    words, keep, index = list(flags), [], 0
+    while index < len(words):
+        if words[index] in dropped:
+            index += 2
+            continue
+        if words[index].split("=", 1)[0] not in dropped:
+            keep.append(words[index])
+        index += 1
+    return keep + [word for key, value in switch.items() if value not in (None, "keep") for word in (f"--{key}", value)]
+
+
+def switch_line(switch):
+    """The one line that says which switch was asked, for the plan, the log and the report."""
+    asked = ", ".join(f"{key} {value}" for key, value in switch.items() if value is not None)
+    line = (f"Switch asked: {asked}. Only the chats this run brings back get it, and a chat it leaves or holds "
+            "keeps what it had.")
+    if switch.get("effort") == "ultracode":
+        line += " hub can not read back --effort ultracode, so check it in each chat."
+    return line
+
+
 def started_from_shell(pid):
     info = sessions.process_info(pid)
     parent = sessions.process_info(info["ppid"]) if info else None
@@ -471,6 +555,7 @@ def plan(options, values, rows=None):
     kinds = kinds_for(values.get(f"{PART}.terminal"))
     server = os.environ.get("HUB_TMUX_SERVER") or None
     ask_first = values.get(f"{PART}.ask_first") == "on"
+    switch = switch_of(options)
     plan_rows = []
     for row in rows:
         session = row["sessionId"]
@@ -494,6 +579,8 @@ def plan(options, values, rows=None):
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         if entry["caller"] and (options.leave_caller or (only and not selected(entry["name"], only))):
             entry["action"], entry["why"] = "leave", "the calling chat, not selected"
+        elif entry["caller"] and switch and not only:
+            entry["action"], entry["why"] = "leave", "the calling chat, left out of a model switch unless --only names it"
         elif selected(entry["name"], skip) or (only and not selected(entry["name"], only)):
             entry["action"], entry["why"] = "leave", "not selected"
         elif answered and answered["answer"] == "hold":
@@ -511,6 +598,8 @@ def plan(options, values, rows=None):
         if entry["caller"] and entry["action"] == "restart":
             entry["gap_steps"] = armed_for(entry["name"])
             entry["gap_on"] = gap_on(values, options)
+        if switch and entry["action"] == "restart":  # a chat that is left or held keeps its flags
+            entry["flags"] = set_flags(entry["flags"], switch)
         plan_rows.append(entry)
     plan_rows.sort(key=lambda entry: (entry["caller"], entry["name"].lower()))
     return plan_rows
@@ -522,6 +611,8 @@ def print_plan(rows, options):
     else:
         log(f"plan, {'with' if options.upgrade else 'no'} Claude Code upgrade"
             f"{', every chat back in auto mode' if getattr(options, 'auto', False) else ''}")
+        if switch_of(options):
+            log("  " + switch_line(switch_of(options)).replace("Switch", "switch", 1))
     for row in rows:
         flags = f", flags {' '.join(row['flags'])}" if row["flags"] else ""
         last = ", the calling chat (last)" if row["caller"] else ""
@@ -1421,6 +1512,8 @@ class Run:
             lines.append("Shutdown: no chat was resumed, and Claude Code was not upgraded.")
         if self.upgrade_line:
             lines.append(f"{self.upgrade_line} (log: {self.path('upgrade.log')})")
+        if switch_of(self.options):
+            lines.append(switch_line(switch_of(self.options)))
         for row in rows:
             lines.append(f"- {row['name']} ({row['kind']}): {self.results.get(row['name'], row.get('why') or 'left alone')}")
         if self.stopped and self.shutdown:
@@ -1889,6 +1982,8 @@ def parser():
         each.add_argument("--hard-interrupt-after", dest="hard_interrupt_after", type=float)
         if verb in ("plan", "run"):
             each.add_argument("--no-gap-steps", action="store_true")
+            for key in SWITCH:  # checked by check_switch before anything else runs
+                each.add_argument(f"--{key}")
     ready = verbs.add_parser("ready")
     ready.add_argument("--jobs-may-stop", action="store_true")
     ready.add_argument("--for", dest="kind", choices=("restart", "shutdown"), default="restart")
@@ -1907,6 +2002,10 @@ def main(argv):
     if options.shutdown and (options.upgrade or options.auto):
         print(f"A shutdown resumes no chat, so it takes no {'--upgrade' if options.upgrade else '--auto'}. "
               "Nothing was done.", file=sys.stderr)
+        return 1
+    refused = check_switch(options)  # before the plan, so a bad value never reaches a chat or a resume line
+    if refused:
+        print(refused, file=sys.stderr)
         return 1
     values = flag_values(os.getcwd())
     if values[PART] != "on":
