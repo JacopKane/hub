@@ -1,10 +1,10 @@
-"""The texts for state_files, a planned part that refuses new working-state files in a project's Claude folder.
+"""The texts for state_files, a part that refuses new working-state files in a project's Claude folder.
 
 The part's check shows the refusal line when a chat or an agent would start a
 new notes, findings, progress or other state file beside the ledger. These
 scenarios pin what the line tells Claude, that the live notes reminder no
 longer names a separate live notes file, and that the README lists the part
-as planned.
+as a real part, no longer planned.
 """
 import os
 import re
@@ -94,7 +94,7 @@ def test_the_live_notes_reminder_says_the_chat_s_notes_and_names_no_separate_fil
         assert "live notes" not in line
 
 
-def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
+def test_the_readme_lists_state_files_as_a_part_that_starts_off_and_no_longer_as_planned():
     with given("the README"):
         readme = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
@@ -103,7 +103,8 @@ def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
         assert row_after(rows, "| live_notes |") == STATE_FILES_ROW
     with and_("the row has no em dash"):
         assert DASH not in STATE_FILES_ROW
-    with and_("the README names state_files as planned, next to own_repos"):
-        assert "own_repos and state_files are planned." in readme
-        assert "Core, 30 parts and two planned parts" in readme
-        assert "a guard for working-state files" in readme
+    with and_("the README counts state_files as a part, and only own_repos and the learn skill stay planned"):
+        assert "own_repos is planned." in readme
+        assert "Core, 31 parts and one planned part" in readme
+        assert "Own repos and a learn skill are planned." in readme
+        assert "a guard for working-state files" not in readme
