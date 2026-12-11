@@ -32,9 +32,10 @@ A chat that comes back under another name gets /rename, but only at an
 idle prompt, since Return in a dialog would pick its default. Every other chat is held untouched, and the report names it with its
 reason. A chat with a dialog open, or with text that changes in its box, is
 held at once instead of waited on. While restart.upgrade is on, as it is by
-default, every restart upgrades Claude Code once, between the last stop and
-the first resume, and --no-upgrade skips that for one run. --upgrade is
-refused while restart.upgrade is off. While the run waits, it
+default, a restart upgrades Claude Code once, between the last stop and
+the first resume, and --no-upgrade skips that for one run. With --only or
+--skip, some chats stay up on the old version, so the run upgrades only
+with --upgrade. --upgrade is refused while restart.upgrade is off. While the run waits, it
 looks at the chats it stopped: a closed tab, or a chat that exited by hand,
 gets its resume command in the log and report.md at once, and a chat already
 resumed by hand is left alone.
@@ -52,7 +53,7 @@ of auto or at least 100000 tokens. --model keep resumes a chat with no
 held keeps its flags, and the calling chat is left out unless --only names it.
 
 shutdown stops the chats the same safe way, the calling chat last, and
-resumes none. It never upgrades, so --upgrade and --auto are refused before
+resumes none. It never upgrades, so --upgrade, --no-upgrade and --auto are refused before
 anything is typed. Its run folder ends in -shutdown. After a chat exits on
 the run's own /exit, its pane or tab is closed, but only while it is still
 the one the plan saw and only a shell is in front in it, which is waited on
@@ -612,6 +613,7 @@ def print_plan(rows, options):
         log("shutdown plan: the chats are stopped and none is resumed, with no upgrade")
     else:
         log(f"plan, {'with' if options.upgrade else 'no'} Claude Code upgrade"
+            f"{': some chats stay up; pass --upgrade to force' if getattr(options, 'upgrade_skipped', False) else ''}"
             f"{', every chat back in auto mode' if getattr(options, 'auto', False) else ''}")
         if switch_of(options):
             log("  " + switch_line(switch_of(options)).replace("Switch", "switch", 1))
@@ -2009,9 +2011,10 @@ def main(argv):
     if options.verb in ("ready", "hold"):
         return answer(options)
     options.shutdown = options.verb == "shutdown" or getattr(options, "shutdown", False)
-    if options.shutdown and (options.upgrade or options.auto):
-        print(f"A shutdown resumes no chat, so it takes no {'--upgrade' if options.upgrade else '--auto'}. "
-              "Nothing was done.", file=sys.stderr)
+    no_upgrade = getattr(options, "no_upgrade", False)
+    if options.shutdown and (options.upgrade or no_upgrade or options.auto):
+        flag = "--upgrade" if options.upgrade else "--no-upgrade" if no_upgrade else "--auto"
+        print(f"A shutdown resumes no chat, so it takes no {flag}. Nothing was done.", file=sys.stderr)
         return 1
     refused = check_switch(options)  # before the plan, so a bad value never reaches a chat or a resume line
     if refused:
@@ -2024,9 +2027,11 @@ def main(argv):
     if options.upgrade and values[f"{PART}.upgrade"] != "on":
         print("Upgrades are off for restarts. Say \"turn on restart.upgrade\" to allow them.", file=sys.stderr)
         return 1
-    # While restart.upgrade is on, every restart round upgrades, and --no-upgrade skips it for one run.
-    options.upgrade = (not options.shutdown and values[f"{PART}.upgrade"] == "on"
-                       and not getattr(options, "no_upgrade", False))
+    # While restart.upgrade is on, a restart upgrades by default, and --no-upgrade skips it for one run.
+    # With --only or --skip some chats stay up on the old version, so only --upgrade upgrades then.
+    by_default = not options.shutdown and values[f"{PART}.upgrade"] == "on" and not no_upgrade
+    options.upgrade_skipped = by_default and not options.upgrade and bool(options.only or options.skip)
+    options.upgrade = options.upgrade or (by_default and not options.upgrade_skipped)
     if options.wait is None:
         options.wait = float(values.get(f"{PART}.wait_minutes") or 10)
     # 0 is a real value (at once), so only a missing one takes the default

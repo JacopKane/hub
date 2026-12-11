@@ -426,6 +426,24 @@ def test_every_restart_round_upgrades_while_the_upgrade_behavior_is_on(world):
         refused = world.restart("run", "--upgrade", "--no-upgrade", check=False)
     with then("it is refused before anything is typed"):
         assert refused.returncode != 0 and "--no-upgrade" in refused.stderr
+    with when("both answer ready, and a round of WEB alone, or of all but DOCS, is planned and run with no flag"):
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+        planned = world.restart("plan", "--only", "WEB").stdout + world.restart("plan", "--skip", "DOCS").stdout
+        started, report, results = world.run_to_end("--only", "WEB", "--wait", "0.1")
+    with then("no upgrade runs, since DOCS stays up on the old version, and the plan says why and how to force it"):
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [("stop", "WEB"), ("resume", "WEB")]
+        assert results["WEB"] == "back" and "Claude Code upgrade" not in report
+        assert planned.count("plan, no Claude Code upgrade: some chats stay up; pass --upgrade to force") == 2
+    with when("WEB answers ready again and the round of WEB alone runs with --upgrade"):
+        world.answer("WEB", "ready")
+        planned = world.restart("plan", "--only", "WEB", "--upgrade").stdout
+        started, report, results = world.run_to_end("--only", "WEB", "--upgrade", "--wait", "0.1")
+    with then("the asked-for upgrade runs, between WEB's stop and its resume"):
+        assert "plan, with Claude Code upgrade" in planned
+        assert steps_of(world.events(started), {"WEB", "DOCS"}) == [
+            ("stop", "WEB"), ("upgrade", None), ("resume", "WEB")]
+        assert results["WEB"] == "back" and "Claude Code upgrade: " in report
     with when("restart.upgrade is turned off, and both answer ready and restart with no flag"):
         world.home.step("off", "restart.upgrade")
         for name in ("WEB", "DOCS"):
@@ -1040,12 +1058,14 @@ def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_
             ("API", "stop"), ("DOCS", "stop"), ("LOBBY", "stop"), ("WEB", "stop"), ("HUB", "stop")]
         assert not [line for line in world.events() if line["event"] in ("stop", "sent")]
         assert len(os.listdir(os.path.join(world.home.state, "restart", "answers"))) == 4
-    with when("a shutdown is asked for with --upgrade, or with --auto"):
+    with when("a shutdown is asked for with --upgrade or with --auto, or planned with --no-upgrade"):
         refused = [world.restart("shutdown", flag, "--caller", SESSIONS["HUB"], check=False) for flag in
                    ("--upgrade", "--auto")]
+        refused.append(world.restart("plan", "--shutdown", "--no-upgrade", "--caller", SESSIONS["HUB"], check=False))
     with then("each is refused before anything is typed, and no run folder is made"):
-        assert [result.returncode for result in refused] == [1, 1]
+        assert [result.returncode for result in refused] == [1, 1, 1]
         assert "--upgrade" in refused[0].stderr and "--auto" in refused[1].stderr
+        assert "--no-upgrade" in refused[2].stderr
         assert all("Nothing was done" in result.stderr for result in refused)
         assert not [line for line in world.events() if line["event"] in ("stop", "sent", "upgrade")]
         assert not [name for name in os.listdir(os.path.join(world.home.state, "restart")) if name[:1].isdigit()]
