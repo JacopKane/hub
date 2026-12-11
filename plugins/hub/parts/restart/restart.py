@@ -18,7 +18,8 @@ writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 result.json. ready and hold are a chat's answer to "may I restart you?" or
 "may I shut you down?".
 They are kept in <state>/restart/answers/, count for 15 minutes, and are
-used up when a run starts. A ready counts only for the kind it names with
+used up when a run starts. A run with --only uses up only the answers of the
+chats it picks. A ready counts only for the kind it names with
 --for, or for a restart when it names none. A hold counts for both.
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
@@ -285,14 +286,26 @@ def fresh(answered_at):
     return 0 <= age <= ANSWER_SECONDS
 
 
-def clear_answers():
+def clear_answers(picked=None):
+    """Use up the answers: every one, or with picked only the answers of those sessions."""
     folder = files.state_path(ANSWERS)
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
+        if picked is not None and name.removesuffix(".json") not in picked:
+            continue
         try:
             os.unlink(os.path.join(folder, name))
         except OSError:
             pass
+
+
+def picked_sessions(options, rows):
+    """The sessions a run with --only picks, whose answers it uses up, or None for a run that covers every chat.
+
+    A shutdown that closes one chat leaves the other chats' answers alone, so a hold or a ready given for
+    another round still counts."""
+    only = names(options.only)
+    return {row["session"] for row in rows if selected(row["name"], only)} if only else None
 
 
 def own_session():
@@ -1864,7 +1877,8 @@ def run(options, values, rows):
         print(f"Another restart is running (pid {other.strip()}), so nothing was done.", file=sys.stderr)
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
-    clear_answers()
+    picked = picked_sessions(options, rows)
+    clear_answers(picked)
     shutdown = getattr(options, "shutdown", False)
     run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
                                       f"{'-shutdown' if shutdown else ''}")
@@ -1892,7 +1906,7 @@ def run(options, values, rows):
     finally:
         for session in callers:
             clear_pending(session)
-        clear_answers()
+        clear_answers(picked)
         try:
             os.unlink(lock)
         except OSError:

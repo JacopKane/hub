@@ -32,9 +32,10 @@ refuses the coordinator itself, a chat the coordinator did not start, bring
 back or give work to, a chat that is not live, a name with a comma, and a name
 another chat shares, background chats included. A chat open in several tabs
 is refused with the tab count. The whole call is refused when an id is bad,
-the chat listing fails, restart is off, another restart runs, or a chat
-outside the call has a fresh answer to a restart. The idle sweep switch turns
-off only the reminders, so dispose works with it on or off.
+the chat listing fails, restart is off, or another restart runs. The shutdown
+names only the chats it closes, so it uses up only their answers, and a hold
+or ready from any other chat still counts. The idle sweep switch turns off
+only the reminders, so dispose works with it on or off.
 
 Only names, ids, times, folders, sizes, modes and models are read out of a
 transcript. Nothing here prints its messages.
@@ -286,33 +287,6 @@ def call_refusal(session_ids, rows, restart):
     return None
 
 
-def answer_refusal(session_ids, state, rows, restart):
-    """The line that refuses the whole call while a chat outside it has a fresh answer, or None.
-
-    Every chat of the coordinator's that the call names counts as inside it, also one refused on its own line. A
-    chat that is not the coordinator's stays outside even when named, since its answer may belong to the user's
-    own restart. When all chats outside are the coordinator's and ready for a shutdown, the line names them so they
-    can close in the same call."""
-    shutdown_answers = restart.answers("shutdown")
-    inside = {session for session in session_ids if session in state["chats"]}
-    outside = sorted((set(restart.answers("restart")) | set(shutdown_answers)) - inside)
-    if not outside:
-        return None
-    ready_chats = [session for session in outside if session in state["chats"]
-                   and shutdown_answers.get(session, {}).get("answer") == "ready"]
-    if ready_chats == outside:
-        names = "; ".join(f"{chat_name(session, state, rows)} (session {session})" for session in outside)
-        return (f"{names} also answered ready for a shutdown, and this shutdown would use up that answer, so "
-                "nothing was stopped. Name them in the same dispose call so they close together.")
-    return ("Another chat has a fresh answer to a restart, which a shutdown would use up, so nothing was "
-            "stopped. Try again when that restart has run.")
-
-
-def chat_name(session, state, rows):
-    row = dispose_row(rows, session)
-    return (row or {}).get("name") or state["chats"][session]["name"] or session[:8]
-
-
 def dispose_ask(session, name, restart_path):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "idle_dispose_ask.md"),
               encoding="utf-8") as handle:
@@ -371,9 +345,6 @@ def dispose(chats):
         print(refusal, file=sys.stderr)
     if not passed:
         return 1
-    problem = answer_refusal(session_ids, state, rows, restart)
-    if problem:
-        return refused(problem)
     shutdown_answers = restart.answers("shutdown")
     named = [(session, dispose_row(rows, session)["name"]) for session in passed]
     ready = [(session, name) for session, name in named

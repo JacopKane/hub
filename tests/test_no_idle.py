@@ -393,22 +393,17 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
         os.unlink(lock)
     with then("dispose is refused"):
         assert locked.returncode == 1 and "restart" in locked.stderr
-    with when("WEB gave a fresh answer for a restart"):
+    with when("WEB gave a fresh answer for a restart, and API has not said it is ready"):
         with open(os.path.join(answers, SESSIONS["WEB"] + ".json"), "w") as handle:
             json.dump({"answer": "ready", "time": time.time()}, handle)
-        busy_round = dispose(home, SESSIONS["API"])
-    with then("dispose is refused, since a shutdown would use up WEB's answer"):
-        assert busy_round.returncode == 1 and "answer" in busy_round.stderr
-    with when("WEB's answer is 16 minutes old, and API has not said it is ready"):
-        with open(os.path.join(answers, SESSIONS["WEB"] + ".json"), "w") as handle:
-            json.dump({"answer": "ready", "time": time.time() - 16 * 60}, handle)
         ask = dispose(home, SESSIONS["API"])
-    with then("the old answer blocks nothing, and dispose prints the ask for API and stops nothing"):
+    with then("WEB's answer blocks nothing, and dispose prints the ask for API, stops nothing and keeps the answer"):
         restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
-        assert ask.returncode == 0
+        assert (ask.returncode, ask.stderr) == (0, "")
         assert ask.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
                                           session=SESSIONS["API"])
         assert not [name for name in os.listdir(os.path.join(home.state, "restart")) if name[:1].isdigit()]
+        assert os.path.exists(os.path.join(answers, SESSIONS["WEB"] + ".json"))
     with when("HUB asks the user in a dialog what DOCS should do next, and the turn ends"):
         question = {"questions": [{"question": "DOCS finished the guide. Should DOCS start the next page?",
                                    "header": "DOCS", "multiSelect": False,
@@ -641,7 +636,7 @@ def test_dispose_works_with_the_idle_sweep_off_and_still_refuses_the_users_own_c
         world.close()
 
 
-def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_answer_still_blocks(home, tmp_path):
+def test_ready_chats_close_together_and_a_not_ready_one_gets_the_ask(home, tmp_path):
     from test_restart import World, steps_of, wait_for
 
     world = World(home, tmp_path)
@@ -654,11 +649,6 @@ def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_
                 seed_transcript(home, SESSIONS[name], name)
             world.answer("API", "ready", "--for", "shutdown")
             world.answer("WEB", "ready", "--for", "shutdown")
-        with when("HUB disposes API alone"):
-            alone = dispose(home, SESSIONS["API"])
-        with then("it is refused and names WEB, which also answered ready, so HUB can close both in one call"):
-            assert alone.returncode == 1 and f"WEB (session {SESSIONS['WEB']})" in alone.stderr
-            assert world.row("API")
         with when("HUB names API and a bad id in one call"):
             bad = home.step("chats", "dispose", SESSIONS["API"], "../x", check=False)
         with then("the whole call is refused with one line, and API keeps running"):
@@ -678,19 +668,65 @@ def test_ready_chats_close_together_a_not_ready_one_gets_the_ask_and_an_outside_
             wait_for(lambda: not world.row("API") and not world.row("WEB"), "API and WEB to stop", seconds=60)
             report = done.stdout.split("Report: ", 1)[1].split()[0]
             wait_for(lambda: os.path.exists(os.path.join(os.path.dirname(report), "result.json")),
-                     "the shutdown to finish, so its answer cleanup can not wipe the next answers", seconds=60)
+                     "the shutdown to finish", seconds=60)
             assert sorted(steps_of(world.events(started), {"API", "WEB", "DOCS", "HUB"})) == [
                 ("stop", "API"), ("stop", "WEB")]
             assert world.row("DOCS") and world.row("HUB")
             assert {state(home)["chats"][SESSIONS[name]]["kind"] for name in ("API", "WEB")} == {"dispose"}
-        with when("DOCS answers ready, and the user's own LOBBY answered ready for a restart of its own"):
-            world.start("LOBBY", "tmux")
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def answer_file(home, name):
+    return os.path.join(home.state, "restart", "answers", SESSIONS[name] + ".json")
+
+
+def test_dispose_closes_a_ready_chat_while_other_chats_hold_or_wait_on_a_restart_and_keeps_their_answers(
+        home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    world = World(home, tmp_path)
+    try:
+        with given("API, WEB, the user's own LOBBY and HUB run in tmux panes, and HUB gave API and WEB work"):
+            start_idle(world, "API", "WEB", "LOBBY", "HUB")
+            hub_sends(home, "API", "WEB")
+            for name in ("API", "WEB"):
+                seed_transcript(home, SESSIONS[name], name)
+        with and_("WEB answered hold, LOBBY answered ready for a restart of its own, and API answered ready for a "
+                  "shutdown"):
+            world.answer("WEB", "hold", "the guide is half written")
             world.answer("LOBBY", "ready")
-            world.answer("DOCS", "ready", "--for", "shutdown")
-            outside = dispose(home, SESSIONS["DOCS"])
-        with then("dispose is refused, since a shutdown would use up LOBBY's answer, and DOCS keeps running"):
-            assert outside.returncode == 1 and "answer" in outside.stderr and "LOBBY" not in outside.stderr
-            assert world.row("DOCS")
+            world.answer("API", "ready", "--for", "shutdown")
+        with when("HUB disposes API"):
+            started = time.time()
+            done = dispose(home, SESSIONS["API"])
+        with then("the other chats' answers do not block it, and one shutdown stops API alone"):
+            assert (done.returncode, done.stderr) == (0, "") and done.stdout.count("Report:") == 1
+            report = done.stdout.split("Report: ", 1)[1].split()[0]
+            wait_for(lambda: os.path.exists(os.path.join(os.path.dirname(report), "result.json")),
+                     "the shutdown to finish, with its cleanup at the end", seconds=60)
+            assert steps_of(world.events(started), {"API", "WEB", "LOBBY", "HUB"}) == [("stop", "API")]
+            assert not world.row("API") and world.row("WEB") and world.row("LOBBY") and world.row("HUB")
+            assert state(home)["chats"][SESSIONS["API"]]["kind"] == "dispose"
+        with and_("the shutdown used up API's answer, and WEB's hold and LOBBY's ready are still there"):
+            assert not os.path.exists(answer_file(home, "API"))
+            assert os.path.exists(answer_file(home, "WEB")) and os.path.exists(answer_file(home, "LOBBY"))
+        with and_("a later restart still sees WEB's hold and LOBBY's ready"):
+            later = {row["name"]: row for row in json.loads(world.restart("plan", "--json").stdout)}
+            assert (later["WEB"]["action"], later["WEB"]["why"]) == ("leave",
+                                                                     "it answered hold: the guide is half written")
+            assert (later["LOBBY"]["action"], later["LOBBY"]["why"]) == ("restart", "")
+        with when("a shutdown runs with no --only, so it covers every chat"):
+            started = time.time()
+            _, _report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+        with then("it stops no chat, since none answered ready for a shutdown, and still uses up every answer"):
+            assert steps_of(world.events(started), {"WEB", "LOBBY", "HUB"}) == []
+            assert results["WEB"] == "it answered hold: the guide is half written"
+            assert os.listdir(os.path.join(home.state, "restart", "answers")) == []
+        with and_("the next restart plan sees no answer from WEB or LOBBY, so it would ask both first"):
+            after = {row["name"]: row for row in json.loads(world.restart("plan", "--json").stdout)}
+            assert after["WEB"]["why"] == after["LOBBY"]["why"] == "it is asked first"
             assert home.errors() == ""
     finally:
         world.close()
@@ -727,22 +763,15 @@ def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others
         assert together.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
                                                session=SESSIONS["API"])
         assert together.returncode == 1
-    with when("HUB names API alone"):
-        alone = dispose(home, SESSIONS["API"])
-    with then("WEB's and DOCS's answers lie outside the call, so it is refused and names both to close together"):
-        assert alone.returncode == 1 and alone.stdout == ""
-        assert f"WEB (session {SESSIONS['WEB']})" in alone.stderr
-        assert f"DOCS (session {SESSIONS['DOCS']})" in alone.stderr
-    with when("the user's own OWN answered ready for a restart of its own, and HUB names it next to API"):
+    with when("the user's own OWN also answered ready for a restart of its own, and HUB names API alone"):
         with open(os.path.join(home.state, "restart", "answers", OWN + ".json"), "w") as handle:
             json.dump({"answer": "ready", "time": time.time()}, handle)
         listing(chats, idle(chats, "API"), idle(chats, "OWN", session=OWN))
-        with_own = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], OWN,
-                             check=False)
-    with then("OWN is refused as not HUB's, and its answer still blocks the call, since a shutdown would use it up"):
-        assert with_own.returncode == 1 and with_own.stdout == ""
-        assert "started, brought back or gave work to" in with_own.stderr
-        assert with_own.stderr.strip().splitlines()[-1].startswith("Another chat has a fresh answer to a restart")
+        alone = dispose(home, SESSIONS["API"])
+    with then("the answers of WEB, DOCS and OWN lie outside the call and block nothing, so API gets the ask"):
+        assert (alone.returncode, alone.stderr) == (0, "")
+        assert alone.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
+                                            session=SESSIONS["API"])
         assert home.errors() == ""
 
 
