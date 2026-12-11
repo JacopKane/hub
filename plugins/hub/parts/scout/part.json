@@ -24,6 +24,8 @@
          "does": "Reports a short list or count, with absolute paths."},
         {"id": "stop_background", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Stops every background process it started."},
+        {"id": "no_public_steps", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Sends back pushes, comments and messages as the exact text, and never runs them."},
         {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]

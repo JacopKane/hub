@@ -61,6 +61,8 @@
           "cost": "per use",
           "does": "Reads back every change right after it makes it."
         },
+        {"id": "tested_before_hand_back", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Runs the scenarios and the smoke run before it hands back a commit for review."},
         {
           "id": "no_public_steps",
           "kind": "instruction",
