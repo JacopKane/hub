@@ -252,8 +252,10 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         if expected is not ANY and old != expected:
             raise ChangeError(f"{undoes or flag_id} can not be undone, because {flag_id} changed since. It is "
                               f"{json.dumps(old, ensure_ascii=False)} now. Set it again by name.")
-        if ordered and flag_id == self_update.PART and self_update.off_before_order(stored is not None):
-            old = "off"  # so undo turns updates off again
+        if ordered and flag_id == self_update.PART:
+            off_reason = self_update.off_before_order(stored is not None)
+            if off_reason is not None:
+                old, reason = "off", off_reason  # so undo turns updates off again
         settings.layers()  # the apply below reads these files too, so a broken one stops the change before any write
         if drops_default(node, value, by) and value == default:
             settings.drop(data, flag_id)
@@ -363,6 +365,10 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
     if files.is_dropped_flag(line.get("flag", "")):
         raise ChangeError(f"{line['id']} changed {line['flag']}, which hub no longer has, so there is "
                           "nothing to undo.")
+    if self_update.false_replaced_since(line):
+        line = {**line, "old": "off"}
+        if notes is not None:
+            notes.append(self_update.STAYS_OFF_LINE)
     # Undo only while the flag still holds what this change set. Otherwise an older line
     # would overwrite a newer change.
     set_flag(line["flag"], line["old"], by="user", scope=line.get("scope", "user"), door=door, cwd=cwd,

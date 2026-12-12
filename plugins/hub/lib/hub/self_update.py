@@ -3,7 +3,7 @@
     stand_down(lines, ordered)      at apply, before resolving: the user's own choice turns the part off
     follow(data, lines, stood, ...) at apply, after resolving: write the value that fits the part
     obey_off(lines)                 at an apply that builds nothing: an off still turns updates off
-    take_line()                     at a chat start: the line for the user, once
+    take_line()                     at a chat start: the line for the user, once, and a dropped false written again
     restore(lines)                  at uninstall: turn off what hub turned on
 
 Claude Code updates a marketplace's plugins by itself while the marketplace's
@@ -23,8 +23,9 @@ enough, because it outlives an uninstall and the record does not.
 
 hub finds its marketplace by the folder this copy runs from. A hub from a
 local folder, or one loaded with --plugin-dir, has nothing to update, so hub
-leaves everything as it is. An entry never ends up without its source, because
-Claude Code ignores such an entry. And hub turns updates on only where the entry
+leaves everything as it is. A copy that an update replaced finds it by the new
+copy, which Claude Code puts in a folder beside the old one. An entry never
+ends up without its source, because Claude Code ignores such an entry. And hub turns updates on only where the entry
 names the same place as Claude Code's record.
 
 autoUpdate counts for the whole marketplace. So where the marketplace offers
@@ -58,8 +59,11 @@ VARIABLE_LINE = f'{{variable}} is set, so {PART} is now off. Unset it and say "t
 OFF_LINE = f"Auto-update is off for hub's marketplace in {{path}}, so {PART} is now off and your value stays. "
 BACK = f'Say "turn on {PART}" to bring it back.'
 BACK_ELSEWHERE = f'Change it there first, and then say "turn on {PART}".'
-USERS_TRUE_LINE = ("Claude Code still updates hub by itself, because you turned that on yourself. To stop it, turn off "
-                   "auto-update for {name} in /plugin under Marketplaces.")
+USERS_TRUE_LINE = ("Claude Code still updates hub by itself. Auto-update is on for {name}, and hub has no record that "
+                   "it turned that on. To stop it, turn off auto-update for {name} in /plugin under Marketplaces.")
+STAYS_OFF_LINE = (f'Auto-update was already false for hub\'s marketplace when you said "turn on {PART}", so this undo '
+                  f"leaves {PART} off. ") + BACK
+OVER_FALSE = "autoUpdate was false before"  # the reason in the history line of an order that replaced a false
 LEFT_OFF_LINE = (f"hub left auto-update off for its marketplace in {{path}}. If you install hub again, say "
                  f'"turn on {PART}" to let it update itself.')
 ALL_PROJECTS_LINE = f"{PART} has one value for all your projects, so it is now off in all of them."
@@ -112,13 +116,13 @@ def own_marketplace():
 
     {"name", "file": the user's settings file, "known_file": Claude Code's record of the marketplaces}
     """
-    folder, own = plugins_folder(), os.path.realpath(files.PLUGIN_ROOT)
+    folder, versions = plugins_folder(), os.path.dirname(os.path.realpath(files.PLUGIN_ROOT))
     known_file = os.path.join(folder, "known_marketplaces.json")
     installed = read_object(os.path.join(folder, "installed_plugins.json")).get("plugins")
     for plugin, copies in (installed.items() if isinstance(installed, dict) else ()):
         copies = copies if isinstance(copies, list) else []
         paths = [copy.get("installPath") for copy in copies if isinstance(copy, dict)]
-        if any(isinstance(path, str) and os.path.realpath(path) == own for path in paths):
+        if any(isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == versions for path in paths):
             name = plugin.rpartition("@")[2]
             if updates_from(known_entry(known_file, name).get("source")):
                 return {"name": name, "file": keys.settings_file(), "known_file": known_file}
@@ -170,7 +174,10 @@ def label(name):
 
 
 def read_records():
-    return files.read_json(files.state_path(RECORD), {"marketplaces": []})["marketplaces"]
+    """The records hub can use. A damaged one counts as a missing one."""
+    records = read_object(files.state_path(RECORD)).get("marketplaces")
+    return [record for record in (records if isinstance(records, list) else [])
+            if isinstance(record, dict) and {"name", "file", "known_file", "value"} <= record.keys()]
 
 
 def write_records(records):
@@ -278,14 +285,24 @@ def users_no(marketplace, by_hand):
 
 
 def off_before_order(stored):
-    """Whether updates were off until the order the user gives now, so an undo of it turns them off again.
+    """The reason for the history line when updates were off until the order the user gives now, else None.
 
-    stored is whether hub.json holds a value for the part.
+    An undo of the order then turns them off again. stored is whether hub.json holds a value for the part.
     """
     marketplace = own_marketplace()
     if marketplace is None:
+        return None
+    if users_no(marketplace, by_hand=True):
+        return OVER_FALSE
+    return "" if not updates_now(marketplace) or users_no(marketplace, by_hand=stored) else None
+
+
+def false_replaced_since(line):
+    """Whether an order replaced a false after this off, so an undo of the off must not turn updates on."""
+    if (line["flag"], line["new"]) != (PART, "off"):
         return False
-    return not updates_now(marketplace) or users_no(marketplace, by_hand=stored) is not None
+    every = history.lines()
+    return any(later.get("reason") == OVER_FALSE for later in every[every.index(line) + 1:])
 
 
 def stand_down(lines, ordered=False):
@@ -452,7 +469,11 @@ def take_line():
 
     It needs no plugin mod. It stays away when the band showed the line, and the band then leaves it out. While
     the user keeps updates off, it waits. A claude -p run leaves it for the next chat, because nobody reads it there.
+    A second marketplace add may have dropped hub's false since the last apply, so this first writes it again.
     """
+    if any(record["value"] is False and updates_now(record) for record in read_records()):
+        with files.locked():
+            obey_off([])
     if not any(record.get("line_waits") for record in read_records()):
         return ""
     from . import sessions  # only a waiting line needs it, so other chat starts do not look the process up

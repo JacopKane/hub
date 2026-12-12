@@ -37,6 +37,7 @@ A copy that an update replaced never builds either. Claude Code writes
 .orphaned_at into the old copy's folder, while chats started before the
 update keep running its hooks. Its run returns one line and marks
 resolved.json stale. Its hooks get the flags resolved in memory, as above.
+In both kinds of old copy an on or off of self_update still counts at once.
 When no current copy has built yet, the files stay as they are.
 
 After the step's uninstall, apply changes nothing until a new copy of hub is
@@ -125,6 +126,8 @@ def run(tree=None, ordered=None, answered=False):
     if was_replaced or newer:
         mark_stale()
         lines = [REPLACED_LINE if was_replaced else newest.left_alone_line(newer)]
+        if ordered == self_update.PART:
+            self_update.turn_on(lines, in_setup, ordered=True, answered=answered)
         self_update.obey_off(lines)
         return lines
     uninstall.clear_old_mark()

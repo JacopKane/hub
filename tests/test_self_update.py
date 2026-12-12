@@ -934,6 +934,151 @@ def test_an_off_counts_at_once_in_a_chat_whose_copy_of_hub_builds_nothing(home, 
         assert claude.entry() == off() and not claude.updates_hub()
 
 
+@pytest.mark.parametrize("marketplace", ["the user's false", "shared"])
+@pytest.mark.parametrize("case", ["replaced", "older"])
+def test_an_on_counts_at_once_in_a_chat_whose_copy_of_hub_builds_nothing(home, case, marketplace):
+    old, new = (os.path.join(home.root, ".claude", "plugins", "cache", "hub", "hub", version)
+                for version in ("0.20.111", "99.0.0"))
+    home.plugin = old
+    claude = in_use(home, **(SHARED if marketplace == "shared" else {}))
+    with given(f"updates are off ({marketplace}), an update brought a newer copy, and this chat runs the {case} one"):
+        if marketplace != "shared":
+            claude.toggled(False)
+            assert "self_update is now off" in apply(home)
+        shutil.copytree(old, new)
+        home.write_json(os.path.join(new, ".claude-plugin", "plugin.json"), {"name": "hub", "version": "99.0.0"})
+        home.write_json(os.path.join(claude.plugins, "installed_plugins.json"), {"version": 2, "plugins": {
+            f"hub@{claude.name}": [{"scope": "user", "installPath": new, "version": "99.0.0"}]}})
+        if case == "replaced":
+            open(os.path.join(old, ".orphaned_at"), "w").close()
+        else:
+            home.plugin = new
+            apply(home)
+            home.plugin = old
+    with when("the user says turn on self_update there"):
+        printed = say_in_chat(home, "on", PART)
+    with then("updates are on, and the answer says so"):
+        assert "built nothing" in printed or "changed no built files" in printed, printed
+        assert claude.entry() == on(claude.source) and printed.count(ON_LINE) == 1, printed
+    with and_("they stay on when chats start on the newer copy, which says nothing more"):
+        home.plugin = new
+        for _ in range(2):
+            assert shown(session_start(home)) == "" and PART not in apply(home)
+            assert claude.entry() == on(claude.source) and home.show()["flags"][PART]["runs"]
+            claude.starts()
+    with when("the user says undo that in the old chat"):
+        home.plugin = old
+        home.step("undo")
+    with then("updates are off at once, and stay off on the newer copy"):
+        assert claude.entry() == off(claude.source)
+        home.plugin = new
+        apply(home)
+        assert claude.entry() == off(claude.source) and stored(home)["value"] == "off"
+
+
+@pytest.mark.parametrize("case", ["hub's record is gone", "the user's own true"])
+def test_an_off_that_leaves_a_true_does_not_claim_to_know_who_set_it(home, case):
+    claude = in_use(home)
+    with given(f"updates are on, and hub has no record of turning them on ({case})"):
+        if case == "hub's record is gone":  # as with settings.json synced from another machine
+            os.unlink(os.path.join(home.state, "self_update.json"))
+        else:
+            home.step("off", PART)
+            claude.toggled(True)
+            home.step("on", PART)
+    with when("the user turns the part off"):
+        printed = home.step("off", PART).stdout
+    with then("the true stays, and the answer says what hub knows and how to stop the updates"):
+        assert claude.entry() == on() and claude.updates_hub()
+        assert printed.count("Claude Code still updates hub by itself.") == 1, printed
+        assert "hub has no record that it turned that on" in printed and "yourself" not in printed, printed
+        assert "turn off auto-update for hub in /plugin under Marketplaces" in printed, printed
+
+
+@pytest.mark.parametrize("copied", [True, False], ids=["copied", "not copied"])
+@pytest.mark.parametrize("before", ["nothing", "off and on"])
+def test_no_undo_after_an_order_brings_back_more_than_the_users_false(home, before, copied):
+    claude = in_use(home)
+    with given(f"the user set false under /plugin, and hub turned the part off (said before: {before})"):
+        if before == "off and on":
+            home.step("off", PART)
+            home.step("on", PART)
+            claude.starts()
+        claude.toggled(False)
+        apply(home)
+    with when("the user says turn on self_update, undo that, and undo that again"):
+        home.step("on", PART)
+        if copied:
+            claude.starts()
+        first, second = home.step("undo").stdout, home.step("undo").stdout
+    with then("updates are off, and each answer says so"):
+        assert claude.entry() == off() and stored(home)["value"] == "off", second
+        for printed in (first, second):
+            assert 'restored self_update to "off"' in printed and ON_LINE not in printed, printed
+        assert "so this undo leaves self_update off" in second and BACK in second, second
+    with and_("no other undo turns them on, also by its id, after a second marketplace add and later applies"):
+        for line in home.history():
+            home.step("undo", line["id"], check=False)
+            assert claude.entry() == off(), line
+        claude.marketplace_added_again()
+        home.step("undo", check=False)
+        apply(home)
+        claude.starts()
+        assert not claude.updates_hub()
+    with when("the user says turn on self_update, turns it off, and says undo that"):
+        home.step("on", PART)
+        assert claude.entry() == on()
+        home.step("off", PART)
+        printed = home.step("undo").stdout
+    with then("the undo takes back only that off, so the order counts again"):
+        assert claude.entry() == on() and ON_LINE in printed, printed
+
+
+def test_a_chat_start_writes_hubs_false_again_after_a_second_marketplace_add(home):
+    claude = in_use(home)
+    with given("the user turned the part off, and added the marketplace again before Claude Code started"):
+        home.step("off", PART)
+        claude.marketplace_added_again()
+        assert claude.updates_hub()  # by the true that Claude Code had copied
+    with when("a chat starts"):
+        started = session_start(home)
+    with then("the false is back, with no line, and it lasts"):
+        assert claude.entry() == off() and not claude.updates_hub() and PART not in shown(started)
+        claude.starts()
+        session_start(home)
+        assert claude.known()["hub"]["autoUpdate"] is False and claude.entry() == off()
+    with when("the user turns updates on under /plugin, and two chats start"):
+        claude.toggled(True)
+        session_start(home)
+        session_start(home)
+    with then("their true stays"):
+        assert claude.entry() == on()
+
+
+@pytest.mark.parametrize("damaged", ["", "[]", '{"marketplaces": 3}', '{"marketplaces": [{"name": "hub"}, 1]}'],
+                         ids=["empty", "no object", "no list", "no whole record"])
+def test_a_damaged_record_counts_as_a_missing_one(home, damaged):
+    claude = in_use(home)
+    with given("hub turned updates on, and its record of that is damaged"):
+        usual = session_start(home).output
+        with open(os.path.join(home.state, "self_update.json"), "w") as handle:
+            handle.write(damaged)
+    with when("hub applies and a chat starts"):
+        printed = apply(home)
+        started = session_start(home)  # it fails on a logged error
+    with then("both work, and updates stay as they are"):
+        assert started.output == usual and PART not in printed + shown(started)
+        assert claude.entry() == on()
+    with when("the user sets false under /plugin, hub applies, and the user says on and then off"):
+        claude.toggled(False)
+        assert "self_update is now off" in apply(home)
+        home.step("on", PART)
+        assert claude.entry() == on()
+        home.step("off", PART)
+    with then("hub has a whole record again, and takes its own true back"):
+        assert claude.entry() == off() and not claude.updates_hub()
+
+
 def test_a_false_whose_value_a_second_marketplace_add_dropped_still_counts(home):
     claude = in_use(home)
     with given("the user turned the part off and on, and Claude Code copied each value"):
