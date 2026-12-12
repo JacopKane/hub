@@ -935,6 +935,8 @@ async function putOff($: EngineInterface, dialog: HubRelayDialog) {
 let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
+// The relay's own open dialog, so the relay can close it and no other: the prompt it stands for, and what closes it.
+let relayDialog: { id: string; closing: AbortController } | null = null
 let questionsOpen = 0
 
 // Tells the band whether a dialog is open, after each change of the two counts above. A dialog can close
@@ -952,7 +954,8 @@ let swapsOpen = 0
 // Asks the step what waits, when the last screen read says the relay runs here.
 async function askRelay($: EngineInterface) {
   const screen = (await read($, band)).screen
-  if (screen === null || !screen.relay) {
+  // A failed screen read says nothing about an open dialog, so the relay goes on following it.
+  if (screen === null ? relayDialog === null : !screen.relay) {
     stopRelay($)
     return
   }
@@ -960,6 +963,7 @@ async function askRelay($: EngineInterface) {
 }
 
 function stopRelay($: EngineInterface) {
+  relayDialog?.closing.abort()
   relayTimer?.cancel()
   relayTimer = null
   void update($, relay, () => ({ hub: false, waiting: 0 }))
@@ -979,9 +983,16 @@ async function pollRelay($: EngineInterface) {
       return
     }
     const answer = await relayNext($, session)
-    if (!answer.hub) {
+    if (answer === null && relayDialog !== null) {
+      // A failed read does not say that the prompt stopped waiting, so its dialog stays and the next tick reads again.
+      return
+    }
+    if (answer === null || !answer.hub) {
       stopRelay($)
       return
+    }
+    if (relayDialog !== null && !answer.waiting_ids.includes(relayDialog.id)) {
+      relayDialog.closing.abort()
     }
     await update($, relay, () => ({ hub: true, waiting: answer.waiting }))
     relayTimer ??= $.clock.every(RELAY_TICK, () => {
@@ -996,26 +1007,43 @@ async function pollRelay($: EngineInterface) {
 }
 
 // A relay that fails or prints something else counts as "not the coordinator", so a chat
-// where the part is off or broken shows nothing and runs no timer.
-async function relayNext($: EngineInterface, session: string): Promise<HubRelayNext> {
+// where the part is off or broken shows nothing and runs no timer. A failed read is null.
+async function relayNext($: EngineInterface, session: string): Promise<HubRelayNext | null> {
   try {
     const time = await $.clock.now()
     const skips = [...skipped].flatMap(([id, mark]) => ['--skip', time < mark.until ? id : `${id}@${mark.count}`])
     const args = ['relay', 'next', '--session', session, '--json', ...skips]
     const done = await runStep($, args, undefined, SCREEN_TIMEOUT)
     if (done.exitCode !== 0) {
-      return { hub: false }
+      return null
     }
     const answer = JSON.parse(done.stdout) as HubRelayNext
     return answer.hub === true ? answer : { hub: false }
   } catch {
-    return { hub: false }
+    return null
   }
 }
 
 async function idle($: EngineInterface) {
   // The open commands come last, since the user can press Enter on one while the prompt box is read.
   return !mainTurn && questionsOpen === 0 && !dialogOpen && (await $.prompt.read()).text === '' && swapsOpen === 0
+}
+
+// Opens the dialog $.ui.ask opens, but as a call that `closing` can end, since $.ui.ask has no way to close its
+// dialog. Answers the label or the typed text, or null when the user dismissed it or `closing` closed it.
+// An older Claude Code has no $.agent.call, so there the dialog stays until the user answers it.
+async function askUntil($: EngineInterface, dialog: HubRelayDialog, closing: AbortSignal): Promise<string | null> {
+  const options = dialog.buttons.map(label => ({ label, description: '' }))
+  const question = { question: dialog.text, header: 'Plugin', multiSelect: false, options }
+  let ran
+  try {
+    ran = await $.agent.call({ tool: 'AskUserQuestion', input: { questions: [question] } }, { signal: closing })
+  } catch {
+    // A dismissed or closed dialog answers with a deny, so an error means that none opened.
+    return closing.aborted ? null : $.ui.ask(dialog.text, dialog.buttons)
+  }
+  const result = ran.result as { answers?: Record<string, string> } | undefined
+  return result?.answers?.[dialog.text] ?? null
 }
 
 async function offer($: EngineInterface, session: string, dialog: HubRelayDialog) {
@@ -1032,10 +1060,17 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
   // The dialog counts as open until its pick has run, so a tick in between can not show the
   // same prompt again.
   dialogOpen = true
+  const closing = new AbortController()
+  relayDialog = { id: dialog.id, closing }
   void noteDialogs($)
   void (async () => {
     try {
-      const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
+      const label = await askUntil($, dialog, closing.signal).catch(() => null)
+      relayDialog = null
+      if (label === null && closing.signal.aborted) {
+        // Closed by itself. The user answered nothing, so nothing is picked or put off.
+        return
+      }
       if (label === null || !dialog.buttons.includes(label)) {
         await putOff($, dialog)
         return

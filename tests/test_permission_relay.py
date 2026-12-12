@@ -440,6 +440,39 @@ def test_a_refusal_lasts_while_the_chats_agents_work_and_an_hour_after_the_chat_
         assert relay.next()["dialog"] is None and relay.records() == []
 
 
+def test_a_record_that_no_longer_waits_leaves_the_ids_that_keep_its_dialog_open(home, relay):
+    """The mod closes its open dialog once the id is gone. Claude Code then lists HUB as idle again, which is all
+    that restart reads (test_restart.py)."""
+    start, push = int(time.time()), {"command": "git push --force"}
+
+    def goes_on():
+        relay.event("WEB", "UserPromptSubmit", prompt="go on")
+
+    def grows_old():
+        home.env["HUB_NOW"] = str(start + 3700)
+    with given("the relay is on at a fixed clock, API's prompt waits, and HUB, WEB and API run"):
+        home.env["HUB_NOW"] = str(start)
+        relay.on()
+        relay.start("HUB", "WEB", "API")
+        relay.ask("API", "Bash", {"command": "make deploy"})
+        prompt = relay.next()["dialog"]["id"]
+    for change in (goes_on, lambda: relay.ran("WEB", "Bash", push), lambda: relay.event("WEB", "SessionEnd", reason="exit"),
+                   grows_old):
+        with when("WEB stops on a refused push, and then it goes on, runs the push, ends or waits for over an hour"):
+            relay.start("WEB")
+            relay.stuck("WEB", "Bash", push)
+            block = relay.next(skip=[prompt])["dialog"]["id"]
+            assert relay.next()["waiting_ids"] == [prompt, block]
+            change()
+        with then("only API's prompt still waits, also while its dialog is passed over"):
+            answer = relay.next(skip=[prompt])
+            assert (answer["waiting_ids"], answer["waiting"]) == ([prompt], 1)
+    with when("the user answers API's prompt in its own tab"):
+        relay.ran("API", "Bash", {"command": "make deploy"})
+    with then("nothing waits"):
+        assert relay.next()["waiting_ids"] == []
+
+
 def test_a_record_of_an_older_hub_shows_unless_auto_mode_had_no_answer(home, relay):
     with given("the relay is on, and HUB, WEB and API run"):
         relay.on()

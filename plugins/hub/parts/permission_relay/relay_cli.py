@@ -13,8 +13,9 @@ the /hub pane and the band, never in a terminal command.
 next answers {"hub": false} to every chat except the live coordinator that
 holds the relay's lock (relay/owner.json), which it takes when the chat that
 held it no longer runs. For the coordinator it answers the count of prompts
-that wait in other live chats and one dialog: its id, its text, its buttons
-and its record's count. It skips each --skip id, which the mod puts off in
+that wait in other live chats, their ids and one dialog: its id, its text, its
+buttons and its record's count. The mod closes its open dialog once that
+dialog's id is no longer among them. It skips each --skip id, which the mod puts off in
 memory after a dismissed dialog or a typed answer, but still counts it. An
 id with @COUNT is skipped only while the record's count is at most COUNT,
 so a newer block of that tool shows it again. A block whose chat or agent
@@ -189,7 +190,8 @@ def next_dialog(args, flag_values):
                           and not relay_store.held(record, held)), None)
         dialog = None if shown is None else {"id": shown["id"], "text": dialog_text(shown, flag_values),
                                              "buttons": buttons(shown, flag_values), "count": count_of(shown)}
-        return {"hub": True, "waiting": len(waiting(records)), "dialog": dialog}
+        ids = [record["id"] for record in waiting(records)]
+        return {"hub": True, "waiting": len(ids), "waiting_ids": ids, "dialog": dialog}
 
 
 def refuse(why):
