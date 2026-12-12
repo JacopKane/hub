@@ -17,7 +17,8 @@ that wait in other live chats and one dialog: its id, its text, its buttons
 and its record's count. It skips each --skip id, which the mod puts off in
 memory after a dismissed dialog or a typed answer, but still counts it. An
 id with @COUNT is skipped only while the record's count is at most COUNT,
-so a newer block of that tool shows it again.
+so a newer block of that tool shows it again. A block whose chat or agent
+still works, or worked on after it, is neither counted nor shown.
 pick takes only the exact labels of that dialog's buttons, and none of them
 answers a prompt. "Open the tab" brings the chat's own tab or pane to the
 front. The dialog then stays away for 30 minutes, and after that until a
@@ -81,7 +82,8 @@ def dialog_text(record, flag_values):
         shown += " " + text("times.md").format(count=count)
     limit = flag_values.value(f"{PART}.list.preview_chars")
     limit = limit if isinstance(limit, int) else 300
-    preview = relay_store.clean(record.get("preview") or "", min(limit, relay_store.PREVIEW_LIMIT))
+    newest = relay_store.open_refusal(record) if "refusals" in record else record
+    preview = relay_store.clean(newest.get("preview") or "", min(limit, relay_store.PREVIEW_LIMIT))
     if preview:
         shown += " " + text("newest.md" if count > 1 else "preview.md").format(preview=preview)
     return shown + " " + text("question.md")
@@ -103,6 +105,10 @@ def coordinator(session, flag_values):
 
 def others(session, secret):
     return [record for record in relay_store.all_records(secret, check_chats=True) if record["session"] != session]
+
+
+def waiting(records):
+    return [record for record in records if relay_store.waits_for_user(record)]
 
 
 def number(value):
@@ -156,12 +162,12 @@ def next_dialog(args, flag_values):
         shown = None
         if flag_values.runs(f"{PART}.dialogs"):
             skipped = skips(args.skip)
-            shown = next((record for record in records if record["id"] not in marks
+            shown = next((record for record in waiting(records) if record["id"] not in marks
                           and count_of(record) > skipped.get(record["id"], 0)
                           and not relay_store.held(record, held)), None)
         dialog = None if shown is None else {"id": shown["id"], "text": dialog_text(shown, flag_values),
                                              "buttons": buttons(shown, flag_values), "count": count_of(shown)}
-        return {"hub": True, "waiting": len(records), "dialog": dialog}
+        return {"hub": True, "waiting": len(waiting(records)), "dialog": dialog}
 
 
 def refuse(why):
@@ -214,7 +220,7 @@ def again(args, flag_values):
                  if is_opened(value) or value == OLD_OPENED_MARK}
         relay_store.save_marks(marks, records)
         relay_store.lift_holds()
-    print(len(records))
+    print(len(waiting(records)))
     return 0
 
 

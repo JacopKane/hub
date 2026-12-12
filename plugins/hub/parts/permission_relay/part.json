@@ -29,7 +29,7 @@
       "does": "Records each permission prompt that waits in another chat. The record goes when the prompt is answered, its turn ends or the chat ends.",
       "children": [
         {"id": "blocks", "kind": "behavior", "default": "on", "cost": "none",
-         "does": "Also lists calls that auto mode blocked. They stay until you keep them blocked, the chat ends or an hour passes."},
+         "does": "Also lists calls that auto mode blocked, once the chat has stopped on one. They stay until you keep them blocked, the chat ends or an hour passes."},
         {"id": "preview_chars", "kind": "option", "type": "number", "default": 300, "range": [0, 2000],
          "does": "How many characters of the command the dialog shows. 0 shows only the chat and the tool."}
       ]

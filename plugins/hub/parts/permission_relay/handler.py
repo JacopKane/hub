@@ -1,13 +1,16 @@
 """The permission relay, layer 1, in Claude Code. The records are in relay_store.py, beside this file.
 
 - PermissionRequest keeps a record of the prompt that waits in this chat,
-  and PermissionDenied one of the call auto mode blocked (list.blocks).
+  and PermissionDenied one of the call auto mode blocked (list.blocks). A call
+  it gave no verdict on is left out.
 - PostToolUse of the same session, agent, tool and input clears a prompt,
   since the user answered it. Stop and UserPromptSubmit in the main thread
   clear the main thread's prompts, and SubagentStop clears that subagent's
   prompts. SessionEnd clears every record and hold of the chat. A block
   stays until the user keeps it blocked, the chat ends or an hour passes
   after the last block of its tool.
+- The same events tell whether the chat stopped on a block or works on, so
+  its dialog shows only once the chat has stopped (relay_store.py).
 
 The hook never answers a prompt, never refuses a call and never adds text
 for the model.
@@ -34,19 +37,22 @@ def handle(event, hook_input, flags, answer):
     if event == "PermissionRequest":
         relay_store.add(relay_store.PROMPT, hook_input)
     elif event == "PermissionDenied":
-        if flags.runs(f"{PART}.list.blocks"):
-            relay_store.add(relay_store.BLOCK, hook_input, hook_input.get("reason") or "")
+        reason = hook_input.get("reason") or ""
+        if flags.runs(f"{PART}.list.blocks") and not relay_store.no_verdict(reason):
+            relay_store.add(relay_store.BLOCK, hook_input, reason)
     elif event == "PostToolUse":
         tool = relay_store.clean(hook_input.get("tool_name") or "", 200)
-        hashed = relay_store.input_hash(hook_input.get("tool_input"))
-        relay_store.clear(session, keep=lambda record: not (
-            record["kind"] == relay_store.PROMPT and record["agent"] == agent and record["tool"] == tool
-            and record["input_hash"] == hashed))
+        relay_store.call_ran(session, agent, tool, hook_input.get("tool_input"))
     elif event in ("Stop", "UserPromptSubmit") and not agent:
         relay_store.clear(session, keep=lambda record: record["kind"] != relay_store.PROMPT or record["agent"])
+        if event == "Stop":
+            relay_store.turn_ended(session, hook_input.get("background_tasks"))
+        else:
+            relay_store.turn_started(session)
     elif event == "SubagentStop" and agent:
         relay_store.clear(session, keep=lambda record: record["kind"] != relay_store.PROMPT
                           or record["agent"] != agent)
+        relay_store.agent_ended(session, agent)
     elif event == "SessionEnd":
         relay_store.clear(session)
         relay_store.end_holds(session)
