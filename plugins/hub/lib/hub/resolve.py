@@ -29,6 +29,7 @@ from . import conditions, files, history, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
 RESOLVED = "resolved.json"
+LAST_CHANGE = "last_change"  # in resolved.json, the id of the last change that apply saw
 GATES_FAMILY = "gates"  # parts that check a call; they run after every other part
 
 
@@ -242,26 +243,38 @@ def had_default(record):
     return record["by"] in ("default", "offer")
 
 
-def left_out(line, previous):
+def unseen_changes(changes, previous):
+    """The ids of the changes that came after the apply before this one.
+
+    resolved.json names the last change that apply saw, since two changes in one second have the same time.
+    The time decides only when an earlier hub wrote no name there, or the history has lost that line.
+    """
+    previous = previous or {}
+    ids = [line.get("id") for line in changes]
+    if LAST_CHANGE in previous and previous[LAST_CHANGE] in (None, *ids):
+        last = previous[LAST_CHANGE]
+        return set(ids if last is None else ids[ids.index(last) + 1:])
+    built = previous.get("built") or ""
+    return {line.get("id") for line in changes if (line.get("time") or "") > built}
+
+
+def left_out(line, previous, unseen):
     """Whether an "off" in the history that no settings file holds was left out by an earlier hub.
 
     Otherwise the user took it out of the file by hand, and it stays out. The apply before this one tells:
 
     - it knew no such flag, or resolved.json is missing, so the history is all there is;
     - it had the flag off by its default, and the default moved since;
-    - it ran before the change, which a chat on the earlier copy then made. That copy drops the entry that
-      was there, so this counts for a flag that was off already too.
+    - it ran before the change (unseen holds its id), which a chat on the earlier copy then made. That copy
+      drops the entry that was there, so this counts for a flag that was off already too.
     """
     record = flags_before(previous).get(line["flag"])
     if record is None or (record["set"] == "off" and had_default(record)):
         return True
-    made, built = line.get("time") or "", previous.get("built") or ""
-    if made == built:  # hub's own change has the time of its apply, and this record does not show a repo's file
-        return line.get("scope", "user") == "user" and record["set"] != "off"
-    return made > built
+    return line.get("id") in unseen
 
 
-def keep_earlier_offs(tree, previous, profile):
+def keep_earlier_offs(tree, previous, profile, changes):
     """Store each "off" that an earlier hub left out of a settings file, for a flag whose default is no longer off.
 
     That hub does not store an "off" from Claude, setup or the tuner when it equals its own default, and only
@@ -275,12 +288,13 @@ def keep_earlier_offs(tree, previous, profile):
     """
     facts = facts_for("claude_code", profile)
     waited, waiting = (previous or {}).get("waiting_offs") or [], []
+    unseen = unseen_changes(changes, previous)
     newest = {(line["flag"], line.get("scope", "user"), line.get("repo")): line
-              for line in history.lines() if line.get("flag") in tree.nodes}
+              for line in changes if line.get("flag") in tree.nodes}
     for (flag_id, scope, repo), line in newest.items():
         change = [flag_id, scope, repo]
         if line.get("new") != "off" or default_value(tree.nodes[flag_id], profile, facts) == "off" \
-                or not (change in waited or left_out(line, previous)):
+                or not (change in waited or left_out(line, previous, unseen)):
             continue
         if scope != "user" and not os.path.exists(os.path.join(repo or "", ".git")):
             waiting.append(change)
@@ -351,7 +365,8 @@ def apply(tree=None, write=True):
     seen = files.read_json(seen_path)
     offers = files.read_json(offers_path, {"offers": []})
     previous, profile = files.read_json(files.state_path(RESOLVED)), load_profile()
-    waiting_offs = keep_earlier_offs(tree, previous, profile)
+    changes = history.lines()  # read once, so a change another chat makes during this apply is not marked as seen
+    waiting_offs = keep_earlier_offs(tree, previous, profile, changes)
     user = [(scope, path, data) for scope, path, data in settings.layers() if scope == "user"]
     stored = {flag_id for flag_id in tree.nodes for _scope, _path, data in user
               if settings.entry(data, flag_id) is not None}
@@ -388,7 +403,8 @@ def apply(tree=None, write=True):
         summary["changes"].append({"id": flag_id, "value": record["value"] if record["runs"] else "off",
                                    "since": now(), "switched": True})
     data = {"version": 1, "built": now(), "signature": sig, "watched": watched, "texts": texts(tree),
-            "tools": resolved, "waiting_offs": waiting_offs}
+            "tools": resolved, "waiting_offs": waiting_offs,
+            LAST_CHANGE: changes[-1].get("id") if changes else None}
     if write:
         files.write_json(files.state_path(RESOLVED), data)
     files.write_json(offers_path, offers)
