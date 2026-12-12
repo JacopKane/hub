@@ -218,7 +218,7 @@ def test_a_chat_asks_by_name_the_coordinator_answers_drops_or_reopens_it_and_bad
                                     {"label": "keep it", "leads": "no change"}]
     with when("DOCS asks an approval for DOCS's own row, asked two hours before"):
         in_chat(home, docs, "board", "task", "ask", "release notes", "--question", "May I publish the notes?",
-                "--option", "publish", "the notes go out", "--approval", "--asked-at",
+                "--option", "Yes, publish", "the notes go out", "--approval", "--asked-at",
                 time.strftime("%Y-%m-%d %H:%M", time.localtime(T - 2 * HOUR)))
     with then("the row is an approval with the earlier asked time"):
         approval = row(home, "DOCS", "release notes")

@@ -6,7 +6,9 @@ chats write their rows with `board task`. None of it is a terminal command.
     board [--all] [--json] [--plain]
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
+    board roadmap [--all]
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
+        [--after "<chat>: <row>" or none] ... [--waits-for <text> or none]   (add, later and ask)
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
     board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
@@ -23,11 +25,15 @@ answers it. reopen brings an ended row back as it was. answer and defer
 without --chat look through every chat's rows. A chat that ended keeps its
 rows under "chat ended", and --chat finds it by the name its rows kept.
 
+A row can wait. --after names a row before it and repeats, and --waits-for names one thing outside the board. "none"
+clears that kind and leaves the other. An approval needs exactly one yes option. `board roadmap` draws the waits.
+
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
 chat by its id instead, and --chat by its name on the board.
 """
 import argparse
+import copy
 import json
 import os
 import sys
@@ -44,7 +50,7 @@ TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
 VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
-ENDED_KEYS = ("was", "answer", "pick", "by", "closed", "told", "until")  # what a reopened row no longer carries
+ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until")  # what a reopened row no longer carries
 NAMED = 10  # rows a refusal names, the rest as a count
 ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 UNTIL_FORMATS = ASKED_FORMATS + ("%Y-%m-%d",)
@@ -65,6 +71,18 @@ NAME_TAKEN = ('hub did not reopen "{name}" as waiting on the user, because the u
 UNKNOWN_CHAT = "an unknown chat"  # who recorded an answer from a step that runs in no chat
 BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing changed.'
 BAD_UNTIL = '--until takes a later local date or time such as "2026-01-02" or "2026-01-02 10:15", so nothing changed.'
+AFTER_VERBS = ("add", "later", "ask")
+NO_AFTER = "--after and --waits-for take a value, and work with add, later and ask, so nothing changed."
+NO_ROADMAP = "No step waits, so there is no roadmap."
+WAITS_LEFT = '"{name}" still waits for {waits}.'
+NO_WAITS_LEFT = '"{name}" waits for nothing now.'
+DRAW_FAILED = "hub could not draw the roadmap ({error}). Every row is still in /hub board tasks."
+WHY_NOT_FREED = {  # the reasons of needs_you.answer_problem, in words for the chat that recorded the answer
+    "approval": "it is not a clear yes",
+    "decision": "it is not one of the options",
+    "who": "a yes counts only when the user types it in the coordinator chat or the coordinator records it",
+}
+NONE = "none"  # the value that clears one kind of wait
 NEEDS_WORDS = ("board task answer needs the row's name and the user's words, "
                "such as board task answer \"deck order\" \"swap it\".")
 
@@ -119,6 +137,93 @@ def not_found(verb, name, rows):
     if job is not None:
         return Refused(text(os.path.join(TEXT, "schedule_row_refused.md"), name=job["name"]))
     return Refused(text(os.path.join(TEXT, "row_not_found.md"), verb=verb, name=name, open=named_rows(rows)))
+
+
+def clears(value):
+    return needs_you.plain(value) == NONE
+
+
+def set_waits(tasks, everyone, session, args, words, at):
+    """Set or clear the waits of the chat's open row of that name, from --after and --waits-for."""
+    from hub import roadmap  # only a step that sets a wait loads it
+    index = next(index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words)
+    values = [value for value in args.after or [] if not clears(value)]
+    goal = (board.safe(session), words)
+    known = sorted(set(everyone) | {goal[0]})
+    names = {other: board.chat_name(other) for other in known} if values else {}
+    ended = board.chats_ended(known) if values else set()
+    links = [roadmap.link_for(value, everyone, names, ended, goal, at) for value in values]
+    if None in links:
+        wrong = [board.clean(value) for value, link in zip(values, links) if link is None]
+        free = [f'"{names[other]}: {task["text"]}"' for other, task in rows_where(everyone, board.is_open)
+                if (other, task["text"]) != goal and not roadmap.reaches(everyone, {"session": other, "text": task["text"]}, goal)]
+        more = [f"and {len(free) - NAMED} more"] if len(free) > NAMED else []
+        raise Refused(text(os.path.join(TEXT, "link_refused.md"), name=words, steps=", ".join(f'"{value}"' for value in wrong),
+                           open=", ".join(free[:NAMED] + more) or NONE))
+    outside = args.waits_for or ""
+    tasks[index] = roadmap.with_after(tasks[index], links, any(clears(value) for value in args.after or []),
+                                      "" if clears(outside) else board.clean(outside, board.WAIT_CHARS), clears(outside), at)
+
+
+def waits_line(session, words):
+    """What the chat's open row still waits for, or None when it has no waits."""
+    task = next((task for task in board.ledger(session) if board.is_open(task) and task["text"] == words), None)
+    if task is None or "waits" not in task:
+        return None
+    waits = board.waits_text(task)
+    return WAITS_LEFT.format(name=words, waits=waits) if waits else NO_WAITS_LEFT.format(name=words)
+
+
+def freed_line(before, changed):
+    """The steps that waited before this change and are free after it, without the changed row itself."""
+    from hub import roadmap
+    held = roadmap.held_steps(before) - {changed}
+    if not held:
+        return None
+    freed = [(step["session"], step) for step in roadmap.free_steps(board.task_ledgers())
+             if (step["session"], step["text"]) in held]
+    return text(os.path.join(TEXT, "steps_freed.md"), steps=named_rows(freed)) if freed else None
+
+
+def not_freed_line(session, words):
+    """After an answer that does not let the next step go on, the steps it leaves waiting, and why."""
+    ledgers = board.task_ledgers()
+    waiting = [(other, task) for other, task in rows_where({other: tasks for other, (_, tasks) in ledgers.items()},
+                                                           board.is_open)
+               if {"session": session, "text": words} in (task.get("waits") or {}).get("left", [])]
+    if not waiting:
+        return None
+    from hub import roadmap
+    answered = roadmap.newest(ledgers[session][1], words)
+    problem = needs_you.answer_problem(answered, board.speaks_for_user) if answered["state"] == "answered" else None
+    if not problem:
+        return None
+    reason = "who" if problem[0] != "said" else "approval" if needs_you.reads_as_approval(answered) else "decision"
+    return text(os.path.join(TEXT, "answer_not_freed.md"), steps=named_rows(waiting), why=WHY_NOT_FREED[reason])
+
+
+def ended_chat_lines(session, words):
+    """For a row that ended, the command that ends the same row of an ended chat with this chat's name, when a step
+    still waits for that old row."""
+    ledgers = board.task_ledgers()
+    waited = {(link["session"], link["text"]) for _, tasks in ledgers.values() for task in tasks if board.is_open(task)
+              for link in (task.get("waits") or {}).get("left", [])}
+    old = [other for other, text_of in waited if text_of == words and other != board.safe(session)
+           and sessions.same_name(board.chat_name(other), board.chat_name(session))]
+    return [text(os.path.join(TEXT, "ended_chat_row.md"), chat=board.chat_name(other), name=words, session=other)
+            for other in sorted(board.chats_ended(old))] if old else []
+
+
+def lines_about_waits(before, session, args, words):
+    """What the step prints about waits. An error here never undoes the change, and leaves the lines out."""
+    try:
+        found = [waits_line(session, words)] if args.verb == "now" or args.after or args.waits_for else []
+        found += [freed_line(before, (board.safe(session), words))]
+        found += ended_chat_lines(session, words) if args.verb == "done" else []
+        found += [not_freed_line(board.safe(session), words)] if args.verb == "answer" else []
+    except Exception:  # noqa: BLE001  the row is already written
+        return []
+    return [line for line in found if line]
 
 
 def one_row(ledgers, verb, name, keep):
@@ -184,13 +289,16 @@ def ask(tasks, args, words, at):
         raise Refused(HEADER_LONG.format(name=words))
     if problem:
         raise Refused(text(os.path.join(TEXT, "ask_refused.md"), name=words, open=named_rows(waiting)))
+    if args.approval and len(needs_you.yes_options(options)) != 1:
+        raise Refused(text(os.path.join(TEXT, "approval_refused.md"), name=words,
+                           options=", ".join(f'"{option["label"]}"' for option in options)))
     row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
                                 asked=asked_time(args.asked_at, at))
     index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
     if index is None:
         tasks.append(row)
     else:
-        tasks[index] = dict(row, **{"from": tasks[index]["from"]})
+        tasks[index] = dict(row, **{key: tasks[index][key] for key in ("from", "after", "waits") if key in tasks[index]})
 
 
 def reopen(tasks, task, args, at):
@@ -215,10 +323,15 @@ def change_rows(targets, args, words, by):
     """Change the rows. The reads and the writes hold the task ledgers' lock, so another writer meanwhile does not
     lose its change. Returns what to print. Raises Refused, and TimeoutError when another writer holds the lock."""
     with board.tasks_locked():
-        ledgers = {session: board.ledger(session) for session in targets}
+        before = board.task_ledgers()
+        everyone = {session: tasks for session, (_, tasks) in copy.deepcopy(before).items()}
+        ledgers = {session: everyone.setdefault(board.safe(session), []) for session in targets}
         at = board.now()
         home = targets[0]
         printed = ""
+        only_clears = all(clears(value) for value in [*(args.after or []), *([args.waits_for] if args.waits_for else [])])
+        if (args.after or args.waits_for) and only_clears and args.verb != "ask":
+            one_row({home: ledgers[home]}, args.verb, words, lambda task: board.is_open(task) and task["text"] == words)
         if args.verb in STATE_OF:
             work(ledgers[home], args.verb, words, at)
         elif args.verb == "ask":
@@ -235,10 +348,13 @@ def change_rows(targets, args, words, by):
         else:
             name, said = args.words[0], " ".join(args.words[1:])
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
+            words = task["text"]  # the row's own name, since the one typed can differ in case
             ledgers[home], answered = board.record_answer(ledgers[home], task, said, by, at, args.pick)
             printed = board.answer_forward(home, answered, at, said)
+        if args.after or args.waits_for:
+            set_waits(ledgers[home], everyone, home, args, words, at)
         board.write_ledger(home, ledgers[home])
-    return printed
+    return "\n".join([line for line in [printed] if line] + lines_about_waits(before, home, args, words))
 
 
 def list_rows(session, args):
@@ -284,6 +400,10 @@ def task_command(args):
         print(f"board task {args.verb} needs the task, such as board task {args.verb} \"fix login\".",
               file=sys.stderr)
         return 2
+    waits = [*(args.after or []), *([args.waits_for] if args.waits_for is not None else [])]
+    if waits and (args.verb not in AFTER_VERBS or not all(needs_you.plain(value) for value in waits)):
+        print(NO_AFTER, file=sys.stderr)
+        return 2
     try:
         targets = targets_of(args, own)
         if args.verb == "list":
@@ -316,6 +436,8 @@ def task_parser():
     parser.add_argument("--preview", action=Preview)
     parser.add_argument("--header")
     parser.add_argument("--approval", action="store_true")
+    parser.add_argument("--after", action="append", metavar="CHAT: ROW")
+    parser.add_argument("--waits-for", metavar="TEXT")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
     parser.add_argument("--until")
@@ -327,12 +449,21 @@ def main(argv):
     if argv[:1] == ["task"]:
         return task_command(task_parser().parse_intermixed_args(argv[1:]))
     parser = argparse.ArgumentParser(prog="/hub board")
-    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show"])
+    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show", "roadmap"])
     parser.add_argument("rest", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--plain", action="store_true")
     args = parser.parse_args(argv)
+    if args.view == "roadmap":
+        try:
+            from hub import roadmap
+            drawn = roadmap.drawing(board.task_ledgers(), board.now(), every=args.all)
+        except Exception as error:  # noqa: BLE001  the caller gets one line and exit code 1
+            print(DRAW_FAILED.format(error=type(error).__name__), file=sys.stderr)
+            return 1
+        print(drawn or NO_ROADMAP)
+        return 0
     data = board.load()
     plain = board.plain_wanted(args.plain)
     if args.view == "show":

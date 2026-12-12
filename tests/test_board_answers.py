@@ -140,9 +140,9 @@ def test_loose_words_never_pick_a_row(home, chats):
         _, web = start(home, chats)
         ask(home, web, "deck order", "swap it", "keep it")
         ask(home, web, "retry limit", "three", "five")
-        ask(home, web, "release day", "ship friday", "wait a week", approval=True)
+        ask(home, web, "release day", "yes, ship friday", "wait a week", approval=True)
         before = states(home, "WEB")
-    for words in ("yes", "ok", "2", "Approve.", "swap", "keep", "ship friday", "the first one please"):
+    for words in ("yes", "ok", "2", "Approve.", "swap", "keep", "yes, ship friday", "the first one please"):
         with when(f'the user types "{words}"'):
             context = typed(chats, words)
         with then("every row stays open, and nothing is answered"):
@@ -153,7 +153,7 @@ def test_loose_words_never_pick_a_row(home, chats):
     with then("the unclear line names the open rows and asks the coordinator to act only on its own last ask"):
         assert f'The user\'s reply "yes" {NOTHING}' in bare and '"release day" (WEB)' in bare
     with when("the approval's own label comes"):
-        label = typed(chats, "ship friday")
+        label = typed(chats, "yes, ship friday")
     with then("it is unclear too, since an approval counts only by its name"):
         assert NOTHING in label
     with when("only one decision is left open, and the user types words without its name"):

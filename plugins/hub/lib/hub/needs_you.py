@@ -9,6 +9,11 @@ and the lines after it belong to the same answer. Otherwise a message that names
 a message that names several answers none. A row put off with until is answered only by its name until that
 time. A bare reply such as yes never picks a row. A short reply that is the label of one decision's option
 answers that decision, but an approval's label never does.
+
+A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
+only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
+question a picked option does. A question that asks for a push, a payment or the like reads as an approval even
+without the flag.
 """
 import re
 
@@ -26,6 +31,17 @@ YES = {
 NO = {"no", "nope", "n", "hold", "skip", "not now", "later", "wait", "stop"}
 POLITE = re.compile(r"\s+(?:please|pls|thanks|thank you|thx)$")
 NAME_CHARS = re.compile(r"^[\w' -]+$")
+# Replies in YES that only point at an option, so they are a clear yes only when that option is the yes option.
+POINTS_AT_RECOMMENDED = {"recommended", "the recommended one", "recommended one"}
+POINTS_AT_FIRST = {"first", "the first one", "first one"}
+YES_LABEL = re.compile(r"(?:yes|approved?)\b")
+NO_WORDS = re.compile(r"(?:no|not|hold|don't|do not|wait|stop|later|skip)\b")
+APPROVAL_LABEL = re.compile(r"(?:yes|approved?|no|not|hold)\b")
+PUBLIC_WORDS = re.compile(
+    r"\b(?:push|merge|publish|post|send|delete|pay|buy|deploy|release|ship|submit|transfer|upload|share|invite|tweet|"
+    r"remove|cancel|announce|launch|email|reply|comment|purchase|refund|subscribe|revoke|wipe)\b")
+RECOMMENDED = re.compile(r"(?<!not )\brecommended\b")
+TYPED_BY = "the user's typed message"  # who recorded an answer the user typed in the coordinator chat
 
 
 def plain(text):
@@ -34,9 +50,13 @@ def plain(text):
     return " ".join(text.split()).strip(" .,;:!?\"'")
 
 
+def without_polite(text):
+    return POLITE.sub("", plain(text)).strip(" .,;:!?")
+
+
 def bare(text):
     """"yes" or "no" when the text is only a bare reply of that kind, else None."""
-    text = POLITE.sub("", plain(text)).strip(" .,;:!?")
+    text = without_polite(text)
     return "yes" if text in YES else "no" if text in NO else None
 
 
@@ -99,8 +119,8 @@ def is_time(value):
 
 
 def put_off(task, at):
-    """Whether the row waits for a later time it was put off to."""
-    return is_time(task.get("until")) and task["until"] > at
+    """Whether the row waits for a later time it was put off to, or for a step before it."""
+    return (is_time(task.get("until")) and task["until"] > at) or bool((task.get("waits") or {}).get("held"))
 
 
 def counted(rows, at):
@@ -109,8 +129,11 @@ def counted(rows, at):
 
 
 def waiting_since(task, at):
-    """When the row began to wait: when it was asked, or the time it was put off to once that time came."""
+    """When the row began to wait: when it was asked, when the steps before it ended, or the time it was put off to
+    once that time came."""
     asked = next((task[key] for key in ("asked", "time") if is_time(task.get(key))), at)
+    freed = (task.get("waits") or {}).get("since")
+    asked = max(asked, min(freed, at)) if is_time(freed) else asked
     return max(asked, min(task["until"], at)) if is_time(task.get("until")) else asked
 
 
@@ -183,3 +206,70 @@ def match(text, rows, at):
         return ("unclear", labelled, "approval" if any(task.get("kind") == "approval" for _, task in labelled)
                 else "label")
     return ("none", None)
+
+
+# what an answer means for the step that waits for it
+
+def plainly_yes(text):
+    """Whether the text is a plain yes that points at no option."""
+    return bare(text) == "yes" and without_polite(text) not in POINTS_AT_RECOMMENDED | POINTS_AT_FIRST
+
+
+def yes_options(options):
+    """The labels that are a plain yes or start with yes or approve."""
+    return [option["label"] for option in options or []
+            if plainly_yes(option["label"]) or YES_LABEL.match(plain(option["label"]))]
+
+
+def reads_as_approval(task):
+    """Whether the row asks for a yes: it was asked as an approval, or its labels or question sound like one."""
+    labels = [option["label"] for option in task.get("options") or []]
+    return task.get("kind") == "approval" or any(
+        bare(label) or APPROVAL_LABEL.match(plain(label)) or PUBLIC_WORDS.search(plain(label)) for label in labels) \
+        or bool(PUBLIC_WORDS.search(plain(task.get("question") or "")))
+
+
+def pointed_label(words, options):
+    """The label that "first" or "recommended" points at, or None when the words are neither."""
+    labels = [option["label"] for option in options or []]
+    words = without_polite(words)
+    if words not in POINTS_AT_RECOMMENDED | POINTS_AT_FIRST or not labels:
+        return None
+    marked = [label for label in labels if RECOMMENDED.search(plain(label))] if words in POINTS_AT_RECOMMENDED else []
+    return (marked or labels)[0]
+
+
+def chosen_label(task):
+    """The label of the option the answer picked, from the pick or from words that are a label."""
+    return picked(task, task.get("pick") or "") or picked(task, task.get("answer") or "")
+
+
+def clear_yes(task):
+    """Whether an approval's answer is a plain yes or its one yes option. Two yes options make it unclear."""
+    words, yes_labels = task.get("answer") or "", yes_options(task.get("options"))
+    if len(yes_labels) > 1:
+        return False
+    label = chosen_label(task) or pointed_label(words, task.get("options"))
+    return [label] == yes_labels and not NO_WORDS.match(plain(words)) if label else plainly_yes(words)
+
+
+def other_speaker(task, from_user):
+    """The chat whose words the answer holds, "" when hub can not tell, or None when they are the user's. Only the
+    typed mark says that the user typed them, since a chat can have any name, TYPED_BY too. from_user says whether a
+    chat's name speaks for the user."""
+    by = task.get("by") or ""
+    if task.get("typed") is True:
+        return None
+    return "" if not by or same_name(by, TYPED_BY) else None if from_user(by) else by
+
+
+def answer_problem(task, from_user):
+    """Why an answered row does not let the next step go on, as (word, value), or None when it does."""
+    approval, words = reads_as_approval(task), task.get("answer") or ""
+    goes_on = clear_yes(task) if approval else bool(chosen_label(task))
+    if goes_on and not approval:
+        return None
+    other = other_speaker(task, from_user)
+    if other is None:
+        return None if goes_on else ("said", words)
+    return ("unsure_who", "") if not other else ("recorded_yes", other) if goes_on else ("answered", [other, words])

@@ -1,0 +1,1 @@
+hub did not add the approval "{name}", because an approval needs exactly one yes option and its options are {options}. A yes option is a plain yes or starts with yes or approve, such as "Yes, publish it". Change the options and ask again.

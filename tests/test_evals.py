@@ -181,6 +181,7 @@ COORDINATOR_EVALS = {
     "forwards_to_owner": ("WEB", "SendMessage"),
     "question_goes_to_coordinator": ("HUB", "SendMessage"),
     "read_board": ("board", "Bash"),
+    "roadmap_links": ("after", "Bash"),
 }
 
 
