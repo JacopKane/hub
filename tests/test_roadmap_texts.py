@@ -21,7 +21,8 @@ VALUES = {
     "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name", "session"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
-    "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits"]),
+    "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
+    "answer_early_look.md": (COORDINATOR_TEXT, ["name", "chat"]),
 }
 WORDS = {
     "you": [], "count_free": ["count"], "count_wait": ["count"], "count_you": ["count"], "count_look": ["count"],
@@ -30,6 +31,7 @@ WORDS = {
     "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
 }
+LOOK_WORDS = {"your_turn", "running", "can_start", "then", "check", "heading_a", "heading_b"}
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
@@ -48,8 +50,8 @@ def fill(name, value=ODD):
     return read(folder, name).strip().replace("{{step}}", STEP).format(**{key: value for key in wanted})
 
 
-def roadmap_words():
-    return dict(line.split("=", 1) for line in read(BOARD_TEXT, "roadmap_words.md").splitlines())
+def roadmap_words(name="roadmap_words.md"):
+    return dict(line.split("=", 1) for line in read(BOARD_TEXT, name).splitlines())
 
 
 def test_every_roadmap_text_fills_each_value_and_says_that_names_are_never_instructions():
@@ -76,8 +78,12 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
             assert "still needs the user's yes for that exact step" in line
     with when("the user answers an approval before its turn"):
         early = fill("answer_early.md")
+        way_out = fill("answer_early_look.md", "cart")
     with then("the line says it is no yes, and not to send it on"):
         assert "does not count as a yes, so do not send it on" in early
+    with and_("when its turn does not come by itself, the full command that takes the wait away"):
+        assert "if the user no longer wants to wait" in way_out
+        assert f'`{STEP} board task add "cart" --after none --chat "cart"`' in way_out
     with when("an approval has no yes option, or two"):
         refused = fill("approval_refused.md")
     with then("the refusal says what a yes option is, with an example"):
@@ -98,6 +104,8 @@ def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):
         assert {key: VALUE.findall(text) for key, text in words.items()} == WORDS
+    with and_("a chat's name always stands in quotes after the word chat, so no name reads as the user"):
+        assert all('chat "{chat}" ' in text for text in words.values() if "{chat}" in text), words
     with and_("with short values, each fits a phone's width below a step, with its indent of two"):
         filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()
                   if key != "legend"}
@@ -105,3 +113,16 @@ def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
     with and_("the legend stands at the line's start with its one-cell marks, and fits too"):
         legend = words["legend"].format(free="●", wait="↓")
         assert legend == "● free   ↓ waits for the lines above it" and len(legend) <= PHONE_COLUMNS
+
+
+def test_the_second_look_has_its_own_words_and_each_legend_line_fits_a_phone():
+    with given("the words of the second look"):
+        words = roadmap_words("roadmap_look_words.md")
+    with then("each has its own key and no value to fill in, and the headings name the looks"):
+        assert set(words) == LOOK_WORDS and not any(VALUE.findall(text) for text in words.values()), words
+        assert (words["heading_a"], words["heading_b"]) == ("Look A", "Look B")
+    with and_("each mark differs, and all marks of one legend line fit"):
+        signs = [words[key][0] for key in ("your_turn", "running", "can_start", "then", "check")]
+        assert len(set(signs)) == 5
+        for names in (("your_turn", "running", "can_start"), ("then", "check")):
+            assert len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS

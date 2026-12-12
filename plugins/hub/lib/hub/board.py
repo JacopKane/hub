@@ -57,6 +57,7 @@ TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds 
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
 ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
+ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early_look.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
@@ -74,6 +75,7 @@ EMPTY = "No chats yet. A Claude Code chat shows here after its first prompt."
 NAME_CELLS = 40  # a chat or machine name is cut to this many terminal cells
 TEXT_CHARS = 120  # a question, a task or a strip reason is cut to this many characters
 WAIT_CHARS = 60  # what a row waits for outside the board is cut to this many characters
+DOUBLE_QUOTES = str.maketrans(dict.fromkeys("\"“”„‟″＂", "'"))
 LONG_CHARS = 600  # a waiting row's question or its answer is cut to this many characters
 HIDDEN = ("Cc", "Cf", "Cs")  # control, format and surrogate characters, such as escapes and direction overrides
 
@@ -124,6 +126,11 @@ def clean(value, chars=TEXT_CHARS, cell_limit=None):
     if chars is not None and len(text) > chars:
         text = text[:chars - 1] + "…"
     return cut_cells(text, cell_limit) if cell_limit else text
+
+
+def in_quotes(text):
+    """Text from a chat with single quotes only, so it can not end hub's double quotes and go on as hub's own words."""
+    return text.translate(DOUBLE_QUOTES)
 
 
 def pad(text, width):
@@ -666,12 +673,14 @@ def without_hidden(value):
 def answer_forward(session, task, at, words):
     """The line that says where to send an answered row's answer, with reopen as the undo. It carries the user's
     words whole, line breaks included, since the row keeps only a short copy. A yes that came before its turn gets
-    a line that says not to send it on."""
+    a line that says not to send it on, with the way out when its turn does not come by itself."""
     if (task.get("waits") or {}).get("state") in ("waits", "look") and needs_you.reads_as_approval(task):
         reason = look_reason(task, words_for_user=False)
+        chat = in_quotes(chat_name(session))
+        look = " " + files.fill_step(part_text(ANSWER_EARLY_LOOK)).format(name=task["text"], chat=chat) if reason else ""
         return part_text(ANSWER_EARLY).format(
-            who="The user" if task.get("typed") else f'The chat "{task["by"]}"', name=task["text"],
-            chat=chat_name(session), waits=waits_text(task) + (f", and {reason}" if reason else ""))
+            who="The user" if task.get("typed") else f'The chat "{in_quotes(task["by"])}"', name=task["text"],
+            chat=chat, waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
@@ -681,9 +690,9 @@ def answer_forward(session, task, at, words):
 def waits_text(task):
     """What a marked row still waits for, as "row" (chat), and the outside wait."""
     waits, outside = task.get("waits") or {}, task.get("after", {}).get("outside")
-    names = [f'"{link["text"]}" ({chat_name(link["session"])})' for link in waits.get("left", [])]
+    names = [f'"{in_quotes(link["text"])}" ({in_quotes(chat_name(link["session"]))})' for link in waits.get("left", [])]
     lost = ["steps hub lost the links to"] if waits.get("lost") else []
-    return ", ".join(names + lost + ([outside["text"]] if outside else []))
+    return ", ".join(names + lost + ([in_quotes(outside["text"])] if outside else []))
 
 
 def task_mark(task):

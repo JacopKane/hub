@@ -1,0 +1,1 @@
+That turn does not come by itself now, so if the user no longer wants to wait for these rows, run `{{step}} board task add "{name}" --after none --chat "{chat}"`, and the next yes counts when no other wait is left.

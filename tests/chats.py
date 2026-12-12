@@ -10,13 +10,17 @@ fresh HOME, where it printed `[]`, so the rows here follow the documented
 fields (docs/agent-view.md, "List sessions as JSON"): cwd, kind, startedAt,
 pid, status, sessionId and name.
 """
+import fcntl
 import json
 import os
+import pty
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 from conftest import FIXTURES, REPO, load_fixture
@@ -57,6 +61,26 @@ class FakeChat:
     def end(self):
         self.process.terminate()
         self.process.wait(timeout=10)
+
+
+class Terminal:
+    """A real terminal of a given width, which a chat's process can have as its own."""
+
+    def __init__(self, columns):
+        self.outer, self.inner = pty.openpty()
+        self.resize(columns)
+
+    def resize(self, columns):
+        fcntl.ioctl(self.outer, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
+
+    def take(self):
+        """Run in the chat's new process, before its program starts."""
+        os.setsid()
+        fcntl.ioctl(self.inner, termios.TIOCSCTTY, 0)
+
+    def close(self):
+        os.close(self.outer)
+        os.close(self.inner)
 
 
 class Chats:
@@ -100,11 +124,12 @@ class Chats:
     def tool(self, name, tool_name, tool_input, **extra):
         return self.send(name, "PreToolUse", tool_name, tool_input, **extra)
 
-    def start(self, name, title=None, live=False, inbox=False, socket_name=None, commands=False):
+    def start(self, name, title=None, live=False, inbox=False, socket_name=None, commands=False,
+              terminal=None):
         """Start a chat. A live chat is a process that waits; an inbox is a real socket the test listens on.
 
         socket_name names the inbox, so a resumed chat can get a new address, as a real resume does.
-        A chat with commands runs FakeChat.run commands as its own children.
+        A chat with commands runs FakeChat.run commands as its own children. A chat with a Terminal has it as its own.
         """
         data = self.input(name, "SessionStart", source="startup")
         if title is not None:
@@ -127,7 +152,8 @@ class Chats:
         process = subprocess.Popen([sys.executable, os.path.join(FAKES, "chat_process.py"), sys.executable,
                                     dispatch, input_path, *(["--commands"] if commands else [])],
                                    cwd=self.home.work, env=env, stdin=subprocess.PIPE if commands else None,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   preexec_fn=terminal.take if terminal else None)
         line = process.stdout.readline()
         if line.strip() != "ready":
             raise AssertionError(f"the fake chat {name} did not start: {line}{process.stderr.read()}")

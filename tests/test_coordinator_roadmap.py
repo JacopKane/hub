@@ -5,12 +5,14 @@ once, and the task sweep leaves out the steps that wait for rows. Chats are real
 names, LOBBY is the coordinator, and the clock is HUB_NOW.
 """
 import os
+import unicodedata
 
 import pytest
 
-from chats import Chats
+from chats import SESSIONS, Chats, Terminal
 from steps import and_, given, then, when
-from test_board_roadmap import DAY, HOUR, LEGEND, NAMED, T, ask, at, ledger, start, task, typed
+from test_board_roadmap import (DAY, EXAMPLE_A, EXAMPLE_B, HOUR, LEGEND, NAMED, T, ask, at, example, ledger, look,
+                                start, task, typed)
 
 COPY = "Some steps wait for others, so your reply opens with the roadmap below"
 FREED = "These roadmap steps are free now, and each shows here only once: "
@@ -200,3 +202,96 @@ def test_an_error_in_the_roadmap_leaves_every_other_line_of_the_prompt(home, cha
     with then("the answer is kept and sent on"):
         assert 'needs you "page colour"): blue' in answered and COPY not in answered and FREED not in answered
         assert [row["state"] for row in ledger(home, "SHOP")["tasks"] if row["text"] == "page colour"] == ["answered"]
+
+
+def give_terminal(chats, columns):
+    """LOBBY again, now in a terminal of that width, as after a resume there."""
+    terminal = Terminal(columns)
+    return terminal, chats.start("LOBBY", title="LOBBY", live=True, commands=True, terminal=terminal)
+
+
+def command(home, chat):
+    """`board roadmap` as the coordinator runs it, from its own Bash tool."""
+    code, out, err = chat.run(["env", f"HUB_NOW={home.env['HUB_NOW']}", f"CLAUDE_CODE_SESSION_ID={SESSIONS['LOBBY']}",
+                               "python3", os.path.join(home.plugin, "lib", "hub_switch.py"), "board", "roadmap"])
+    assert code == 0, err
+    return out[:-1]
+
+
+def cells(text):
+    return sum(2 if unicodedata.east_asian_width(letter) in "WF" else 1 for letter in text)
+
+
+def columns_of(pair):
+    """The two drawings of a pair, cut at the cell where the second heading stands."""
+    edge = cells(pair.split("\n", 1)[0].split("Look B")[0])
+    left, right = [], []
+    for line in pair.split("\n"):
+        size = next((size for size in range(len(line) + 1) if cells(line[:size]) >= edge), len(line))
+        assert size == len(line) or cells(line[:size]) == edge, line  # no wide letter stands across the edge
+        left.append(line[:size].rstrip())
+        right.append(line[size:])
+    return "\n".join(left).rstrip("\n"), "\n".join(right).rstrip("\n")
+
+
+def test_both_looks_stand_next_to_each_other_only_where_they_fit(home, chats):
+    under = f"Look A\n\n{EXAMPLE_A}\n\nLook B\n\n{EXAMPLE_B}"
+    with given("both looks are set, and LOBBY has no terminal that hub knows"):
+        lobby, shop, guide = example(home, chats)
+        assert copied(typed(chats, "status")) == EXAMPLE_A
+        look(home, "both")
+    with then("the second look stands below the first, in the prompt and in the command"):
+        assert copied(typed(chats, "status")) == command(home, lobby) == under
+    with when("LOBBY runs in a wide terminal"):
+        lobby.end()
+        terminal, lobby = give_terminal(chats, 120)
+        wide = copied(typed(chats, "status"))
+        print(wide)
+    with then("the looks stand next to each other under their headings, and the command prints the same"):
+        assert wide.split("\n")[0].split() == ["Look", "A", "Look", "B"]
+        assert columns_of(wide) == (f"Look A\n\n{EXAMPLE_A}", f"Look B\n\n{EXAMPLE_B}")
+        assert command(home, lobby) == wide
+    with when("the user makes the window narrow, and then just wide enough"):
+        fits = max(map(cells, wide.split("\n"))) + 4
+        terminal.resize(fits - 1)
+        narrow = copied(typed(chats, "status"))
+        terminal.resize(fits)
+    with then("the next drawing follows the width"):
+        assert narrow == under and copied(typed(chats, "status")) == wide
+    with when("a long name and wide letters join, in a terminal with room for them"):
+        terminal.resize(90)
+        task(home, shop, "add", "看板を店の入口に置いて、写真を撮って、案内を書く")
+        task(home, guide, "add", "check each sign in the shop window and every door", "--after",
+             "SHOP: 看板を店の入口に置いて、写真を撮って、案内を書く", "--waits-for", "the painter of 看板")
+        pair = copied(typed(chats, "status"))
+        print(pair)
+        look(home, "a")
+        first = copied(typed(chats, "status"))
+        look(home, "b")
+        second = copied(typed(chats, "status"))
+    with then("each column still holds its own look, line by line, at most 40 cells wide"):
+        assert "看板" in first and "看板" in second
+        assert columns_of(pair) == (f"Look A\n\n{first}", f"Look B\n\n{second}")
+        assert all(cells(line) <= 40 for line in (first + "\n" + second).split("\n"))
+    with when("nothing waits any more"):
+        look(home, "both")
+        for chat, name in ((shop, "test cart"), (shop, "announce"), (guide, "paint"),
+                           (guide, "check each sign in the shop window and every door")):
+            task(home, chat, "done", name)
+    with then("the prompt has no roadmap"):
+        assert COPY not in typed(chats, "status") and home.errors() == ""
+        lobby.end()
+        terminal.close()
+
+
+def test_a_look_that_hub_does_not_have_draws_the_first_one(home, chats):
+    with given("a settings file with an unknown look"):
+        lobby, shop, guide = example(home, chats)
+        look(home, "both")
+        data = home.settings()
+        for value in ("c", "", ["b"], None):
+            with when(f"the look is {value!r}"):
+                data["flags"]["coordinator.roadmap.look"]["value"] = value
+                home.write_json(home.user_file, data)
+            with then("the prompt and the command both draw the first look"):
+                assert copied(typed(chats, "status")) == command(home, lobby) == EXAMPLE_A
