@@ -4,8 +4,8 @@
     setup --reply JSON     {question id: option label}, with the ids --answer printed. Skip or a
                                   left-out id changes nothing, and an id setup did not ask is refused
 
-The answer is {profile: {this_machine}, questions: [{id, text, options:
-[{label, does, flags?, machine?}]}], instructions_off: [ids], offers: [ids]}.
+The answer is {profile: {this_machine, user_background?}, questions: [{id, text, options:
+[{label, does, flags?, machine?, user_background?}]}], instructions_off: [ids], offers: [ids]}.
 Setup keeps only what the tree has: an unknown flag or a bad value is
 dropped, then an option with nothing left, then a question with no option,
 and questions past tuner.setup.questions. Setup also drops a flag change
@@ -14,6 +14,12 @@ one says so. It drops one that turns on a beta flag, since only a direct
 switch does that. Every question gets
 Skip as its last option and an id of hub's own. The agent's id stays as the
 question's topic.
+
+An option with user_background sets only that, so the flag history never
+holds what the user says about themselves. Setup drops it when the answer or
+the profile has the background already, when the user pinned it, and while
+working_rules.questions.fit_the_user is off. That question
+also takes words the user typed, and their answer is pinned.
 
 Setup adds one question of its own for remote_control, last, outside
 tuner.setup.questions. On comes first, and a skip counts as On, even over a
@@ -50,6 +56,9 @@ REMOTE_OPTED_OUT = ("Remote Control stays off, because {variable} is set. Say \"
                     "if you want it.")
 REMOTE_KEEP_OFF = [{"label": "Keep it off", "does": "Leaves Remote Control as your Claude Code settings have it.",
                     "flags": {REMOTE_TOPIC: "off"}}]
+FIT_RULE = "working_rules.questions.fit_the_user"
+BACKGROUND_NOTED = ("hub noted your background as \"{background}\", so that questions fit you. It keeps this on this "
+                    "machine and gives it to each new chat. Tell Claude if it is wrong.")
 UNKNOWN_IDS = ("Nothing changed, because setup did not ask {unknown}. Use the question ids that "
                "setup --answer printed: {asked}.")
 
@@ -94,10 +103,13 @@ def valid_machine(wanted):
     return {fact: value for fact, value in wanted.items() if value in MACHINE_ANSWERS.get(fact, ())}
 
 
-def valid_option(tree, option, current):
+def valid_option(tree, option, current, asks_background):
     if not isinstance(option, dict) or not text(option.get("label")) or text(option["label"]) == SKIP["label"]:
         return None
     kept = {"label": text(option["label"]), "does": text(option.get("does")) or ""}
+    if profile.USER_BACKGROUND in option:
+        background = profile.one_line_background(option[profile.USER_BACKGROUND])
+        return {**kept, profile.USER_BACKGROUND: background} if background and asks_background else None
     (flags, protected), machine = valid_flags(tree, option.get("flags"), current), valid_machine(option.get("machine"))
     if protected:
         kept["does"] = f"{kept['does']} {PROTECTED.format(flags=', '.join(protected))}".strip()
@@ -108,14 +120,14 @@ def valid_option(tree, option, current):
     return kept if flags or machine else None
 
 
-def valid_questions(tree, questions, limit, current):
+def valid_questions(tree, questions, limit, current, asks_background):
     """The questions setup keeps. Each gets a random id of hub's own, and the agent's id becomes its topic."""
     kept, seen = [], set()
     for question in questions if isinstance(questions, list) else []:
         if not isinstance(question, dict):
             continue
         topic, wording = text(question.get("id")), text(question.get("text"))
-        options = [found for found in (valid_option(tree, option, current)
+        options = [found for found in (valid_option(tree, option, current, asks_background)
                                        for option in question.get("options") or []) if found]
         if not topic or topic in seen or not wording or not options:
             continue
@@ -132,6 +144,11 @@ def check_answer(answer, flags):
     limit = int(flags["tuner.setup.questions"]["value"]) if flags["tuner.setup.questions"]["runs"] else 0
     wanted_profile = answer.get("profile") if isinstance(answer.get("profile"), dict) else {}
     machine = text(wanted_profile.get("this_machine"))
+    fits = flags[FIT_RULE]["runs"]
+    background = profile.one_line_background(wanted_profile.get(profile.USER_BACKGROUND)) if fits else ""
+    stored = profile.read()
+    asks_background = fits and not background and stored.get(profile.USER_BACKGROUND) is None \
+        and not profile.pinned(stored, profile.USER_BACKGROUND)
     off = []
     if flags["tuner.setup.compare_rules"]["runs"]:
         off = [flag_id for flag_id in answer.get("instructions_off") or []
@@ -140,11 +157,12 @@ def check_answer(answer, flags):
     offers = [part_id for part_id in answer.get("offers") or []
               if isinstance(part_id, str) and tree.get(part_id) is not None and tree.get(part_id).parent is None
               and not flags[part_id]["runs"] and not resolve.starts_on(tree, part_id)]
-    questions = valid_questions(tree, answer.get("questions"), limit, flags)
+    questions = valid_questions(tree, answer.get("questions"), limit, flags, asks_background)
     remote = remote_question(tree)
     if remote:
         questions = [question for question in questions if question["topic"] != REMOTE_TOPIC] + [remote]
-    return {"this_machine": machine, "questions": questions, "instructions_off": off, "offers": offers}
+    return {"this_machine": machine, profile.USER_BACKGROUND: background, "questions": questions,
+            "instructions_off": off, "offers": offers}
 
 
 def remote_question(tree):
@@ -183,9 +201,14 @@ def chosen(pending, replies):
     """The options the user picked, one per question they did not skip."""
     for question in pending["questions"]:
         label = replies.get(question["id"])
-        if label is None or label == SKIP["label"]:
+        takes_words = isinstance(label, str) and any(profile.USER_BACKGROUND in option
+                                                     for option in question["options"])
+        typed_skip = takes_words and label.strip().lower() == SKIP["label"].lower()
+        if label is None or label == SKIP["label"] or typed_skip:
             continue
         match = [option for option in question["options"] if option["label"] == label]
+        if not match and takes_words:
+            match = [{"label": label, profile.USER_BACKGROUND: profile.one_line_background(label)}]
         if not match:
             raise SetupError(f"{question['id']} has no option {label!r}. Pick one of "
                              + ", ".join(option["label"] for option in question["options"]) + ", or Skip.")
@@ -219,6 +242,12 @@ def apply_replies(pending, replies, cwd):
     for _question, option in picks:
         for fact, value in option.get("machine", {}).items():
             profile.merge(data, f"machines.{machine}.{fact}", value)
+    background = pending.get(profile.USER_BACKGROUND)
+    noted = bool(background) and profile.merge(data, profile.USER_BACKGROUND, background)
+    for _question, option in picks:
+        if option.get(profile.USER_BACKGROUND):
+            profile.put(data, profile.USER_BACKGROUND, option[profile.USER_BACKGROUND])
+            profile.pin(data, profile.USER_BACKGROUND)
     profile.write(data)
     changed = []
     for question, option in picks:
@@ -239,7 +268,7 @@ def apply_replies(pending, replies, cwd):
         add_offers(pending["offers"])
         lines = apply.run()
     os.unlink(files.state_path(PENDING))
-    return summary(cwd, changed) + lines
+    return summary(cwd, changed, background if noted else None) + lines
 
 
 def add_offers(part_ids):
@@ -268,7 +297,7 @@ def start_line(row):
     return [f"  To start it, type /rename {name or 'HUB'} in the chat you want."]
 
 
-def summary(cwd, changed):
+def summary(cwd, changed, background=None):
     model = screen.model(cwd, everything=True)
     rows = [part for family in model["families"] for part in family["parts"] if part["runs"] and part["relevant"]]
     now = [row for row in rows if not next_session(row)]
@@ -282,6 +311,8 @@ def summary(cwd, changed):
         lines += ["", "Setup changed:"] + [f"- {line['flag']} is {json.dumps(line['new'])} now, because "
                                            f"{line['reason']}. Say \"undo {line['id']}\" to take it back."
                                            for line in changed]
+    if background:
+        lines += ["", BACKGROUND_NOTED.format(background=background)]
     offered = [entry for entry in model["strip"] if entry["kind"] == "offer"]
     if offered:
         lines += ["", "Offered. These stay off until you say yes:"] + [f"- {entry['text']}" for entry in offered]

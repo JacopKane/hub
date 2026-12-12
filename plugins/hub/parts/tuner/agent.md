@@ -24,6 +24,9 @@ An option changes the profile of this machine with `machine`, or flags with `fla
 <!-- hub:section tuner.setup.instructions.ask_only_unknowns -->
 - Ask only what the scan can not tell, such as whether this machine is for work or home. Never ask about a tool, a repo or a sign-in the scan already shows.
 <!-- hub:end -->
+<!-- hub:section working_rules.questions.fit_the_user -->
+- When the user's own rules say their field or experience, add it to `profile` as `user_background`, in a few of their own words, such as `<field>, <years>`. Never guess it. When neither the rules nor the profile in the brief say it, make it one of your questions, such as "What do you work in?". Give each of its options `user_background` instead of `machine` or `flags`, such as `"user_background": "works in software"`.
+<!-- hub:end -->
 <!-- hub:section tuner.setup.instructions.one_dialog -->
 - Write at most the number of questions the brief allows, each with two to four short options. The skill asks them all in one dialog.
 <!-- hub:end -->

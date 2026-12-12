@@ -17,6 +17,8 @@ runs. {{flag.id}} in a text takes that flag's value in the tool. {{needs}}
 takes the agents the node needs that run, joined with commas, and
 {{needs.model}} or {{needs.effort}} their values: one value when all agree,
 else one per agent in the same order, and "not set" for an agent without one.
+{{user_background}} takes the part's text/user_background.md line with the
+profile's background in it, or nothing while the profile has none.
 
 A node with text_from_option instead of a text file reads a file of the
 user's own, at the path its text option holds. Such a file is split at each
@@ -39,7 +41,7 @@ import re
 import shutil
 import stat
 
-from . import files
+from . import files, profile
 
 COUNT = 8  # Claude Code's slots
 LIMIT = 10_000  # UTF-16 code units per slot, from Claude Code's hooks docs
@@ -50,6 +52,7 @@ NEEDS = "needs"  # {{needs}}, {{needs.model}}, {{needs.effort}}: see _needs_valu
 NOT_SET = "not set"
 FILE_OPTION = "text_from_option"  # a node field: the id of the text option that holds a user file's path
 LEFT_OUT_TEXT = os.path.join("text", "left_out.md")  # in the part folder of a node with FILE_OPTION
+BACKGROUND_TEXT = os.path.join("text", "user_background.md")  # in the part folder of a text with {{user_background}}
 HEADING = "## "
 FENCES = ("```", "~~~")
 HEAD = "start"  # the name of the lines before a user file's first heading
@@ -172,6 +175,14 @@ def _needs_value(node, flags, option):
     return ", ".join(values)
 
 
+def background_line(node):
+    background = profile.one_line_background(profile.read().get(profile.USER_BACKGROUND))
+    if not background:
+        return ""
+    with open(os.path.join(files.PARTS_DIR, node.part.id, BACKGROUND_TEXT), encoding="utf-8") as handle:
+        return handle.read().strip().replace("{background}", background)
+
+
 def render(node, flags):
     path = os.path.join(files.PARTS_DIR, node.part.id, node.text)
     with open(path, encoding="utf-8") as handle:
@@ -183,9 +194,11 @@ def render(node, flags):
             return files.step_command()
         if name == NEEDS or name.startswith(NEEDS + "."):
             return _needs_value(node, flags, name.partition(".")[2] or None)
+        if name == profile.USER_BACKGROUND:
+            return background_line(node)
         return _shown(flags.get(name, {}).get("value"))
 
-    return PLACEHOLDER.sub(value, text)
+    return PLACEHOLDER.sub(value, text).strip()
 
 
 def units(tree, flags):

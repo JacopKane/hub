@@ -100,7 +100,7 @@ A feature that waits to be found and switched on does not help the people it was
 
 Only the hub style starts off, because it would replace the output style you picked in Claude Code. Two smaller switches start off too. One is the stricter check described above, which holds a question back. The other saves your replies as drafts on other platforms, which sends the text out of hub.
 
-On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner may turn off what you keep going past, but it never turns a part on.
+On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. When your own rules name your field and experience, setup notes them so that questions fit you. An engineer reads which process holds the data and how it can fail. Anyone else reads plain words. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner may turn off what you keep going past, but it never turns a part on.
 
 Two parts keep a chat's context small. This helps because each step of a chat reads its whole context again.
 
@@ -226,7 +226,7 @@ Most parts have smaller switches inside them, such as an agent's model and effor
 
 Report a bug or ask a question in [GitHub issues](https://github.com/JacopKane/hub/issues). Report a security problem as [SECURITY.md](SECURITY.md) says.
 
-hub sends no telemetry and opens no network connection of its own. Its first-run setup reads your setup on your own machine, and the setup agent runs in Claude Code like any other chat.
+hub sends no telemetry and opens no network connection of its own. Its first-run setup reads your setup on your own machine, and the setup agent runs in Claude Code like any other chat. Your field and experience, if hub noted them, are in `~/.config/claude-hub/profile.json` on your machine, and each new chat gets them in one line. Say "take my background out of hub" to remove them.
 
 The remote_control part is on by default and turns on Claude Code's Remote Control, so you can follow new chats from claude.ai or the Claude app, also on a phone. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you do not want it, pick Off in setup or say "turn off remote control". Skipping that setup question counts as On. If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
 

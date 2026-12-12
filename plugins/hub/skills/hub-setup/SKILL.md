@@ -10,7 +10,7 @@ Look first and ask little. Almost every part starts on, so setup explains what i
 2. Start the tuner agent with the scan, those rules and the output of show. It answers with one JSON object.
 3. Save the answer to a file and run `python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py setup --answer <file>`. hub drops what it does not know and prints the questions. In Claude Code, the last one is hub's own, about Remote Control. Show each option as hub printed it, in the same order.
 4. Ask only those questions. Ask them all in one AskUserQuestion dialog. If there are none, go on.
-5. Run `python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py setup --reply '<json>'` with the answers. Key each answer by the id that step 3 printed for its question, such as {"3f9a1c2e": "work"}. Leave out each question the user skipped.
+5. Run `python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py setup --reply '<json>'` with the answers. Key each answer by the id that step 3 printed for its question, such as {"3f9a1c2e": "work"}. Leave out each question the user skipped. When the user typed their own answer to the question about what they work in, pass their words. If those words say they would rather not tell, leave the question out.
 6. Show the summary exactly as hub printed it. It already says what is on and what each part does. Add one line of your own at most, such as that any part can be turned off in plain words. If the user names a part they do not want, turn it off with hub's switch skill. Then go back to the user's task.
 
 Never ask what the scan already shows, such as the tools, the repo or the sign-in. A part that starts off has its reason, so turn it on only when the user says yes to it. If hub stops with an error, show its output and end setup there.
