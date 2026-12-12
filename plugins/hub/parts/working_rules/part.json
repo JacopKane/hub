@@ -84,6 +84,14 @@
           "does": "Gives each question what the user needs to answer it."
         },
         {
+          "id": "fit_the_user",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/questions_fit_the_user.md",
+          "cost": "start text",
+          "does": "Names the real mechanism to a user who works in the question's field, and uses plain words for anyone else."
+        },
+        {
           "id": "question_dialog",
           "kind": "instruction",
           "default": "on",

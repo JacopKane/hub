@@ -13,6 +13,7 @@ python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py <words>
 - To see the parts and their flags, use `show`. Use it first when you are not sure which flag the user means.
 - To turn a part or a flag on or off, use `on <flag>` or `off <flag>`, such as `off pr.instructions.texts_first` for "turn off texts first".
 - To give a flag a value, use `set <flag> <value>`.
+- When the user says what they work in, so that questions fit them, use `profile set user_background "<field and experience>"`. An empty text takes it out. `undo` does not cover this, so to take it back, set the old value hub printed.
 - For "undo that", use `undo`. To undo an older change, find its id with `history` and use `undo <id>`.
 - For "what did hub change?", use `history`. It lists the last 20 changes, newest first, with their ids.
 - To check the setup, use `doctor`.
