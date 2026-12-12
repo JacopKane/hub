@@ -91,6 +91,14 @@ Never name this chat `main`, in any letter case, because SendMessage keeps that 
 - When the user asks you to watch a merge, a deploy or a test result, the owning chat runs one wait that ends on that event, never a schedule or a loop. Its report keeps "no new errors" apart from "traffic seen", because a quiet system with no traffic on the change proves nothing. A flag or setting on a shared or live system changes only with the user's yes.
 - When the user says tokens are low, tell every live chat to stop work that is not urgent, save its state and go idle. Keep only waits that end on an event. Claude Code compacts this chat by itself, so never ask the user to compact it.
 <!-- hub:end -->
+<!-- hub:section coordinator.instructions.roadmap -->
+## Show the roadmap
+
+- When an order or a plan has a step that waits, write its steps as board rows in the same turn, each named in 1 to 6 words. Run `{{step}} board task add "<step>" --chat "<chat>" --after "<chat>: <row>"`, with one `--after` for each row it waits for. For something outside the board add `--waits-for "<what>"`. Nothing watches that wait, so clear it with `--waits-for none` when it ends.
+- While a step waits, hub adds the roadmap to your prompt. Open your reply with it, as its line says. A step in it already has its row there, for the task board and for its topic, so do not list it twice. When it ends, show it once as done.
+- Start each step that hub names as free, or send it to its chat, in the same turn. A public step still needs the user's yes for that exact step.
+- `!` is the user's turn now. `?` needs you, and the line under it says why. Read the user's answer again, resume the chat that ended, or set the lost wait again. When another chat recorded the user's yes, check it, then reopen the question and record it yourself.
+<!-- hub:end -->
 <!-- hub:section coordinator.instructions.keep_topics -->
 ## Keep every topic
 

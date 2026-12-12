@@ -108,7 +108,7 @@ def test_a_job_over_three_chats_frees_itself_and_the_users_step_is_quiet_until_i
     with then("the roadmap shows the chain, and the question stays off the band"):
         assert roadmap(home) == ("1 free, 3 wait\n\n● SHOP: cart\n↓ SHOP: test cart\n↓ YOU: publish page\n"
                                  "↓ DOCS: announce page\n\n" + LEGEND)
-        assert "publish page" not in band(home) and "publish page" not in typed(chats, "status")
+        assert "publish page" not in band(home) and '"publish page" from GUIDE' not in typed(chats, "status")
     with when("SHOP ends both its steps"):
         at(home, T + HOUR)
         freed = task(home, shop, "done", "cart")
