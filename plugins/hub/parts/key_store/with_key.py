@@ -11,19 +11,23 @@ Otherwise the exit code is the command's own, or 128 and the signal's number.
 
 stdin and signals go to the command. Its stdout and stderr each pass through
 a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key, its URL and
-JSON forms, its shell quotes and its base64, also inside a longer encoded text
-and without the space around it. A key that the command cuts up, changes or
-encodes in another way, writes to a file or sends away is not hidden.
+JSON forms, its shell quotes and its base64, also inside a longer encoded text,
+with backslashes between its characters, and without the space around it. A key
+that the command cuts up, quotes twice, changes or encodes in another way,
+writes to a file or sends away is not hidden.
 
 with-key ends when everything that holds the command's output has ended, so a
 server the command leaves behind stays masked too. Once the command itself has
-ended, a signal ends with-key, with 128 and the signal's number.
+ended, a signal ends with-key after the output that is already there. When
+another program still holds the output, the code is 128 and the signal's number.
 
 This file loads only key_items.py and the standard library, and runs on Python
 3.9, because a timer may start it with the Python that macOS ships.
 """
 import base64
+import bisect
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -45,12 +49,10 @@ USAGE = "Use with-key KEY_NAME -- command, or with-key VARIABLE=KEY_NAME -- comm
 PASSED_SIGNALS = ("SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2")
 FROM_THE_KEYBOARD = ("SIGINT", "SIGQUIT")
 READ_SIZE = 65536
-# What printf %q puts a backslash before, in bash and in zsh.
-BACKSLASHED = (rb"""[ "$&'()*;<>?[\\\]^`{|}!,]""", rb"""[ "$&'()*;<>?[\\\]^`{|}#]""")
 
 
 def forms_of(value):
-    """Every form of the value the mask looks for, as bytes.
+    """Every form of the value the mask looks for, as bytes without any backslash.
 
     A shell or a script often drops the space around a value, and an unquoted $KEY also makes one space of several.
     """
@@ -59,7 +61,11 @@ def forms_of(value):
     forms = set()
     for spaced in {text, stripped, " ".join(stripped.split())}:
         forms |= encoded_forms(spaced.encode("utf-8", "surrogateescape"))
-    return forms
+    return {without_backslashes(form) for form in forms} - {b""}
+
+
+def without_backslashes(text):
+    return text.replace(b"\\", b"")
 
 
 def encoded_forms(value):
@@ -72,7 +78,8 @@ def encoded_forms(value):
             forms.add(re.sub("%[0-9A-F]{2}", lambda found: found.group().lower(), url_form).encode("ascii"))
     for only_ascii in (True, False):
         json_form = json.dumps(text, ensure_ascii=only_ascii)[1:-1]
-        for written in (json_form, json_form.replace("/", "\\/")):
+        written_by_go = re.sub("[&<>]", lambda found: f"\\u{ord(found.group()):04x}", json_form)  # such as kubectl
+        for written in (json_form, written_by_go):
             forms.add(written.encode("utf-8", "surrogateescape"))
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
         forms.add(encode(value))
@@ -81,18 +88,15 @@ def encoded_forms(value):
 
 
 def shell_forms(value):
-    """The value as sh, bash and zsh quote it in set -x, set, export -p and printf %q.
+    """The value with the quotes that bash, dash and zsh add for a quote in it, and with bash's octal letters.
 
-    The quotes at both ends are left out, because they differ and give nothing of the key away.
+    The quotes at both ends are left out, because they differ and give nothing of the key away. The mask ignores
+    the backslashes that a shell adds. A value that is quoted twice has no form here.
     """
     yield value.replace(b"'", rb"'\''").strip(b"'")  # bash
     yield re.sub(rb"'+", rb"""'"\g<0>"'""", value).strip(b"'")  # dash, which is sh on Debian and Ubuntu
     yield re.sub(rb"'+", lambda found: b"'" + rb"\'" * len(found.group()) + b"'", value).strip(b"'")  # zsh
-    yield re.sub(rb'["$\\`]', rb"\\\g<0>", value)  # export -p in bash
-    for backslashed in BACKSLASHED:
-        yield re.sub(backslashed, rb"\\\g<0>", value)
-    in_octal = re.sub(rb"[\\']", rb"\\\g<0>", value)  # bash, for a letter such as \u00e9 in a plain locale
-    yield re.sub(rb"[\x80-\xff]", lambda found: b"\\%03o" % found.group()[0], in_octal)
+    yield re.sub(rb"[\x80-\xff]", lambda found: b"\\%03o" % found.group()[0], value)  # \u00e9 in a plain locale
 
 
 def unchanging_base64(value, encode):
@@ -113,10 +117,14 @@ class Mask:
     """Replaces the keys in one stream, also when a key arrives in pieces.
 
     It holds back only a tail that could still become a key, so a log streams.
+    It compares the text and the keys without their backslashes, because a
+    program may put some before any character of a key.
     """
 
     def __init__(self, values):
         marks = {}
+        self.end_in_backslash = [f"[{name} hidden]".encode("ascii") for name, value in values.items()
+                                 if value.rstrip().endswith(b"\\")]
         for name, value in values.items():
             for form in forms_of(value):
                 marks.setdefault(form, f"[{name} hidden]".encode("ascii"))
@@ -141,13 +149,16 @@ class Mask:
         return joined
 
     def unfinished(self, text):
-        """Where a tail starts that could be the beginning of a key, or the end of the text."""
+        """Where a tail starts that could be the beginning of a key, or the end of the text.
+
+        After a key that ends in a backslash more of them can still come, so then the whole key waits too.
+        """
         earliest = len(text)
-        tail_start = max(0, len(text) - self.longest + 1)
-        for form, _mark in self.marks:
+        tail_start = max(0, len(text) - self.longest)
+        for form, mark in self.marks:
             start = text.find(form[:1], tail_start, earliest)
             while start >= 0:
-                if len(text) - start < len(form) and form.startswith(text[start:]):
+                if len(text) - start < len(form) + (mark in self.end_in_backslash) and form.startswith(text[start:]):
                     earliest = start
                     break
                 start = text.find(form[:1], start + 1, earliest)
@@ -156,8 +167,16 @@ class Mask:
     def passed(self, piece, at_end=False):
         """What can be shown after this piece of output."""
         text = self.waiting + piece
-        places = self.found(text)
-        shown_until = len(text) if at_end else self.unfinished(text)
+        bare = without_backslashes(text)
+        backslashes = list(itertools.accumulate(map(len, text.split(b"\\"))))[:-1]  # how much of bare is before each
+        places = []
+        for start, end, mark in self.found(bare):
+            after = bisect.bisect_right if mark in self.end_in_backslash else bisect.bisect_left
+            places.append((start + bisect.bisect_left(backslashes, start), end + after(backslashes, end), mark))
+        shown_until = self.unfinished(bare)
+        shown_until += bisect.bisect_left(backslashes, shown_until)
+        if at_end or len(text) - shown_until > READ_SIZE:  # no key is that long, so most of it is backslashes
+            shown_until = len(text)
         for start, end, _mark in places:
             if start < shown_until < end:
                 shown_until = start
@@ -172,8 +191,9 @@ class Mask:
 
     def cut_off(self):
         """The mark for a tail held back when a signal stops with-key, because the rest of that key may still come."""
-        tail = self.waiting
-        return next((mark for form, mark in self.marks if tail and (form in tail or form.startswith(tail))), b"")
+        tail = without_backslashes(self.waiting)
+        return next((mark for form, mark in self.marks
+                     if self.waiting and (form in tail or form.startswith(tail))), b"")
 
 
 def read_words(words):
@@ -254,21 +274,27 @@ def write_all(target, text, stopped_by):
 
 
 def show_output(process, values, stopped_by, woken):
-    """Pass both output streams on through a mask each, until both end or a signal stops with-key."""
+    """Pass both output streams on through a mask each, and say whether both ended.
+
+    Once a signal stops with-key, it takes only what is already there, at most one full pipe from each.
+    """
+    rounds_left, given_up = 2, False  # one for a full pipe, and one to see that it ended
     with selectors.DefaultSelector() as waiting:
         waiting.register(woken, selectors.EVENT_READ)
         for source, target in ((process.stdout, 1), (process.stderr, 2)):
             waiting.register(source, selectors.EVENT_READ, (target, Mask(values)))
-        while len(waiting.get_map()) > 1 and not stopped_by:
+        while len(waiting.get_map()) > 1 and rounds_left:
+            if stopped_by:
+                rounds_left -= 1
             for ready, _events in waiting.select():
-                if ready.fd == woken:
+                if ready.fd == woken:  # its byte stays unread, so after a signal no select waits for more
                     continue
                 target, mask = ready.data
                 piece = os.read(ready.fd, READ_SIZE)
                 try:
                     write_all(target, mask.passed(piece, at_end=not piece), stopped_by)
-                except OSError:  # nobody reads this stream any more, so the command hears it too
-                    piece = b""
+                except OSError as error:  # nobody reads this stream any more, so the command hears it too
+                    piece, given_up = b"", given_up or isinstance(error, TimeoutError)
                 if not piece:
                     waiting.unregister(ready.fileobj)
                     ready.fileobj.close()
@@ -277,6 +303,7 @@ def show_output(process, values, stopped_by, woken):
                 target, mask = still_open.data
                 with contextlib.suppress(OSError):
                     write_all(target, mask.cut_off(), stopped_by)
+        return len(waiting.get_map()) == 1 and not given_up
 
 
 def run(words):
@@ -295,14 +322,22 @@ def run(words):
     except (OSError, ValueError):
         print("with-key: The command may not run as a program, so nothing ran.", file=sys.stderr)
         return NOT_ALLOWED
-    show_output(process, values, stopped_by, woken)
-    if stopped_by:
+    if not show_output(process, values, stopped_by, woken):
         return 128 + stopped_by[0]
     code = process.wait()
     return code if code >= 0 else 128 - code
 
 
+def fill_closed_numbers():
+    """Open /dev/null for each of stdin, stdout and stderr that is closed, so no pipe of with-key gets its number."""
+    while True:
+        number = os.open(os.devnull, os.O_RDWR)
+        if number > 2:
+            return os.close(number)
+
+
 def main():
+    fill_closed_numbers()
     try:
         return run(sys.argv[1:])
     except KeyStoreError as error:

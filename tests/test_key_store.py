@@ -8,6 +8,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import pty
@@ -244,6 +245,28 @@ def test_a_running_command_keeps_its_stdin_its_signals_and_a_streaming_log(home)
         assert (first, second, rest) == ("ready\n", "got hello\n", "stopped\n")
         assert process.wait(20) == 9
 
+    with when("SIGTERM comes to the whole group, and the server ends before with-key gets to its own signal"):
+        server = ("import os, signal, time\n"
+                  "def stop(*_):\n"
+                  "    print('saved', flush=True)\n"
+                  "    open('ended', 'w').close()\n"
+                  "    os._exit(5)\n"
+                  "signal.signal(signal.SIGTERM, stop)\n"
+                  "print('ready', flush=True)\n"
+                  "time.sleep(60)\n")
+        process = subprocess.Popen([program(home, "with-key"), NAME, "--", sys.executable, "-c", server],
+                                   cwd=home.work, env=home.env, stdout=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        first = process.stdout.readline()
+        process.send_signal(signal.SIGSTOP)
+        os.killpg(process.pid, signal.SIGTERM)
+        wait_for_file(os.path.join(home.work, "ended"))
+        time.sleep(0.3)  # until the server is gone
+        process.send_signal(signal.SIGCONT)
+        rest = process.stdout.read()
+    with then("its last line and its own exit code come through"):
+        assert (first, rest, process.wait(20)) == ("ready\n", "saved\n", 5)
+
     with when("the reader goes away, a command is killed, and one does not exist"):
         piped = home.run(["sh", "-c", f"'{program(home, 'with-key')}' {NAME} -- yes | head -n 1"])
         killed = with_key(home, [NAME], ["sh", "-c", "kill -KILL $$"])
@@ -251,6 +274,21 @@ def test_a_running_command_keeps_its_stdin_its_signals_and_a_streaming_log(home)
     with then("nothing hangs, and the exit codes are the ones a shell gives"):
         assert piped.stdout == "y\n" and killed.returncode == 128 + signal.SIGKILL
         assert missing.returncode == 127 and "was not found" in missing.stderr
+
+    for closed, printed in ((">&-", ("", "oops\n")), ("2>&-", ("hi\n", "")), ("<&- >&- 2>&-", ("", ""))):
+        with when(f"with-key starts with {closed}"):
+            result = subprocess.run(
+                ["sh", "-c", f'exec "$0" {NAME} -- sh -c "echo oops >&2; echo hi; exit 4" {closed}',
+                 program(home, "with-key")], cwd=home.work, env=home.env, capture_output=True, text=True, timeout=20)
+        with then("it does not hang, and the other output and the exit code come through"):
+            assert (result.stdout, result.stderr) == printed and result.returncode == 4
+
+
+def wait_for_file(path, seconds=20):
+    deadline = time.monotonic() + seconds
+    while not os.path.exists(path):
+        assert time.monotonic() < deadline, f"{path} did not come"
+        time.sleep(0.01)
 
 
 LEFT_BEHIND = """
@@ -275,7 +313,9 @@ def left_behind(home, kind):
     try:
         yield process
     finally:
-        os.killpg(process.pid, signal.SIGKILL)
+        # The group can be gone already. macOS says EPERM for one that has only ended programs.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait(20)
 
 
@@ -326,6 +366,47 @@ def test_a_full_output_that_does_not_block_loses_no_line(home):
     with then("every line arrives, and the command ran to its own end"):
         assert shown == b"".join(b"line %d\n" % number for number in range(30000)) and process.wait(20) == 6
 
+    with when("a command fills every pipe and ends, SIGTERM comes, and only then the reader starts"):
+        process = subprocess.Popen([program(home, "with-key"), NAME, "--", sys.executable, "-c", FILLS_THE_PIPES],
+                                   cwd=home.work, env=home.env, stdout=subprocess.PIPE)
+        wait_for_file(os.path.join(home.work, "printed"))
+        time.sleep(0.3)  # until the command is gone
+        process.send_signal(signal.SIGTERM)
+        shown = process.stdout.read()
+    with then("what the command had printed arrives, with its own exit code"):
+        with open(os.path.join(home.work, "printed")) as handle:
+            assert shown == b"".join(b"line %d\n" % number for number in range(int(handle.read())))
+        assert process.wait(20) == 3
+
+    with when("the same happens and nobody ever reads"):
+        os.unlink(os.path.join(home.work, "printed"))
+        with subprocess.Popen([program(home, "with-key"), NAME, "--", sys.executable, "-c", FILLS_THE_PIPES],
+                              cwd=home.work, env=home.env, stdout=subprocess.PIPE) as process:
+            wait_for_file(os.path.join(home.work, "printed"))
+            time.sleep(0.3)  # until the command is gone
+            process.send_signal(signal.SIGTERM)
+            code = process.wait(20)
+    with then("with-key ends, and its exit code says that a signal cut the output off"):
+        assert code == 128 + signal.SIGTERM
+
+
+FILLS_THE_PIPES = """
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+os.set_blocking(1, False)
+number, last = 0, time.monotonic()
+while time.monotonic() < last + 1:
+    try:
+        os.write(1, b"line %d\\n" % number)
+        number, last = number + 1, time.monotonic()
+    except BlockingIOError:
+        time.sleep(0.01)
+with open("number", "w") as handle:
+    handle.write(str(number))
+os.rename("number", "printed")
+sys.exit(3)
+"""
+
 
 def test_a_key_with_space_around_it_is_stored_without_it_and_hidden_also_when_a_command_drops_it(home):
     with given("hub is installed"):
@@ -356,6 +437,10 @@ def test_a_key_is_hidden_in_the_quotes_that_bash_and_sh_print(home):
     commands.append(["bash", "-c", f'printf "%q" "${NAME}"'])
     the_key_is_hidden(home, "'made'up''$x\"\\abcdef!", commands)
     the_key_is_hidden(home, "made'up\\abcdef é", commands)
+    tests = [["bash", "-xc", f'{test}; case "${NAME}" in x) ;; esac; case x in "${NAME}") ;; esac']
+             for test in (f'[[ x == "${NAME}" ]]', f'[[ "${NAME}" == x ]]', f'[[ x =~ "${NAME}" ]]')]
+    for value in ("madeup-abcdef-123456", "made+up.~'\\abcdef", "\\made+up.~'abcdef\\"):
+        the_key_is_hidden(home, value, tests)
 
 
 def the_key_is_hidden(home, value, commands):
@@ -366,7 +451,7 @@ def the_key_is_hidden(home, value, commands):
             result = with_key(home, [NAME], command)
         with then("the mark is there, and no part of the key"):
             printed = result.stdout + result.stderr
-            assert f"[{NAME} hidden]" in printed and "abcdef" not in printed, printed
+            assert f"[{NAME} hidden]" in printed and "abcdef" not in printed.replace("\\", ""), printed
 
 
 def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
@@ -615,14 +700,35 @@ def test_the_mask_finds_a_key_at_every_cut_and_holds_back_only_the_start_of_one(
         assert mask.passed(b"tter\n") == b"abc-matter\n"
     with and_("when nothing more is read, a tail that waits is hidden, because its rest may follow"):
         for cut in range(1, len(first) + 1):
-            mask = module.Mask(values)
+            mask, escaped_mask = module.Mask(values), module.Mask(values)
             assert mask.passed(b"x " + first[:cut]) + mask.cut_off() == b"x [FIRST_KEY hidden]", cut
+            escaped = b"".join(b"\\" + first[index:index + 1] for index in range(cut))
+            assert escaped_mask.passed(b"x " + escaped) + escaped_mask.cut_off() == b"x [FIRST_KEY hidden]", cut
         assert module.Mask(values).cut_off() == b""
-    with and_("a key is hidden as zsh on a Mac prints it, and as bash prints it in a plain locale"):
+    with and_("a key is hidden with a backslash before any of its characters, also when it comes byte by byte"):
+        for key in (b"abc-made/up+a", b"\\a+b.c~d'e\\\\f\\"):
+            for every, number in itertools.product(range(1, 5), range(1, 4)):
+                escaped = b"".join(b"\\" * (number if index % every == 0 else 0) + bytes([character])
+                                   for index, character in enumerate(key))
+                half = escaped[:len(escaped) // 2]
+                text = b"x " + escaped + b" y " + half + b"z\\n \\"
+                shown = b"x [K hidden] y " + half + b"z\\n \\"
+                mask = module.Mask({"K": key})
+                pieces = [mask.passed(text[index:index + 1]) for index in range(len(text))]
+                assert b"".join(pieces) + mask.passed(b"", at_end=True) == shown, text
+                assert module.Mask({"K": key}).passed(text, at_end=True) == shown, text
+    with and_("a backslash after the key stays, because it belongs to the text around it"):
+        text = b'{\\"key\\": \\"abc-made/up+a\\"}'
+        assert module.Mask({"K": b"abc-made/up+a"}).passed(text) == b'{\\"key\\": \\"[K hidden]\\"}'
+    with and_("a text of only backslashes does not wait without end"):
+        mask = module.Mask({"K": b"abc-made/up+a"})
+        assert len(b"".join(mask.passed(b"\\" * 65536) for _ in range(20))) > 18 * 65536
+    with and_("a key is hidden as zsh on a Mac and kubectl print it, and as bash prints it in a plain locale"):
         mask = module.Mask({"FIRST_KEY": b"'two''quotes'", "SECOND_KEY": b"#a $b,!c",
-                            "THIRD_KEY": "a'b \\c é!".encode()})
+                            "THIRD_KEY": "a'b \\c é!".encode(), "FOURTH_KEY": b"made&up<one>"})
         for printed, shown in ((rb"true \''two'\'\''quotes'\'", b"two"), (rb"\#a\ \$b,!c", b"b,!c"),
-                               (rb"K=$'a\'b \\c \303\251!'", b"303")):
+                               (rb"K=$'a\'b \\c \303\251!'", b"303"),
+                               (rb'"k": "made\u0026up\u003cone\u003e"', b"made")):
             assert shown not in mask.passed(printed, at_end=True)
 
 
