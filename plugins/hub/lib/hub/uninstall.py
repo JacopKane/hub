@@ -14,6 +14,8 @@ removes the link the state folder move left under the old name.
 
 It puts back each Claude Code value hub wrote, from keys.json, but only where
 the file still holds hub's value, so a value the user changed since stays.
+Where hub turned on Claude Code's auto-update for its marketplace, it writes
+false, which stays after the uninstall (see self_update.py).
 Then it removes hub's plugins with `claude plugin uninstall`, or prints that
 command when the claude program is missing or fails. The last lines name each
 kept folder with the command that deletes it, then the plugin removal.
@@ -97,8 +99,9 @@ def remove_plugins(lines):
 
 
 def restore_keys(lines):
-    from . import keys
+    from . import keys, self_update
     keys.restore_all(lines)
+    self_update.restore(lines)
 
 
 def kept_names():

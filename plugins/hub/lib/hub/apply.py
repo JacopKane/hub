@@ -12,8 +12,9 @@ keys.py). Setup's own apply turns remote_control on over a false the user
 set earlier, and keeps that false to put back. An opt-out variable still
 turns it off there. So does a false the user set after they switched the
 part by hand in hub. It resolves
-every flag, makes and removes the links and built copies, sets outputStyle
-while hub_style runs, and while remote_control runs sets remoteControlAtStartup
+every flag, makes and removes the links and built copies, turns on Claude Code's
+auto-update for hub's marketplace while self_update runs (see self_update.py),
+sets outputStyle while hub_style runs, and while remote_control runs sets remoteControlAtStartup
 to true and attribution.sessionUrl to false, so commits and pull requests
 carry no claude.ai session link (see keys.py). It writes the slot
 files and cost.json, marks the parts of the hook groups that start Python
@@ -54,7 +55,7 @@ import os
 import re
 import shutil
 
-from . import files, keys, links, newest, resolve, settings, slots, tree as tree_module, uninstall
+from . import files, keys, links, newest, resolve, self_update, settings, slots, tree as tree_module, uninstall
 
 APPLIES = "applies.jsonl"
 COST = "cost.json"
@@ -131,12 +132,14 @@ def run(tree=None):
         held.add(REMOTE_KEY)
     if keys.stand_down(BREW_KEY, "1", BREW_PART, lines, BREW_OPT_OUT):
         held.add(BREW_KEY)
+    own_updates = self_update.stand_down(lines)
     tree = tree or tree_module.load(files.PARTS_DIR)
     data = resolve.apply(tree, write=False)
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
     set_brew_update(data, lines, held)
+    self_update.follow(data, lines, own_updates, self_update.PART in ran_before, in_setup)
     slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:

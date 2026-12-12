@@ -19,7 +19,8 @@ A second run of the same tool call (the same session, event and call id), as
 when two copies of the plugin load, waits for the first, returns its stored
 answer and logs nothing. When the first still holds the call's lock after
 CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
-SessionStart it also does its own work, see session_start. An error goes to
+SessionStart it also does its own work, see session_start, and tells the user
+once that hub updates itself, see with_update_line. An error goes to
 errors.log in the state folder. When hub can not store an answer, that answer still counts. After any other
 error the hook gives no answer, so every call runs and a broken hub never stops work.
 """
@@ -251,6 +252,17 @@ def with_notices(result, notices):
     return result
 
 
+def with_update_line(result):
+    """The answer with the line that says hub updates itself, after the parts' lines for the user (self_update.py)."""
+    from hub import self_update  # apply loads it anyway; this only keeps dispatch itself light
+    line = self_update.take_line()
+    if not line:
+        return result
+    result = dict(result or {})
+    result["notice"] = "\n".join(part for part in (result.get("notice"), line) if part)
+    return result
+
+
 def with_handover(result, notices):
     """The answer with the chat's marked notices as the reason its reply end is blocked, after a part's own."""
     if not notices:
@@ -278,7 +290,10 @@ def run(event, hook_input, tool="claude_code"):
         elif event == "Stop" and not hook_input.get("stop_hook_active"):
             marked = chat_notices.take_marked(session, chat_notices.AT_STOP)
     try:
-        return with_handover(with_notices(answer_for(event, hook_input, tool), notices), marked)
+        result = answer_for(event, hook_input, tool)
+        if event == "SessionStart" and tool == "claude_code" and not hook_input.get("agent_id"):
+            result = with_update_line(result)
+        return with_handover(with_notices(result, notices), marked)
     except Exception:
         if notices:  # the error answer has no room for them, so they wait for the next hook
             chat_notices.leave(session, notices)

@@ -48,7 +48,7 @@ Give a new part `"default": "on"` in its `part.json`. It then runs in every hub 
 
 A part or a switch inside it starts off only when running it unasked would spend money, send data out or change something outside hub. There are three more cases. `hub_style` starts off, because it would replace the output style the user picked in Claude Code. A stricter form of something that already runs starts off, because both would do the same job, and so does a part marked beta until it is tested. Say why in its `off_because` field. `tests/test_parts_on_by_default.py` fails a new part or switch that starts off with no reason. It also fails when the README's feature flags table and the manifest disagree on how a part starts.
 
-Two parts start on although they change something outside hub. `remote_control` writes two Claude Code settings, so you can follow new chats from claude.ai or the Claude app. `brew_update` writes an env setting, after which Claude Code runs `brew upgrade` by itself, as it already updates a native install by itself.
+Three parts start on although they change something outside hub. `remote_control` writes two Claude Code settings, so you can follow new chats from claude.ai or the Claude app. `brew_update` writes an env setting, after which Claude Code runs `brew upgrade` by itself, as it already updates a native install by itself. `self_update` turns on Claude Code's auto-update for hub's marketplace, because a fix that waits for two typed commands does not reach most users. Each of them says what it did or is asked about in setup, and each has a switch.
 
 ## Every control works from the coordinator chat
 

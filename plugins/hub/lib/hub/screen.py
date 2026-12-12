@@ -106,18 +106,22 @@ def update_line(change):
 
 
 def update_lines(changes):
-    """One line per flag an update added or switched, or one line for all of them when they are many."""
+    """One line per flag an update added or switched, or one line for all of them when they are many.
+
+    A change with its own text always keeps its own line."""
+    told = [dict(update_line(change), text=change["text"]) for change in changes if change.get("text")]
+    changes = [change for change in changes if not change.get("text")]
     if len(changes) <= STRIP_UPDATES:
-        return [update_line(change) for change in changes]
+        return told + [update_line(change) for change in changes]
     verbs = []
     for verb, is_off in (("turned on", False), ("turned off", True)):
         ids = [change["id"] for change in changes if (change.get("value") == "off") is is_off]
         what = "parts and switches" if any("." in flag_id for flag_id in ids) else "parts"
         if ids:
             verbs.append(f"{verb} {', '.join(ids) if len(ids) <= STRIP_UPDATES else f'{len(ids)} {what}'}")
-    return [{"id": "update:many", "kind": "update", "mark": "~", "text": "this update " + " and ".join(verbs),
-             "time": max((change.get("since") for change in changes), key=seconds), "reason": "",
-             "buttons": [{"label": "Show", "args": ["show"], "prints": True}]}]
+    return told + [{"id": "update:many", "kind": "update", "mark": "~", "text": "this update " + " and ".join(verbs),
+                    "time": max((change.get("since") for change in changes), key=seconds), "reason": "",
+                    "buttons": [{"label": "Show", "args": ["show"], "prints": True}]}]
 
 
 def strip(keep_minutes, now=None, away_since=None):

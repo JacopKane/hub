@@ -94,7 +94,7 @@ More agents is not always better. For work that goes step by step, one chat ofte
 
 ## What starts on
 
-Thirty-one parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, and core, which holds the settings. hub's own list leaves core out of its count.
+Thirty-two parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -123,14 +123,16 @@ You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested 
 4. Open one more chat for each topic. Two topics are enough to start.
 5. Send your next request only to HUB.
 
-To update hub, run these two commands and then start a new chat.
+hub updates itself. It turns on Claude Code's auto-update for hub's marketplace without asking, and tells you so in one line. Claude Code then installs new versions in the background during a chat, and chats you start later use them. So a new version runs on your machine before you read what changed. If you do not want that, say "turn off self_update", and hub changes only when you update it.
+
+To update hub by hand, run these two commands and then start a new chat.
 
 ```
 claude plugin marketplace update hub
 claude plugin update hub@hub
 ```
 
-To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings it changed. Your hub settings file stays, so you can install hub again later.
+To remove hub, tell Claude "uninstall hub". hub removes its links and puts back the settings it changed. Your hub settings file stays, so you can install hub again later. If hub had turned on auto-update for its marketplace, hub turns that off too, and auto-update stays off after you uninstall hub. After a new install, say "turn on self_update" if you want it back.
 
 ## Switch parts on and off
 
@@ -176,7 +178,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 31 parts and three planned parts, and how they start</summary>
+<summary>Core, 32 parts and three planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -215,6 +217,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
+| self_update | Updates hub by itself through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings. Setup does not ask about it. If you set autoUpdate to false yourself, your value stays and the part is off. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC keeps it off too, unless FORCE_AUTOUPDATE_PLUGINS is set. A hub that runs from a local folder is left alone. See Install | on | "turn off self_update" |
 
 own_repos is planned. So are sweep and sweeper. Their rows show what they will do, but you cannot turn them on yet.
 

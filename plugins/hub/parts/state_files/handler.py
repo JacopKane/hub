@@ -198,9 +198,6 @@ def undo_lowers(line_id):
     return old == "off" and new != "off"
 
 
-PRINT_FLAGS = frozenset(["-p", "--print"])
-
-
 def speaks_for_user(hook_input, flags):
     """Whether this is the coordinator chat, or an interactive main chat while no coordinator chat runs.
 
@@ -217,8 +214,7 @@ def speaks_for_user(hook_input, flags):
                                and sessions.live_chat(row) for row in rows):
         return False  # a coordinator in the background counts too, which mail's own check leaves out
     session = hook_input.get("session_id")
-    program, *arguments = (sessions.record(session) or {}).get("args") or [""]
-    if os.path.basename(program) == "claude" and PRINT_FLAGS.intersection(arguments):
+    if sessions.is_print_run((sessions.record(session) or {}).get("args")):
         return False
     return any(row.get("sessionId") == session and row.get("kind") == "interactive" for row in rows)
 
