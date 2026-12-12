@@ -11,6 +11,7 @@
     "PermissionRequest": {"tools": []},
     "PermissionDenied": {"tools": []},
     "PostToolUse": {"tools": []},
+    "PostToolUseFailure": {"tools": []},
     "Stop": {"tools": []},
     "UserPromptSubmit": {"tools": []},
     "SubagentStop": {"tools": []},

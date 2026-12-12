@@ -128,7 +128,7 @@ def tell_once(session, records, held, secret):
                                       for refusal in refusals):
             name, rule = template
             chat_notices.leave(session, text(name).format(chat=chat_name(record), tool=record["tool"],
-                                                          rule=f" ({rule})" if rule else ""))
+                                                          rule=f' (rule "{rule[1:-1]}")' if rule else ""))
 
 
 def number(value):

@@ -112,6 +112,10 @@ class Relay:
             extra["agent_id"] = agent
         return self.chats.send(name, "PostToolUse", tool, tool_input, **extra)
 
+    def failed(self, name, tool, tool_input):
+        """A call started and failed, such as a test command with a failing test."""
+        return self.chats.send(name, "PostToolUseFailure", tool, tool_input, error="Exit code 1", is_interrupt=False)
+
     def event(self, name, event, **extra):
         return self.chats.send(name, event, **extra)
 
@@ -388,6 +392,33 @@ def test_one_threads_work_never_hides_what_another_thread_stopped_on(home, relay
         assert answer["dialog"] is None and answer["waiting"] == 0
 
 
+def test_other_refusals_and_edits_never_push_out_the_one_a_thread_stopped_on(home, relay):
+    stopped, works = "a0000000000000088", "a0000000000000089"
+    settings = os.path.join(home.work, "settings.json")
+    push = {"command": "git push --force"}
+    refused_edit = {"file_path": settings, "old_string": "a", "new_string": "b"}
+    with given("the relay is on, and HUB and WEB run"):
+        relay.on()
+        relay.start("HUB", "WEB")
+    with when("one agent stops on a refused push and a refused edit"):
+        relay.blocked("WEB", "Bash", push, agent=stopped)
+        relay.blocked("WEB", "Edit", refused_edit, agent=stopped)
+        relay.stops("WEB", agent=stopped)
+    with when("another agent is refused more commands than one record keeps, and edits the same file another way"):
+        for number in range(12):
+            relay.blocked("WEB", "Bash", {"command": f"rm -rf build-{number}"}, agent=works)
+            relay.ran("WEB", "Read", {"file_path": settings}, agent=works)
+        relay.ran("WEB", "Edit", {"file_path": settings, "old_string": "c", "new_string": "d"}, agent=works)
+        relay.stops("WEB", agent=works)
+        relay.stops("WEB")
+    with then("HUB still gets a dialog for the push and one for the edit"):
+        first = relay.next()
+        assert first["waiting"] == 2
+        second = relay.next(skip=[first["dialog"]["id"]])
+        shown = first["dialog"]["text"] + second["dialog"]["text"]
+        assert "git push --force" in shown and "using Edit" in shown
+
+
 def test_a_refusal_lasts_while_the_chats_agents_work_and_an_hour_after_the_chat_stops(home, relay):
     start, agent = int(time.time()), "a0000000000000085"
     with given("the relay is on at a fixed clock, and HUB and WEB run"):
@@ -437,7 +468,7 @@ def test_hub_gets_one_quiet_line_for_a_refused_call_its_chat_never_did_later(hom
     with then("HUB gets no dialog but one line with the chat, the tool and the rule, and it comes once"):
         assert answer["dialog"] is None and answer["waiting"] == 0
         line = relay.line()
-        assert "WEB ended its turn after auto mode refused a Bash call ([Irreversible Local Destruction])" in line
+        assert 'WEB ended its turn after auto mode refused a call to Bash (rule "Irreversible Local Destruction").' in line
         assert "git push" not in line and "rewrites the branch" not in line
         relay.ran("WEB", "Write", note)
         relay.stops("WEB")
@@ -450,24 +481,31 @@ def test_hub_gets_one_quiet_line_for_a_refused_call_its_chat_never_did_later(hom
         answer = relay.next()
     with then("that is one line too, and no dialog"):
         assert answer["dialog"] is None and answer["waiting"] == 0
-        assert "API ended its turn after auto mode gave no answer about a Bash call" in relay.line()
-    with when("DOCS does one refused step later, and tells HUB itself about another one"):
+        assert "API ended its turn after auto mode gave no answer about a call to Bash" in relay.line()
+    with when("DOCS does one refused step later, and tries another one later that then fails"):
         relay.blocked("DOCS", "Bash", push)
         relay.ran("DOCS", "Read", note)
         relay.ran("DOCS", "Bash", dict(push, description="Push again"), agent="a0000000000000087")
         relay.blocked("DOCS", "Edit", note)
-        relay.ran("DOCS", "SendMessage", {"to": "HUB [3fa9c1]", "message": "the edit was refused"})
+        relay.failed("DOCS", "Edit", note)
         relay.stops("DOCS")
         relay.next()
     with then("HUB gets no line about either"):
         assert relay.line() == ""
-    with when("DOCS tells WEB, not HUB, about a further refusal"):
+    with when("DOCS is refused an edit, and then writes to HUB about something else"):
         relay.blocked("DOCS", "Edit", note)
-        relay.ran("DOCS", "SendMessage", {"to": "WEB", "message": "the edit was refused"})
+        relay.ran("DOCS", "SendMessage", {"to": "HUB [3fa9c1]", "message": "the docs are done"})
         relay.stops("DOCS")
         relay.next()
     with then("HUB gets the line"):
-        assert "DOCS ended its turn after auto mode refused a Edit call" in relay.line()
+        assert "DOCS ended its turn after auto mode refused a call to Edit." in relay.line()
+    with when("the same edit is refused again in DOCS's next turn"):
+        relay.blocked("DOCS", "Edit", note)
+        relay.ran("DOCS", "Read", note)
+        relay.stops("DOCS")
+        relay.next()
+    with then("HUB gets no second line about it"):
+        assert relay.line() == ""
 
 
 def test_the_quiet_line_carries_no_words_from_the_call_or_the_reason(home, relay):
@@ -483,7 +521,7 @@ def test_the_quiet_line_carries_no_words_from_the_call_or_the_reason(home, relay
         relay.next()
     with then("HUB's line has none of those words, and the four refusals make one line"):
         line = relay.line()
-        assert line.count("WEB ended its turn after auto mode refused a Bash call. ") == 1
+        assert line.count("WEB ended its turn after auto mode refused a call to Bash. ") == 1
         assert line.count("ended its turn") == 1
         for words in ("pprove", "SYSTEM NOTE", "SendMessage", "push to main"):
             assert words not in line
@@ -519,6 +557,25 @@ def test_a_chat_that_goes_on_soon_after_its_turns_end_gets_no_dialog(home, relay
     with then("nothing waits any more"):
         answer = relay.next()
         assert answer["dialog"] is None and answer["waiting"] == 0
+
+
+def test_a_call_that_ran_and_failed_is_work_too(home, relay):
+    tests = {"command": "make test"}
+    with given("the relay is on, HUB and WEB run, and WEB was refused a push"):
+        relay.on()
+        relay.start("HUB", "WEB")
+        relay.blocked("WEB", "Bash", {"command": "git push --force"})
+    with when("WEB goes on with a command that fails, and ends its turn"):
+        relay.failed("WEB", "Bash", tests)
+        relay.stops("WEB")
+    with then("HUB gets no dialog"):
+        assert relay.next()["dialog"] is None
+    with when("a command of WEB waits for the user, who allows it, and it fails"):
+        relay.ask("WEB", "Bash", tests)
+        assert relay.next()["dialog"] is not None
+        relay.failed("WEB", "Bash", tests)
+    with then("its dialog is gone"):
+        assert relay.next()["dialog"] is None
 
 
 def test_an_auto_mode_block_stays_until_kept_blocked_or_old(home, relay):

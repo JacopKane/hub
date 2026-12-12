@@ -68,6 +68,8 @@ NO_VERDICT = ("Classifier unavailable", "Auto mode could not evaluate this actio
 AGENT_TASKS = ("subagent", "workflow")
 # Calls that start an agent or hand back its report. They are no work after a block.
 REPORT_TOOLS = ("Agent", "Task", "SubagentHandback")
+# The input fields that say how to run a call and not what it does.
+HOW_TO_RUN = ("description", "timeout", "run_in_background")
 ID = re.compile(r"[0-9a-f]{16}\Z")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, such as a colour or a cleared screen
                   r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, such as a window title, to BEL or ST
@@ -165,10 +167,11 @@ def preview(tool_input):
 
 
 def call_hash(tool_input):
-    """A hash of what the call acts on, so a repeat with another description is the same call."""
-    named = [tool_input[name] for name in ("command", "file_path", "notebook_path", "url")
-             if isinstance(tool_input.get(name), str)] if isinstance(tool_input, dict) else []
-    return input_hash(named or tool_input)
+    """A hash of the call without the fields that only say how to run it, so a repeat with another description is
+    the same call."""
+    if isinstance(tool_input, dict):
+        tool_input = {name: value for name, value in tool_input.items() if name not in HOW_TO_RUN}
+    return input_hash(tool_input)
 
 
 def input_hash(tool_input):
@@ -248,7 +251,7 @@ def too_old(record, now):
     except (TypeError, ValueError):
         return True
     is_block = record.get("kind") == BLOCK
-    if is_block and any(not refusal["told"] for refusal in record.get("refusals") or []):
+    if is_block and any(not (refusal["told"] and refusal["went_on"]) for refusal in record.get("refusals") or []):
         # The hour starts when the chat stops, since its agents can work on for longer.
         is_block = record["stopped_at"] is not None
         age = now - record["stopped_at"] if is_block else age
@@ -317,9 +320,13 @@ def add(kind, hook_input, reason=""):
             refusal = {"agent": agent, "call": call_hash(tool_input), "preview": record["preview"],
                        "went_on": False, "agent_ended": False, "no_verdict": no_verdict(reason), "told": False,
                        "rule": rule.group() if rule else ""}
-            others = [other for other in record.get("refusals") or []
-                      if (other["agent"], other["call"]) != (agent, refusal["call"])]
-            record.update(reason=clean(reason), stopped_at=None, refusals=(others + [refusal])[-PER_BLOCK:])
+            others = []
+            for other in record.get("refusals") or []:
+                if (other["agent"], other["call"]) == (agent, refusal["call"]):
+                    refusal["told"] = other["told"]
+                else:
+                    others.append(other)
+            record.update(reason=clean(reason), stopped_at=None, refusals=capped(others + [refusal]))
         save(record, secret)
         records.append(record)
         same_chat = [entry for entry in records if entry["session"] == session]
@@ -343,6 +350,14 @@ def no_verdict(reason):
     return str(reason).strip().startswith(NO_VERDICT)
 
 
+def capped(refusals):
+    """The newest PER_BLOCK refusals. The ones that hold up no thread go first, so they never push out one that does."""
+    while len(refusals) > PER_BLOCK:
+        oldest = next((refusal for refusal in refusals if refusal["went_on"] or refusal["no_verdict"]), refusals[0])
+        refusals = [refusal for refusal in refusals if refusal is not oldest]
+    return refusals
+
+
 def change_blocks(session, change):
     """Let change(record) edit each block of the session, and drop one with no refusal left. Call it under store()."""
     secret = key()
@@ -357,7 +372,7 @@ def change_blocks(session, change):
 
 
 def call_ran(session, agent, tool, tool_input):
-    """A call ran, so its prompt and its refusals go, and the other refusals of its thread are behind that thread.
+    """A call ran or failed, so its prompt and its refusals go, and its thread went on from its other refusals.
 
     The main thread takes over the refusals of a subagent that ended.
     """
@@ -377,15 +392,6 @@ def call_ran(session, agent, tool, tool_input):
             if record["kind"] == PROMPT and record["session"] == session and record["agent"] == agent \
                     and record["tool"] == tool and record["input_hash"] == hashed:
                 remove(record["id"] + ".json")
-        change_blocks(session, change)
-
-
-def told_coordinator(session):
-    """The chat wrote to the coordinator itself, so its refusals so far need no line."""
-    def change(record):
-        for refusal in record["refusals"]:
-            refusal["told"] = True
-    with store():
         change_blocks(session, change)
 
 
