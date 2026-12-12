@@ -120,13 +120,13 @@ def run(tree=None, ordered=None, answered=False):
     """
     if uninstall.is_out():
         return [uninstall.OUT]
-    if replaced():
+    was_replaced = replaced()
+    newer = None if was_replaced else newest.newer_build()
+    if was_replaced or newer:
         mark_stale()
-        return [REPLACED_LINE]
-    newer = newest.newer_build()
-    if newer:
-        mark_stale()
-        return [newest.left_alone_line(newer)]
+        lines = [REPLACED_LINE if was_replaced else newest.left_alone_line(newer)]
+        self_update.obey_off(lines)
+        return lines
     uninstall.clear_old_mark()
     from . import old_jobs, switched  # only an apply needs them, not every hook that loads this module
     lines = []

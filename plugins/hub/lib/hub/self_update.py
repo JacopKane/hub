@@ -2,6 +2,7 @@
 
     stand_down(lines, ordered)      at apply, before resolving: the user's own choice turns the part off
     follow(data, lines, stood, ...) at apply, after resolving: write the value that fits the part
+    obey_off(lines)                 at an apply that builds nothing: an off still turns updates off
     take_line()                     at a chat start: the line for the user, once
     restore(lines)                  at uninstall: turn off what hub turned on
 
@@ -49,6 +50,8 @@ MANAGED_FOLDER = "/Library/Application Support/ClaudeCode" if sys.platform == "d
 MISSING = keys.MISSING
 ON_LINE = f'hub now updates itself through Claude Code. Say "turn off {PART}" to stop it.'
 OTHERS_LINE = " Any other plugins you have from the marketplace {name} now update by themselves too."
+OUTRANKED_LINE = ("hub turned on auto-update for its marketplace, but {path} sets it to false, so hub does not update "
+                  "itself where that file applies.")
 WAITS_LINE = ("hub turned on auto-update for its marketplace, but {variable} is set, so Claude Code updates no plugin "
               "until you unset it.")
 VARIABLE_LINE = f'{{variable}} is set, so {PART} is now off. Unset it and say "turn on {PART}" to bring it back.'
@@ -59,6 +62,9 @@ USERS_TRUE_LINE = ("Claude Code still updates hub by itself, because you turned 
                    "auto-update for {name} in /plugin under Marketplaces.")
 LEFT_OFF_LINE = (f"hub left auto-update off for its marketplace in {{path}}. If you install hub again, say "
                  f'"turn on {PART}" to let it update itself.')
+ALL_PROJECTS_LINE = f"{PART} has one value for all your projects, so it is now off in all of them."
+ONE_PROJECT_LINE = (f"{PART} has one value for all your projects, so it can not be turned on for one of them. "
+                    f'Say "turn on {PART}" to turn it on for all.')
 NOT_WRITTEN_LINE = "hub could not write {path}, so {key} stays as it is."
 
 
@@ -128,7 +134,8 @@ def offers_only_hub(marketplace):
     if os.path.isdir(path):  # else the manifest itself, as for a url source
         path = os.path.join(path, str(entry["source"].get("path") or MANIFEST))
     plugins = read_object(path).get("plugins")
-    return isinstance(plugins, list) and len(plugins) == 1
+    return (isinstance(plugins, list) and len(plugins) == 1 and isinstance(plugins[0], dict)
+            and plugins[0].get("name") == "hub")
 
 
 def declared_entry(data, name):
@@ -139,6 +146,13 @@ def declared_entry(data, name):
 
 def auto_update(entry):
     return entry.get("autoUpdate", MISSING) if isinstance(entry, dict) else MISSING
+
+
+def updates_now(marketplace):
+    """Whether Claude Code updates the marketplace by the user's settings, or by its own copy when they say nothing."""
+    current = auto_update(declared_entry(read_object(marketplace["file"]), marketplace["name"]))
+    known = auto_update(known_entry(marketplace["known_file"], marketplace["name"]))
+    return current is True or (current is MISSING and known is True)
 
 
 def is_no(value):
@@ -193,26 +207,14 @@ def put(data, marketplace, value):
     return True
 
 
-def save(path, name, data, indent, records, before, lines):
-    """Write a settings file, with hub's record first, so a value of hub's is never taken for the user's.
-
-    False when hub cannot write there. The record is then the one from before, and one line says so.
-    """
-    write_records(records)
-    try:
-        keys.save(path, data, indent)
-    except OSError:
-        write_records(before)
-        lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
-        return False
-    return True
-
-
 def on_line(marketplace):
     """What the user reads after hub wrote true."""
     variable = opt_out_variable()
     if variable:
         return WAITS_LINE.format(variable=variable)
+    path = outranking_false(marketplace["name"])
+    if path:
+        return OUTRANKED_LINE.format(path=path)
     return ON_LINE + ("" if offers_only_hub(marketplace) else OTHERS_LINE.format(name=marketplace["name"]))
 
 
@@ -237,6 +239,12 @@ def other_settings_files():
     return [path for path in paths if os.path.realpath(path) != own]
 
 
+def outranking_false(name):
+    """The first file that ranks above the user's settings and keeps updates off, or None."""
+    return next((path for path in other_settings_files()
+                 if is_no(auto_update(declared_entry(read_object(path), name)))), None)
+
+
 def users_no(marketplace, by_hand):
     """(line, reason) when the user keeps updates off, else None.
 
@@ -259,14 +267,25 @@ def users_no(marketplace, by_hand):
     # After hub wrote false, a false in either file is hub's own or Claude Code's copy of it.
     if wrote is not False and is_no(current):
         path = marketplace["file"]
-    elif wrote is not False and is_no(known) and not users_true and not record.get("known_was_off"):
+    # Without a value in the settings, Claude Code goes by its own copy, so a false there counts, however old it is.
+    elif wrote is not False and is_no(known) and not users_true and not (
+            current is True and record.get("known_was_off")):
         path = marketplace["known_file"]
     if path:
         return OFF_LINE.format(path=path) + BACK, f"autoUpdate is off in {path}"
-    for path in () if by_hand and (users_true or wrote is not MISSING) else other_settings_files():
-        if is_no(auto_update(declared_entry(read_object(path), name))):
-            return OFF_LINE.format(path=path) + BACK_ELSEWHERE, f"autoUpdate is off in {path}"
-    return None
+    path = None if by_hand and (users_true or wrote is True) else outranking_false(name)
+    return (OFF_LINE.format(path=path) + BACK_ELSEWHERE, f"autoUpdate is off in {path}") if path else None
+
+
+def off_before_order(stored):
+    """Whether updates were off until the order the user gives now, so an undo of it turns them off again.
+
+    stored is whether hub.json holds a value for the part.
+    """
+    marketplace = own_marketplace()
+    if marketplace is None:
+        return False
+    return not updates_now(marketplace) or users_no(marketplace, by_hand=stored) is not None
 
 
 def stand_down(lines, ordered=False):
@@ -316,6 +335,13 @@ def follow(data, lines, stood=None, ran_before=False, in_setup=False, ordered=Fa
         name_users_true(lines)
 
 
+def obey_off(lines):
+    """Turn updates off when the stored value is off, for a copy of hub that builds nothing."""
+    stored = settings.entry(settings.read(files.user_settings_path()), PART)
+    if stored is not None and stored["value"] == "off":
+        turn_off(lines, keys.unreadable_line)
+
+
 def turn_on(lines, in_setup, ordered, answered):
     marketplace = own_marketplace()
     if marketplace is None:
@@ -357,7 +383,14 @@ def turn_on(lines, in_setup, ordered, answered):
         records = [item for item in records if item is not record]
         records.append({**marketplace, "value": True, **({"known_was_off": True} if is_no(known) else {}),
                         **({} if answered or in_setup else {"line_waits": True})})
-    if save(path, name, data, indent, records, before, lines) and first:
+    write_records(records)  # first, so a true of hub's is never taken for the user's
+    try:
+        keys.save(path, data, indent)
+    except OSError:
+        write_records(before)
+        lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
+        return
+    if first:
         line = on_line(marketplace)
         lines.append(line)
         if not answered:
@@ -365,10 +398,13 @@ def turn_on(lines, in_setup, ordered, answered):
 
 
 def turn_off(lines, unreadable_line):
-    """Write false wherever hub's own true still keeps updates on. Every other value there is the user's."""
+    """Write false wherever hub's own true still keeps updates on. Every other value there is the user's.
+
+    The records come last. When hub stops in between, the false counts as the user's, and updates stay off.
+    """
     records = read_records()
     kept = []
-    for position, record in enumerate(records):
+    for record in records:
         name, path = record["name"], record["file"]
         try:
             data, indent = keys.load(path)
@@ -382,10 +418,13 @@ def turn_off(lines, unreadable_line):
         copied = auto_update(known_entry(record["known_file"], name)) is True
         if (current is True and record["value"] is True) or (current is MISSING and copied):
             if put(data, record, False):
-                written = {"name": name, "file": path, "known_file": record["known_file"], "value": False}
-                later = records[position + 1:]
-                saved = save(path, name, data, indent, [*kept, written, *later], [*kept, record, *later], lines)
-                kept.append(written if saved else record)
+                try:
+                    keys.save(path, data, indent)
+                except OSError:
+                    lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
+                    kept.append(record)
+                    continue
+                kept.append({"name": name, "file": path, "known_file": record["known_file"], "value": False})
         elif is_no(current) and record["value"] is False:
             kept.append(record)
     if kept != records:
@@ -397,11 +436,8 @@ def name_users_true(lines):
     marketplace = own_marketplace()
     if marketplace is None or opt_out_variable():
         return
-    name = marketplace["name"]
-    current = auto_update(declared_entry(read_object(marketplace["file"]), name))
-    known = auto_update(known_entry(marketplace["known_file"], name))
-    if record_of(read_records(), marketplace) is None and (current is True or (current is MISSING and known is True)):
-        lines.append(USERS_TRUE_LINE.format(name=name))
+    if record_of(read_records(), marketplace) is None and updates_now(marketplace):
+        lines.append(USERS_TRUE_LINE.format(name=marketplace["name"]))
 
 
 def restore(lines):

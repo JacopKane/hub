@@ -27,6 +27,8 @@ LABEL = "extraKnownMarketplaces.{name}.autoUpdate"
 MANIFEST = os.path.join(".claude-plugin", "marketplace.json")
 HUB = {"source": "github", "repo": "JacopKane/hub"}
 ON_LINE = 'hub now updates itself through Claude Code. Say "turn off self_update" to stop it.'
+OUTRANKED_LINE = ("hub turned on auto-update for its marketplace, but {path} sets it to false, so hub does not update "
+                  "itself where that file applies.")
 OTHERS_LINE = " Any other plugins you have from the marketplace {name} now update by themselves too."
 BACK = 'Say "turn on self_update" to bring it back.'
 OPT_OUTS = ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
@@ -316,8 +318,10 @@ def test_an_on_from_before_is_no_new_order_after_an_install(home, case):
         assert chats == ["", ""] and ON_LINE not in [line["text"] for line in update_lines(home)]
     with when("the user says turn on self_update"):
         printed = say_in_chat(home, "on", PART)
-    with then("updates are on, with the line in the answer alone"):
-        assert claude.entry() == on() and printed.count(ON_LINE) == 1, printed
+    with then("hub writes true, with one line in the answer alone, which names a project's false that still counts"):
+        line = OUTRANKED_LINE.format(path=project_file) if case == "project's false" else ON_LINE
+        assert claude.entry() == on() and printed.count(line) == 1, printed
+        assert (ON_LINE in printed) == (case != "project's false"), printed
         assert shown(session_start(home)) == ""
 
 
@@ -331,7 +335,8 @@ def test_only_an_order_said_now_replaces_a_false_and_it_then_lasts(home, variabl
         assert shown(session_start(home)) == ON_LINE
         claude.starts()
         claude.toggled(False)
-        home.write_json(os.path.join(home.work, ".claude", "settings.json"), {"extraKnownMarketplaces": {"hub": off()}})
+        project_file = os.path.join(home.work, ".claude", "settings.json")
+        home.write_json(project_file, {"extraKnownMarketplaces": {"hub": off()}})
     with when("the user pins the part, and then says undo that"):
         answers = [home.step("pin", PART).stdout, home.step("undo").stdout]
     with then("neither is an order to turn updates on, and each answer says that the part is off"):
@@ -347,7 +352,8 @@ def test_only_an_order_said_now_replaces_a_false_and_it_then_lasts(home, variabl
         printed = say_in_chat(home, "on", PART)
     with then("updates are on, and the answer says it, or what still stops Claude Code"):
         assert claude.entry() == on()
-        assert (ON_LINE in printed) == (variable is None), printed
+        assert ON_LINE not in printed, printed
+        assert (OUTRANKED_LINE.format(path=project_file) in printed) == (variable is None), printed
         assert (f"{variable} is set, so Claude Code updates no plugin" in printed) == (variable is not None), printed
     with and_("later applies keep it on, before and after Claude Code copies the value"):
         printed = apply(home) + apply(home)
@@ -754,7 +760,8 @@ def test_hub_turns_updates_on_only_where_the_entry_names_its_own_marketplace(hom
     {"source": "git", "url": "https://git.example.com/acme/plugins.git", "path": "catalog/plugins.json"},
     {"source": "url", "url": "https://example.com/marketplace.json"},
 ], ids=["github", "own path", "url"])
-@pytest.mark.parametrize("offers", [["hub", "deploy"], None], ids=["other plugins", "no manifest"])
+@pytest.mark.parametrize("offers", [["hub", "deploy"], ["deploy"], None],
+                         ids=["other plugins", "another plugin alone", "no manifest"])
 def test_a_marketplace_with_other_plugins_waits_for_the_users_order(home, source, offers):
     claude = ClaudeCode(home, name="acme", source=source, offers=offers)
     with given("hub comes from a marketplace that offers another plugin too, or whose manifest hub cannot read"):
@@ -785,6 +792,162 @@ def test_a_marketplace_with_other_plugins_waits_for_the_users_order(home, source
         home.install()
     with then("the old order does not turn updates on for the other plugins"):
         assert claude.entry() == {"source": source}
+
+
+SHARED = {"name": "acme", "source": {"source": "github", "repo": "acme/plugins"}, "offers": ["hub", "deploy"]}
+
+
+def in_use(home, **options):
+    """A set up hub that has applied, after Claude Code has started once more."""
+    claude = ClaudeCode(home, **options).adds_hub()
+    set_up(home)
+    home.install()
+    session_start(home)
+    claude.starts()
+    return claude
+
+
+@pytest.mark.parametrize("marketplace", ["hub's own", "shared"])
+@pytest.mark.parametrize("value", [True, False, None], ids=["true", "false", "missing"])
+@pytest.mark.parametrize("said", ["nothing", "on", "off", "on --project", "off --project", "on, undo", "off, undo",
+                                  "on, off, undo"])
+def test_the_last_word_decides_whether_hub_updates(home, said, value, marketplace):
+    claude = ClaudeCode(home, **(SHARED if marketplace == "shared" else {})).adds_hub()
+    with given(f"the user's own value is {value}, and no apply has seen a false or a missing one"):
+        set_up(home)
+        if value is True:
+            claude.toggled(True)
+        home.install()
+        if value is False:
+            claude.toggled(False)
+        elif value is None:
+            claude.marketplace_added_again()
+    with when(f"the user says {said}"):
+        for words in said.split(", ") if said != "nothing" else ():
+            word, *scope = words.split()
+            home.step(word, *([] if word == "undo" else [PART, *scope]), check=words != "on --project")
+    with then("updates are on only by the user's own true, by an order, or where nobody said no to hub's default"):
+        ordered = said in ("on", "on, off, undo")  # the undo takes the off back, so the order counts again
+        by_default = (value is None and marketplace == "hub's own"
+                      and said in ("nothing", "off, undo", "on --project"))
+        for _ in range(2):
+            apply(home)
+            assert claude.updates_hub() == (value is True or ordered or by_default), claude.entry()
+            claude.starts()
+
+
+def test_self_update_has_one_value_for_all_projects(home):
+    claude = in_use(home)
+    with when("the user turns the part off for one project"):
+        printed = say_in_chat(home, "off", PART, "--project")
+    with then("updates are off, and the answer says that this counts for all projects"):
+        assert claude.entry() == off() and stored(home)["value"] == "off"
+        assert "self_update has one value for all your projects, so it is now off in all of them." in printed, printed
+    with when("the user turns it on for one project"):
+        refused = home.step("on", PART, "--local", check=False)
+    with then("hub refuses, names the words that work, and changes nothing"):
+        assert refused.returncode == 1 and 'Say "turn on self_update"' in refused.stderr, refused.stderr
+        assert claude.entry() == off() and not os.path.exists(os.path.join(home.work, ".hub"))
+
+
+@pytest.mark.parametrize("case", ["shared", "unseen false", "seen false", "project's unseen false",
+                                  "project's seen false"])
+def test_an_undo_of_the_order_turns_updates_off_again(home, case):
+    claude = in_use(home, **(SHARED if case == "shared" else {}))
+    with given(f"updates are off by the user's choice or wait for an order ({case})"):
+        if case.startswith("project's"):
+            home.write_json(os.path.join(home.work, ".claude", "settings.json"),
+                            {"extraKnownMarketplaces": {"hub": off()}})
+        elif case != "shared":
+            claude.toggled(False)
+        if case in ("seen false", "project's seen false"):
+            apply(home)
+            assert "self_update is now off" in home.step("undo").stdout  # undo of hub's own off is no order
+            assert not claude.updates_hub() and stored(home)["value"] == "off"
+    with when("the user turns the part on, Claude Code copies the value, and the user says undo that"):
+        home.step("on", PART)
+        assert claude.entry() == on(claude.source)
+        claude.starts()
+        home.step("undo")
+    with then("updates are off, also at later applies and after Claude Code copies that value too"):
+        assert claude.entry() == off(claude.source) and stored(home)["value"] == "off"
+        apply(home)
+        claude.starts()
+        apply(home)
+        assert claude.entry() == off(claude.source) and not claude.updates_hub()
+
+
+# the step with every write of self_update's values counted, and one of them stopped
+STOPPED_STEP = """import os, sys
+sys.path.insert(0, sys.argv[1])
+from hub import cli, keys, self_update
+how, at, calls = sys.argv[2], int(sys.argv[3]), []
+def stopping(write):
+    def step(*arguments):
+        calls.append(1)
+        if len(calls) >= at:
+            if how == "killed":
+                os._exit(9)
+            raise OSError(28, "No space left on device")
+        return write(*arguments)
+    return step
+keys.save, self_update.write_records = stopping(keys.save), stopping(self_update.write_records)
+sys.exit(cli.main(sys.argv[4:]))"""
+
+
+@pytest.mark.parametrize("at", [1, 2], ids=["first write", "second write"])
+@pytest.mark.parametrize("how", ["killed", "full disk"])
+def test_an_off_that_stops_halfway_never_leaves_hubs_true_behind(home, how, at):
+    claude = in_use(home)
+    with given(f"hub stops at a write while the user turns the part off ({how})"):
+        home.run([sys.executable, "-I", "-c", STOPPED_STEP, os.path.join(home.plugin, "lib"), how, str(at),
+                  "off", PART], check=False)
+        assert stored(home)["value"] == "off"
+    with when("hub applies again"):
+        apply(home)
+    with then("updates are off"):
+        assert claude.entry() == off() and not claude.updates_hub()
+    with and_("on and off work as before, and an uninstall leaves them off"):
+        home.step("on", PART)
+        assert claude.entry() == on()
+        home.step("off", PART)
+        assert claude.entry() == off()
+        home.step("on", PART)
+        home.step("uninstall")
+        assert claude.entry() == off()
+
+
+@pytest.mark.parametrize("case", ["replaced", "older"])
+def test_an_off_counts_at_once_in_a_chat_whose_copy_of_hub_builds_nothing(home, case):
+    claude = in_use(home)
+    with given(f"an update brought a newer copy, and this chat still runs the {case} one"):
+        if case == "replaced":
+            open(os.path.join(home.plugin, ".orphaned_at"), "w").close()
+        else:
+            newer = os.path.join(claude.plugins, "cache", "hub", "hub", "99.0.0")
+            home.write_json(os.path.join(newer, ".claude-plugin", "plugin.json"), {"name": "hub", "version": "99.0.0"})
+            home.write_json(os.path.join(home.state, "built_by.json"), {"version": "99.0.0", "root": newer})
+    with when("the user turns the part off there"):
+        printed = home.step("off", PART).stdout
+    with then("updates are off before any other copy runs"):
+        assert "built nothing" in printed or "changed no built files" in printed, printed
+        assert claude.entry() == off() and not claude.updates_hub()
+
+
+def test_a_false_whose_value_a_second_marketplace_add_dropped_still_counts(home):
+    claude = in_use(home)
+    with given("the user turned the part off and on, and Claude Code copied each value"):
+        home.step("off", PART)
+        claude.starts()
+        home.step("on", PART)
+        claude.starts()
+    with when("they set false under /plugin, and add the marketplace again before hub applies"):
+        claude.toggled(False)
+        claude.marketplace_added_again()
+        printed = apply(home)
+    with then("the part goes off, and hub does not write true"):
+        assert f"{claude.known_path}, so self_update is now off" in printed, printed
+        assert claude.entry() == {"source": HUB} and not claude.updates_hub()
 
 
 def test_an_entry_without_a_source_never_stays_that_way_by_hub(home):

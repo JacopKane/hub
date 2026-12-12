@@ -215,6 +215,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
     When expected is given, the scope must still hold that value under the
     lock. Otherwise nothing is written. ordered is whether the user has just
     named this flag and value, which an undo or a pin does not.
+    self_update has one value for all projects. So an off for one project is
+    an off for all, and an on for one project is refused.
     """
     tree = tree_module.load(files.PARTS_DIR)
     node = tree.get(flag_id)
@@ -224,6 +226,12 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
     if by == "user" and files.in_tool_call():
         by = "model"
     cwd = cwd or os.getcwd()
+    ordered = ordered and resolve.is_on(node, value)
+    all_projects = flag_id == self_update.PART and scope != "user"
+    if all_projects:
+        if resolve.is_on(node, value):
+            raise ChangeError(self_update.ONE_PROJECT_LINE)
+        scope, repo = "user", None
     repo = repo_for(scope, cwd, repo)
     path = settings_path(scope, repo)
     place = repo or cwd
@@ -244,6 +252,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         if expected is not ANY and old != expected:
             raise ChangeError(f"{undoes or flag_id} can not be undone, because {flag_id} changed since. It is "
                               f"{json.dumps(old, ensure_ascii=False)} now. Set it again by name.")
+        if ordered and flag_id == self_update.PART and self_update.off_before_order(stored is not None):
+            old = "off"  # so undo turns updates off again
         settings.layers()  # the apply below reads these files too, so a broken one stops the change before any write
         if drops_default(node, value, by) and value == default:
             settings.drop(data, flag_id)
@@ -254,7 +264,7 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         acted_on(flag_id)
         lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None)
     if notes is not None:
-        notes.extend(lines)
+        notes.extend([self_update.ALL_PROJECTS_LINE, *lines] if all_projects else lines)
     return line
 
 
