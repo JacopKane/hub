@@ -209,7 +209,7 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
     with and_("each instruction flag has exactly one section, and no other section is there"):
         found = [line[len("<!-- hub:section "):-len(" -->")] for line in text.splitlines()
                  if line.startswith("<!-- hub:section ")]
-        assert sorted(found) == sorted(instructions) and len(found) == 12
+        assert sorted(found) == sorted(instructions) and len(found) == 13
         assert DASH not in text
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -358,6 +358,57 @@ def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptio
         assert sweep not in copy
         step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
         assert topic.replace("{{step}}", step_words) in copy
+
+
+def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section_says_otherwise(home):
+    owed = "coordinator.instructions.owed_orders"
+    heading = "## Bring stuck orders to the user"
+    with given("the coordinator is on, with every switch at its default"):
+        coordinator_on(home)
+        with open(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+        def section(flag_id):
+            return shipped.split(f"<!-- hub:section {flag_id} -->\n")[1].split("<!-- hub:end -->")[0].strip()
+        def installed():
+            with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+                return handle.read()
+        orders = section(owed) if f"<!-- hub:section {owed} -->" in shipped else ""
+        relay, follow = section("coordinator.instructions.relay"), section("coordinator.instructions.follow_through")
+    with then("an order nobody can move becomes a dialog in the same turn, with all the user needs to answer it"):
+        assert orders.startswith(heading), "the skill has no section about stuck orders"
+        assert "open a question dialog in the same turn" in orders
+        for given_part in ("in the user's words", "what blocks it", "the options", "your recommendation"):
+            assert given_part in orders, given_part
+    with and_("the orders that hub's two lines name get a dialog, or stay in every status, with no fixed time"):
+        assert "When hub counts the rows that wait on the user, each order among them gets a dialog too." in orders
+        assert "stays in every status until it moves" in orders
+        assert not re.search(r"\d|hour|\bday\b", orders)
+    with and_("a state is asked about once, and a dismissed dialog counts"):
+        assert "no second dialog for the same order until its state changes" in orders
+        assert "A dialog the user dismissed counts as shown." in orders
+    with and_("words such as later only put an order in a sequence, and that rule is written once"):
+        assert "As the answer to a question, such a word is never a yes." in orders
+        for needs_a_date in ("spends money", "goes public", "merges", "cannot be undone, ask when"):
+            assert needs_a_date in orders, needs_a_date
+        assert "bring the order back in the first status after it has come" in orders
+        assert "except an order whose date has come" in follow
+        assert "in a sequence and never off" in orders and "Only a date or time the user names defers it." in orders
+        assert shipped.casefold().count("when you are free") == 1 and shipped.count("next safe point") == 1
+    with and_("the relay section lists the case among its dialogs, and the sweep takes another time from hub's line"):
+        dialogs = next(line for line in relay.splitlines() if "Open a blocking dialog only when" in line)
+        assert "(d) An order the user gave cannot move without them." in dialogs
+        assert "or for the time hub's sweep line gives instead" in follow
+    with and_("the installed skill holds the section, which has no em dash"):
+        assert orders in installed() and DASH not in orders
+    with when("the user turns the section off"):
+        home.step("off", owed)
+    with then("only that section leaves"):
+        assert heading not in installed() and "in a sequence and never off" not in installed()
+        assert "## Relay questions and answers" in installed() and "## Follow each job to its outcome" in installed()
+    with when("the user turns it on again"):
+        home.step("on", owed)
+    with then("the section is back"):
+        assert orders in installed()
 
 
 def test_a_change_to_hub_is_done_only_when_it_works_in_the_coordinator_chat_itself(home):

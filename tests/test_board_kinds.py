@@ -415,3 +415,73 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_brings_waiting_ro
     with then("the pile line still comes within ten prompts, with no error and no em dash"):
         assert any("6 rows wait on the user" in context for context in broken)
         assert home.errors() == "" and not any(DASH in context for context in broken)
+
+
+def test_the_user_sets_when_waiting_and_unchanged_rows_are_named_and_a_bad_value_keeps_the_default(home, chats):
+    waiting, unchanged = "coordinator.task_sweep.waiting_hours", "coordinator.task_sweep.unchanged_hours"
+    piled, swept = "1 rows wait on the user, the oldest for", "On the chat board, these tasks are not done"
+
+    def typed(hours):
+        at(home, T + hours * HOUR)
+        return chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+    with given("LOBBY is the coordinator, WEB works on one row and asks one, and the user saw both"):
+        coordinator_on(home)
+        nudge = read(os.path.join(home.plugin, "parts", "coordinator", "text", "start_nudge.md")).strip()
+        nudge = nudge.format(name="LOBBY")
+        at(home, T)
+        chats.start("LOBBY", title="LOBBY")
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "ship the export")
+        ask(home, web, "deck order")
+        assert '"deck order" from WEB' in typed(0)
+    with when("the user types 3 hours later, with both times at their defaults"):
+        early = typed(3)
+    with then("neither row is named"):
+        assert piled not in early and swept not in early
+    with when("the user sets the waiting time to 2 hours"):
+        home.step("set", waiting, "2")
+        lowered = typed(3)
+    with then("the waiting row is named at 3 hours, and the unchanged row still waits for its own time"):
+        assert f'{piled} 3h, named "deck order" (WEB)' in lowered and swept not in lowered
+    with when("the user sets the unchanged time to 2 hours too"):
+        home.step("set", unchanged, "2")
+        both = typed(3)
+    with then("the sweep names the row, and its line gives the time the user set and no other"):
+        assert f'{swept} and have not changed for 2h or more: WEB "ship the export" (3h).' in both
+        assert "a day or more" not in both and "24h" not in both
+    with when("the user raises both times to 48 hours, and types after 30"):
+        home.step("set", waiting, "48")
+        home.step("set", unchanged, "48")
+        raised = typed(30)
+    with then("neither row is named"):
+        assert piled not in raised and swept not in raised
+    for bad in ("soon", 0, -2, True, None, [5]):
+        with when(f"the settings file holds {bad!r} for both times"):
+            data = home.settings()
+            for flag_id in (waiting, unchanged):
+                data["flags"][flag_id] = {"by": "user", "value": bad}
+            home.write_json(home.user_file, data)
+            quiet, four, day = typed(3), typed(4), typed(24)
+        with then("both lines come at their defaults, 4 and 24 hours, and the other lines stay"):
+            assert piled not in quiet and swept not in quiet, bad
+            assert piled + " 4h" in four and swept not in four, bad
+            assert 'have not changed for 24h or more: WEB "ship the export" (1d).' in day, bad
+            assert all(nudge in line for line in (quiet, four, day)), bad
+            assert home.errors() == "", bad
+    with when("the unchanged time is 2 hours, and WEB adds a row that waits for something outside the board"):
+        home.step("set", unchanged, "2")
+        at(home, T)
+        in_chat(home, web, "board", "task", "add", "print the sign", "--waits-for", "the printer")
+        outside = typed(3)
+    with then("the sweep names that row at the time the user set too"):
+        assert 'WEB "print the sign" (3h, waits for the printer)' in outside
+    with when("the settings file holds an endless time for both"):
+        data = home.settings()
+        for flag_id in (waiting, unchanged):
+            data["flags"][flag_id] = {"by": "user", "value": float("inf")}
+        home.write_json(home.user_file, data)
+        month, later = typed(719), typed(721)
+    with then("both rows are still named after 720 hours, the most a user can set"):
+        assert swept not in month
+        assert "have not changed for 720h or more" in later and '"ship the export"' in later
+        assert home.errors() == ""

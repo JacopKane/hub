@@ -70,7 +70,13 @@
     },
     {"id": "task_sweep", "kind": "behavior", "default": "on", "text": "text/task_sweep.md", "cost": "per use",
      "needs": ["coordinator.instructions.follow_through"],
-     "does": "While working or queued board rows have not changed for a day, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts. Later rows, rows that wait on you and steps that wait for other rows are never named as stale. A wait for something outside the board is named after a day. Each new row that waits on you shows once in full. While more than five wait, or the oldest has waited four hours, one line names them all."},
+     "does": "While working or queued board rows have not changed for a day by default, a coordinator prompt asks for the task sweep and names them, a new set at once and the same set every ten prompts. Later rows, rows that wait on you and steps that wait for other rows are never named as stale. A wait for something outside the board is named after the same time. Each new row that waits on you shows once in full. While more than five wait, or the oldest has waited four hours by default, one line names them all.",
+     "children": [
+       {"id": "unchanged_hours", "kind": "option", "type": "number", "default": 24, "range": [1, 720],
+        "does": "A working or queued row that has not changed for this many hours is named as stale, and so is a wait for something outside the board."},
+       {"id": "waiting_hours", "kind": "option", "type": "number", "default": 4, "range": [1, 720],
+        "does": "Once the oldest row that waits on you has waited this many hours, one line names every waiting row."}
+     ]},
     {"id": "answer_match", "kind": "behavior", "default": "on", "cost": "per use",
      "needs": ["chat_board.tasks"],
      "does": "When you type a message in the coordinator chat that names a row waiting on you, hub records your answer and tells the coordinator which chat gets your words. Reopen undoes a wrong match. A bare yes or ok never picks a row, and a message from another chat or an agent never counts as yours."},
@@ -107,6 +113,8 @@
          "does": "Relay questions to the user and bring the user's answer and yes back."},
         {"id": "plan_summary", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Before a big question about a plan, the user first gets a summary they can read in under one minute."},
+        {"id": "owed_orders", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "An order the user gave that cannot move forward reaches the user as a question dialog, once for each state, and stays in every status while it does not move."},
         {"id": "follow_through", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Follow each job to its outcome and keep every chat aware of the others."},
         {"id": "roadmap", "kind": "instruction", "default": "on", "needs": ["coordinator.roadmap"], "cost": "per use",
