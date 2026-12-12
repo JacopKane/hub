@@ -2,7 +2,7 @@
 
 The part's check shows one of these lines when it stops a commit or a push
 to the personal Claude config repo. These scenarios pin what each line tells
-Claude, and that the README lists the part, with only own_repos still
+Claude, and that the README lists the part, which is no longer
 planned.
 """
 import os
@@ -83,7 +83,7 @@ def test_each_refusal_is_one_plain_line_that_names_the_way_on_and_the_off_switch
             assert '"turn off the setup guard" in the coordinator chat' in line, name
 
 
-def test_the_readme_lists_the_setup_guard_as_a_part_after_own_repos_and_only_own_repos_as_planned():
+def test_the_readme_lists_the_setup_guard_as_a_part_after_own_repos_and_not_as_planned():
     with given("the README"):
         readme = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
@@ -92,6 +92,6 @@ def test_the_readme_lists_the_setup_guard_as_a_part_after_own_repos_and_only_own
         assert row_after(rows, "| own_repos |") == SETUP_GUARD_ROW
     with and_("the row has no em dash"):
         assert DASH not in SETUP_GUARD_ROW
-    with and_("the README says only own_repos is planned, and counts the setup guard as a part"):
+    with and_("the README does not list the setup guard as planned, and counts it as a part"):
         assert "own_repos is planned." in readme
-        assert "Core, 29 parts and one planned part" in readme
+        assert "Core, 31 parts and one planned part" in readme
