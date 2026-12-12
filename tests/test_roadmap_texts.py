@@ -17,22 +17,25 @@ VALUES = {
     "link_refused.md": (BOARD_TEXT, ["name", "steps", "open"]),
     "approval_refused.md": (BOARD_TEXT, ["name", "options"]),
     "steps_freed.md": (BOARD_TEXT, ["steps"]),
+    "answer_not_freed.md": (BOARD_TEXT, ["steps", "why"]),
     "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name", "session"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
-    "answer_early.md": (COORDINATOR_TEXT, ["name", "chat", "waits"]),
+    "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits"]),
 }
 WORDS = {
     "you": [], "count_free": ["count"], "count_wait": ["count"], "count_you": ["count"], "count_look": ["count"],
-    "legend": ["free", "wait"], "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
-    "said": ["words"], "said_early": ["words"], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
+    "legend": ["free", "wait"], "legend_named": [], "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
+    "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
+    "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
 }
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
-FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "step_freed.md", "roadmap_copy.md", "answer_early.md")
+FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "roadmap_copy.md",
+                    "answer_early.md")
 
 
 def read(folder, name):

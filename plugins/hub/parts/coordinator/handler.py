@@ -587,11 +587,19 @@ def row_key(session, task):
 
 
 def new_row_text(session, task):
-    """One new waiting row in full: its name, chat, question and options."""
+    """One new waiting row in full: its name, chat, question and options, and why it needs a look before its turn."""
     options = ", ".join(f'"{option["label"]}" ({option["leads"]})' if option.get("leads") else f'"{option["label"]}"'
                         for option in task.get("options", []))
     question = board.clean(task.get("question"), NEEDS_YOU_CHARS)
-    return f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options {options}'
+    reason = board.look_reason(task, words_for_user=False)
+    look = f", and it needs a look first, because {reason}" if reason else ""
+    return f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options {options}{look}'
+
+
+def piled_row(session, task):
+    """One waiting row in the pile line, as "name" (chat), with why it needs a look before its turn."""
+    reason = board.look_reason(task, words_for_user=False)
+    return f'"{task["text"]}" ({board.chat_name(session)}{f", needs a look: {reason}" if reason else ""})'
 
 
 def needs_you_lines(session, at):
@@ -611,7 +619,7 @@ def needs_you_lines(session, at):
     send, pile = sweep_due_now(last.get("pile"), session, keys)
     board.write(path, {"named": [row_key(row_session, task) for row_session, task in rows], "pile": pile})
     lines = [part_text("needs_you_new.md", rows="; ".join(new_row_text(*item) for item in fresh))] if fresh else []
-    names = ", ".join(f'"{task["text"]}" ({board.chat_name(row_session)})' for row_session, task in rows)
+    names = ", ".join(piled_row(*row) for row in rows)
     return lines + ([part_text("needs_you_pile.md", count=len(rows), oldest=board.since(oldest), names=names)]
                     if send else [])
 
@@ -653,7 +661,8 @@ def record_answers(ledgers, answers, at):
     """Record each answer in its chat's rows, in memory only. Returns the forward lines and the changed chats."""
     lines, changed = [], []
     for session, task, words, pick in answers:
-        ledgers[session], answered = board.record_answer(ledgers[session], task, words, needs_you.TYPED_BY, at, pick)
+        ledgers[session], answered = board.record_answer(ledgers[session], task, words, needs_you.TYPED_BY, at, pick,
+                                                          typed=True)
         lines.append(board.answer_forward(session, answered, at, words))
         changed += [] if session in changed else [session]
     return lines, changed

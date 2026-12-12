@@ -17,6 +17,8 @@ T = 1_800_000_000
 HOUR = 3600
 DAY = 86400
 LEGEND = "● free   ↓ waits for the lines above it"
+NAMED = LEGEND + "\n  or for what its own line names"
+TYPED = "the user's typed message"
 NO_ROADMAP = "No step waits, so there is no roadmap."
 
 
@@ -63,8 +65,10 @@ def roadmap(home, *extra):
 def steps(home, *extra):
     """The roadmap without its first line and its legend."""
     shown = roadmap(home, *extra)
-    assert shown == NO_ROADMAP or shown.endswith("\n\n" + LEGEND), shown
-    return shown.split("\n\n", 1)[1][:-len(LEGEND)].rstrip("\n") if shown != NO_ROADMAP else ""
+    if shown == NO_ROADMAP:
+        return ""
+    assert shown.endswith(("\n\n" + LEGEND, "\n\n" + NAMED)), shown
+    return shown.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
 
 
 def ledger_file(home, name):
@@ -108,7 +112,8 @@ def test_a_job_over_three_chats_frees_itself_and_the_users_step_is_quiet_until_i
     with then("the roadmap shows the chain, and the question stays off the band"):
         assert roadmap(home) == ("1 free, 3 wait\n\n● SHOP: cart\n↓ SHOP: test cart\n↓ YOU: publish page\n"
                                  "↓ DOCS: announce page\n\n" + LEGEND)
-        assert "publish page" not in band(home) and '"publish page" from GUIDE' not in typed(chats, "status")
+        prompt, _, drawn = typed(chats, "status").partition("Some steps wait for others")
+        assert "publish page" not in band(home) + prompt and "YOU: publish page" in drawn
     with when("SHOP ends both its steps"):
         at(home, T + HOUR)
         freed = task(home, shop, "done", "cart")
@@ -171,7 +176,7 @@ def test_an_outside_wait_and_each_none_clears_only_its_own_kind(home, chats):
         task(home, shop, "add", "reopen", "--after", "SHOP: restart", "--waits-for", "the new sign")
     with then("one such wait is enough for a roadmap, and also says that the lines above count too"):
         assert roadmap(home) == ("2 wait\n\n↓ SHOP: restart\n  waits for the bank's 'letter'\n"
-                                 "↓ SHOP: reopen\n  also waits for the new sign\n\n" + LEGEND)
+                                 "↓ SHOP: reopen\n  also waits for the new sign\n\n" + NAMED)
     with when("two days pass"):
         at(home, T + 2 * DAY)
     with then("the age shows"):
@@ -230,6 +235,11 @@ def test_only_a_clear_yes_from_the_user_frees_the_next_step(home, chats):
         ("kilo", ("Yes, now", "Yes, at noon"), "Yes, now", {}, 'you said "Yes, now"'),
         ("lima", yes_hold, "yes", {"extra": flag, "by": docs}, "DOCS recorded the yes"),
         ("mike", yes_hold, "Yes, push it", {"extra": flag, "by": lobby}, None),
+        ("tango", yes_hold, "go ahead and push it now", {"extra": flag, "by": docs},
+         'DOCS answered "go ahead and push it\n    now"'),
+        ("uniform", yes_hold, "Hold", {"extra": flag, "by": lobby}, 'you said "Hold"'),
+        ("victor", ("Blue", "Red"), "neither one", {"by": docs}, 'DOCS answered "neither one"'),
+        ("whiskey", ("Blue", "Red"), "Blue", {"by": docs}, None),
         ("november", ("Blue", "Red"), "Blue", {"question": "Which one do I post?"}, 'you said "Blue"'),
         ("oscar", ("Tonight", "Tomorrow"), "Tonight", {"question": "When do I deploy?"}, 'you said "Tonight"'),
         ("papa", ("Tonight", "Tomorrow"), "done", {"question": "When do I deploy?"}, "a yes before it is missing"),
@@ -303,6 +313,166 @@ def test_a_yes_before_its_turn_comes_back_with_its_words_and_an_early_decision_c
         task(home, shop, "add", "cart")
     with then("the finished yes does not come back"):
         assert roadmap(home) == NO_ROADMAP and "push page" not in band(home)
+
+
+def test_only_the_users_own_record_passes_as_the_users(home, chats):
+    with given("a chat whose name is what hub writes for the user's typed answers, and two pushes behind approvals"):
+        lobby, shop, docs = start(home, chats, "SHOP", "DOCS")
+        odd = chats.start("ODD", title=TYPED, live=True, commands=True)
+        for name in ("push page", "push menu"):
+            ask(home, shop, name, "Yes, push", "Hold", extra=("--approval",))
+            task(home, shop, "add", f"go {name}", "--after", f"SHOP: {name}")
+    with when("that chat records one yes, and the user types the other"):
+        task(home, odd, "answer", "push page", "yes")
+        typed(chats, "push menu: yes")
+    with then("only the typed yes frees its step, and the other one is not shown as the user's"):
+        assert steps(home) == "? SHOP: go push page\n  hub can not tell who answered"
+    with when("an older hub writes the typed answer again, which drops the new marker"):
+        rewrite(home, "SHOP", lambda row: {key: value for key, value in row.items() if key != "typed"})
+    with then("hub is in doubt, so that yes does not count either"):
+        assert "? SHOP: go push menu\n  hub can not tell who answered" in steps(home)
+    with when("the coordinator opens it again and records the yes itself"):
+        task(home, lobby, "reopen", "push menu", "--chat", "SHOP")
+        task(home, lobby, "answer", "push menu", "yes")
+    with then("the step is free"):
+        assert "push menu" not in steps(home)
+    with when("DOCS answers an approval before its turn, and then its turn comes"):
+        task(home, shop, "add", "cart")
+        ask(home, shop, "send news", "Yes, send", "Hold", extra=("--approval", "--after", "SHOP: cart"))
+        early = task(home, docs, "answer", "send news", "go ahead")
+        task(home, shop, "done", "cart")
+    with then("the reply and the roadmap name DOCS and not the user"):
+        assert 'The chat "DOCS" answered "send news" of SHOP before its turn' in early and "The user" not in early
+        assert '! YOU: send news\n  DOCS answered "go ahead" before its\n    turn' in steps(home)
+
+
+def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
+    with given("the roadmap is off, and GUIDE's question waits for a step of SHOP"):
+        lobby, shop, guide, docs = start(home, chats, "SHOP", "GUIDE", "DOCS")
+        home.step("off", "coordinator.roadmap")
+        task(home, shop, "add", "test cart")
+        ask(home, guide, "page colour", "Blue", "Red", extra=("--after", "SHOP: test cart"))
+        assert "page colour" not in band(home) + typed(chats, "status")
+    with when("SHOP drops that step"):
+        task(home, shop, "drop", "test cart")
+    with then("the band and the prompt name the question and why it needs a look, also days later"):
+        why = "a step before it was dropped"
+        assert f"page colour · GUIDE · waits on you · {why}" in band(home)
+        first = typed(chats, "status")
+        assert '"page colour" from GUIDE' in first and f"it needs a look first, because {why}" in first
+        for days in (1, 3):
+            at(home, T + days * DAY)
+            os.remove(os.path.join(home.state, "coordinator_needs_you.json"))  # or the same rows show every ten prompts
+            assert f"page colour · GUIDE · waits on you · {why}" in band(home)
+            assert f'"page colour" (GUIDE, needs a look: {why})' in typed(chats, "status")
+    with when("no coordinator runs, and DOCS records the user's yes that another question waits for"):
+        task(home, guide, "drop", "page colour")
+        lobby.end()
+        ask(home, docs, "page text", "Yes, print it", "Hold", extra=("--approval",))
+        ask(home, guide, "page size", "Small", "Large", extra=("--after", "DOCS: page text"))
+        unclear = task(home, docs, "answer", "page text", "print it in blue")
+        task(home, docs, "reopen", "page text")
+        said = task(home, docs, "answer", "Page text", "yes")
+    with then("DOCS reads that its yes frees nothing and why, and the question is on the band three days later"):
+        assert 'This answer does not free "page size" (GUIDE), because' in unclear
+        assert 'This answer does not free "page size" (GUIDE), because' in said
+        assert "only when the user types it in the coordinator chat or the coordinator records it" in said
+        at(home, T + 6 * DAY)
+        assert "page size · GUIDE · waits on you · DOCS recorded the yes" in band(home)
+    with when("the coordinator is back, and records an approval's Hold and words that are no option"):
+        lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+        ask(home, shop, "push menu", "Yes, push", "Hold", extra=("--approval",))
+        ask(home, shop, "menu colour", "Blue", "Red")
+        for name in ("push menu", "menu colour"):
+            task(home, shop, "add", f"go {name}", "--after", f"SHOP: {name}")
+        held, other = task(home, lobby, "answer", "push menu", "Hold"), task(home, lobby, "answer", "menu colour", "Green")
+    with then("each reply gives its own reason"):
+        assert 'does not free "go push menu" (SHOP), because it is not a clear yes.' in held
+        assert 'does not free "go menu colour" (SHOP), because it is not one of the options.' in other
+    with when("an approval that needs a look gets a yes"):
+        task(home, shop, "add", "cart")
+        ask(home, shop, "push page", "Yes, push", "Hold", extra=("--approval", "--after", "SHOP: cart"))
+        task(home, shop, "drop", "cart")
+        early = typed(chats, "push page: yes")
+    with then("the line says what has to be looked at first"):
+        assert '"cart" (SHOP), and a step before it was dropped' in early
+        assert "push page · SHOP · waits on you · a step before it was dropped" in band(home)
+
+
+def test_the_first_line_and_the_legend_fit_a_phone_and_stay_true(home, chats):
+    with given("steps that are free, wait, wait on the user and need a look"):
+        lobby, shop = start(home, chats, "SHOP")
+        task(home, shop, "add", "cart")
+        task(home, shop, "add", "test cart", "--after", "SHOP: cart")
+        ask(home, shop, "page colour", "Blue", "Red")
+        task(home, shop, "add", "paint", "--after", "SHOP: page colour")
+        task(home, shop, "add", "map")
+        task(home, shop, "add", "frame", "--after", "SHOP: map")
+        task(home, shop, "drop", "map")
+    with then("the counts go on in a second line, and the plain legend is enough"):
+        shown = roadmap(home)
+        assert shown.startswith("1 free, 2 wait, 1 for you now,\n1 to check\n\n") and shown.endswith("\n\n" + LEGEND)
+    with when("there are ten and more of each"):
+        for number in range(1, 12):
+            task(home, shop, "add", f"part {number}")
+            task(home, shop, "add", f"test part {number}", "--after", f"SHOP: part {number}")
+            task(home, shop, "add", f"shelf {number}")
+            task(home, shop, "add", f"frame {number}", "--after", f"SHOP: shelf {number}")
+            task(home, shop, "drop", f"shelf {number}")
+            ask(home, shop, f"colour of part {number} here", "Blue", "Red")
+            task(home, shop, "add", f"paint {number}", "--after", f"SHOP: colour of part {number} here")
+    with then("it still fits"):
+        assert roadmap(home).startswith("12 free, 24 wait, 12 for you now,\n12 to check\n\n")
+    with when("a step waits only for something outside the board"):
+        task(home, shop, "add", "print menu", "--waits-for", "the printer")
+    with then("the legend covers that line too"):
+        assert "↓ SHOP: print menu\n  waits for the printer" in roadmap(home, "--all")
+        assert roadmap(home).endswith("\n\n" + NAMED)
+
+
+def test_a_ring_through_two_answered_approvals_is_a_loop(home, chats):
+    with given("two approvals that the user answered in their turn, each after a step that was done"):
+        lobby, shop = start(home, chats, "SHOP")
+        for step, question in (("cart", "push cart"), ("menu", "push menu")):
+            task(home, shop, "add", step)
+            task(home, shop, "done", step)
+            ask(home, shop, question, "Yes, push", "Hold", extra=("--approval", "--after", f"SHOP: {step}"))
+        at(home, T + HOUR)
+        typed(chats, "push cart: yes\npush menu: yes")
+    with when("both steps open again, and each is told to wait for the other one's approval"):
+        for step in ("cart", "menu"):
+            task(home, shop, "reopen", step)
+        task(home, shop, "add", "cart", "--after", "SHOP: push menu")
+        code, error = task(home, shop, "add", "menu", "--after", "SHOP: push cart", check=False)
+    with then("the wait that closes the ring is refused"):
+        assert code == 1 and 'can not wait for "SHOP: push cart"' in error
+        assert "links lost" not in steps(home)
+    with when("a ledger holds that ring anyway"):
+        link = {"steps": [{"session": ledger(home, "SHOP")["session"], "text": "push cart"}], "set": T}
+        rewrite(home, "SHOP", lambda row: dict(row, after=link) if row["text"] == "menu" else row)
+    with then("the roadmap still draws, and the steps in the ring need a look"):
+        shown = steps(home)
+        assert "? SHOP: cart\n  links lost" in shown and "? SHOP: menu\n  links lost" in shown
+
+
+def test_a_long_history_does_not_slow_a_read_by_its_square(home, chats):
+    with given("a chat with 1000 ended rows, and one step that waits"):
+        lobby, shop, docs = start(home, chats, "SHOP", "DOCS")
+        task(home, shop, "add", "cart")
+        task(home, shop, "add", "test cart", "--after", "SHOP: cart")
+        task(home, docs, "done", "page 0")
+        data = ledger(home, "DOCS")
+        rows = [dict(data["tasks"][0], text=f"page {number}") for number in range(1000)]
+        with open(ledger_file(home, "DOCS"), "w", encoding="utf-8") as handle:
+            json.dump(dict(data, tasks=rows), handle)
+    with when("the board is read once"):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from hub import board; real = board.wait_note\n"
+                "looked = []\nboard.wait_note = lambda task: looked.append(1) or real(task)\n"
+                "started = time.time(); board.task_ledgers(); print(len(looked), round(time.time() - started, 3))")
+        looked, seconds = home.run(["python3", "-I", "-c", code, os.path.join(home.plugin, "lib")]).stdout.split()
+        print("one read:", looked, "notes,", seconds, "seconds")
+    with then("each row is looked at a few times at most"):
+        assert int(looked) <= 3 * 1002, (looked, seconds)
 
 
 def test_one_message_that_answers_two_rows_does_not_count_for_the_one_behind(home, chats):

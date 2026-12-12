@@ -5,9 +5,10 @@ read works out a mark, `waits`, for every row that has one (marked):
 
     state  free, waits, or look when a person has to look at it
     since  when the last of its waits ended
-    held   the row is not free yet, so a question stays off the band
+    held   the row waits for its turn, so a question stays off the band. One that needs a look never does
     lost   its waits are unknown, because an older hub dropped them or they can not be read
     early  its yes came before its turn, so it does not count and the question still waits
+    other  the chat that recorded an early yes, "" when hub can not tell, left out when it was the user
     why    the reasons to look, as [word, value]
     left   the rows it still waits for
 
@@ -45,6 +46,7 @@ def marked(ledgers, noted, from_user):
     marks = {}
     rows = {session: tasks for session, (_, tasks) in ledgers.items()}
     needed = needed_rows(rows)
+    lost_rows = {found for session, tasks in rows.items() for found in board.lost_waits(tasks, noted.get(session, []))}
 
     def mark_of(session, task, above):
         if id(task) not in marks:
@@ -54,7 +56,7 @@ def marked(ledgers, noted, from_user):
     def new_mark(session, task, above):
         answered_yes = task["state"] == "answered" and needs_you.reads_as_approval(task)
         after = task.get("after")
-        was_noted = board.lost_wait(task, rows[session], noted.get(session, []))
+        was_noted = id(task) in lost_rows
         if not (board.is_open(task) or answered_yes) or (after is None and not was_noted):
             return None
         after = after or {"steps": [], "broken": True}
@@ -72,9 +74,10 @@ def marked(ledgers, noted, from_user):
         early = answered_yes and (state != "free" or task["time"] < since or (task["time"] == since and not in_turn))
         if answered_yes and not early:
             return None
-        facts = {"since": since, "held": state != "free" and not lost, "lost": lost, "early": early, "why": why,
-                 "left": left}
-        return {"state": state, **{key: value for key, value in facts.items() if value}}
+        facts = {"since": since, "held": state == "waits", "lost": lost, "early": early, "why": why, "left": left}
+        other = needs_you.other_speaker(task, from_user) if early else None
+        return {"state": state, **{key: value for key, value in facts.items() if value},
+                **({"other": other} if other is not None else {})}
 
     def link_problem(link, above, goal):
         """When the row of the link ended, as a float, else "open", "loop", or why the next step needs a look."""
@@ -135,8 +138,10 @@ def rows_behind(ledgers, links, goes_on):
 
 
 def reaches(ledgers, link, goal):
-    """Whether the row of the link is the goal or waits for it, itself or through other rows."""
-    return goal in rows_behind(ledgers, [link], board.waits_unsettled)
+    """Whether the row of the link is the goal or waits for it, itself or through other rows. An answered approval
+    counts also when its yes came in its turn, because an opened row before it makes that yes early again."""
+    return goal in rows_behind(ledgers, [link], lambda task: board.is_open(task) or
+                               (task["state"] == "answered" and needs_you.reads_as_approval(task)))
 
 
 def needed_rows(ledgers):
@@ -247,13 +252,15 @@ def steps_to_draw(ledgers):
 
 
 def all_before(steps):
-    """{step: every step it waits for, directly or through another}."""
-    found = {}
-
+    """{step: every step it waits for, directly or through another}. A walk, so that a ring could never hang it."""
     def before(key):
-        if key not in found:
-            found[key] = set().union(*[{near} | before(near) for near in steps[key][1]])
-        return found[key]
+        found, left = set(), list(steps[key][1])
+        while left:
+            near = left.pop()
+            if near not in found:
+                found.add(near)
+                left += steps[near][1]
+        return found
     return {key: before(key) for key in steps}
 
 
@@ -291,9 +298,30 @@ def mark_char(task, ended, at):
     return LOOK if ended else WAITS if mark.get("state") == "waits" else FREE
 
 
-def reason_line(reason, value, name):
-    values = {"said": {"words": safe_text(value, SAID_CHARS)}, "recorded_yes": {"chat": name(value)}}
-    return words()[reason].format(**values.get(reason, {}))
+def reason_line(reason, value):
+    """One reason in words. value is the user's words, a chat's name, or both as [chat, words]."""
+    chat, said = value if isinstance(value, list) else (value, value)
+    return words()[reason].format(chat=board.cut_cells(safe_text(chat), NAME_CELLS), words=safe_text(said, SAID_CHARS))
+
+
+def reasons_text(task, words_for_user):
+    """Every reason why a row needs a look, as one phrase for the band or for a chat."""
+    spoken = {} if words_for_user else {"said": "said_by_user"}
+    return " and ".join(dict.fromkeys(reason_line(spoken.get(reason, reason), value)
+                                      for reason, value in task["waits"].get("why", [])))
+
+
+def early_line(task):
+    """Who gave a yes before its turn, and the words."""
+    other, said = task["waits"].get("other"), task.get("answer") or ""
+    return reason_line(*(("said_early", said) if other is None else ("answered_early", [other, said]) if other
+                         else ("unsure_who", "")))
+
+
+def lines_above_count(key, group, steps, before):
+    """Whether the step waits for every line above it in its group, so that its mark alone says so."""
+    nears, above = steps[key][1], set(group[:group.index(key)])
+    return bool(nears) and above <= before[key] and set(nears) <= above
 
 
 def after_lines(nears, steps, labels):
@@ -310,13 +338,10 @@ def after_lines(nears, steps, labels):
 def step_lines(key, group, steps, before, labels, ended, at):
     """The lines of one step: its mark and name, why it needs a look, and what it waits for."""
     task, nears = steps[key]
-    mark, above = task.get("waits", {}), set(group[:group.index(key)])
-    covers_above = bool(nears) and above <= before[key] and set(nears) <= above
+    mark, covers_above = task.get("waits", {}), lines_above_count(key, group, steps, before)
     outside = task.get("after", {}).get("outside") if mark.get("state") in ("waits", "look") else None
-    early = [words()["said_early"].format(words=safe_text(task.get("answer"), SAID_CHARS))] \
-        if mark.get("early") and mark["state"] == "free" else []
-    reasons = [reason_line(reason, value, lambda name: board.cut_cells(safe_text(name), NAME_CELLS))
-               for reason, value in mark.get("why", []) if mark["state"] == "look"]
+    early = [early_line(task)] if mark.get("early") and mark["state"] == "free" else []
+    reasons = [reason_line(reason, value) for reason, value in mark.get("why", []) if mark["state"] == "look"]
     age = at - outside["since"] if outside else 0
     wait = [words()["also_waits_for" if covers_above else "waits_for"].format(
         wait=safe_text(outside["text"]) + (f", {board.since(age)}" if age >= DAY else ""))] if outside else []
@@ -342,6 +367,19 @@ def within(groups, limit):
     return kept, 0
 
 
+def count_lines(marks):
+    """How many steps have each mark, as lines of at most COLUMNS cells."""
+    lines = []
+    for name, wanted in (("count_free", FREE), ("count_wait", WAITS), ("count_you", YOURS), ("count_look", LOOK)):
+        count = sum(1 for mark in marks if mark == wanted)
+        part = words()[name].format(count=count)
+        if count and lines and board.cells(f"{lines[-1]}, {part},") <= COLUMNS:
+            lines[-1] += f", {part}"
+        elif count:
+            lines.append(part)
+    return ",\n".join(lines)
+
+
 def drawing(ledgers, at, every=False):
     """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
     else at most STEP_LINES lines of them."""
@@ -358,8 +396,8 @@ def drawing(ledgers, at, every=False):
     groups = groups_of(steps, before, {key for key, mark in marks.items() if mark in (YOURS, LOOK)})
     blocks, _ = within([[step_lines(key, group, steps, before, labels, ended, at) for key in group]
                         for group in groups], None if every else STEP_LINES)
-    counts = [(name, sum(1 for mark in marks.values() if mark == wanted)) for name, wanted in
-              (("count_free", FREE), ("count_wait", WAITS), ("count_you", YOURS), ("count_look", LOOK))]
-    header = ", ".join(words()[name].format(count=count) for name, count in counts if count)
-    return "\n\n".join([header, *("\n".join(lines) for lines in blocks),
-                        words()["legend"].format(free=FREE, wait=WAITS)])
+    legend = [words()["legend"].format(free=FREE, wait=WAITS)]
+    if any(marks[key] == WAITS and not lines_above_count(key, group, steps, before)
+           for group in groups for key in group):
+        legend.append("  " + words()["legend_named"])
+    return "\n\n".join([count_lines(marks.values()), *("\n".join(lines) for lines in blocks), "\n".join(legend)])

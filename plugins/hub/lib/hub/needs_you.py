@@ -11,8 +11,9 @@ time. A bare reply such as yes never picks a row. A short reply that is the labe
 answers that decision, but an approval's label never does.
 
 A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
-only a clear yes does, from the user's typed message or from the coordinator. After another question a picked option
-does. A question that asks for a push, a payment or the like reads as an approval even without the flag.
+only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
+question a picked option does. A question that asks for a push, a payment or the like reads as an approval even
+without the flag.
 """
 import re
 
@@ -252,12 +253,23 @@ def clear_yes(task):
     return [label] == yes_labels and not NO_WORDS.match(plain(words)) if label else plainly_yes(words)
 
 
-def answer_problem(task, from_user):
-    """Why an answered row does not let the next step go on, as (word, value), or None when it does. from_user says
-    whether the chat that recorded a yes speaks for the user."""
-    if not reads_as_approval(task):
-        return None if chosen_label(task) else ("said", task.get("answer") or "")
-    if not clear_yes(task):
-        return ("said", task.get("answer") or "")
+def other_speaker(task, from_user):
+    """The chat whose words the answer holds, "" when hub can not tell, or None when they are the user's. Only the
+    typed mark says that the user typed them, since a chat can have any name, TYPED_BY too. from_user says whether a
+    chat's name speaks for the user."""
     by = task.get("by") or ""
-    return None if by == TYPED_BY or from_user(by) else ("recorded_yes", by)
+    if task.get("typed") is True:
+        return None
+    return "" if not by or same_name(by, TYPED_BY) else None if from_user(by) else by
+
+
+def answer_problem(task, from_user):
+    """Why an answered row does not let the next step go on, as (word, value), or None when it does."""
+    approval, words = reads_as_approval(task), task.get("answer") or ""
+    goes_on = clear_yes(task) if approval else bool(chosen_label(task))
+    if goes_on and not approval:
+        return None
+    other = other_speaker(task, from_user)
+    if other is None:
+        return None if goes_on else ("said", words)
+    return ("unsure_who", "") if not other else ("recorded_yes", other) if goes_on else ("answered", [other, words])

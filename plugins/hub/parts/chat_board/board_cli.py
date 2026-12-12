@@ -50,7 +50,7 @@ TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
 VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
-ENDED_KEYS = ("was", "answer", "pick", "by", "closed", "told", "until")  # what a reopened row no longer carries
+ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until")  # what a reopened row no longer carries
 NAMED = 10  # rows a refusal names, the rest as a count
 ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 UNTIL_FORMATS = ASKED_FORMATS + ("%Y-%m-%d",)
@@ -77,6 +77,11 @@ NO_ROADMAP = "No step waits, so there is no roadmap."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
 NO_WAITS_LEFT = '"{name}" waits for nothing now.'
 DRAW_FAILED = "hub could not draw the roadmap ({error}). Every row is still in /hub board tasks."
+WHY_NOT_FREED = {  # the reasons of needs_you.answer_problem, in words for the chat that recorded the answer
+    "approval": "it is not a clear yes",
+    "decision": "it is not one of the options",
+    "who": "a yes counts only when the user types it in the coordinator chat or the coordinator records it",
+}
 NONE = "none"  # the value that clears one kind of wait
 NEEDS_WORDS = ("board task answer needs the row's name and the user's words, "
                "such as board task answer \"deck order\" \"swap it\".")
@@ -180,6 +185,23 @@ def freed_line(before, changed):
     return text(os.path.join(TEXT, "steps_freed.md"), steps=named_rows(freed)) if freed else None
 
 
+def not_freed_line(session, words):
+    """After an answer that does not let the next step go on, the steps it leaves waiting, and why."""
+    ledgers = board.task_ledgers()
+    waiting = [(other, task) for other, task in rows_where({other: tasks for other, (_, tasks) in ledgers.items()},
+                                                           board.is_open)
+               if {"session": session, "text": words} in (task.get("waits") or {}).get("left", [])]
+    if not waiting:
+        return None
+    from hub import roadmap
+    answered = roadmap.newest(ledgers[session][1], words)
+    problem = needs_you.answer_problem(answered, board.speaks_for_user) if answered["state"] == "answered" else None
+    if not problem:
+        return None
+    reason = "who" if problem[0] != "said" else "approval" if needs_you.reads_as_approval(answered) else "decision"
+    return text(os.path.join(TEXT, "answer_not_freed.md"), steps=named_rows(waiting), why=WHY_NOT_FREED[reason])
+
+
 def ended_chat_lines(session, words):
     """For a row that ended, the command that ends the same row of an ended chat with this chat's name, when a step
     still waits for that old row."""
@@ -198,6 +220,7 @@ def lines_about_waits(before, session, args, words):
         found = [waits_line(session, words)] if args.verb == "now" or args.after or args.waits_for else []
         found += [freed_line(before, (board.safe(session), words))]
         found += ended_chat_lines(session, words) if args.verb == "done" else []
+        found += [not_freed_line(board.safe(session), words)] if args.verb == "answer" else []
     except Exception:  # noqa: BLE001  the row is already written
         return []
     return [line for line in found if line]
@@ -325,13 +348,13 @@ def change_rows(targets, args, words, by):
         else:
             name, said = args.words[0], " ".join(args.words[1:])
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
+            words = task["text"]  # the row's own name, since the one typed can differ in case
             ledgers[home], answered = board.record_answer(ledgers[home], task, said, by, at, args.pick)
             printed = board.answer_forward(home, answered, at, said)
         if args.after or args.waits_for:
             set_waits(ledgers[home], everyone, home, args, words, at)
         board.write_ledger(home, ledgers[home])
-    changed = args.words[0] if args.verb == "answer" else words
-    return "\n".join([line for line in [printed] if line] + lines_about_waits(before, home, args, changed))
+    return "\n".join([line for line in [printed] if line] + lines_about_waits(before, home, args, words))
 
 
 def list_rows(session, args):

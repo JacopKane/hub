@@ -284,15 +284,16 @@ def option_of(option):
 
 def waiting_parts(task):
     """What a waiting row keeps besides its text: the question, header, options, kind and asked time, and once it
-    ended the answer, the picked option and who recorded it."""
+    ended the answer, the picked option and who recorded it. typed marks an answer the user typed."""
     options = [option_of(option) for option in task.get("options")] if isinstance(task.get("options"), list) else []
     texts = {key: clean(task.get(key), LONG_CHARS) for key in ("question", "answer", "by")
              if isinstance(task.get(key), str)}
     short = {key: clean(task.get(key), 80) for key in ("header", "pick") if isinstance(task.get(key), str)}
     times = {key: task[key] for key in ("asked", "until") if is_number(task.get(key))}
     kind = {"kind": task["kind"]} if task.get("kind") in ("decision", "approval") else {}
+    typed = {"typed": True} if task.get("typed") is True else {}
     found = [option for option in options if option]
-    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind,
+    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind, **typed,
             **({"options": found} if found else {})}
 
 
@@ -375,12 +376,16 @@ def wait_note(task):
     return [task["text"], task.get("asked")]
 
 
-def lost_wait(task, tasks, notes):
-    """Whether the row had a wait that an older hub dropped. When that hub asks a question again, the asked time
+def lost_waits(tasks, notes):
+    """The id() of each row that had a wait an older hub dropped. When that hub asks a question again, the asked time
     changes too, so a note that fits none of the tasks counts for the row of that name."""
-    carried = [wait_note(other) for other in tasks]
-    return "after" not in task and any(note == wait_note(task) or (note[:1] == [task["text"]] and note not in carried)
-                                       for note in notes)
+    if not notes:
+        return set()
+    noted, carried = {repr(note) for note in notes}, {id(task): repr(wait_note(task)) for task in tasks}
+    fitting = set(carried.values())
+    loose = {repr(note[0]) for note in notes if note and repr(note) not in fitting}
+    return {id(task) for task in tasks
+            if "after" not in task and (carried[id(task)] in noted or repr(task["text"]) in loose)}
 
 
 def waits_unsettled(task):
@@ -393,9 +398,11 @@ def keep_waits(changed):
     """Note which rows of the changed ledgers wait, {session: rows}, under the ledgers' lock. A note that fails to
     write costs only the hint that a wait got lost."""
     noted = noted_waits()
-    kept = {session: [wait_note(task) for task in tasks if waits_unsettled(task)
-                      and ("after" in task or lost_wait(task, tasks, noted.get(session, [])))]
-            for session, tasks in changed.items()}
+    kept = {}
+    for session, tasks in changed.items():
+        lost = lost_waits(tasks, noted.get(session, []))
+        kept[session] = [wait_note(task) for task in tasks if waits_unsettled(task)
+                         and ("after" in task or id(task) in lost)]
     every = {session: notes for session, notes in {**noted, **kept}.items() if notes}
     try:
         if every != noted:
@@ -559,10 +566,21 @@ def with_waits(ledgers):
         from . import roadmap  # a board without waits never loads it, and an error in it stays in here
         return roadmap.marked(ledgers, noted, speaks_for_user)
     except Exception:  # noqa: BLE001  the roadmap never costs the board its rows
+        lost = {found for session, (_, tasks) in ledgers.items() for found in lost_waits(tasks, noted.get(session, []))}
         return {session: (moment, [dict(task, waits={"state": "look", "lost": True, "why": [["links_lost", ""]]})
-                                   if is_open(task) and ("after" in task or
-                                                         lost_wait(task, tasks, noted.get(session, [])))
+                                   if is_open(task) and ("after" in task or id(task) in lost)
                                    else task for task in tasks]) for session, (moment, tasks) in ledgers.items()}
+
+
+def look_reason(task, words_for_user=True):
+    """Why a marked row needs a look, or "" when it does not. words_for_user calls the user "you"."""
+    if (task.get("waits") or {}).get("state") != "look":
+        return ""
+    try:
+        from . import roadmap
+        return roadmap.reasons_text(task, words_for_user)
+    except Exception:  # noqa: BLE001  the roadmap never costs the board its rows
+        return ""
 
 
 @functools.lru_cache(maxsize=1)
@@ -623,14 +641,16 @@ def alarm_count_line(data):
     return part_text(ALARM_COUNT).format(count=count) if count > 0 else None
 
 
-def record_answer(tasks, task, words, by, at, pick=None):
+def record_answer(tasks, task, words, by, at, pick=None, typed=False):
     """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
-    picked option and who recorded it, and the state it had before, so reopen brings it back. An
-    answer given after all the row's waits ended is marked in_turn."""
+    picked option and who recorded it, and the state it had before, so reopen brings it back. typed marks words
+    the user typed, which the name in by can not say. An answer given after all the row's waits ended is marked
+    in_turn."""
     picked = {"pick": clean(pick, 80)} if pick else {}
-    asked = {key: value for key, value in task.items() if key != "pick"}  # an early answer may have left one
+    # an early answer may have left a pick or the typed mark
+    asked = {key: value for key, value in task.items() if key not in ("pick", "typed")}
     answered = {**asked, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
-                "by": clean(by, LONG_CHARS), **picked}
+                "by": clean(by, LONG_CHARS), **picked, **({"typed": True} if typed else {})}
     if "after" in task:
         in_turn = {"in_turn": True} if (task.get("waits") or {}).get("state") == "free" else {}
         answered["after"] = {**{key: value for key, value in task["after"].items() if key != "in_turn"}, **in_turn}
@@ -648,7 +668,10 @@ def answer_forward(session, task, at, words):
     words whole, line breaks included, since the row keeps only a short copy. A yes that came before its turn gets
     a line that says not to send it on."""
     if (task.get("waits") or {}).get("state") in ("waits", "look") and needs_you.reads_as_approval(task):
-        return part_text(ANSWER_EARLY).format(name=task["text"], chat=chat_name(session), waits=waits_text(task))
+        reason = look_reason(task, words_for_user=False)
+        return part_text(ANSWER_EARLY).format(
+            who="The user" if task.get("typed") else f'The chat "{task["by"]}"', name=task["text"],
+            chat=chat_name(session), waits=waits_text(task) + (f", and {reason}" if reason else ""))
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
@@ -924,10 +947,12 @@ def next_task(card):
 
 
 def band_task_line(task, card, table):
-    """One todo line, such as "● fix the login test · SETUP · running · next: run the tests"."""
+    """One todo line, such as "● fix the login test · SETUP · running · next: run the tests". A question that needs a
+    look before its turn says why."""
     following = next_task(card) if task["state"] in ("working", "needs_you") else None
     words = [f"{glyph(task_mark(task), table=table)} {task_label(task)}", card["name"]]
     words += [] if task.get("closed") else [BAND_WORDS[task["state"]]]
+    words += [reason for reason in [look_reason(task) if task["state"] == "needs_you" else ""] if reason]
     return " · ".join(words + ([f"next: {following}"] if following else []))
 
 
