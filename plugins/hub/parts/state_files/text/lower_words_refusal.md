@@ -1,0 +1,1 @@
+hub refused this call, because the user's newest message in this chat does not name the state files guard. Ask the user about the change. Then run it again when their newest message, typed or picked in a question dialog, names the state files guard.

@@ -20,7 +20,7 @@ hub is early software for macOS and Linux, and an update can break things. The c
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos, a guard for working-state files and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -146,7 +146,7 @@ Tell Claude what to change in plain words.
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. Setup and the tuner never lower a protection or change a hub value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. Setup and the tuner never lower a protection or change a hub value you set yourself.
 
 ## Known limits
 
@@ -172,7 +172,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 30 parts and two planned parts, and how they start</summary>
+<summary>Core, 31 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -213,7 +213,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 
-own_repos and state_files are planned. Their rows show how they will start and what they will do, but you cannot turn them on yet.
+own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 

@@ -1,9 +1,9 @@
-"""The texts for state_files, a planned part that refuses new working-state files in a project's Claude folder.
+"""The texts for state_files, a part that refuses new working-state files in a project's Claude folder.
 
 The part's check shows the refusal line when a chat or an agent would start a
 new notes, findings, progress or other state file beside the ledger. These
 scenarios pin what the line tells Claude, and that the README lists the part
-as planned.
+as a real part, no longer planned.
 """
 import os
 import re
@@ -16,6 +16,8 @@ REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "refusal.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 LIST_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "list_refusal.md")
 WORDS_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "words_refusal.md")
+LOWER_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "lower_refusal.md")
+LOWER_WORDS_REFUSAL = os.path.join(PLUGIN, "parts", "state_files", "text", "lower_words_refusal.md")
 FILLED = {"{path}": "project/findings.md", "{ledger}": "project/ledger.md", "{memory}": "project/memory",
           "{coordinator}": "HUB"}
 REFUSAL_LINE = (
@@ -35,6 +37,15 @@ WORDS_REFUSAL_LINE = (
     "hub refused this call, because the user did not write these --words in this chat, or they do not name "
     "project/findings.md in full. Ask the user about this path. Then run `allow-file` again with the user's words "
     "copied exactly, or with the answer they picked in a question dialog.")
+LOWER_REFUSAL_LINE = (
+    "hub refused this call, because no chat or agent turns the state files guard off, sets it to off or undoes a "
+    "change to it on its own. The guard gets lowered in two ways. The coordinator chat (HUB) makes the change when "
+    "the user's newest message there names the state files guard, or the user types hub's off, set or undo command "
+    "outside a chat. Any other chat sends the change to the coordinator.")
+LOWER_WORDS_REFUSAL_LINE = (
+    "hub refused this call, because the user's newest message in this chat does not name the state files guard. "
+    "Ask the user about the change. Then run it again when their newest message, typed or picked in a question "
+    "dialog, names the state files guard.")
 STATE_FILES_ROW = (
     "| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, "
     "and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed "
@@ -82,7 +93,23 @@ def test_a_change_to_the_allowed_list_and_words_that_do_not_name_the_path_each_g
         assert filled(lines["words"]) == WORDS_REFUSAL_LINE
 
 
-def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
+def test_lowering_the_guard_gets_one_line_for_other_chats_and_one_for_the_coordinator_without_the_words():
+    with when("the line for a chat that lowers the guard, and the line for the coordinator without the user's words, "
+              "are read"):
+        lines = {"lower": read(LOWER_REFUSAL), "words": read(LOWER_WORDS_REFUSAL)}
+    with then("each is one line with no em dash and no home or temp folder path"):
+        for line in lines.values():
+            assert one_line(line)
+            assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("only the first fills a value, the coordinator's name"):
+        assert VALUE.findall(lines["lower"]) == ["coordinator"]
+        assert VALUE.findall(lines["words"]) == []
+    with and_("with the value filled in, they read as the agreed lines"):
+        assert filled(lines["lower"]) == LOWER_REFUSAL_LINE
+        assert filled(lines["words"]) == LOWER_WORDS_REFUSAL_LINE
+
+
+def test_the_readme_lists_state_files_as_a_part_that_starts_off_and_no_longer_as_planned():
     with given("the README"):
         readme = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
@@ -91,7 +118,8 @@ def test_the_readme_lists_state_files_as_a_planned_part_that_starts_off():
         assert row_after(rows, "| context_budget |") == STATE_FILES_ROW
     with and_("the row has no em dash"):
         assert DASH not in STATE_FILES_ROW
-    with and_("the README names state_files as planned, next to own_repos"):
-        assert "own_repos and state_files are planned." in readme
-        assert "Core, 30 parts and two planned parts" in readme
-        assert "a guard for working-state files" in readme
+    with and_("the README counts state_files as a part, and only own_repos and the learn skill stay planned"):
+        assert "own_repos is planned." in readme
+        assert "Core, 31 parts and one planned part" in readme
+        assert "Own repos and a learn skill are planned." in readme
+        assert "a guard for working-state files" not in readme
