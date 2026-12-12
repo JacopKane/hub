@@ -2,10 +2,11 @@
 
 `home` is a fresh temporary HOME with a copy of the plugin, its own config,
 state and git config, and a `claude` replay first on PATH. launchctl,
-systemctl, caffeinate and osascript are the recording fakes in
-tests/fakes/os_tools.py, with their calls in $HUB_FAKE_TOOLS, so the cleanup
-of an older hub's jobs never touches a real one, and no test keeps the machine
-awake or drives a terminal.
+systemctl, caffeinate, osascript, security and secret-tool are the recording
+fakes in tests/fakes/os_tools.py, with their calls in $HUB_FAKE_TOOLS, so the
+cleanup of an older hub's jobs never touches a real one, and no test keeps the
+machine awake, drives a terminal or reaches a real keychain. The fake keychain
+is in $HUB_FAKE_KEYCHAIN, beside the home.
 Every program runs as a real process.
 
 pytest's own process also gets a temporary HOME and XDG folders, for code a
@@ -150,8 +151,8 @@ class Home:
         os.makedirs(replay)
         shutil.copy(os.path.join(FIXTURES, "claude_replay.py"), os.path.join(replay, "claude"))
         os.chmod(os.path.join(replay, "claude"), 0o755)
-        # No test may reach a real job runner, terminal or keep-awake: these are the recording fakes.
-        for name in ("launchctl", "systemctl", "caffeinate", "osascript"):
+        # No test may reach a real job runner, terminal, keep-awake or keychain: these are the recording fakes.
+        for name in ("launchctl", "systemctl", "caffeinate", "osascript", "security", "secret-tool"):
             shutil.copy(os.path.join(REPO, "tests", "fakes", "os_tools.py"), os.path.join(replay, name))
             os.chmod(os.path.join(replay, name), 0o755)
         os.makedirs(os.path.join(root, "fake-tools"))
@@ -166,6 +167,7 @@ class Home:
             "LANG": "C.UTF-8",
             "HUB_REPLAY_DIR": os.path.join(FIXTURES, "claude_replay"),
             "HUB_FAKE_TOOLS": os.path.join(root, "fake-tools"),
+            "HUB_FAKE_KEYCHAIN": root + "-keychain",
             "XDG_RUNTIME_DIR": os.path.join(root, "run"),
             **{name: os.path.join(root, folder) for name, folder in XDG_FOLDERS.items()},
             # tmux sockets stay where tmux_servers looks for them

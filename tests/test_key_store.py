@@ -1,0 +1,504 @@
+"""Behavior scenarios for the key store: the user stores a key in a terminal, a command gets it, a chat sees its name.
+
+The keychain is the fake `security` in tests/fakes/os_tools.py. Its items sit beside the test home, so
+each scenario can search every file of the home for a key. Every key here is made up.
+"""
+import base64
+import contextlib
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import pty
+import re
+import select
+import signal
+import subprocess
+import sys
+import termios
+import time
+import urllib.parse
+
+import pytest
+
+from conftest import PLUGIN, load_fixture
+from steps import and_, given, then, when
+from test_setup_guard import SetupRepos
+
+NAME = "WEATHER_API_KEY"
+KEY = 'made up "key" $HOME \\ with+odd/signs é'
+PART = os.path.join(PLUGIN, "parts", "key_store")
+DELETE = "security delete-generic-password -s claude-hub -a "
+PROMPT = "Nothing shows while you paste: "
+
+
+class Terminal:
+    """A program on a real pseudo-terminal of its own, as in the user's Terminal window."""
+
+    def __init__(self, home, words, **environment):
+        self.ours, theirs = pty.openpty()
+        self.shown = ""
+        self.process = subprocess.Popen(
+            words, cwd=home.work, env={**home.env, **environment}, stdin=theirs, stdout=theirs, stderr=theirs,
+            start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        os.close(theirs)
+
+    def wait_for(self, text, seconds=20):
+        deadline = time.monotonic() + seconds
+        while text not in self.shown:
+            assert select.select([self.ours], [], [], max(0, deadline - time.monotonic()))[0], \
+                f"{text!r} did not show in {self.shown!r}"
+            self.shown += os.read(self.ours, 4096).decode("utf-8", "replace")
+
+    def type(self, text):
+        data = text if isinstance(text, bytes) else text.encode()
+        while data:
+            data = data[os.write(self.ours, data[:512]):]
+
+    def end(self, seconds=20):
+        """The exit code, after everything the program showed was read. A program that still waits is ended."""
+        deadline = time.monotonic() + seconds
+        with contextlib.suppress(OSError):  # Linux says EIO when the program closed the terminal
+            while True:
+                if not select.select([self.ours], [], [], max(0, deadline - time.monotonic()))[0]:
+                    self.process.kill()
+                    raise AssertionError(f"the program did not end after {self.shown!r}")
+                piece = os.read(self.ours, 4096)
+                if not piece:
+                    break
+                self.shown += piece.decode("utf-8", "replace")
+        os.close(self.ours)
+        return self.process.wait(20)
+
+
+def program(home, name):
+    return os.path.join(home.state, name)
+
+
+def store(home, value, name=NAME):
+    terminal = Terminal(home, [program(home, "store-key"), name])
+    terminal.wait_for(PROMPT)
+    terminal.type(value)
+    terminal.type("\r")
+    return terminal.end(), terminal.shown
+
+
+def with_key(home, words, command, **options):
+    return subprocess.run([program(home, "with-key"), *words, "--", *command], cwd=home.work, env=home.env,
+                          capture_output=True, text=True, timeout=60, **options)
+
+
+def calls(home):
+    path = os.path.join(home.env["HUB_FAKE_TOOLS"], "calls.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [entry for entry in map(json.loads, handle) if entry["tool"] == "security"]
+
+
+def items(home):
+    path = os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def keychain_is(home, mode):
+    os.makedirs(home.env["HUB_FAKE_KEYCHAIN"], exist_ok=True)
+    with open(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "mode"), "w") as handle:
+        handle.write(mode)
+
+
+def traces(value):
+    """The forms a key could leave behind, worked out here and not by hub: plain, JSON, URL and base64."""
+    data = value.encode()
+    found = [data, json.dumps(value)[1:-1].encode(), urllib.parse.quote(value, safe="").encode()]
+    for before in range(3):  # the groups of three bytes that hold only bytes of the key
+        whole = data[(3 - before) % 3:]
+        found.append(base64.b64encode(whole[:len(whole) // 3 * 3]))
+    return found
+
+
+def holds(text, value):
+    data = text if isinstance(text, bytes) else text.encode()
+    return any(trace in data for trace in traces(value))
+
+
+def files_with(home, value):
+    found = []
+    for folder, _names, names in os.walk(home.root):
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, "rb") as handle:
+                    if holds(handle.read(), value):
+                        found.append(path)
+    return found
+
+
+SCRIPT = '''
+import base64, hashlib, json, os, sys, time, urllib.parse
+key = os.environ["WEATHER_API_KEY"]
+data = os.environb[b"WEATHER_API_KEY"]
+with open("hash", "w") as handle:
+    handle.write(hashlib.sha256(data).hexdigest())
+print("plain", key)
+print("alone", base64.b64encode(data).decode())
+for before in (b"", b"u", b"me"):
+    print("login", base64.b64encode(before + data + b":tail").decode())
+print("url", urllib.parse.quote(key, safe=""), urllib.parse.quote_plus(key))
+print("json", json.dumps({"key": key}), json.dumps(key, ensure_ascii=False))
+print("twice", key + key, flush=True)
+middle = len(data) // 2
+os.write(1, b"cut " + data[:middle])
+time.sleep(0.3)
+os.write(1, data[middle:] + b" end")
+print("error", key, file=sys.stderr)
+sys.exit(7)
+'''
+
+
+def test_a_user_stores_a_key_and_a_chat_runs_a_script_with_it_and_sees_only_its_name(home):
+    with given("hub is installed, and a script in the project prints its key in every form it can"):
+        home.install()
+        script = os.path.join(home.work, "weather.py")
+        with open(script, "w") as handle:
+            handle.write(SCRIPT)
+
+    with when("the user runs store-key in a terminal and pastes a key with quotes, spaces, $ and \\"):
+        code, shown = store(home, KEY)
+    with then("the terminal shows the name and the length, and never the key"):
+        assert code == 0 and f"Stored {NAME} ({len(KEY)} characters). Chats see only its name." in shown
+        assert not holds(shown, KEY)
+    with and_("the keychain holds exactly that key, under hub's name and the key's name"):
+        assert {place: base64.b64decode(value.removeprefix("hub1:")).decode() for place, value in items(home).items()
+                } == {f"claude-hub/{NAME}": KEY}
+    with and_("hub's own list has the name and a time, and nothing else"):
+        listed = home.state_file("key-names.json")
+        assert list(listed) == ["keys"] and list(listed["keys"]) == [NAME] and list(listed["keys"][NAME]) == ["stored"]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", listed["keys"][NAME]["stored"])
+
+    with when("a chat asks for the list"):
+        shown = home.step("key", "list").stdout
+    with then("it gets the name, the date and the line that uses the key"):
+        assert NAME in shown and listed["keys"][NAME]["stored"][:10] in shown
+        assert f"~/.local/state/claude-hub/with-key {NAME} -- <command>" in shown
+
+    with when("the chat runs the script with the key"):
+        result = with_key(home, [NAME], [sys.executable, script])
+    with then("the script got the exact key, and its exit code comes back"):
+        with open(os.path.join(home.work, "hash")) as handle:
+            assert handle.read() == hashlib.sha256(KEY.encode()).hexdigest()
+        assert result.returncode == 7
+    with and_("every form of it is hidden in both streams, also when it came in two pieces"):
+        mark = f"[{NAME} hidden]"
+        lines = result.stdout.split("\n")
+        assert lines[:2] == [f"plain {mark}", f"alone {mark}"]
+        assert [mark in line for line in lines[2:5]] == [True] * 3
+        assert lines[5:] == [f"url {mark} {mark}", f'json {{"key": "{mark}"}} "{mark}"', f"twice {mark}{mark}",
+                             f"cut {mark} end"]
+        assert result.stderr == f"error {mark}\n"
+        assert not holds(result.stdout + result.stderr, KEY)
+
+    with when("another script wants it under its own name, without knowing the stored one"):
+        result = with_key(home, [f"API_TOKEN={NAME}"], ["sh", "-c", f'echo "${{{NAME}:-none}}"; echo "$API_TOKEN"'])
+    with then("only that variable is set, and the mark names the stored key"):
+        assert result.stdout == f"none\n[{NAME} hidden]\n"
+
+    with then("the key is in no file of the home, hub's whole state folder included, and in no command line"):
+        assert files_with(home, KEY) == []
+        assert calls(home) and not holds(json.dumps(calls(home)), KEY)
+        assert [call["args"] for call in calls(home) if call["stdin"]] == [["-i"]]
+
+
+def test_a_running_command_keeps_its_stdin_its_signals_and_a_streaming_log(home):
+    with given("a stored key, and a server that prints a line, reads a line and stops cleanly on SIGTERM"):
+        home.install()
+        store(home, KEY)
+        server = ("import os, signal, sys, time\n"
+                  "signal.signal(signal.SIGTERM, lambda *_: (print('stopped', flush=True), os._exit(9)))\n"
+                  "print('ready', flush=True)\n"
+                  "print('got', sys.stdin.readline().strip(), flush=True)\n"
+                  "time.sleep(60)\n")
+        process = subprocess.Popen([program(home, "with-key"), NAME, "--", sys.executable, "-c", server],
+                                   cwd=home.work, env=home.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   text=True)
+    with when("it runs, gets a line, and with-key is told to stop"):
+        first = process.stdout.readline()
+        process.stdin.write("hello\n")
+        process.stdin.flush()
+        second = process.stdout.readline()
+        process.send_signal(signal.SIGTERM)
+        rest = process.stdout.read()
+    with then("each line came at once, and the server stopped in its own way with its own exit code"):
+        assert (first, second, rest) == ("ready\n", "got hello\n", "stopped\n")
+        assert process.wait(20) == 9
+
+    with when("the reader goes away, a command is killed, and one does not exist"):
+        piped = home.run(["sh", "-c", f"'{program(home, 'with-key')}' {NAME} -- yes | head -n 1"])
+        killed = with_key(home, [NAME], ["sh", "-c", "kill -KILL $$"])
+        missing = with_key(home, [NAME], ["no-such-command"])
+    with then("nothing hangs, and the exit codes are the ones a shell gives"):
+        assert piped.stdout == "y\n" and killed.returncode == 128 + signal.SIGKILL
+        assert missing.returncode == 127 and "was not found" in missing.stderr
+
+
+def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
+    with given("hub is installed and no key is stored"):
+        home.install()
+        store_key = program(home, "store-key")
+
+    pastes = {
+        "": "The key is empty",
+        "short 1": "at least 8 characters",
+        "x" * 2801: "at most 2,800 bytes",
+        b"not \xff\xfe text at all": "not plain text",
+        "with\ta tab in it": "control character",
+    }
+    for paste, reason in pastes.items():
+        with when(f"the user pastes a key hub can not take, because of {reason}"):
+            code, shown = store(home, paste)
+        with then("one line says why, and nothing is stored"):
+            assert code == 1 and reason in shown and shown.count("store-key: ") == 1 and "Traceback" not in shown
+            assert items(home) == {}
+
+    with when("the user corrects a typed key with backspace and Control U, and another one stops with Control C"):
+        code, _shown = store(home, "wrong\x15made up kéé\x7f\x7fey 1")
+        stopped = Terminal(home, [store_key, "OTHER_KEY"])
+        stopped.wait_for(PROMPT)
+        stopped.type("half of a key\x03")
+    with then("the corrected key is stored, and the stopped one is not"):
+        assert code == 0 and base64.b64decode(items(home)[f"claude-hub/{NAME}"][5:]).decode() == "made up key 1"
+        assert stopped.end() == 130 and "Nothing was stored" in stopped.shown and "half" not in stopped.shown
+        assert list(items(home)) == [f"claude-hub/{NAME}"]
+
+    with when("the user pastes a text with line breaks, whose second line is a shell command, in their own shell"):
+        shell = Terminal(home, ["/bin/sh", "-i"], PS1="shell> ")
+        shell.wait_for("shell> ")
+        shell.type(f"'{store_key}' OTHER_KEY\n")
+        shell.wait_for(PROMPT)
+        shell.type("first line of it\ntouch reached-the-shell\n" + "more of it\n" * 300)
+        shell.wait_for("more than one line")
+        shell.type("echo still-$((40 + 2))\n")
+        shell.wait_for("still-42")
+        shell.type("exit\n")
+        shell.end()
+    with then("nothing is stored, and no line of the paste reached the shell or the screen"):
+        assert not os.path.exists(os.path.join(home.work, "reached-the-shell"))
+        assert list(items(home)) == [f"claude-hub/{NAME}"]
+        assert "first line" not in shell.shown and "more of it" not in shell.shown
+
+    with when("the user takes a name that the keychain holds, also when hub's own list lost it"):
+        os.unlink(os.path.join(home.state, "key-names.json"))
+        taken = Terminal(home, [store_key, NAME])
+        code = taken.end()
+    with then("the old key stays, and the line that deletes it is there"):
+        assert code == 1 and "already stored" in taken.shown and DELETE + NAME in taken.shown
+        assert PROMPT not in taken.shown
+
+    typed = "made-up-value-1"
+    refusals = [([NAME, typed], {}, "only the name"), ([f"{NAME}={typed}"], {}, "only capital letters"),
+                ([typed], {}, "only capital letters"), ([], {}, "Give the key a name"),
+                (["OTHER_KEY"], {"AI_AGENT": "claude-code_2-1-319_agent"}, "A chat can not store a key")]
+    for words, environment, reason in refusals:
+        with when(f"store-key runs with a mistake: {reason}"):
+            terminal = Terminal(home, [store_key, *words], **environment)
+            code = terminal.end()
+        with then("it stops before the prompt, with the fix, and never repeats what was typed"):
+            assert code == 1 and reason in terminal.shown and "store-key" in terminal.shown
+            assert PROMPT not in terminal.shown and typed not in terminal.shown
+            assert ("shell's history" in terminal.shown) == any(typed in word for word in words)
+
+    with when("a script pipes a key in, with no terminal"):
+        piped = home.run([store_key, "OTHER_KEY"], stdin=typed + "\n", check=False)
+    with then("it is refused, and the line for the user's own Terminal is there"):
+        assert piped.returncode == 1 and typed not in piped.stderr + piped.stdout
+        assert "~/.local/state/claude-hub/store-key OTHER_KEY" in piped.stderr
+
+    with when("hub's step, which needs no permission, is asked to run or store something"):
+        answers = [home.step("key", *words, check=False) for words in
+                   (["run", NAME, "--", "touch", "ran"], ["store", NAME], [], ["list", "--", "touch", "ran"])]
+    with then("it has only the list"):
+        assert [answer.returncode for answer in answers] == [1] * 4
+        assert not os.path.exists(os.path.join(home.work, "ran"))
+        assert list(items(home)) == [f"claude-hub/{NAME}"]
+
+
+def test_a_command_never_starts_when_its_key_can_not_be_read(home):
+    with given("a stored key, and a hub that waits 1 second for the keychain, not 30"):
+        home.install()
+        store(home, KEY)
+        path = os.path.join(home.plugin, "parts", "key_store", "key_items.py")
+        with open(path) as handle:
+            text = handle.read()
+        assert text.count("ANSWER_SECONDS = 30\n") == 1
+        with open(path, "w") as handle:
+            handle.write(text.replace("ANSWER_SECONDS = 30\n", "ANSWER_SECONDS = 1\n"))
+        ran = os.path.join(home.work, "ran")
+
+    def refused(words, reason):
+        result = with_key(home, words, ["touch", "ran"])
+        assert result.returncode == 125 and reason in result.stderr and result.stdout == ""
+        assert result.stderr.count("\n") == 1 and not holds(result.stderr, KEY)
+        assert not os.path.exists(ran)
+
+    for mode, reason in (("locked", "security unlock-keychain"), ("cancelled", "closed without a yes"),
+                         ("silent", "no answer in 1 seconds")):
+        with when(f"the keychain is {mode}"):
+            keychain_is(home, mode)
+        with then("with-key says so and the command does not start"):
+            refused([NAME], reason)
+        with and_("store-key does not claim that it stored a key"):
+            code, shown = store(home, "another made up key", "OTHER_KEY")
+            assert code == 1 and "could not check" in shown
+            assert "Stored OTHER_KEY" not in shown and "OTHER_KEY" not in home.state_file("key-names.json")["keys"]
+        with open(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "mode"), "w"):
+            pass
+
+    with when("the keychain says yes to a new key and keeps nothing"):
+        keychain_is(home, "forgetful")
+        code, shown = store(home, "another made up key", "OTHER_KEY")
+        keychain_is(home, "")
+    with then("hub reads it back, finds nothing and says so"):
+        assert code == 1 and "could not check" in shown and "Stored OTHER_KEY" not in shown
+
+    with when("one of two keys is missing, a word is no name, and a -- is forgotten"):
+        refused([NAME, "OTHER_KEY"], "~/.local/state/claude-hub/store-key OTHER_KEY")
+        refused(["made-up-value-1"], "not the name of a key")
+        forgotten = home.run([program(home, "with-key"), NAME, "touch", "ran"], check=False)
+    with then("nothing ran, and the word is not repeated"):
+        assert forgotten.returncode == 125 and "no --" in forgotten.stderr and not os.path.exists(ran)
+        assert "made-up-value-1" not in with_key(home, ["made-up-value-1"], ["true"]).stderr
+
+    for changed in ("typed by hand", "hub1:not base64!", "hub1:"):
+        with when("someone edits the item by hand"):
+            home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json"), {f"claude-hub/{NAME}": changed})
+        with then("hub says how to delete it, and does not show what it holds"):
+            refused([NAME], DELETE + NAME)
+
+    with when("the computer has no security command"):
+        alone = os.path.join(home.root, "python-only")
+        os.makedirs(alone)
+        os.symlink(sys.executable, os.path.join(alone, "python3"))
+        home.env["PATH"] = alone
+    with then("with-key and store-key say so, and nothing runs"):
+        result = subprocess.run([program(home, "with-key"), NAME, "--", "/usr/bin/touch", "ran"], cwd=home.work,
+                                env=home.env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 125 and "no `security` command" in result.stderr and not os.path.exists(ran)
+        terminal = Terminal(home, [program(home, "store-key"), NAME])
+        assert terminal.end() == 1 and "no `security` command" in terminal.shown
+
+
+def test_a_user_who_stores_no_key_pays_nothing(home):
+    with when("hub is installed, a chat starts and runs a command, and the user checks the setup"):
+        home.install()
+        home.send("claude_code", "SessionStart", dict(load_fixture("claude_code", "SessionStart.json"),
+                                                              cwd=home.work))
+        assert home.hook("claude_code", "PreToolUse", "ls").ran
+        home.step("doctor")
+        listed = home.step("key", "list").stdout
+    with then("nothing asked the keychain, and the list says how to store a first key"):
+        assert calls(home) == []
+        assert "No key is stored" in listed and "~/.local/state/claude-hub/store-key" in listed
+        assert not os.path.exists(os.path.join(home.state, "key-names.json"))
+
+    with when("with-key starts"):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import with_key; "
+                "print([name for name in sys.modules if name.split('.')[0] == 'hub'])")
+        loaded = home.run([sys.executable, "-c", code, PART]).stdout
+    with then("it has loaded none of hub's other code"):
+        assert loaded == "[]\n"
+
+
+@pytest.mark.parametrize("part_is_on", [True, False])
+def test_the_programs_follow_the_switch_and_the_keys_stay_the_users(home, part_is_on):
+    with given("two stored keys"):
+        home.install()
+        store(home, KEY)
+        store(home, "another made up key", "OTHER_KEY")
+        programs = [program(home, "store-key"), program(home, "with-key")]
+        assert [os.path.realpath(path).startswith(os.path.realpath(home.plugin)) for path in programs] == [True, True]
+
+    with when("someone deletes a program's link, and hub applies its settings again"):
+        os.unlink(programs[1])
+        home.step("apply")
+    with then("the link is back, and the part stays on"):
+        assert with_key(home, [NAME], ["sh", "-c", f"echo ${NAME}"]).stdout == f"[{NAME} hidden]\n"
+
+    with when("the user turns the key store off"):
+        home.step("off", "key_store")
+    with then("both programs and the list are gone, and the keys stay"):
+        assert not any(os.path.lexists(path) for path in programs)
+        assert "key_store is off" in home.step("key", "list", check=False).stderr
+        assert len(items(home)) == 2
+
+    if part_is_on:
+        with when("the user says undo that"):
+            home.step("undo")
+        with then("the same key works again, with nothing stored a second time"):
+            assert with_key(home, [NAME], ["true"]).returncode == 0
+            assert all(map(os.path.lexists, programs))
+
+    with when("the user uninstalls hub"):
+        printed = home.step("uninstall").stdout
+    with then("the programs go, the keys stay, and each key has its line that deletes it without hub"):
+        assert not any(os.path.lexists(path) for path in programs) and len(items(home)) == 2
+        assert f"  {DELETE}{NAME}\n" in printed and f"  {DELETE}OTHER_KEY\n" in printed
+        assert sorted(home.state_file("key-names.json")["keys"]) == ["OTHER_KEY", NAME]
+        assert files_with(home, KEY) == [] and not holds(printed, KEY)
+    with and_("those lines work"):
+        home.run((DELETE + NAME).split())
+        assert list(items(home)) == ["claude-hub/OTHER_KEY"]
+
+
+def load_with_key():
+    sys.path.insert(0, PART)
+    try:
+        spec = importlib.util.spec_from_file_location("with_key_under_test", os.path.join(PART, "with_key.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(PART)
+
+
+def test_the_mask_finds_a_key_at_every_cut_and_holds_back_only_the_start_of_one():
+    with given("a mask for two keys that share a text, where one ends with its own first letter"):
+        module = load_with_key()
+        values = {"FIRST_KEY": b"abc-made/up+a", "SECOND_KEY": b"up+another one"}
+        first, second = values.values()
+        texts = {b"x " + first + b" y": b"x [FIRST_KEY hidden] y", b"x " + first[:-1] + b" y": None,
+                 second + b"\n": b"[SECOND_KEY hidden]\n", b"abc-made/up+another one": b"[FIRST_KEY hidden]"}
+        for before in range(3):
+            whole = b"t " + base64.b64encode(b"u" * before + first + b"tail") + b" y"
+            texts[whole] = module.Mask(values).passed(whole, at_end=True)
+            assert b"[FIRST_KEY hidden]" in texts[whole]
+            assert not any(trace in texts[whole] for trace in traces(first.decode()))
+    with then("each text comes out the same, wherever it is cut in two"):
+        for text, expected in texts.items():
+            for cut in range(len(text) + 1):
+                mask = module.Mask(values)
+                assert mask.passed(text[:cut]) + mask.passed(text[cut:]) + mask.passed(b"", at_end=True) \
+                    == (text if expected is None else expected), (text, cut)
+    with and_("a normal log line is shown at once, and only a tail that could become a key waits"):
+        mask = module.Mask(values)
+        assert mask.passed(b"200 OK in 3 ms\n") == b"200 OK in 3 ms\n"
+        assert mask.passed(b"key abc-ma") == b"key "
+        assert mask.passed(b"tter\n") == b"abc-matter\n"
+
+
+def test_the_setup_guard_looks_behind_with_key(home):
+    with given("a hub maintainer's setup, with a new hook in a clone of the config repo"):
+        home.install()
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+        repos = SetupRepos(home)
+        repos.write(repos.second, "hooks/photo_export.sh", "echo export\n")
+        home.git("add", "hooks/photo_export.sh", cwd=repos.second)
+    for start in (program(home, "with-key"), "~/.local/state/claude-hub/with-key",
+                  '"$HOME/.local/state/claude-hub/with-key"'):
+        with when("a chat commits it through with-key"):
+            result = repos.checked(f"{start} GITHUB_TOKEN={NAME} -- git commit -m 'Add the hook'", repos.second)
+        with then("the guard refuses it like the bare command"):
+            assert result.refused and "hooks/photo_export.sh" in result.reason

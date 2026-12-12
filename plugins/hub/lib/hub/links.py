@@ -3,6 +3,7 @@
     ~/.claude/agents/hub-<id>.md        link to parts/<id>/agent.md or its built copy
     ~/.claude/skills/hub-<id>/          link to parts/<id>/skill/ or its built copy
     ~/.claude/output-styles/hub-style.md  link to parts/<id>/style.md or its built copy
+    ~/.local/state/claude-hub/store-key and with-key  links to the key store's two programs
 
 Every entry goes into ~/.local/state/claude-hub/links.json with the part, the
 kind and the type (link, file or folder). hub now makes only links. The file
@@ -18,6 +19,10 @@ moves the user's file to ~/.local/state/claude-hub/held/agents/, and undo moves
 it back. A hub link the user deleted turns its part off, pinned, as if the
 user had turned it off. An old terminal link from an earlier hub is removed
 with the rest of the record.
+
+The key store's two links give its programs a path that stays the same after
+an update. They sit in hub's own state folder, so apply makes a deleted one
+again and turns nothing off.
 
 hub saves the record before and after each step, so an apply that stops
 partway leaves a trace of what it was doing. Before it makes or changes an
@@ -42,6 +47,8 @@ AGENTS_FOLDER_MADE = "agents-folder-made.json"
 PREFIX = "hub-"
 PINNED_KINDS = ("agent", "skill", "style", "bin")
 STYLE_FILE = "hub-style.md"
+# The programs a user or a script starts by a path that stays the same, {part: {name in the state folder: script}}.
+PROGRAMS = {"key_store": {"store-key": "store_key.py", "with-key": "with_key.py"}}
 
 
 class LinkError(ValueError):
@@ -320,6 +327,10 @@ def wanted(tree, resolved, lines):
             shipped = os.path.join(folder, "style.md")
             built, changed = build.build(files.read_text(shipped) or "", part, claude, shipped)
             entries.append(copy_entry("style", part, style_path(), shipped, built, changed))
+        if claude[part.id]["runs"]:
+            for name, script in PROGRAMS.get(part.id, {}).items():
+                entries.append(copy_entry("program", part, files.state_path(name), os.path.join(folder, script),
+                                          None, False))
     files.write_json(files.state_path(CLASHES), {"clashes": found})
     return entries, offers, listing
 
@@ -476,7 +487,7 @@ def reconcile(tree, resolved, lines, held=()):
             lines.append(f"hub left {path} as it is, because it is not a file hub made.")
             listing.pop(entry["part"], None)
             continue
-        if before is not None and not is_own(before):
+        if before is not None and os.path.lexists(path) and not is_own(before):
             lines.append(f"hub left {path} as it is, because it changed since hub made it.")
             listing.pop(entry["part"], None)
             continue

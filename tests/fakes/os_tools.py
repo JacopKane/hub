@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A recording stand-in for launchctl, systemctl, osascript, caffeinate and tmux.
+"""A recording stand-in for launchctl, systemctl, osascript, caffeinate, tmux, security and secret-tool.
 
 Copy it into a folder that comes first on PATH under each tool's name. It
 picks its part by the name it runs as. Every call adds a line
@@ -35,11 +35,21 @@ brings back the window that was in front. A close drops the session from its
 window. With $HUB_FAKE_TOOLS/no-current-window there, iTerm has windows but no
 current window, so `set kept_window to current window` and `select
 kept_window` each stop the script unless a try holds them.
+
+security and secret-tool keep their items in $HUB_FAKE_KEYCHAIN/items.json,
+a folder outside the test home, so a test can search the whole home for a
+key. Their stdin is recorded without the value. A word in
+$HUB_FAKE_KEYCHAIN/mode makes them fail the way the real tools do: locked,
+cancelled, silent (no answer) or forgetful (an add that stores nothing).
+`security -i` exits 0 also when its command failed, reads lines of at most
+4,096 bytes, and `-w` prints a value with unusual characters as hex.
 """
 import json
 import os
 import plistlib
+import re
 import sys
+import time
 
 FOLDER = os.environ["HUB_FAKE_TOOLS"]
 TOOL = os.path.basename(sys.argv[0])
@@ -60,8 +70,13 @@ def save_state(state):
 
 
 stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+shown_stdin = stdin
+if TOOL == "security":
+    shown_stdin = re.sub(r"(?<= -w )\S+", "<value>", stdin)
+elif TOOL == "secret-tool":
+    shown_stdin = "<value>" if stdin else ""
 with open(os.path.join(FOLDER, "calls.jsonl"), "a") as handle:
-    handle.write(json.dumps({"tool": TOOL, "args": ARGS, "stdin": stdin}) + "\n")
+    handle.write(json.dumps({"tool": TOOL, "args": ARGS, "stdin": shown_stdin}) + "\n")
 state = load("state.json", {"launchd": [], "systemd": []})
 
 if TOOL == "launchctl":
@@ -106,7 +121,6 @@ if TOOL == "systemctl":
     sys.exit(0)
 
 if TOOL == "osascript":
-    import re
     import subprocess
     script = " ".join(ARGS) + stdin
     front = load("front.json", None)
@@ -265,6 +279,87 @@ if TOOL == "osascript":
         print("OK")
     else:
         print("OK")
+    sys.exit(0)
+
+if TOOL in ("security", "secret-tool"):
+    KEYCHAIN = os.environ["HUB_FAKE_KEYCHAIN"]
+    ITEMS = os.path.join(KEYCHAIN, "items.json")
+    mode_path = os.path.join(KEYCHAIN, "mode")
+    mode = open(mode_path).read().strip() if os.path.exists(mode_path) else ""
+
+    def fail(text, code):
+        print(f"{TOOL}: {text}", file=sys.stderr)
+        sys.exit(code)
+
+    def items():
+        return json.load(open(ITEMS)) if os.path.exists(ITEMS) else {}
+
+    def save_items(kept):
+        os.makedirs(KEYCHAIN, exist_ok=True)
+        with open(ITEMS, "w") as handle:
+            json.dump(kept, handle)
+
+    def answer_for_a_value():
+        """What the tool does when it needs the value of an item and the keychain does not open."""
+        if mode == "silent":
+            time.sleep(60)
+        if mode == "locked":
+            fail("SecKeychainItemCopyContent: User interaction is not allowed.", 36)
+        if mode == "cancelled":
+            fail("SecKeychainItemCopyContent: User canceled the operation.", 128)
+
+    def option(words, name):
+        return words[words.index(name) + 1] if name in words else None
+
+if TOOL == "security":
+    verb = ARGS[0] if ARGS else ""
+    place = f"{option(ARGS, '-s')}/{option(ARGS, '-a')}"
+    if verb == "-i":
+        commands = [piece for line in stdin.split("\n")
+                    for piece in [line[at:at + 4095] for at in range(0, max(len(line), 1), 4095)] if piece]
+        for command in commands:
+            words = command.split()
+            place = f"{option(words, '-s')}/{option(words, '-a')}"
+            if words[0] != "add-generic-password" or None in (option(words, "-s"), option(words, "-a"),
+                                                              option(words, "-w")):
+                print(f"security: {words[0]}: unknown command", file=sys.stderr)
+                continue
+            answer_for_a_value()
+            if place in items() and "-U" not in words:
+                print("add-generic-password: returned 45", file=sys.stderr)
+            elif mode != "forgetful":
+                save_items(dict(items(), **{place: option(words, "-w")}))
+        sys.exit(0)
+    if verb in ("find-generic-password", "delete-generic-password"):
+        kept = items()
+        if place not in kept:
+            fail("SecKeychainSearchCopyNext: The specified item could not be found in the keychain.", 44)
+        if verb == "delete-generic-password":
+            del kept[place]
+            save_items(kept)
+        elif "-w" in ARGS:
+            answer_for_a_value()
+            value = kept[place]
+            print(value if re.fullmatch(r"[ -~]*", value) else value.encode().hex())
+        else:
+            print('class: "genp"')
+        sys.exit(0)
+    fail(f"{verb}: not a command the fake knows", 2)
+
+if TOOL == "secret-tool":
+    verb, words = (ARGS[0], [word for word in ARGS[1:] if not word.startswith("--")]) if ARGS else ("", [])
+    place = "/".join(words[1::2])  # secret-tool takes attribute and value pairs, such as service and account
+    answer_for_a_value()
+    kept = items()
+    if verb == "store":
+        save_items(kept if mode == "forgetful" else dict(kept, **{place: stdin}))
+    elif verb == "lookup":
+        if place not in kept:
+            sys.exit(1)  # the real tool says nothing
+        print(kept[place], end="")
+    elif verb == "clear":
+        kept.pop(place, None)
+        save_items(kept)
     sys.exit(0)
 
 if TOOL == "tmux":
