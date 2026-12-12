@@ -345,6 +345,41 @@ def test_an_off_from_a_chat_that_still_runs_the_earlier_copy_stays_off(home):
         assert [holds(path, part) for path in (in_first, in_second)] == [None, None]
 
 
+def test_an_entry_taken_out_by_hand_stays_out_when_everything_happens_in_one_second(home):
+    part, by_claude = "knowledge_only", {"by": "model", "value": "off"}
+    with given("a hub whose clock stands still, where the user turned a part off"):
+        at(home, "09:00:00")
+        home.install()
+        home.step_from_mod("off", part)
+    with when("the user takes the entry out by hand, and hub applies twice"):
+        take_out(home, home.user_file, part)
+        home.step("apply")
+        home.step("apply")
+    with then("the part runs, and hub does not put the entry back"):
+        assert holds(home.user_file, part) is None
+        assert home.show("--all")["flags"][part]["runs"]
+    with when("in the same second Claude turns it off in a chat on the earlier copy, and hub applies"):
+        off_in_a_chat_on_the_earlier_copy(home, part)
+        home.step("apply")
+    with then("it is off, stored as Claude's"):
+        assert holds(home.user_file, part) == by_claude
+    with when("the user takes the entry out again, and hub applies twice"):
+        take_out(home, home.user_file, part)
+        home.step("apply")
+        home.step("apply")
+    with then("it stays out"):
+        assert holds(home.user_file, part) is None
+    with when("the last apply named no change, as an earlier hub leaves it, and Claude turns the part off later"):
+        resolved = home.state_file("resolved.json")
+        del resolved["last_change"]
+        home.write_json(os.path.join(home.state, "resolved.json"), resolved)
+        at(home, "09:05:00")
+        off_in_a_chat_on_the_earlier_copy(home, part)
+        home.step("apply")
+    with then("the time tells that it came after, so it is off"):
+        assert holds(home.user_file, part) == by_claude
+
+
 def test_an_off_only_the_history_holds_survives_a_damaged_line_and_a_missing_resolved_file(tmp_path):
     part = "knowledge_only"
     with given("two hubs where the part started off, and only the history holds that Claude switched it off"):
