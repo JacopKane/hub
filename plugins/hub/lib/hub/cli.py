@@ -280,7 +280,7 @@ def main(argv=None):
             else:
                 value = "off" if args.command == "off" else changes.on_value(node)
             notes = []
-            line = changes.set_flag(args.flag, value, scope=args.scope, notes=notes)
+            line = changes.set_flag(args.flag, value, scope=args.scope, notes=notes, ordered=True)
             if node.stage == tree_module.BETA and resolve.is_on(node, value):
                 notes.insert(0, tree_module.BETA_NOTE.format(part=node.part.id))
             changed(args, line, notes, args.flag)
@@ -295,7 +295,8 @@ def main(argv=None):
             else:
                 print(f"You said no to {args.part}. It stays off. {textview.UNDO_LINE}")
         elif args.command == "undo":
-            line = changes.undo(line_id=args.id)
+            notes = []
+            line = changes.undo(line_id=args.id, notes=notes)
             if args.json:
                 print_json({"undid": line})
             elif line.get("action") == "take_offer":
@@ -304,6 +305,7 @@ def main(argv=None):
                 print(f"the offer of {line['part']} is back")
             else:
                 print(f"restored {line['flag']} to {json.dumps(line['old'], ensure_ascii=False)}")
+                print_lines(notes)
         elif args.command == "history":
             listed = history.recent(history.lines())
             if args.json:

@@ -1,7 +1,7 @@
 """self_update: Claude Code's background auto-update, turned on for hub's own marketplace.
 
-    stand_down(lines)               at apply, before resolving: the user's own choice turns the part off
-    follow(data, lines, stood)      at apply, after resolving: write the value that fits the part
+    stand_down(lines, ordered)      at apply, before resolving: the user's own choice turns the part off
+    follow(data, lines, stood, ...) at apply, after resolving: write the value that fits the part
     take_line()                     at a chat start: the line for the user, once
     restore(lines)                  at uninstall: turn off what hub turned on
 
@@ -16,14 +16,22 @@ takes its true back, removing the value is not enough, because the copied true
 would keep the updates on. So hub writes false instead. self_update.json in
 hub's state remembers each value hub wrote, per settings file and marketplace,
 so hub knows its own false from the user's. A missing value is no choice,
-because a second `claude plugin marketplace add` drops it.
+because a second `claude plugin marketplace add` drops it. A false of the user's
+gives way only to a "turn on self_update" said now. An `on` in hub.json is not
+enough, because it outlives an uninstall and the record does not.
 
 hub finds its marketplace by the folder this copy runs from. A hub from a
 local folder, or one loaded with --plugin-dir, has nothing to update, so hub
 leaves everything as it is. An entry never ends up without its source, because
-Claude Code ignores such an entry.
+Claude Code ignores such an entry. And hub turns updates on only where the entry
+names the same place as Claude Code's record.
+
+autoUpdate counts for the whole marketplace. So where the marketplace offers
+other plugins too, or hub cannot read what it offers, hub waits for the user's
+order.
 """
 import os
+import re
 import sys
 
 from . import files, history, keys, resolve, settings
@@ -32,12 +40,17 @@ PART = "self_update"
 RECORD = "self_update.json"
 DECLARED = "extraKnownMarketplaces"
 UPDATING_SOURCES = ("github", "git", "url")  # the kinds Claude Code downloads
+GITHUB_ADDRESS = re.compile(r"(?:https://|ssh://git@|git@)github\.com[/:]", re.IGNORECASE)
+MANIFEST = os.path.join(".claude-plugin", "marketplace.json")  # where a source without a path has it
 # Each of these keeps Claude Code from updating plugins by itself.
 OPT_OUT = ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
 FORCE = "FORCE_AUTOUPDATE_PLUGINS"  # with this one set, Claude Code updates plugins in spite of the others
 MANAGED_FOLDER = "/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code"
 MISSING = keys.MISSING
 ON_LINE = f'hub now updates itself through Claude Code. Say "turn off {PART}" to stop it.'
+OTHERS_LINE = " Any other plugins you have from the marketplace {name} now update by themselves too."
+WAITS_LINE = ("hub turned on auto-update for its marketplace, but {variable} is set, so Claude Code updates no plugin "
+              "until you unset it.")
 VARIABLE_LINE = f'{{variable}} is set, so {PART} is now off. Unset it and say "turn on {PART}" to bring it back.'
 OFF_LINE = f"Auto-update is off for hub's marketplace in {{path}}, so {PART} is now off and your value stays. "
 BACK = f'Say "turn on {PART}" to bring it back.'
@@ -46,6 +59,7 @@ USERS_TRUE_LINE = ("Claude Code still updates hub by itself, because you turned 
                    "auto-update for {name} in /plugin under Marketplaces.")
 LEFT_OFF_LINE = (f"hub left auto-update off for its marketplace in {{path}}. If you install hub again, say "
                  f'"turn on {PART}" to let it update itself.')
+NOT_WRITTEN_LINE = "hub could not write {path}, so {key} stays as it is."
 
 
 def read_object(path):
@@ -72,6 +86,21 @@ def updates_from(source):
     return isinstance(source, dict) and source.get("source") in UPDATING_SOURCES
 
 
+def place(source):
+    """What tells where a source points, or None when hub cannot tell. Spellings of one GitHub repo give the same."""
+    kind = source["source"]
+    address = source.get("repo" if kind == "github" else "url")
+    if not isinstance(address, str):
+        return None
+    if kind == "github":
+        address = "https://github.com/" + address
+    if kind != "url":
+        address = address.rstrip("/").removesuffix(".git")
+        if GITHUB_ADDRESS.match(address):
+            address = GITHUB_ADDRESS.sub("github.com/", address, count=1).lower()
+    return kind == "url", address, source.get("ref") or None, source.get("path") or None
+
+
 def own_marketplace():
     """The marketplace this copy of hub was installed from, or None when Claude Code does not update it.
 
@@ -88,6 +117,18 @@ def own_marketplace():
             if updates_from(known_entry(known_file, name).get("source")):
                 return {"name": name, "file": keys.settings_file(), "known_file": known_file}
     return None
+
+
+def offers_only_hub(marketplace):
+    """Whether the marketplace's manifest lists one plugin, which is hub. False when hub cannot read it."""
+    entry = known_entry(marketplace["known_file"], marketplace["name"])
+    path = entry.get("installLocation")
+    if not isinstance(path, str):
+        return False
+    if os.path.isdir(path):  # else the manifest itself, as for a url source
+        path = os.path.join(path, str(entry["source"].get("path") or MANIFEST))
+    plugins = read_object(path).get("plugins")
+    return isinstance(plugins, list) and len(plugins) == 1
 
 
 def declared_entry(data, name):
@@ -132,20 +173,47 @@ def record_of(records, marketplace):
 
 
 def put(data, marketplace, value):
-    """Set autoUpdate in a settings file's data. False when the entry is in a shape hub leaves alone.
+    """Set autoUpdate in a settings file's data. False when the entry is one hub leaves alone.
 
-    An entry with no source gets the one Claude Code recorded.
+    An entry with no source gets the one Claude Code recorded. One whose source names another place than that
+    record never gets true.
     """
     marketplaces = data.setdefault(DECLARED, {})
     entry = marketplaces.setdefault(marketplace["name"], {}) if isinstance(marketplaces, dict) else None
     if not isinstance(entry, dict):
         return False
-    source = entry.get("source", known_entry(marketplace["known_file"], marketplace["name"]).get("source"))
+    recorded = known_entry(marketplace["known_file"], marketplace["name"]).get("source")
+    source = entry.get("source", recorded)
     if not updates_from(source):
+        return False
+    if value is True and (place(source) is None or place(source) != place(recorded)):
         return False
     entry["source"] = source
     entry["autoUpdate"] = value
     return True
+
+
+def save(path, name, data, indent, records, before, lines):
+    """Write a settings file, with hub's record first, so a value of hub's is never taken for the user's.
+
+    False when hub cannot write there. The record is then the one from before, and one line says so.
+    """
+    write_records(records)
+    try:
+        keys.save(path, data, indent)
+    except OSError:
+        write_records(before)
+        lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
+        return False
+    return True
+
+
+def on_line(marketplace):
+    """What the user reads after hub wrote true."""
+    variable = opt_out_variable()
+    if variable:
+        return WAITS_LINE.format(variable=variable)
+    return ON_LINE + ("" if offers_only_hub(marketplace) else OTHERS_LINE.format(name=marketplace["name"]))
 
 
 # the user's own choice
@@ -172,8 +240,8 @@ def other_settings_files():
 def users_no(marketplace, by_hand):
     """(line, reason) when the user keeps updates off, else None.
 
-    by_hand is whether the user turned the part on in hub. Then only a false that came after hub wrote
-    its true counts, because the others were there when the user gave that order.
+    by_hand is whether hub.json holds an on for the part. The variables then do not count. A false still does,
+    unless hub replaced it at the user's order, or it ranks above the user's settings and was there at that order.
     """
     name = marketplace["name"]
     try:
@@ -186,29 +254,30 @@ def users_no(marketplace, by_hand):
         return VARIABLE_LINE.format(variable=variable), f"{variable} is set"
     wrote = record.get("value", MISSING)
     known = auto_update(known_entry(marketplace["known_file"], name))
+    users_true = wrote is MISSING and (current is True or (current is MISSING and known is True))
     path = None
     # After hub wrote false, a false in either file is hub's own or Claude Code's copy of it.
-    if wrote is True or (wrote is MISSING and not by_hand):
-        if is_no(current):
-            path = marketplace["file"]
-        elif is_no(known) and not record.get("known_was_off"):
-            path = marketplace["known_file"]
+    if wrote is not False and is_no(current):
+        path = marketplace["file"]
+    elif wrote is not False and is_no(known) and not users_true and not record.get("known_was_off"):
+        path = marketplace["known_file"]
     if path:
         return OFF_LINE.format(path=path) + BACK, f"autoUpdate is off in {path}"
-    for path in () if by_hand else other_settings_files():
+    for path in () if by_hand and (users_true or wrote is not MISSING) else other_settings_files():
         if is_no(auto_update(declared_entry(read_object(path), name))):
             return OFF_LINE.format(path=path) + BACK_ELSEWHERE, f"autoUpdate is off in {path}"
     return None
 
 
-def stand_down(lines):
+def stand_down(lines, ordered=False):
     """Turn the part off, pinned, when the user keeps updates off. See keys.stand_down for the same step on a key.
 
+    ordered is whether the user has just said to turn the part on. Nothing they set before stands against that.
     Returns "waits" when setup has not run yet, so hub writes nothing until setup's own apply. Returns
     "off" when it turned the part off, else None.
     """
     marketplace = own_marketplace()
-    if marketplace is None:
+    if marketplace is None or ordered:
         return None
     path = files.user_settings_path()
     data = settings.read(path) or settings.empty()
@@ -231,22 +300,23 @@ def stand_down(lines):
 
 # hub's own value
 
-def follow(data, lines, stood=None, ran_before=False, in_setup=False):
+def follow(data, lines, stood=None, ran_before=False, in_setup=False, ordered=False, answered=False):
     """While the part runs, autoUpdate is true. Off, hub's own true becomes false.
 
-    ran_before is whether the part ran at the last apply. Setup's summary always says the line.
+    ran_before is whether the part ran at the last apply. Setup's summary always says the line. ordered is as in
+    stand_down, and answered is whether the user reads lines in an answer.
     """
     if stood == "waits":
         return
     if data["tools"]["claude_code"]["flags"].get(PART, {}).get("runs"):
-        turn_on(lines, in_setup)
+        turn_on(lines, in_setup, ordered, answered)
         return
     turn_off(lines, keys.unreadable_line)
     if ran_before and stood is None:
         name_users_true(lines)
 
 
-def turn_on(lines, in_setup):
+def turn_on(lines, in_setup, ordered, answered):
     marketplace = own_marketplace()
     if marketplace is None:
         return
@@ -265,36 +335,40 @@ def turn_on(lines, in_setup):
     if record and record.get("known_was_off") and not is_no(known):
         del record["known_was_off"]  # Claude Code has copied hub's true, so a false there is a new choice
         write_records(records)
+    elif record and ordered and is_no(known):
+        record["known_was_off"] = True
+        write_records(records)
     if current is True or (current is MISSING and wrote is MISSING and known is True):
         if wrote is False:
             write_records([item for item in records if item is not record])  # the user turned it on since
         elif wrote is True and in_setup:
-            lines.append(ON_LINE)
+            lines.append(on_line(marketplace))
             if record.pop("line_waits", False):
                 write_records(records)
         return
+    stored = settings.entry(settings.read(files.user_settings_path()) or settings.empty(), PART)
+    # The record shows that a stored on is an order hub has acted on, and not one from before an uninstall.
+    if not (ordered or (stored and record) or offers_only_hub(marketplace)):
+        return
     if not put(data, marketplace, True):
         return
-    first = wrote is not True
-    # A user who turned the part on by hand reads the line in that answer.
-    unasked = settings.entry(settings.read(files.user_settings_path()) or settings.empty(), PART) is None
+    first, before = wrote is not True or ordered, records
     if first:
         records = [item for item in records if item is not record]
         records.append({**marketplace, "value": True, **({"known_was_off": True} if is_no(known) else {}),
-                        **({"line_waits": True} if unasked and not in_setup else {})})
-        write_records(records)
-    keys.save(path, data, indent)
-    if first:
-        lines.append(ON_LINE)
-        if unasked:
-            add_summary_entry()
+                        **({} if answered or in_setup else {"line_waits": True})})
+    if save(path, name, data, indent, records, before, lines) and first:
+        line = on_line(marketplace)
+        lines.append(line)
+        if not answered:
+            add_summary_entry(line)
 
 
 def turn_off(lines, unreadable_line):
     """Write false wherever hub's own true still keeps updates on. Every other value there is the user's."""
     records = read_records()
     kept = []
-    for record in records:
+    for position, record in enumerate(records):
         name, path = record["name"], record["file"]
         try:
             data, indent = keys.load(path)
@@ -308,9 +382,10 @@ def turn_off(lines, unreadable_line):
         copied = auto_update(known_entry(record["known_file"], name)) is True
         if (current is True and record["value"] is True) or (current is MISSING and copied):
             if put(data, record, False):
-                kept.append({"name": name, "file": path, "known_file": record["known_file"], "value": False})
-                write_records(kept + [item for item in records if item not in kept and item is not record])
-                keys.save(path, data, indent)
+                written = {"name": name, "file": path, "known_file": record["known_file"], "value": False}
+                later = records[position + 1:]
+                saved = save(path, name, data, indent, [*kept, written, *later], [*kept, record, *later], lines)
+                kept.append(written if saved else record)
         elif is_no(current) and record["value"] is False:
             kept.append(record)
     if kept != records:
@@ -359,14 +434,14 @@ def take_line():
         del record["line_waits"]
         write_records(records)
     from . import tuner  # only this step needs it
-    return ON_LINE if tuner.not_on_the_band([{"id": f"update:{PART}"}]) else ""
+    return on_line(marketplace) if tuner.not_on_the_band([{"id": f"update:{PART}"}]) else ""
 
 
-def add_summary_entry():
+def add_summary_entry(line):
     """Give the part's entry in the update summary, which the band shows, the whole line."""
     path = files.state_path("update-summary.json")
     summary = files.read_json(path, {"changes": []})
-    entry = {"id": PART, "value": "on", "since": resolve.now(), "text": ON_LINE}
+    entry = {"id": PART, "value": "on", "since": resolve.now(), "text": line}
     summary["changes"] = [change for change in summary.get("changes", []) if change.get("id") != PART] + [entry]
     files.write_json(path, summary)
 

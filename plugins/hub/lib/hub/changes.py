@@ -14,7 +14,7 @@ import copy
 import json
 import os
 
-from . import apply, files, history, links, protect, resolve, settings, tree as tree_module
+from . import apply, files, history, links, protect, resolve, self_update, settings, tree as tree_module
 
 
 class ChangeError(ValueError):
@@ -104,11 +104,13 @@ def drops_default(node, value, by):
 
     The user's own values are always stored, as pins. So is every "off" and a
     model the user asked Claude for, so a release that moves the default does
-    not move them. Any other value stays only when it differs from the default.
+    not move them. So is self_update's "on", because it stands over the user's
+    opt-out variables. Any other value stays only when it differs from the
+    default.
     """
     if by == "user" or value == "off":
         return False
-    return not (by == "model" and node.name in MODEL_CHOICES)
+    return not (by == "model" and (node.name in MODEL_CHOICES or node.id == self_update.PART))
 
 
 def planned(data, node, value, by):
@@ -205,13 +207,14 @@ def check_change(tree, node, value, by, scope, path, place, resolved_tools):
 
 
 def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cwd=None, reason="", undoes=None,
-             repo=None, notes=None, expected=ANY):
+             repo=None, notes=None, expected=ANY, ordered=False):
     """Write one value and apply. Returns the history line, or None when nothing changed.
 
     A project or local value needs a git repo: the one given, or else the one
     that holds cwd. The lines apply prints go into notes, when it is a list.
     When expected is given, the scope must still hold that value under the
-    lock. Otherwise nothing is written.
+    lock. Otherwise nothing is written. ordered is whether the user has just
+    named this flag and value, which an undo or a pin does not.
     """
     tree = tree_module.load(files.PARTS_DIR)
     node = tree.get(flag_id)
@@ -249,7 +252,7 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         settings.write(path, data)
         line = history.add(flag_id, scope, old, value, by, door, reason, undoes, repo)
         acted_on(flag_id)
-        lines = apply.run(tree)
+        lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None)
     if notes is not None:
         notes.extend(lines)
     return line
@@ -309,12 +312,13 @@ def take_offer(part_id, door=history.STEP_DOOR, notes=None):
     return line
 
 
-def undo(door=history.STEP_DOOR, cwd=None, line_id=None):
+def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
     """Restore the old value of a change, pinned, in the repo it changed.
 
     With no id it undoes the newest change. When the change took an offer to
     switch, the user's file goes back. When it said no to an offer, the offer
-    comes back.
+    comes back. The lines apply prints after a change of a value go into
+    notes, when it is a list.
     """
     if line_id is None:
         line = history.last_undoable()
@@ -352,5 +356,6 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None):
     # Undo only while the flag still holds what this change set. Otherwise an older line
     # would overwrite a newer change.
     set_flag(line["flag"], line["old"], by="user", scope=line.get("scope", "user"), door=door, cwd=cwd,
-             reason=f"undo of {line['id']}", undoes=line["id"], repo=line.get("repo"), expected=line["new"])
+             reason=f"undo of {line['id']}", undoes=line["id"], repo=line.get("repo"), expected=line["new"],
+             notes=notes)
     return line

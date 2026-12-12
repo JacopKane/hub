@@ -112,7 +112,12 @@ def setup_run():
         in_setup = False
 
 
-def run(tree=None):
+def run(tree=None, ordered=None, answered=False):
+    """Returns the lines for the user.
+
+    ordered is the flag the user has just said to turn on or set, if any. answered is whether they read the lines
+    in the answer to a change they asked for.
+    """
     if uninstall.is_out():
         return [uninstall.OUT]
     if replaced():
@@ -132,14 +137,15 @@ def run(tree=None):
         held.add(REMOTE_KEY)
     if keys.stand_down(BREW_KEY, "1", BREW_PART, lines, BREW_OPT_OUT):
         held.add(BREW_KEY)
-    own_updates = self_update.stand_down(lines)
+    updates_ordered = ordered == self_update.PART
+    own_updates = self_update.stand_down(lines, updates_ordered)
     tree = tree or tree_module.load(files.PARTS_DIR)
     data = resolve.apply(tree, write=False)
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
     set_brew_update(data, lines, held)
-    self_update.follow(data, lines, own_updates, self_update.PART in ran_before, in_setup)
+    self_update.follow(data, lines, own_updates, self_update.PART in ran_before, in_setup, updates_ordered, answered)
     slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:
