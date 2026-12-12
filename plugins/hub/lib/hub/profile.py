@@ -3,12 +3,17 @@
     {"version": 1, "this_machine": "laptop",
      "machines": {"laptop": {"host", "os", "use", "sign_in", "tools", "terminal", "synced_folders"}},
      "repos": {"~/code/app": {"remote", "ci", "compose"}},
+     "user_background": "nurse, 12 years",
      "mcp_servers": [...], "own_rules": [...], "own_agents": [...], "pins": ["machines.laptop.use"]}
 
 A fact the user typed is pinned, and a scan or the tuner never changes it.
 Conditions in part.json read the profile through view(), which also puts
 this machine's facts at the top, such as profile.tools.claude_code, and counts
 the machines.
+
+user_background is the one fact about the person, their field and experience,
+so questions fit them. Setup takes it from the user's own rules, or asks. It
+reaches each chat's start text (see slots.py), and no log holds it.
 """
 import copy
 
@@ -17,6 +22,8 @@ from . import files
 VERSION = 1
 MACHINE_FACTS = ("host", "os", "tools", "terminal", "sign_in", "synced_folders")
 LIST_FACTS = ("mcp_servers", "own_rules", "own_agents")
+USER_BACKGROUND = "user_background"
+MAX_BACKGROUND = 120
 
 
 class ProfileError(ValueError):
@@ -93,10 +100,26 @@ def set_fact(path, value, by="user"):
         raise ProfileError(f"the user set {path}, so only the user changes it")
     old = get(data, path)
     put(data, path, value)
-    if by == "user" and path not in data.setdefault("pins", []):
-        data["pins"].append(path)
+    if by == "user":
+        pin(data, path)
     write(data)
     return old, value
+
+
+def pin(data, path):
+    if path not in data.setdefault("pins", []):
+        data["pins"].append(path)
+
+
+def one_line_background(value):
+    """The background as one short printable line with no double quote, or "" when there is none to show.
+
+    The start text quotes it, so it must not be able to end the quote or start a line of its own.
+    """
+    if not isinstance(value, str):
+        return ""
+    line = " ".join(value.replace('"', "'").split())
+    return "".join(character for character in line if character.isprintable())[:MAX_BACKGROUND].strip()
 
 
 def machine(data):

@@ -666,3 +666,170 @@ def test_every_text_names_an_agent_by_the_name_in_its_agent_file():
                         found += [(file, line) for line in handle.read().splitlines() if re.search(r"hub-\w+ agent", line)]
     with then("none calls an agent hub-<id>, which is not its name"):
         assert not found, found
+
+
+# The user's background, which fits questions to them
+
+BACKGROUND_QUESTION = {"id": "background", "text": "What do you work in?", "options": [
+    {"label": "Software", "does": "Questions name the mechanism.", "user_background": "works in software",
+     "flags": {"chat_names": "off"}},
+    {"label": "Health care", "does": "Questions about code use plain words.", "user_background": "works in health care"}]}
+
+
+def plain_question(number):
+    return {"id": f"use{number}", "text": f"Question {number}?", "options": [
+        {"label": "work", "does": "Work only.", "machine": {"use": "work"}}]}
+
+
+def answer_file(home, questions, **facts):
+    path = os.path.join(home.root, "answer.json")
+    home.write_json(path, {"profile": {"this_machine": "laptop", **facts}, "questions": questions})
+    return path
+
+
+def asked_topics(dialog):
+    return [question["topic"] for question in dialog["questions"]]
+
+
+def files_holding(home, words):
+    """Every file under the config and state folders that holds these words, by its name."""
+    found = set()
+    for folder in (home.config, home.state):
+        for root, _folders, names in os.walk(folder):
+            for name in names:
+                with open(os.path.join(root, name), errors="replace") as handle:
+                    if words in handle.read():
+                        found.add(os.path.relpath(os.path.join(root, name), folder))
+    return found
+
+
+def test_setup_takes_the_background_from_the_users_rules_and_never_changes_one_the_user_set(home):
+    with given("a first run where the user's own rules say what they do, so the agent's answer holds it, and the "
+               "agent asks for it anyway"):
+        work_laptop(home)
+        home.install()
+        session_start(home)
+        path = answer_file(home, [BACKGROUND_QUESTION, plain_question(1), plain_question(2), plain_question(3)],
+                           user_background="  structural engineer,\n 15 years ")
+    with when("hub makes the dialog"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+    with then("it leaves that question out before it counts, so the three others still fit the limit"):
+        assert asked_topics(dialog) == ["use1", "use2", "use3", "remote_control"]
+    with when("the user answers none of them"):
+        summary = setup(home, "--reply", "{}").stdout
+    with then("the profile holds the background, not pinned, and the summary says so and how to change it"):
+        assert profile(home)["user_background"] == "structural engineer, 15 years"
+        assert "user_background" not in profile(home).get("pins", [])
+        [line] = [line for line in summary.splitlines() if "structural engineer, 15 years" in line]
+        assert "on this machine" in line and "each new chat" in line and "Tell Claude" in line
+    with and_("the next chat gets it, and no log or other file holds it beside the profile and the start text"):
+        assert '"structural engineer, 15 years"' in home.show()["start_text"]
+        assert {name for name in files_holding(home, "structural engineer")
+                if not name.startswith("slots" + os.sep)} == {"profile.json"}
+    with when("the rules say something new and setup runs again"):
+        setup(home, "--answer", answer_file(home, [], user_background="bridge inspector"))
+        setup(home, "--reply", "{}")
+    with then("the profile follows the rules"):
+        assert profile(home)["user_background"] == "bridge inspector"
+    with when("the rules say nothing any more, and the agent asks for it"):
+        dialog = json.loads(setup(home, "--answer", answer_file(home, [BACKGROUND_QUESTION])).stdout)
+        setup(home, "--reply", "{}")
+    with then("hub does not ask for what it already knows, and keeps it"):
+        assert asked_topics(dialog) == ["remote_control"]
+        assert profile(home)["user_background"] == "bridge inspector"
+    with when("the user sets their own words, and setup and a scan run again with another answer"):
+        home.step("profile", "set", "user_background", "teacher, 8 years")
+        dialog = json.loads(setup(home, "--answer", answer_file(
+            home, [BACKGROUND_QUESTION], user_background="software engineer")).stdout)
+        summary = setup(home, "--reply", "{}").stdout
+        home.step("profile", "scan")
+    with then("setup asks nothing about it, says nothing about it and keeps the user's words"):
+        assert asked_topics(dialog) == ["remote_control"]
+        assert "software engineer" not in summary and "teacher" not in summary
+        assert profile(home)["user_background"] == "teacher, 8 years"
+    with and_("no log holds the user's words, and the switch skill says that undo does not bring the old ones back"):
+        assert {name for name in files_holding(home, "teacher, 8 years")
+                if not name.startswith("slots" + os.sep)} == {"profile.json"}
+        with open(os.path.join(PLUGIN, "skills", "switch", "SKILL.md")) as handle:
+            [line] = [line for line in handle if "profile set user_background" in line]
+        assert "`undo` does not cover this" in line
+    with when("the user empties it, and setup runs once more"):
+        home.step("profile", "set", "user_background", "")
+        dialog = json.loads(setup(home, "--answer", answer_file(home, [BACKGROUND_QUESTION])).stdout)
+        setup(home, "--reply", "{}")
+    with then("hub takes that as a wish to say nothing, and does not ask again"):
+        assert asked_topics(dialog) == ["remote_control"] and profile(home)["user_background"] == ""
+    with when("the user sets it to nothing at all, and setup runs again"):
+        home.step("profile", "set", "user_background", "null")
+        dialog = json.loads(setup(home, "--answer", answer_file(home, [BACKGROUND_QUESTION])).stdout)
+        setup(home, "--reply", "{}")
+    with then("that is the user's choice too, so hub still does not ask"):
+        assert asked_topics(dialog) == ["remote_control"] and "user_background" not in profile(home)
+
+
+def test_setup_asks_for_the_background_only_inside_its_limit_and_keeps_the_users_answer(home):
+    with given("a first run where nothing says what the user does, and the agent asks four questions"):
+        work_laptop(home)
+        home.install()
+        session_start(home)
+        path = answer_file(home, [BACKGROUND_QUESTION, plain_question(1), plain_question(2), plain_question(3)])
+    with when("hub makes the dialog"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+    with then("it asks for the background as one of the three, with a skip"):
+        assert asked_topics(dialog) == ["background", "use1", "use2", "remote_control"]
+        assert [option["label"] for option in dialog["questions"][0]["options"]] == ["Software", "Health care", "Skip"]
+    with when("the user skips it"):
+        setup(home, "--reply", replies(dialog, {"background": "Skip"}))
+    with then("the profile says nothing about them, and the start text has the rule with no line"):
+        assert "user_background" not in profile(home)
+        assert "hub's profile describes the user" not in home.show()["start_text"]
+    with when("setup runs again, and the user types skip in their own letters, or the reply holds a list"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+        odd = setup_refused(home, replies(dialog, {"background": ["pilot"]}))
+        setup(home, "--reply", replies(dialog, {"background": " skip "}))
+    with then("the typed skip is a skip, and the list is refused"):
+        assert "has no option" in odd and "user_background" not in profile(home)
+    with when("setup runs again and the user picks Software"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+        setup(home, "--reply", replies(dialog, {"background": "Software"}))
+    with then("the profile holds that option's words, pinned, and the option changed no flag, so no log names it"):
+        assert profile(home)["user_background"] == "works in software"
+        assert "user_background" in profile(home)["pins"]
+        assert "chat_names" not in home.settings()["flags"]
+    with when("the user takes it out, and setup asks another time, and they type their own answer"):
+        data = profile(home)
+        data.pop("user_background")
+        data["pins"].remove("user_background")
+        home.write_json(os.path.join(home.config, "profile.json"), data)
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+        refused = setup_refused(home, replies(dialog, {"use1": "my own words"}))
+        setup(home, "--reply", replies(dialog, {"background": "pilot, 5 years"}))
+    with then("their words are the background, while other questions still take only their options"):
+        assert profile(home)["user_background"] == "pilot, 5 years"
+        assert "user_background" in profile(home)["pins"]
+        assert "has no option" in refused
+    with when("the tuner agent's file is read, and the user turns the rule off"):
+        agent = os.path.join(home.root, ".claude", "agents", "hub-tuner.md")
+        told = open(agent).read()
+        home.step("off", "working_rules.questions.fit_the_user")
+    with then("the agent was told to take the background from the rules and never guess, and now it is not told"):
+        assert "user_background" in told and "Never guess it" in told
+        assert "user_background" not in open(agent).read()
+    with when("the agent sends a background and the question all the same"):
+        home.step("profile", "set", "user_background", "")
+        data = profile(home)
+        data.pop("user_background")
+        data["pins"].remove("user_background")
+        home.write_json(os.path.join(home.config, "profile.json"), data)
+        sent = [json.loads(setup(home, "--answer", answer_file(home, [BACKGROUND_QUESTION], **facts)).stdout)
+                for facts in ({}, {"user_background": "baker"})]
+        summary = setup(home, "--reply", "{}").stdout
+    with then("setup asks nothing, keeps nothing and says nothing about it while the rule is off"):
+        assert [asked_topics(dialog) for dialog in sent] == [["remote_control"]] * 2
+        assert "baker" not in summary and "user_background" not in profile(home)
+
+
+def setup_refused(home, reply):
+    refused = home.step("setup", "--reply", reply, check=False)
+    assert refused.returncode != 0
+    return refused.stdout + refused.stderr
