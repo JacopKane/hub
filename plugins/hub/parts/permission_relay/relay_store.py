@@ -70,6 +70,8 @@ AGENT_TASKS = ("subagent", "workflow")
 REPORT_TOOLS = ("Agent", "Task", "SubagentHandback")
 # The input fields that say how to run a call and not what it does.
 HOW_TO_RUN = ("description", "timeout", "run_in_background")
+# The tools those fields belong to. In another tool, such as one that writes an issue, a description is the content.
+COMMAND_TOOLS = ("Bash", "Monitor")
 ID = re.compile(r"[0-9a-f]{16}\Z")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, such as a colour or a cleared screen
                   r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, such as a window title, to BEL or ST
@@ -166,10 +168,10 @@ def preview(tool_input):
     return clean(json.dumps(tool_input, ensure_ascii=False, sort_keys=True, default=str))
 
 
-def call_hash(tool_input):
-    """A hash of the call without the fields that only say how to run it, so a repeat with another description is
-    the same call."""
-    if isinstance(tool_input, dict):
+def call_hash(tool, tool_input):
+    """A hash of the call. A command's leaves out the fields that only say how to run it, so a repeat with another
+    description is the same call."""
+    if tool in COMMAND_TOOLS and isinstance(tool_input, dict):
         tool_input = {name: value for name, value in tool_input.items() if name not in HOW_TO_RUN}
     return input_hash(tool_input)
 
@@ -317,13 +319,16 @@ def add(kind, hook_input, reason=""):
                       start=chat.get("start"), at=now(), seq=time.monotonic_ns())
         if kind == BLOCK:
             rule = RULE.match(str(reason))
-            refusal = {"agent": agent, "call": call_hash(tool_input), "preview": record["preview"],
+            refusal = {"agent": agent, "call": call_hash(tool, tool_input), "preview": record["preview"],
                        "went_on": False, "agent_ended": False, "no_verdict": no_verdict(reason), "told": False,
                        "rule": rule.group() if rule else ""}
             others = []
             for other in record.get("refusals") or []:
                 if (other["agent"], other["call"]) == (agent, refusal["call"]):
-                    refusal["told"] = other["told"]
+                    # A retry without a verdict leaves the refusal as it was. A refusal after one is news.
+                    if refusal["no_verdict"]:
+                        refusal.update(no_verdict=other["no_verdict"], rule=other["rule"])
+                    refusal["told"] = other["told"] and refusal["no_verdict"] == other["no_verdict"]
                 else:
                     others.append(other)
             record.update(reason=clean(reason), stopped_at=None, refusals=capped(others + [refusal]))
@@ -351,9 +356,11 @@ def no_verdict(reason):
 
 
 def capped(refusals):
-    """The newest PER_BLOCK refusals. The ones that hold up no thread go first, so they never push out one that does."""
+    """The newest PER_BLOCK refusals. The ones the coordinator was told about go first, then the others that hold up
+    no thread, so they never push out one that does."""
     while len(refusals) > PER_BLOCK:
-        oldest = next((refusal for refusal in refusals if refusal["went_on"] or refusal["no_verdict"]), refusals[0])
+        past = [refusal for refusal in refusals if refusal["went_on"] or refusal["no_verdict"]]
+        oldest = next((refusal for refusal in past if refusal["told"]), (past or refusals)[0])
         refusals = [refusal for refusal in refusals if refusal is not oldest]
     return refusals
 
@@ -376,7 +383,7 @@ def call_ran(session, agent, tool, tool_input):
 
     The main thread takes over the refusals of a subagent that ended.
     """
-    hashed, call = input_hash(tool_input), call_hash(tool_input)
+    hashed, call = input_hash(tool_input), call_hash(tool, tool_input)
     is_report = tool in REPORT_TOOLS or bool(agent) and tool == "SendMessage"
 
     def change(record):

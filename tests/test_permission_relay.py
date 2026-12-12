@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -113,7 +114,11 @@ class Relay:
         return self.chats.send(name, "PostToolUse", tool, tool_input, **extra)
 
     def failed(self, name, tool, tool_input):
-        """A call started and failed, such as a test command with a failing test."""
+        """A call started and failed, such as a test command with a failing test. Claude Code starts the hook only
+        for the tools the hooks file names."""
+        with open(os.path.join(self.home.plugin, "hooks", "hooks.json")) as handle:
+            matchers = [group["matcher"] for group in json.load(handle)["hooks"]["PostToolUseFailure"]]
+        assert any(matcher == "" or re.fullmatch(matcher, tool) for matcher in matchers), f"no hook runs for {tool}"
         return self.chats.send(name, "PostToolUseFailure", tool, tool_input, error="Exit code 1", is_interrupt=False)
 
     def event(self, name, event, **extra):
@@ -539,6 +544,54 @@ def test_hub_gets_one_quiet_line_for_a_refused_call_its_chat_never_did_later(hom
         relay.next()
     with then("HUB gets no second line about it"):
         assert relay.line() == ""
+
+
+def test_a_retry_auto_mode_had_no_answer_for_hides_no_refusal_and_no_refusal_after_one_is_lost(home, relay):
+    push, note = {"command": "git push --force"}, {"file_path": os.path.join(home.work, "notes.md")}
+    with given("the relay is on, and WEB and API run beside HUB"):
+        relay.on()
+        relay.start("HUB", "WEB", "API")
+    with when("a push of WEB is refused, auto mode has no answer for its repeat, and WEB stops"):
+        relay.blocked("WEB", "Bash", push)
+        relay.blocked("WEB", "Bash", push, reason=NO_VERDICTS[0])
+        relay.stops("WEB")
+    with then("the refusal still gets its dialog"):
+        assert "git push --force" in relay.next()["dialog"]["text"]
+    with when("auto mode has no answer for a push of API, and API stops"):
+        relay.ran("WEB", "Bash", push)
+        relay.blocked("API", "Bash", push, reason=NO_VERDICTS[0])
+        relay.stops("API")
+        relay.next()
+        assert "API ended its turn after auto mode gave no answer" in relay.line()
+    with when("the same push is refused later, and API goes on without it"):
+        relay.blocked("API", "Bash", push)
+        relay.ran("API", "Write", note)
+        relay.stops("API")
+        relay.next()
+    with then("HUB gets a line about the refusal too"):
+        assert "API ended its turn after auto mode refused a call to Bash." in relay.line()
+    with when("auto mode names a rule for a refusal, has no answer for the repeat, and WEB goes on without the push"):
+        relay.blocked("WEB", "Bash", push, reason="[Irreversible Local Destruction]: it rewrites the branch")
+        relay.blocked("WEB", "Bash", push, reason=NO_VERDICTS[0])
+        relay.ran("WEB", "Write", note)
+        relay.stops("WEB")
+        relay.next()
+    with then("the line still names the rule"):
+        assert 'refused a call to Bash (rule "Irreversible Local Destruction").' in relay.line()
+
+
+def test_a_description_is_part_of_a_call_unless_it_only_describes_a_command(home, relay):
+    tracker = "mcp__tracker__save_issue"
+    with given("the relay is on, and WEB runs beside HUB"):
+        relay.on()
+        relay.start("HUB", "WEB")
+    with when("WEB may not save one issue, and saves another one with the same title"):
+        relay.blocked("WEB", tracker, {"title": "Export", "description": "It loses rows."})
+        relay.ran("WEB", tracker, {"title": "Export", "description": "It is slow."})
+        relay.stops("WEB")
+        relay.next()
+    with then("HUB gets the line about the issue that was never saved"):
+        assert f"WEB ended its turn after auto mode refused a call to {tracker}." in relay.line()
 
 
 def test_the_quiet_line_carries_no_words_from_the_call_or_the_reason(home, relay):

@@ -935,8 +935,9 @@ async function putOff($: EngineInterface, dialog: HubRelayDialog) {
 let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
-// The relay's own open dialog, so the relay can close it and no other: the prompt it stands for, and what closes it.
-let relayDialog: { id: string; closing: AbortController } | null = null
+// The relay's own open dialog, so the relay can close it and no other: the prompt it stands for, the question it
+// asks, and what closes it.
+let relayDialog: { id: string; text: string; closing: AbortController } | null = null
 let questionsOpen = 0
 
 // Tells the band whether a dialog is open, after each change of the two counts above. A dialog can close
@@ -1039,7 +1040,7 @@ async function askUntil($: EngineInterface, dialog: HubRelayDialog, closing: Abo
   try {
     ran = await $.agent.call({ tool: 'AskUserQuestion', input: { questions: [question] } }, { signal: closing })
   } catch {
-    // A dismissed or closed dialog answers with a deny, so an error means that none opened.
+    // A dismissed, refused or closed dialog answers with a deny, so an error means that none opened.
     return closing.aborted ? null : $.ui.ask(dialog.text, dialog.buttons)
   }
   const result = ran.result as { answers?: Record<string, string> } | undefined
@@ -1061,7 +1062,7 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
   // same prompt again.
   dialogOpen = true
   const closing = new AbortController()
-  relayDialog = { id: dialog.id, closing }
+  relayDialog = { id: dialog.id, text: dialog.text, closing }
   void noteDialogs($)
   void (async () => {
     try {
@@ -1379,6 +1380,11 @@ export const register: Register = on => {
 
   // A question the model or another plugin asks keeps the relay's dialog away until it is answered.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    // The relay's own dialog counts in dialogOpen. Claude Code does not say that this call settles once the relay
+    // closed that dialog, so counted here it could keep every later dialog away.
+    if (relayDialog !== null && e.questions[0]?.question === relayDialog.text) {
+      return next(e)
+    }
     questionsOpen += 1
     await noteDialogs($)
     try {

@@ -1678,11 +1678,10 @@ async function startRelay(
     return { value: undefined }
   })
   type Questions = { question: string; options: { label: string }[] }[]
-  const show = (questions: Questions, signal?: AbortSignal) => {
+  const show = (questions: Questions) => {
     const question = questions[0]
     return new Promise<never>(resolve => {
       const settle = resolve as (answer: object) => void
-      signal?.addEventListener('abort', () => settle({ deny: 'The plugin that made the call cancelled it.' }))
       asked.push({
         question: question.question,
         options: question.options.map(option => option.label),
@@ -1696,10 +1695,19 @@ async function startRelay(
     })
   }
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => show(e.questions as unknown as Questions))
-  // The call the relay's dialog opens through, which its signal can end.
-  on('agent.call', async (_, e, next) =>
-    box.isOlder ? broken('agent.call') : { value: await show((e.input as { questions: Questions }).questions, next.signal) },
-  )
+  // The call the relay's dialog opens through. It runs the tool.call hooks, and its signal can end it. Then the
+  // call beneath those hooks never settles, as Claude Code does not say that it does.
+  on('agent.call', async (_, e, next) => {
+    if (box.isOlder) {
+      return broken('agent.call')
+    }
+    const questions = (e.input as { questions: Questions }).questions
+    const cut = new Promise<object>(resolve =>
+      next.signal.addEventListener('abort', () => resolve({ deny: 'The plugin that made the call cancelled it.' })),
+    )
+    const ran = $.tool.call({ tool: 'AskUserQuestion', questions } as never)
+    return { value: (await Promise.race([ran, cut])) as never }
+  })
   const calls: string[][] = []
   // A read of the clock fails whenever clockFails says so, as $.clock.now can be refused.
   const clockOn = ((event: string, hook: (...args: unknown[]) => unknown) =>
