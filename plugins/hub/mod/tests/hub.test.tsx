@@ -1626,7 +1626,8 @@ function relayFake(waiting: Waiting[]) {
           return id === shown.id && (count === undefined || (shown.count ?? 1) <= Number(count))
         })
       const dialog = fake.waiting.find(shown => !fake.marked.has(shown.id) && !passedOver(shown)) ?? null
-      return ok(`${JSON.stringify({ hub: true, waiting: fake.waiting.length, dialog })}\n`)
+      const ids = fake.waiting.map(shown => shown.id)
+      return ok(`${JSON.stringify({ hub: true, waiting: ids.length, waiting_ids: ids, dialog })}\n`)
     }
     if (verb === 'pick') {
       if (fake.failPick !== '') {
@@ -1660,7 +1661,7 @@ async function startRelay(
   $: Engine,
   on: On,
   answer: (args: string[]) => Answer | Promise<Answer>,
-  box: { draft: string; fails: boolean; hold?: Promise<void>; clockFails?: () => boolean } = { draft: '', fails: false },
+  box: { draft: string; fails: boolean; hold?: Promise<void>; clockFails?: () => boolean; isOlder?: boolean } = { draft: '', fails: false },
 ) {
   const asked: Asked[] = []
   const toasts: string[] = []
@@ -1676,20 +1677,36 @@ async function startRelay(
     toasts.push(e.text)
     return { value: undefined }
   })
-  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
-    const question = e.questions[0]
-    return new Promise(resolve => {
+  type Questions = { question: string; options: { label: string }[] }[]
+  const show = (questions: Questions) => {
+    const question = questions[0]
+    return new Promise<never>(resolve => {
+      const settle = resolve as (answer: object) => void
       asked.push({
         question: question.question,
         options: question.options.map(option => option.label),
         reply: label =>
-          resolve(
+          settle(
             label === null
               ? { deny: 'The user dismissed the dialog.' }
-              : { result: { questions: e.questions, answers: { [question.question]: label } } },
+              : { result: { questions, answers: { [question.question]: label } } },
           ),
       })
     })
+  }
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => show(e.questions as unknown as Questions))
+  // The call the relay's dialog opens through. It runs the tool.call hooks, and its signal can end it. Then the
+  // call beneath those hooks never settles, as Claude Code does not say that it does.
+  on('agent.call', async (_, e, next) => {
+    if (box.isOlder) {
+      return broken('agent.call')
+    }
+    const questions = (e.input as { questions: Questions }).questions
+    const cut = new Promise<object>(resolve =>
+      next.signal.addEventListener('abort', () => resolve({ deny: 'The plugin that made the call cancelled it.' })),
+    )
+    const ran = $.tool.call({ tool: 'AskUserQuestion', questions } as never)
+    return { value: (await Promise.race([ran, cut])) as never }
   })
   const calls: string[][] = []
   // A read of the clock fails whenever clockFails says so, as $.clock.now can be refused.
@@ -1862,6 +1879,100 @@ test('no dialog opens while the user types, a main turn runs, or a question or t
   await picker
   await clock.advance(2000)
   expect(asked.map(one => one.question)).toEqual(['Which branch?', WEB.text])
+})
+
+// Each way a prompt stops waiting reads the same here: the step no longer names it. test_permission_relay.py
+// covers when the step stops naming one.
+test('a relay dialog closes by itself once its prompt no longer waits, which counts as no pick and no Later', async ($, on) => {
+  const { fake, answer } = relayFake([WEB])
+  const { asked, toasts, calls, clock } = await startRelay($, on, answer)
+  expect(asked.map(one => one.question)).toEqual([WEB.text])
+
+  // Another prompt waits too. The first still does, so its dialog stays.
+  fake.waiting = [API, WEB]
+  await clock.advance(6000)
+  expect(asked).toHaveLength(1)
+
+  // The next prompt can show only once the first dialog is gone.
+  fake.waiting = [API]
+  await clock.advance(4000)
+  expect(asked.map(one => one.question)).toEqual([WEB.text, API.text])
+  fake.waiting = []
+  await clock.advance(4000)
+  // No pick ran, and no --skip says that the prompt was put off.
+  expect(relayCalls(calls).filter(args => args !== NEXT)).toEqual([])
+  expect(toasts).toEqual([])
+
+  // The same prompt waits again, so it shows again, and a pick works as before.
+  fake.waiting = [WEB]
+  await clock.advance(2000)
+  expect(asked.map(one => one.question)).toEqual([WEB.text, API.text, WEB.text])
+  asked[2].reply('Later')
+  await clock.settle()
+  expect(relayCalls(calls)).toContain(`relay pick ${WEB.id} Later --session ${HUB_SESSION}`)
+})
+
+test('a failed read keeps the relay dialog and the timer, and a chat that lost the relay closes it', async ($, on) => {
+  const { fake, answer } = relayFake([WEB])
+  const { asked, calls, clock } = await startRelay($, on, answer)
+  fake.off = true
+  await clock.advance(4000)
+  fake.off = false
+  const before = relayCalls(calls).length
+  await clock.advance(4000)
+  expect(relayCalls(calls)).toHaveLength(before + 2)
+  expect(asked).toHaveLength(1)
+
+  fake.hub = false
+  await clock.advance(6000)
+  // Only a closed dialog lets the next one open.
+  fake.hub = true
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await $.turn.complete({ ...TURN, turnId: 't1' })
+  await clock.advance(2000)
+  expect(asked.map(one => one.question)).toEqual([WEB.text, WEB.text])
+})
+
+test('on a Claude Code that can not close a dialog, the relay dialog stays until the user answers it', async ($, on) => {
+  const { fake, answer } = relayFake([WEB])
+  const { asked, calls, clock } = await startRelay($, on, answer, { draft: '', fails: false, isOlder: true })
+  fake.waiting = [API]
+  await clock.advance(6000)
+  expect(asked.map(one => [one.question, one.options])).toEqual([[WEB.text, WEB.buttons]])
+  asked[0].reply('Open the tab')
+  await clock.settle()
+  expect(relayCalls(calls)).toContain(`relay pick ${WEB.id} Open the tab --session ${HUB_SESSION}`)
+})
+
+test("the relay never closes the model's question or a job's dialog, whatever stopped waiting", async ($, on) => {
+  const { fake, answer } = relayFake([WEB])
+  const job = { id: 'job-1', text: 'Add this job?', buttons: ['Add', 'Not now'] }
+  fake.screen = { ...fake.screen, schedule: { coordinator: true } } as HubScreen
+  const { asked, clock } = await startRelay($, on, args =>
+    args[0] === 'schedule' ? ok(JSON.stringify({ coordinator: true, sends: [], dialog: job })) : answer(args),
+  )
+  asked[0].reply('Later')
+  await clock.settle()
+  const model = $.tool.call({
+    tool: 'AskUserQuestion',
+    questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main' }, { label: 'dev' }] }],
+  })
+  await clock.settle()
+  fake.waiting = []
+  await clock.advance(6000)
+  asked[1].reply('main')
+  expect((await model).deny).toBeUndefined()
+
+  await clock.advance(30000)
+  expect(asked.map(one => one.question)).toEqual([WEB.text, 'Which branch?', job.text])
+  // A prompt that comes and goes meanwhile opens nothing, so the job's dialog is still open.
+  fake.waiting = [API]
+  await clock.advance(6000)
+  fake.waiting = []
+  await clock.advance(6000)
+  fake.waiting = [API]
+  await clock.advance(6000)
+  expect(asked).toHaveLength(3)
 })
 
 test('a dismissed dialog or a typed answer puts that prompt off in memory, and /hub relay shows it again', async ($, on) => {

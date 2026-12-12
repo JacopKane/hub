@@ -75,8 +75,9 @@ def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():
                 assert commands[0].endswith("pre_check.sh\" PostToolUse")
                 assert commands[1].endswith("pre_check.sh\" PostToolUse every")
         else:
-            with then(f"Claude Code's {event} entry matches exactly {', '.join(tools) or 'every call'}"):
-                assert [entry.get("matcher") for entry in claude[event]] == ["|".join(tools)]
+            named = [] if event in claude_every else tools
+            with then(f"Claude Code's {event} entry matches exactly {', '.join(named) or 'every call'}"):
+                assert [entry.get("matcher") for entry in claude[event]] == ["|".join(named)]
 
 
 class EveryToolGroup:

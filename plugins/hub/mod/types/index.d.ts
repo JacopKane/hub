@@ -175,7 +175,10 @@ export type HubCommand = { used: string | null; refused: Record<string, string> 
 // record was blocked (1 for a prompt). After a skip's 30 minutes, the mod sends it back with the skip.
 export type HubRelayDialog = { id: string; text: string; buttons: string[]; count?: number }
 
-export type HubRelayNext = { hub: false } | { hub: true; waiting: number; dialog: HubRelayDialog | null }
+// waiting_ids names every prompt that still waits, so the mod can close the dialog of one that no longer does.
+export type HubRelayNext =
+  | { hub: false }
+  | { hub: true; waiting: number; waiting_ids: string[]; dialog: HubRelayDialog | null }
 
 // What `schedule take --json` hands the coordinator's mod: each due job for another chat, with its fire and
 // attempt for `schedule sent`, and the oldest proposed job's add dialog, whose answer goes to `schedule pick`.
