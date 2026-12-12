@@ -5,6 +5,7 @@ each scenario can search every file of the home for a key. Every key here is mad
 """
 import base64
 import contextlib
+import copy
 import fcntl
 import hashlib
 import importlib.util
@@ -443,6 +444,74 @@ def test_a_key_is_hidden_in_the_quotes_that_bash_and_sh_print(home):
         the_key_is_hidden(home, value, tests)
 
 
+SPELLINGS = {  # each one is written by hand, as the program named beside it prints the key
+    "xyz8Q~abcdef.ij-kl_mn01": [
+        "xyz8Q~abcdef.ij-kl_mn01",  # encodeURIComponent, Python's quote, Node's URL.password, Go
+        "xyz8Q%7Eabcdef.ij-kl_mn01", "xyz8Q%7eabcdef.ij-kl_mn01",  # URLSearchParams, browsers, Ruby, Java
+        r"xyz8Q\u007eabcdef.ij-kl_mn01", r"xyz8Q\u007Eabcdef.ij-kl_mn01", r"xyz8Q\\u007Eabcdef.ij-kl_mn01",  # JSON
+        "eHl6OFF+YWJjZGVmLmlqLWtsX21uMDE=", "eHl6OFF-YWJjZGVmLmlqLWtsX21uMDE=",  # base64, and its URL-safe kind
+        "eHl6OFF%2BYWJjZGVmLmlqLWtsX21uMDE%3D"],  # base64 in a URL
+    "P@ss*w0rd!abcdef": [
+        "P@ss*w0rd!abcdef", "P%40ss*w0rd%21abcdef",  # URLSearchParams
+        "P%40ss*w0rd!abcdef", "P%40ss%2Aw0rd%21abcdef", "P%40ss%2aw0rd%21abcdef",  # encodeURIComponent, Python and Go
+        r"P\u0040ss\u002Aw0rd\u0021abcdef", r"P@ss\*w0rd\!abcdef",  # JSON, bash's printf %q
+        "UEBzcyp3MHJkIWFiY2RlZg=="],
+    "QWxh+ZGRp/abcdef==": [
+        "QWxh+ZGRp/abcdef==", "QWxh%2BZGRp%2Fabcdef%3D%3D", "QWxh%2bZGRp%2fabcdef%3d%3d",  # URLSearchParams
+        "QWxh%2BZGRp/abcdef%3D%3D", "QWxh+ZGRp%2Fabcdef%3D%3D",  # Python's quote, Node's URL.password
+        "QWxh+ZGRp%2Fabcdef==",  # Go's url.UserPassword
+        r"QWxh+ZGRp/abcdef\u003d\u003d", r"QWxh\u002BZGRp/abcdef==", r"QWxh+ZGRp\/abcdef==",  # Gson, .NET, PHP
+        "UVd4aCtaR1JwL2FiY2RlZj09"],
+    'a b+abcdef "\u00e9\U0001f600"&<c>': [
+        'a b+abcdef "\u00e9\U0001f600"&<c>',
+        "a+b%2Babcdef+%22%C3%A9%F0%9F%98%80%22%26%3Cc%3E", "a%20b%2Babcdef%20%22%C3%A9%F0%9F%98%80%22%26%3Cc%3E",
+        "a%20b+abcdef%20%22%C3%A9%F0%9F%98%80%22&%3Cc%3E",  # Node's URL.password
+        r'a b+abcdef \"\u00e9\ud83d\ude00\"\u0026\u003cc\u003e',  # Go, and Python's json
+        r'a b+abcdef \\\"\\u00e9\\ud83d\\ude00\\\"\\u0026\\u003cc\\u003e',  # the same in JSON once more
+        r"a b\u002Babcdef \u0022\u00E9\uD83D\uDE00\u0022\u0026\u003Cc\u003E",  # .NET
+        r'a b+abcdef "\303\251\360\237\230\200"&<c>'],  # bash -x in a plain locale
+    "50%7E&abcdef": [  # %7E is plain text in this key
+        "50%7E&abcdef", "50%257E%26abcdef", r"50%7E\u0026abcdef", r"\5\0\%\7\E\&\a\b\c\d\e\f"],
+    r"C:\u0041&abcdef": [  # and so is \u0041 in this one
+        r"C:\u0041&abcdef", "C%3A%5Cu0041%26abcdef", r"C:\\u0041\u0026abcdef", r"C:\\\\u0041\\u0026abcdef"],
+    r"\abcdef+": [r"\abcdef+", r"\\abcdef\u002B", "%5Cabcdef%2B", "%5cabcdef%2b", r"\u005cabcdef+"],
+    "~first\nabcdef\\": [
+        "~first\nabcdef\\", "%7Efirst%0Aabcdef%5C", "%7efirst%0aabcdef%5c", r"~first\nabcdef\\",
+        r"\u007efirst\nabcdef\u005c"],
+}
+
+
+def test_a_key_is_hidden_as_web_and_json_writers_spell_it_wherever_the_output_is_cut(home):
+    with given("hub is installed"):
+        home.install()
+        module = load_with_key()
+        mark = f"[{NAME} hidden]"
+    for value, spellings in SPELLINGS.items():
+        put(home, value)
+        with when(f"a command prints {value!r} in {len(spellings)} spellings, in the middle of other text"):
+            with open(os.path.join(home.work, "spellings"), "w", encoding="utf-8") as handle:
+                handle.write("".join(f"100% C:\\dir k={spelling}&x=%41\\u0042\n" for spelling in spellings))
+            result = with_key(home, [NAME], ["cat", "spellings"])
+        with then("each one is hidden, and every other character is as it was"):
+            assert result.stdout == f"100% C:\\dir k={mark}&x=%41\\u0042\n" * len(spellings)
+
+        with then("the same holds wherever the output is cut in two, and no cut shows a part of the key"):
+            for spelling in spellings:
+                text = f"k={spelling}&x".encode()
+                for cut in range(len(text) + 1):
+                    mask = module.Mask({NAME: value.encode()})
+                    shown = mask.passed(text[:cut])
+                    assert shown in (b"k="[:cut], f"k={mark}".encode(), f"k={mark}&".encode(),
+                                     f"k={mark}&x".encode()), (text, cut)
+                    waiting = copy.copy(mask)
+                    assert shown + mask.passed(text[cut:], at_end=True) == f"k={mark}&x".encode(), (text, cut)
+                    if 2 < cut <= 2 + len(spelling.encode()):
+                        assert shown + waiting.cut_off() == f"k={mark}".encode(), (text, cut)
+                mask = module.Mask({NAME: value.encode()})
+                pieces = [mask.passed(text[index:index + 1]) for index in range(len(text))]
+                assert b"".join(pieces) + mask.passed(b"", at_end=True) == f"k={mark}&x".encode(), text
+
+
 def the_key_is_hidden(home, value, commands):
     """Each command prints a value that has abcdef in it, and that reached the keychain without store-key."""
     put(home, value)
@@ -730,6 +799,48 @@ def test_the_mask_finds_a_key_at_every_cut_and_holds_back_only_the_start_of_one(
                                (rb"K=$'a\'b \\c \303\251!'", b"303"),
                                (rb'"k": "made\u0026up\u003cone\u003e"', b"made")):
             assert shown not in mask.passed(printed, at_end=True)
+
+
+def test_the_mask_leaves_the_escapes_of_other_text_as_they_are_and_does_not_wait_for_them():
+    module = load_with_key()
+    with given("a key that starts with a letter, and one that starts with ~"):
+        letter, tilde = ({"K": value} for value in (b"xyz8Q~abcdef", b"~xyz8Qabcdef"))
+    with then("a progress log shows at once, also when it ends in % or in a half escape"):
+        for tail in (b"\rloading 50%", b"\rloading 100%", b" %7", rb" \u", rb" \u00", rb" \ud83d"):
+            mask = module.Mask(letter)
+            assert mask.passed(tail) == tail and mask.passed(b" next\n") == b" next\n"
+    with and_("only a half escape that could start a key waits, and it comes out when it does not"):
+        for half in (b"%", b"%7", rb"\u", rb"\u007"):
+            mask = module.Mask(tilde)
+            assert mask.passed(b"at 50" + half) == b"at 50" and mask.passed(b" next") == half + b" next"
+    with and_("a key is hidden when it makes an escape together with the text beside it"):
+        for key, text, shown in ((b"41~abcdef", b"100%41~abcdef", b"100%[K hidden]"),
+                                 (b"0041~abcdef", rb"C:\u0041~abcdef", rb"C:\u[K hidden]"),
+                                 (b"~abcdef%", b"k=~abcdef%41", b"k=[K hidden]41")):
+            assert module.Mask({"K": key}).passed(text, at_end=True) == shown
+    with and_("a text full of escapes comes out byte for byte, in pieces of any size"):
+        text = (rb"%41%zz%%7%7E %e2%82%ac 100%% \u0041\\u00e9\u00zz \ud83d\ude00\ud83d \ude00\udcff\uDBFF\u0041 "
+                rb"\U0001f600 C:\users\\new %5C%5c\u005C\\\\ ~xyz8Q%7 xyz8Q%7Eab "
+                rb"\u007exyz8Q%61" + bytes(range(256))) * 40
+        for values in (letter, tilde, {"K": b"\\u0041%41+abcdef\\"}):
+            for size in (1, 2, 3, 7, 1000, len(text)):
+                mask = module.Mask(values)
+                pieces = [mask.passed(text[start:start + size]) for start in range(0, len(text), size)]
+                assert b"".join(pieces) + mask.passed(b"", at_end=True) == text, (values, size)
+
+
+def test_a_key_that_ends_in_a_backslash_stays_hidden_when_it_comes_twice_and_is_cut():
+    module = load_with_key()
+    for key in (b"abcXXXabc\\", b"~bcXXX~bc\\"):
+        for between in (b"", b"\\", b"%5C"):
+            text = b"v " + key + between + key + b"XXXyyy end"
+            with when(f"{text!r} is cut in three at every two places"):
+                whole = module.Mask({"K": key}).passed(text, at_end=True)
+                for first, second in itertools.combinations(range(len(text)), 2):
+                    mask = module.Mask({"K": key})
+                    shown = (mask.passed(text[:first]) + mask.passed(text[first:second]) + mask.passed(text[second:])
+                             + mask.passed(b"", at_end=True))
+                    assert shown == whole == b"v [K hidden]XXXyyy end", (first, second)
 
 
 def test_the_setup_guard_looks_behind_with_key(home):

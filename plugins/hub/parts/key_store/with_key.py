@@ -10,11 +10,12 @@ any key can not be read, the command does not start and with-key exits with
 Otherwise the exit code is the command's own, or 128 and the signal's number.
 
 stdin and signals go to the command. Its stdout and stderr each pass through
-a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key, its URL and
-JSON forms, its shell quotes and its base64, also inside a longer encoded text,
-with backslashes between its characters, and without the space around it. A key
-that the command cuts up, quotes twice, changes or encodes in another way,
-writes to a file or sends away is not hidden.
+a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key. The mask also
+finds a key whose special characters are written as in a URL or in JSON, such as
+%7E or \\u007e for ~. It finds the key in shell quotes, with backslashes between
+its characters, without the space around it, and in base64, also inside a longer
+encoded text. A key that the command cuts up, quotes twice, URL-encodes twice,
+changes or encodes in another way, writes to a file or sends away is not hidden.
 
 with-key ends when everything that holds the command's output has ended, so a
 server the command leaves behind stays masked too. Once the command itself has
@@ -27,6 +28,7 @@ This file loads only key_items.py and the standard library, and runs on Python
 import base64
 import bisect
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -36,7 +38,6 @@ import selectors
 import signal
 import subprocess
 import sys
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -49,42 +50,73 @@ USAGE = "Use with-key KEY_NAME -- command, or with-key VARIABLE=KEY_NAME -- comm
 PASSED_SIGNALS = ("SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2")
 FROM_THE_KEYBOARD = ("SIGINT", "SIGQUIT")
 READ_SIZE = 65536
+# A %XX, a \uXXXX, or two \uXXXX that make one character. A lone half of such a pair stays as it is.
+ESCAPE = re.compile(rb"%HH|\\u(?:d[89ab]HH\\{1,8}ud[c-f]HH|dc[89a-f]H|(?!d[89a-f])HHHH)"
+                    .replace(b"H", b"[0-9a-f]"), re.IGNORECASE)
+HALF_ESCAPE = re.compile(rb"(?:%H?|\\ud[89ab]HH|(?:\\ud[89ab]HH)?\\{1,8}(?:uH{0,3})?)\Z"
+                         .replace(b"H", b"[0-9a-f]"), re.IGNORECASE)
+LONGEST_HALF = 18  # \ud83d, eight backslashes and the start of ude00
+BACKSLASHES = re.compile(rb"(\\+)")
+ESCAPE_OR_BACKSLASHES = re.compile(rb"(" + ESCAPE.pattern + rb"|\\+(?!u)|\\)", re.IGNORECASE)
+ENCODED_BACKSLASHES = re.compile(rb"(?:%5c|\\u005c|\\)*", re.IGNORECASE)
 
 
 def forms_of(value):
-    """Every form of the value the mask looks for, as bytes without any backslash.
+    """Every form of the value the mask looks for, as the bare text of a Reading.
 
     A shell or a script often drops the space around a value, and an unquoted $KEY also makes one space of several.
+    A value can itself hold the characters %7E, so each form is there twice, as it is and decoded.
     """
     text = value.decode("utf-8", "surrogateescape")
     stripped = text.strip()
     forms = set()
     for spaced in {text, stripped, " ".join(stripped.split())}:
-        forms |= encoded_forms(spaced.encode("utf-8", "surrogateescape"))
-    return {without_backslashes(form) for form in forms} - {b""}
+        forms.update(encoded_forms(spaced.encode("utf-8", "surrogateescape")))
+    return {Reading(form, decode).bare for form in forms for decode in (False, True)} - {b""}
 
 
-def without_backslashes(text):
-    return text.replace(b"\\", b"")
+class Reading:
+    """A text with its bare text, which is what the mask compares. That has no backslash, and with decode no escape."""
+
+    def __init__(self, text, decode):
+        self.text = text
+        self.left_out = ESCAPE_OR_BACKSLASHES if decode else BACKSLASHES
+        self.bare = (ESCAPE.sub(lambda found: meaning(found.group()), text) if decode else text).replace(b"\\", b"")
+
+    @functools.cached_property
+    def shifts(self):
+        """The places in the bare text before which the text has more, and how much more it has by then."""
+        parts = self.left_out.split(self.text)
+        written = parts[1::2]
+        parts[1::2] = [b"" if found.endswith(b"\\") else meaning(found).replace(b"\\", b"") for found in written]
+        more = (len(found) - len(bare) for found, bare in zip(written, parts[1::2]))
+        return list(itertools.accumulate(map(len, parts)))[:-1:2], [0, *itertools.accumulate(more)]
+
+    def place_in_text(self, place):
+        """Where a place in the bare text is in the text. A key starts before its first escape or backslash."""
+        if place == len(self.bare) and not self.text.endswith((b"\\", b"c", b"C")):  # no backslash, %5C or \u005C
+            return len(self.text)
+        places, more = self.shifts
+        return place + more[bisect.bisect_left(places, place)]
+
+
+@functools.lru_cache(maxsize=4096)
+def meaning(escape):
+    """The bytes that a %XX, a \\uXXXX or a pair of them stands for."""
+    if escape.startswith(b"%"):
+        return bytes.fromhex(escape[1:].decode("ascii"))
+    digits = re.sub(rb"[\\uU]", b"", escape).decode("ascii")
+    return bytes.fromhex(digits).decode("utf-16-be", "surrogatepass").encode("utf-8", "surrogateescape")
 
 
 def encoded_forms(value):
+    """The value, and the forms that the mask can not get by decoding a %XX or a \\uXXXX."""
     text = value.decode("utf-8", "surrogateescape")
-    forms = {value, *shell_forms(value)}
-    for unchanged in ("", "/", "!'()*"):  # what Python, curl and JavaScript leave as it is
-        quoted = urllib.parse.quote(value, safe=unchanged)
-        for url_form in (quoted, quoted.replace("%20", "+")):
-            forms.add(url_form.encode("ascii"))
-            forms.add(re.sub("%[0-9A-F]{2}", lambda found: found.group().lower(), url_form).encode("ascii"))
-    for only_ascii in (True, False):
-        json_form = json.dumps(text, ensure_ascii=only_ascii)[1:-1]
-        written_by_go = re.sub("[&<>]", lambda found: f"\\u{ord(found.group()):04x}", json_form)  # such as kubectl
-        for written in (json_form, written_by_go):
-            forms.add(written.encode("utf-8", "surrogateescape"))
+    yield from (value, value.replace(b" ", b"+"), *shell_forms(value))
+    yield json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8", "surrogateescape")  # a line break is \n
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
-        forms.add(encode(value))
-        forms.update(unchanging_base64(value, encode))
-    return forms
+        yield encode(value)
+        yield from unchanging_base64(value, encode)
 
 
 def shell_forms(value):
@@ -117,7 +149,8 @@ class Mask:
     """Replaces the keys in one stream, also when a key arrives in pieces.
 
     It holds back only a tail that could still become a key, so a log streams.
-    It compares the text and the keys without their backslashes, because a
+    It looks for the keys in the text as it is, and in the text with each %XX and
+    \\uXXXX decoded once. Both are compared without backslashes, because a
     program may put some before any character of a key.
     """
 
@@ -130,70 +163,81 @@ class Mask:
                 marks.setdefault(form, f"[{name} hidden]".encode("ascii"))
         self.marks = sorted(marks.items(), key=lambda mark: len(mark[0]), reverse=True)
         self.longest = max((len(form) for form in marks), default=0)
+        # Programs do not encode A to Z or 0 to 9, so a key that starts with one never starts with an escape.
+        self.can_start_encoded = any(not start[:1].isalnum() for start in (*marks, *values.values()))
         self.waiting = b""
 
-    def found(self, text):
-        """[start, end, mark] of each place that holds a key, with places that overlap as one."""
-        places = []
+    def found(self, reading):
+        """[start, end, mark] of each key in the text of a reading."""
         for form, mark in self.marks:
-            start = text.find(form)
+            start = reading.bare.find(form)
             while start >= 0:
-                places.append([start, start + len(form), mark])
-                start = text.find(form, start + 1)
-        joined = []
-        for spot in sorted(places, key=lambda spot: (spot[0], -spot[1])):
-            if joined and spot[0] < joined[-1][1]:
-                joined[-1][1] = max(joined[-1][1], spot[1])
-            else:
-                joined.append(spot)
-        return joined
+                end = reading.place_in_text(start + len(form))
+                if mark in self.end_in_backslash:
+                    end = ENCODED_BACKSLASHES.match(reading.text, end).end()
+                yield [reading.place_in_text(start), end, mark]
+                start = reading.bare.find(form, start + 1)
 
-    def unfinished(self, text):
-        """Where a tail starts that could be the beginning of a key, or the end of the text.
+    def unfinished(self, bare):
+        """Where a tail starts that could be the beginning of a key, or the end of the bare text.
 
         After a key that ends in a backslash more of them can still come, so then the whole key waits too.
         """
-        earliest = len(text)
-        tail_start = max(0, len(text) - self.longest)
+        earliest = len(bare)
+        tail_start = max(0, len(bare) - self.longest)
         for form, mark in self.marks:
-            start = text.find(form[:1], tail_start, earliest)
+            start = bare.find(form[:1], tail_start, earliest)
             while start >= 0:
-                if len(text) - start < len(form) + (mark in self.end_in_backslash) and form.startswith(text[start:]):
+                if len(bare) - start < len(form) + (mark in self.end_in_backslash) and form.startswith(bare[start:]):
                     earliest = start
                     break
-                start = text.find(form[:1], start + 1, earliest)
+                start = bare.find(form[:1], start + 1, earliest)
         return earliest
+
+    def readings(self, text, at_end=False):
+        """The text as it is, and the text decoded, up to an escape that is cut off at the end."""
+        yield Reading(text, decode=False)
+        if b"%" in text or b"\\u" in text:
+            half = None if at_end else HALF_ESCAPE.search(text, max(0, len(text) - LONGEST_HALF))
+            yield Reading(text[:half.start()] if half else text, decode=True)
 
     def passed(self, piece, at_end=False):
         """What can be shown after this piece of output."""
         text = self.waiting + piece
-        bare = without_backslashes(text)
-        backslashes = list(itertools.accumulate(map(len, text.split(b"\\"))))[:-1]  # how much of bare is before each
-        places = []
-        for start, end, mark in self.found(bare):
-            after = bisect.bisect_right if mark in self.end_in_backslash else bisect.bisect_left
-            places.append((start + bisect.bisect_left(backslashes, start), end + after(backslashes, end), mark))
-        shown_until = self.unfinished(bare)
-        shown_until += bisect.bisect_left(backslashes, shown_until)
+        shown_until, places = len(text), []
+        for reading in self.readings(text, at_end):
+            places += self.found(reading)
+            tail = self.unfinished(reading.bare)
+            if tail < len(reading.bare) or len(reading.text) == len(text) or self.can_start_encoded:
+                shown_until = min(shown_until, reading.place_in_text(tail))
         if at_end or len(text) - shown_until > READ_SIZE:  # no key is that long, so most of it is backslashes
             shown_until = len(text)
-        for start, end, _mark in places:
+        shown, position = [], 0
+        for start, end, mark in joined(places):
             if start < shown_until < end:
                 shown_until = start
-        self.waiting = text[shown_until:]
-        shown, position = [], 0
-        for start, end, mark in places:
             if end <= shown_until:
                 shown += [text[position:start], mark]
                 position = end
+        self.waiting = text[shown_until:]
         shown.append(text[position:shown_until])
         return b"".join(shown)
 
     def cut_off(self):
         """The mark for a tail held back when a signal stops with-key, because the rest of that key may still come."""
-        tail = without_backslashes(self.waiting)
-        return next((mark for form, mark in self.marks
-                     if self.waiting and (form in tail or form.startswith(tail))), b"")
+        tails = [reading.bare for reading in self.readings(self.waiting) if self.waiting]
+        return next((mark for form, mark in self.marks for tail in tails if form in tail or form.startswith(tail)), b"")
+
+
+def joined(places):
+    """The places in order. Places that overlap become one."""
+    apart = []
+    for spot in sorted(places, key=lambda spot: (spot[0], -spot[1])):
+        if apart and spot[0] < apart[-1][1]:
+            apart[-1][1] = max(apart[-1][1], spot[1])
+        else:
+            apart.append(spot)
+    return apart
 
 
 def read_words(words):
