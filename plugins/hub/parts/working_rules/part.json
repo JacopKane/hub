@@ -3,8 +3,7 @@
   "id": "working_rules",
   "family": "rules",
   "kind": "rule",
-  "default": "off",
-  "offer_when": "true",
+  "default": "on",
   "runs_in": [
     "claude_code"
   ],
@@ -195,7 +194,8 @@
         {
           "id": "save_reply_drafts",
           "kind": "instruction",
-          "default": "on",
+          "default": "off",
+          "off_because": "It saves your replies as drafts on other platforms, so the text leaves hub.",
           "text": "text/writing_save_reply_drafts.md",
           "cost": "start text",
           "does": "Saves a reply the user will send as a draft in that platform's own reply box, in a new tab of the user's Chrome, and never presses Send."

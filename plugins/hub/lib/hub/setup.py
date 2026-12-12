@@ -9,8 +9,9 @@ The answer is {profile: {this_machine}, questions: [{id, text, options:
 Setup keeps only what the tree has: an unknown flag or a bad value is
 dropped, then an option with nothing left, then a question with no option,
 and questions past tuner.setup.questions. Setup also drops a flag change
-that would weaken a protected flag (see protect.py) or turn on a beta flag,
-since only a direct switch turns one on. Every question gets
+that would weaken a protected flag (see protect.py), and an option that had
+one says so. It drops one that turns on a beta flag, since only a direct
+switch does that. Every question gets
 Skip as its last option and an id of hub's own. The agent's id stays as the
 question's topic.
 
@@ -37,6 +38,7 @@ SKIP = {"label": "Skip", "does": "Changes nothing."}
 # The facts about this machine a setup question may set, with the values each takes.
 MACHINE_ANSWERS = {"use": {"work", "home", "both"}}
 MAX_TEXT = 300
+PROTECTED = "Setup does not change {flags}, because it never lowers a protection."
 REMOTE_TOPIC = "remote_control"
 REMOTE_TEXT = ("Start every new Claude Code chat with Remote Control on? You can then follow and steer a chat "
                "from claude.ai or the Claude app, and hub keeps the claude.ai chat link out of your commits and "
@@ -67,7 +69,8 @@ def weakens_protected(node, value, flags):
 
 
 def valid_flags(tree, wanted, flags):
-    kept = {}
+    """(the flag changes setup keeps, the ids of the protected flags it leaves as they are)."""
+    kept, protected = {}, []
     for flag_id, value in (wanted or {}).items() if isinstance(wanted, dict) else ():
         node = tree.get(flag_id)
         if node is None:
@@ -78,9 +81,11 @@ def valid_flags(tree, wanted, flags):
             continue
         if node.stage == tree_module.BETA and resolve.is_on(node, value):
             continue  # only a direct switch turns a beta flag on, so setup never offers it
-        if not weakens_protected(node, value, flags):
+        if weakens_protected(node, value, flags):
+            protected.append(flag_id)
+        else:
             kept[flag_id] = value
-    return kept
+    return kept, protected
 
 
 def valid_machine(wanted):
@@ -93,7 +98,9 @@ def valid_option(tree, option, current):
     if not isinstance(option, dict) or not text(option.get("label")) or text(option["label"]) == SKIP["label"]:
         return None
     kept = {"label": text(option["label"]), "does": text(option.get("does")) or ""}
-    flags, machine = valid_flags(tree, option.get("flags"), current), valid_machine(option.get("machine"))
+    (flags, protected), machine = valid_flags(tree, option.get("flags"), current), valid_machine(option.get("machine"))
+    if protected:
+        kept["does"] = f"{kept['does']} {PROTECTED.format(flags=', '.join(protected))}".strip()
     if flags:
         kept["flags"] = flags
     if machine:
@@ -132,7 +139,7 @@ def check_answer(answer, flags):
                and tree.get(flag_id).kind == "instruction" and not weakens_protected(tree.get(flag_id), "off", flags)]
     offers = [part_id for part_id in answer.get("offers") or []
               if isinstance(part_id, str) and tree.get(part_id) is not None and tree.get(part_id).parent is None
-              and not flags[part_id]["runs"] and not resolve.never_offered(tree, part_id)]
+              and not flags[part_id]["runs"] and not resolve.starts_on(tree, part_id)]
     questions = valid_questions(tree, answer.get("questions"), limit, flags)
     remote = remote_question(tree)
     if remote:

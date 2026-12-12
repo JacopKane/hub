@@ -6,7 +6,7 @@
     shipped   part.json of each part          the defaults
 
 The highest scope that sets a value wins. A file keeps only values that
-differ from the default, plus pins (values the user set by hand). It is
+differ from the default, plus every "off" and the pins (values the user set by hand). It is
 written with sorted keys, one flag per line and a blank line between flags,
 so edits to different flags on two machines merge without a conflict.
 
@@ -88,10 +88,12 @@ def check(data, path):
     for key in data:
         if key not in TOP_KEYS:
             raise SettingsError(f"{path}: unknown key {key!r}")
+    if not isinstance(data.get("version", VERSION), int) or not isinstance(data.get("flags", {}), dict):
+        raise SettingsError(f"{path}: version must be a number and flags an object")
     for flag, entry in data.get("flags", {}).items():
         if not isinstance(entry, dict) or set(entry) - ENTRY_KEYS or "value" not in entry:
             raise SettingsError(f"{path}: {flag}: an entry holds value and by")
-        if entry.get("by", "user") not in SETTERS:
+        if not isinstance(entry.get("by", "user"), str) or entry.get("by", "user") not in SETTERS:
             raise SettingsError(f"{path}: {flag}: by must be one of {sorted(SETTERS)}")
     for key in ("private_words", "private_words_files"):
         if key in data and not (isinstance(data[key], list) and all(isinstance(word, str) for word in data[key])):

@@ -39,9 +39,8 @@ def every_part_on(home):
 
 
 def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, chats):
-    with given("hub is installed with the chat parts at their defaults, where only the coordinator is on, and no "
-               "chat runs"):
-        home.install()
+    with given("hub is installed, the user turned chat_names and restart off, and no chat runs"):
+        home.install_without("chat_names", "restart")
         chats.set_listing([])
     with then("the doctor says nothing about the parts that are off"):
         lines = doctor(home)

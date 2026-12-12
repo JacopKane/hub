@@ -10,17 +10,22 @@ tracks, so neither may lower a privacy flag: its value is skipped when it is
 weaker than the scopes below it. A guarded
 list, such as the private words, adds up over every scope.
 
-Apply also keeps seen.json. A part that is new in an update goes to
-offers.json and stays off. A new behavior of a part that is on takes its
-default and goes to update-summary.json. A part marked never_offered is
-never offered, and apply drops an open offer for it, so it takes its
-default for every user who did not turn it off.
+Apply also keeps seen.json. A part that starts on runs in every hub that
+updates, unless the user turned it off, and apply drops an open offer for
+it. A new part that starts off goes to offers.json and stays off. A new
+behavior of a part that is on takes its default. It goes to
+update-summary.json, as a new part that starts on does. So does a part or a
+switch that runs or stops because the update moved its default.
+
+Each apply reads the resolved.json of the one before it and the history. That
+tells which "off" an earlier hub left out of the settings file, so apply
+stores it (see keep_earlier_offs).
 """
 import calendar
 import os
 import time
 
-from . import conditions, files, settings, slots, tree as tree_module
+from . import conditions, files, history, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
 RESOLVED = "resolved.json"
@@ -139,7 +144,7 @@ def resolve(tree, layer_list, profile, offers=()):
         facts = facts_for(tool, profile)
         values, records = {}, {}
         for node in tree.nodes.values():
-            if node.parent is None and node.id in offers and not never_offered(tree, node.id):
+            if node.parent is None and node.id in offers and not starts_on(tree, node.id):
                 value, by, scope = "off", "offer", "shipped"
             else:
                 value, by, scope = default_value(node, profile, facts), "default", "shipped"
@@ -199,18 +204,18 @@ def resolve(tree, layer_list, profile, offers=()):
     return result
 
 
-def never_offered(tree, part_id):
-    """Whether a part starts on for everyone who did not turn it off, so hub never offers it."""
-    return part_id in tree.nodes and tree.nodes[part_id].data.get("never_offered") is True
+def starts_on(tree, part_id):
+    """Whether a part starts on for everyone who did not turn it off, so hub never offers it as new."""
+    return part_id in tree.nodes and tree.nodes[part_id].data.get("default") == "on"
 
 
 def new_offers(tree, seen, offered):
-    """Ids of the parts an apply offers now: new since seen.json, not offered yet, not beta and not never_offered."""
+    """Ids of the parts an apply offers now: new since seen.json, not offered yet, not beta and off by default."""
     if seen is None:
         return []
     return [part.id for part in tree.parts
             if part.id not in seen["parts"] and part.id not in offered and tree.nodes[part.id].stage != tree_module.BETA
-            and not never_offered(tree, part.id)]
+            and not starts_on(tree, part.id)]
 
 
 def in_memory(cwd=None):
@@ -224,6 +229,108 @@ def in_memory(cwd=None):
     recorded = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})["offers"]}
     offered = recorded | set(new_offers(tree, files.read_json(files.state_path("seen.json")), recorded))
     return resolve(tree, settings.layers(cwd), load_profile(), offered)
+
+
+def flags_before(previous):
+    """The Claude Code flags in the resolved.json of the apply before this one, or {} when there is none."""
+    tools = (previous or {}).get("tools") or {}
+    return (tools.get("claude_code") or {}).get("flags") or {}
+
+
+def had_default(record):
+    """Whether no settings file set the flag. A part that waited in an offer counts too."""
+    return record["by"] in ("default", "offer")
+
+
+def left_out(line, previous):
+    """Whether an "off" in the history that no settings file holds was left out by an earlier hub.
+
+    Otherwise the user took it out of the file by hand, and it stays out. The apply before this one tells:
+
+    - it knew no such flag, or resolved.json is missing, so the history is all there is;
+    - it had the flag off by its default, and the default moved since;
+    - it ran before the change, which a chat on the earlier copy then made. That copy drops the entry that
+      was there, so this counts for a flag that was off already too.
+    """
+    record = flags_before(previous).get(line["flag"])
+    if record is None or (record["set"] == "off" and had_default(record)):
+        return True
+    made, built = line.get("time") or "", previous.get("built") or ""
+    if made == built:  # hub's own change has the time of its apply, and this record does not show a repo's file
+        return line.get("scope", "user") == "user" and record["set"] != "off"
+    return made > built
+
+
+def keep_earlier_offs(tree, previous, profile):
+    """Store each "off" that an earlier hub left out of a settings file, for a flag whose default is no longer off.
+
+    That hub does not store an "off" from Claude, setup or the tuner when it equals its own default, and only
+    the history keeps it. A chat that was open before the update still runs that hub, so each apply looks.
+    An entry the user took out by hand does not come back while resolved.json is there and the default stays
+    (see left_out). Each scope has its own newest line and its own file. A user file that is gone stays gone.
+
+    Returns [flag, scope, repo] of each "off" that waits, because the repo is missing, or its file is not there,
+    as on another branch, or hub can not read or write it. resolved.json keeps that list, so a later apply
+    stores the "off" once the file is back.
+    """
+    facts = facts_for("claude_code", profile)
+    waited, waiting = (previous or {}).get("waiting_offs") or [], []
+    newest = {(line["flag"], line.get("scope", "user"), line.get("repo")): line
+              for line in history.lines() if line.get("flag") in tree.nodes}
+    for (flag_id, scope, repo), line in newest.items():
+        change = [flag_id, scope, repo]
+        if line.get("new") != "off" or default_value(tree.nodes[flag_id], profile, facts) == "off" \
+                or not (change in waited or left_out(line, previous)):
+            continue
+        if scope != "user" and not os.path.exists(os.path.join(repo or "", ".git")):
+            waiting.append(change)
+            continue
+        path = settings.scope_path(scope, repo=repo)
+        try:
+            data = settings.read(path)
+            if data is None:
+                if scope != "user":
+                    waiting.append(change)
+                continue
+            if settings.entry(data, flag_id) is not None:
+                continue
+            if tree.nodes[flag_id].privacy != "none" and settings.shared(scope, path):
+                continue  # a shared file can not lower a privacy flag, so an "off" there would do nothing
+            settings.put(data, flag_id, "off", line.get("by", "user"))
+            settings.write(path, data)
+        except (settings.SettingsError, OSError):
+            if scope == "user":
+                raise
+            waiting.append(change)  # one repo with a broken or read-only file does not stop the apply of the hub
+    return waiting
+
+
+def is_update(previous, sig):
+    """Whether a manifest or the plugin copy changed since the last apply.
+
+    An older copy that may not build clears the signature (see apply.mark_stale). Then nothing tells what
+    changed, so it counts as no update. A missing line is better than a false one.
+    """
+    old = previous.get("signature")
+    if old is None:
+        return False
+    return old["plugin"] != sig["plugin"] or any(
+        old["files"].get(path) != sig["files"][path] for path in tree_module.manifest_paths(files.PARTS_DIR))
+
+
+def switched_by_update(tree, previous, sig, flags):
+    """Ids of the parts and switches that run now and did not before, or stopped, because of an update.
+
+    One that a settings file sets is left out, since its value did not change. So is a switch that only
+    followed its part.
+    """
+    before = flags_before(previous)
+    if not before or not is_update(previous, sig):
+        return []
+    return [flag_id for flag_id, node in tree.nodes.items()
+            if flag_id in before and before[flag_id]["runs"] != flags[flag_id]["runs"]
+            and had_default(before[flag_id]) and had_default(flags[flag_id])
+            and (node.parent is None or before[flag_id]["set"] != flags[flag_id]["set"])]
 
 
 def texts(tree):
@@ -243,34 +350,45 @@ def apply(tree=None, write=True):
     summary_path = files.state_path("update-summary.json")
     seen = files.read_json(seen_path)
     offers = files.read_json(offers_path, {"offers": []})
+    previous, profile = files.read_json(files.state_path(RESOLVED)), load_profile()
+    waiting_offs = keep_earlier_offs(tree, previous, profile)
+    user = [(scope, path, data) for scope, path, data in settings.layers() if scope == "user"]
+    stored = {flag_id for flag_id in tree.nodes for _scope, _path, data in user
+              if settings.entry(data, flag_id) is not None}
+    # A part that starts on needs no offer, unless a stored value keeps it off, as after the tuner turned it off.
     # An offer for a part that no longer ships is dropped too, since its Turn on button would fail.
-    offers = {"offers": [offer for offer in offers["offers"]
-                         if offer["id"] in tree.nodes and not never_offered(tree, offer["id"])]}
+    offers = {"offers": [offer for offer in offers["offers"] if offer["id"] in tree.nodes
+                         and (offer["id"] in stored or not starts_on(tree, offer["id"]))]}
     summary = files.read_json(summary_path, {"changes": []})
     part_ids = [part.id for part in tree.parts]
     child_ids = [node.id for node in tree.nodes.values() if node.parent is not None]
-    new_children = []
+    new_flags = []
     if seen is not None:
         offered = {offer["id"] for offer in offers["offers"]}
         offers["offers"] += [{"id": part_id, "since": now(), "does": tree.nodes[part_id].does}
                              for part_id in new_offers(tree, seen, offered)]
-        new_children = [flag_id for flag_id in child_ids
-                        if flag_id not in seen["nodes"] and tree.nodes[flag_id].part.id in seen["parts"]]
+        new_flags = [part_id for part_id in part_ids if part_id not in seen["parts"] and starts_on(tree, part_id)]
+        new_flags += [flag_id for flag_id in child_ids
+                      if flag_id not in seen["nodes"] and tree.nodes[flag_id].part.id in seen["parts"]]
     offer_ids = {offer["id"] for offer in offers["offers"]}
-    user = [(scope, path, data) for scope, path, data in settings.layers() if scope == "user"]
     sig = signature()
-    resolved = resolve(tree, user, load_profile(), offer_ids)
+    resolved = resolve(tree, user, profile, offer_ids)
     # The user files the start text reads are stamped too, before slots.write reads them, so an edit
     # made after this point is seen at the next start.
     watched = sorted({path for tool in resolved for path in slots.watched(tree, resolved[tool]["flags"])})
     sig = dict(sig, files={**sig["files"], **{path: files.stamp(path) for path in watched}})
     listed = {change["id"] for change in summary["changes"]}
-    for flag_id in new_children:
+    for flag_id in new_flags:
         record = resolved["claude_code"]["flags"][flag_id]
         if record["runs"] and flag_id not in listed:
             summary["changes"].append({"id": flag_id, "value": record["value"], "since": now()})
+    for flag_id in switched_by_update(tree, previous, sig, resolved["claude_code"]["flags"]):
+        record = resolved["claude_code"]["flags"][flag_id]
+        summary["changes"] = [change for change in summary["changes"] if change["id"] != flag_id]
+        summary["changes"].append({"id": flag_id, "value": record["value"] if record["runs"] else "off",
+                                   "since": now(), "switched": True})
     data = {"version": 1, "built": now(), "signature": sig, "watched": watched, "texts": texts(tree),
-            "tools": resolved}
+            "tools": resolved, "waiting_offs": waiting_offs}
     if write:
         files.write_json(files.state_path(RESOLVED), data)
     files.write_json(offers_path, offers)

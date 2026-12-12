@@ -14,9 +14,7 @@ Then the rule filter runs when it is due. Where the
 mod asked lately, its side call decides the candidates beside the chat.
 Elsewhere the chat gets them and the command that decides them. A subagent
 that compacts its own context runs SessionStart too and gets none of this, so
-the setup text, the notices and the list wait for the next main chat. At
-SubagentStop a builder run that made no edit is logged, and a few of them
-offer researcher.
+the setup text, the notices and the list wait for the next main chat.
 """
 import os
 import sys
@@ -59,12 +57,6 @@ def is_first_run():
 
 
 def handle(event, hook_input, flags, answer):
-    if event == "SubagentStop":
-        from hub import tuner
-        # Only an input that names the agent type counts.
-        tuner.builder_run(hook_input.get("cwd") or os.getcwd(), flags.tool, hook_input.get("agent_type"),
-                          hook_input.get("agent_transcript_path"))
-        return
     if event != "SessionStart" or hook_input.get("agent_id"):
         return  # a subagent compacted its own context, and what waits here is for the next main chat
     cwd = hook_input.get("cwd") or os.getcwd()

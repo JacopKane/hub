@@ -120,6 +120,10 @@
       ],
       "description": "Marks an untested part or flag. A beta flag must default off, a beta part is never offered, and the doors show it in a group named \"Beta, untested\". A child takes its parent's stage."
     },
+    "off_because": {
+      "type": "string",
+      "description": "Why a part or a switch starts off. A test fails when one starts off with no reason."
+    },
     "children": {
       "type": "array",
       "items": {
@@ -144,14 +148,6 @@
         "tools",
         "notify"
       ]
-    },
-    "offer_when": {
-      "type": "string",
-      "description": "When true, a part that is off is offered."
-    },
-    "never_offered": {
-      "type": "boolean",
-      "description": "When true, hub never offers the part. It starts on for every user who did not turn it off, and an open offer for it is dropped."
     },
     "handlers": {
       "type": "object",
@@ -384,6 +380,10 @@
             "beta"
           ],
           "description": "Marks an untested part or flag. A beta flag must default off, a beta part is never offered, and the doors show it in a group named \"Beta, untested\". A child takes its parent's stage."
+        },
+        "off_because": {
+          "type": "string",
+          "description": "Why a part or a switch starts off. A test fails when one starts off with no reason."
         },
         "children": {
           "type": "array",

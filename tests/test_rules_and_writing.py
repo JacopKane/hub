@@ -95,11 +95,12 @@ def run_keys(home, code):
 # scenarios
 
 def test_turning_off_one_rule_removes_only_that_sentence_and_the_slots_keep_whole_rules_in_tree_order(home):
-    with given("working_rules, tier_rule and hub_style are on"):
+    with given("working_rules, tier_rule and hub_style are on, with the rule to save a reply as a draft"):
         home.install()
         home.step("on", "working_rules")
         home.step("on", "tier_rule")
         home.step("on", "hub_style")
+        home.step("on", "working_rules.writing.save_reply_drafts")
         rules = rule_texts(home)
         assert len(rules) >= 20 and len({flag.split(".")[1] for flag, _ in rules}) == 7
         before, _ = session_start(home)
@@ -200,23 +201,24 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
-def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_loads_by_default_holds_its_limits_and_switches_off_alone(home):
+def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
     flag = "working_rules.writing.save_reply_drafts"
-    with given("working_rules is on, and the user never switched its writing rules one by one"):
+    with given("working_rules is on by default, and the user never switched its writing rules one by one"):
         home.install()
-        home.step("on", "working_rules")
         writing = next(behavior for behavior in manifest(home, "working_rules")["children"]
                        if behavior["id"] == "writing")
         ids = [child["id"] for child in writing["children"]]
         assert "save_reply_drafts" in ids, "the rule sits under working_rules.writing"
         assert ids.index("save_reply_drafts") == ids.index("paste_ready") + 1, "it follows the paste rule"
         rule = writing["children"][ids.index("save_reply_drafts")]
-        assert rule["default"] == "on"
+        assert rule["default"] == "off" and rule["off_because"]
         drafts = text_of(home, "working_rules", os.path.basename(rule["text"]))
         paste_ready = text_of(home, "working_rules", "writing_paste_ready.md")
         other_rules = [text for name, text in rule_texts(home)
                        if ".writing." in name and name != flag]
-    with when("a chat starts"):
+        assert drafts not in session_start(home)[0], "it sends the reply's text out of hub, so it waits for the user"
+    with when("the user switches the rule on, and a chat starts"):
+        home.step("on", flag)
         before, _ = session_start(home)
     with then("its instructions hold the rule under the writing heading, right after the paste rule"):
         heading = before.index(text_of(home, "working_rules", "writing.md"))

@@ -182,9 +182,10 @@ def test_risky_steps_get_their_own_small_call_and_the_coordinator_relays_only_th
 
 
 def test_tier_rows_follow_the_agents_that_run(home):
-    with given("scout runs, and the user turned builder and the tier rule on"):
-        home.switch_on("builder", "tier_rule")
+    with given("the user turned every tier agent off except scout and builder"):
         home.install()
+        for agent in ("researcher", "worker", "planner", "critic", "reviewer"):
+            home.step("off", agent)
         text, _ = session_start(home)
     with then("the table has the mechanical and judgement rows only"):
         rows = [line for line in text.splitlines() if line.startswith("| ") and "---" not in line][1:]

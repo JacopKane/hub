@@ -1,7 +1,8 @@
 // The part of hub's screen model that the mod reads, as the step's `screen --json` prints it.
 // plugins/hub/lib/hub/screen.py builds it, and tests/test_doors.py checks the fixture in mod/tests.
 
-export type HubButton = { label: string; args: string[] }
+// prints says the step's answer goes to the transcript, so the band does not reread after it.
+export type HubButton = { label: string; args: string[]; prints?: boolean }
 
 export type HubStripLine = {
   id: string

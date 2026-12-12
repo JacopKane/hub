@@ -1,1 +1,1 @@
-- Use the tool's question dialog when it has one, so the user can answer with a click.
+- Use the tool's question dialog when it has one, so the user can answer with a click. While a coordinator chat runs, every other chat sends its question there instead.

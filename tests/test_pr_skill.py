@@ -517,7 +517,7 @@ def test_night_hold_uses_away_guards_time_zone(home):
 
 def test_without_away_guard_the_night_hold_uses_the_system_time_zone(home):
     with given("hub is installed, away_guard is off and the system time zone is UTC"):
-        home.install()
+        home.install_without("away_guard")
         assert not home.show()["flags"]["away_guard"]["runs"]
         home.step_from_mod("set", "away_guard.time_zone", "Asia/Tokyo")
     with when("the step asks at 23:30 UTC, which is morning in Tokyo"):

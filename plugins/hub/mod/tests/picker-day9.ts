@@ -8,7 +8,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 7,
+    "parts_on": 21,
     "parts_total": 27,
     "start_text": 1210
   },
@@ -76,7 +76,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "unread": 0,
     "coordinator": false
   },
-  "schedule": {"coordinator": false},
+  "schedule": {
+    "coordinator": false
+  },
   "relay": false,
   "phone_name": null,
   "families": [
@@ -89,7 +91,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "id": "tuner",
           "name": "tuner",
           "depth": 0,
-          "does": "Sets hub up on the first run. After that it keeps the set small, turning off what you go past and offering what you need.",
+          "does": "Sets hub up on the first run. After that it keeps the set small, turning off what you go past.",
           "value": "on",
           "effective": "on",
           "runs": true,
@@ -208,7 +210,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     },
     {
       "family": "tiers",
-      "parts_on": 3,
+      "parts_on": 8,
       "parts_total": 9,
       "parts": [
         {
@@ -361,9 +363,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "context_budget",
           "depth": 0,
           "does": "Tells a chat or an agent when its context gets big, because every step reads all of it again. It also tells the main chat when the project's ledger or memory grows past its limits, or when the chat keeps auto-compacting. It never stops a call or a compaction.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -386,9 +388,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "critic",
           "depth": 0,
           "does": "A read-only agent for reviews where a miss is expensive, such as security, data loss and a review that decides a merge.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -411,9 +413,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "planner",
           "depth": 0,
           "does": "An agent for plans, task splits and specs that code will follow. It writes only the plan file.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -538,9 +540,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "reviewer",
           "depth": 0,
           "does": "A read-only agent for code review, readiness checks and review of text people read.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -637,7 +639,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "does": "The row for reading, research, test runs and edits that follow a plan, done by researcher and worker.",
               "value": "on",
               "effective": "on",
-              "runs": false,
+              "runs": true,
               "by": "default",
               "scope": "shipped",
               "relevant": true,
@@ -651,9 +653,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
                 "off",
                 "on"
               ],
-              "waits_for": [
-                "researcher or worker"
-              ]
+              "waits_for": []
             }
           ]
         },
@@ -662,9 +662,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "worker",
           "depth": 0,
           "does": "An agent that carries out an exact plan, such as running tests, edits a plan spells out and rebases without conflicts.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -686,7 +686,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     },
     {
       "family": "chats",
-      "parts_on": 1,
+      "parts_on": 5,
       "parts_total": 6,
       "parts": [
         {
@@ -694,9 +694,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "chat_board",
           "depth": 0,
           "does": "Shows every Claude Code chat as busy, idle, offline or needs you, with its current task and its tasks.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -719,9 +719,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "chat_names",
           "depth": 0,
           "does": "Messages sent by a chat's name reach the live chat of that name, never a dead row.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -908,9 +908,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "permission_relay",
           "depth": 0,
           "does": "Shows the coordinator the permission prompts and auto mode blocks that wait in other chats, with a button that opens that chat's tab. It approves nothing.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -934,7 +934,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "does": "Records each permission prompt that waits in another chat. The record goes when the prompt is answered, its turn ends or the chat ends.",
               "value": "on",
               "effective": "on",
-              "runs": false,
+              "runs": true,
               "by": "default",
               "scope": "shipped",
               "relevant": true,
@@ -948,9 +948,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
                 "off",
                 "on"
               ],
-              "waits_for": [
-                "permission_relay"
-              ]
+              "waits_for": []
             },
             {
               "id": "permission_relay.list.preview_chars",
@@ -959,7 +957,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "does": "How many characters of the command the dialog shows. 0 shows only the chat and the tool.",
               "value": 300,
               "effective": 300,
-              "runs": false,
+              "runs": true,
               "by": "default",
               "scope": "shipped",
               "relevant": true,
@@ -970,9 +968,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "kind": "option",
               "type": "number",
               "values": [],
-              "waits_for": [
-                "permission_relay"
-              ]
+              "waits_for": []
             }
           ]
         },
@@ -981,9 +977,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "restart",
           "depth": 0,
           "does": "Restarts the running chats, each in its own terminal under its own name, and the calling chat last.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1005,7 +1001,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     },
     {
       "family": "questions",
-      "parts_on": 0,
+      "parts_on": 2,
       "parts_total": 2,
       "parts": [
         {
@@ -1013,9 +1009,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "away_guard",
           "depth": 0,
           "does": "Tells a chat when the user is away, so it keeps working while a question waits. It never holds a question.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1038,9 +1034,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "knowledge_only",
           "depth": 0,
           "does": "Reminds the chat to explain shared material, such as a link, a paste or an image, and to change nothing.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1198,7 +1194,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     },
     {
       "family": "rules",
-      "parts_on": 0,
+      "parts_on": 3,
       "parts_total": 4,
       "parts": [
         {
@@ -1231,9 +1227,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "humanize",
           "depth": 0,
           "does": "Hands writing work to the user's own writing skill, or says in one line how to add one.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1256,9 +1252,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "path_rules",
           "depth": 0,
           "does": "Gives the rules for UI, tests or docs the first time a chat reads or changes a matching file, so they cost nothing until then.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1281,9 +1277,9 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "name": "working_rules",
           "depth": 0,
           "does": "Start text with working rules for shared links, questions, reading first, writing, published text, delivery and judgement.",
-          "value": "off",
-          "effective": "off",
-          "runs": false,
+          "value": "on",
+          "effective": "on",
+          "runs": true,
           "by": "default",
           "scope": "shipped",
           "relevant": true,
@@ -1382,7 +1378,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "does": "Shows your other chats with their state, and the question of a chat that needs you.",
               "value": "on",
               "effective": "on",
-              "runs": false,
+              "runs": true,
               "by": "default",
               "scope": "shipped",
               "relevant": true,
@@ -1396,9 +1392,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
                 "off",
                 "on"
               ],
-              "waits_for": [
-                "chat_board"
-              ]
+              "waits_for": []
             }
           ]
         }

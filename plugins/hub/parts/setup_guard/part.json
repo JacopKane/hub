@@ -4,7 +4,6 @@
   "family": "gates",
   "kind": "hook",
   "default": "on",
-  "never_offered": true,
   "privacy": "guard",
   "runs_in": ["claude_code"],
   "handlers": {"PreToolUse": {"tools": ["Bash"], "needs": ["setup_guard.hub_repo", "setup_guard.check"]}},

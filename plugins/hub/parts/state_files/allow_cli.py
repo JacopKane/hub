@@ -7,9 +7,9 @@ it, in full or in its ~ form. The list change goes to hub's history with the
 words as its reason, so the history shows who asked for which file.
 
 From a chat, the guard's hook lets this command run only in the coordinator
-chat, and only when the words are the user's own, as typed in that chat or
-picked in its question dialog. Typed outside a chat, it runs as the user's
-own change.
+chat, or in an interactive main chat while no coordinator chat runs, and only when the
+words are the user's own, as typed in that chat or picked in its question
+dialog. Typed outside a chat, it runs as the user's own change.
 """
 import os
 import re

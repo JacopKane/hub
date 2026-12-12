@@ -741,7 +741,7 @@ function notice(screen: HubScreen, time: number, got: HubCommand, clashShows: bo
       cells: null,
       buttons: change.buttons.slice(0, 2).map((button, place) => {
         const name = button.label.toLowerCase()
-        return { key: `${change.id}:${name}`, label: name, hotkey: String(digit + 1 + place), args: button.args }
+        return { key: `${change.id}:${name}`, label: name, hotkey: String(digit + 1 + place), args: button.args, prints: button.prints }
       }),
     }
   }

@@ -3,9 +3,8 @@
   "id": "chat_board",
   "family": "chats",
   "kind": "hook",
-  "default": "off",
+  "default": "on",
   "runs_in": ["claude_code"],
-  "offer_when": "profile.chats_running >= 2",
   "handlers": {
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},

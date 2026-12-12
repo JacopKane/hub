@@ -38,6 +38,11 @@ def day9(home):
     researcher = os.path.join(home.plugin, "parts", "researcher")
     if not os.path.exists(researcher):
         shutil.copytree(os.path.join(DAY9, "researcher"), researcher)
+    # An offer needs a part that starts off, and on this made-up day that part is researcher.
+    home.edit_manifest("researcher", lambda part: part.update(default="off"))
+    # That edit is an update to hub. Its summary line is no part of this day.
+    home.step("apply")
+    home.write_json(os.path.join(home.state, "update-summary.json"), {"changes": []})
     offers = read_day9("offers.json")
     for offer in offers["offers"]:
         offer["since"] = utc(offer.pop("minutes_ago"))
@@ -244,7 +249,7 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         model = screen(home)
     with then("the band section holds the status_band flags at their defaults"):
         assert model["band"] == {"runs": True, "notices": True, "offers": True,
-                                 "chats": False, "tasks": False, "problems": True, "unread": True, "first_digit": 1,
+                                 "chats": True, "tasks": True, "problems": True, "unread": True, "first_digit": 1,
                                  "keep_minutes": 5, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
     with and_("the dash line that turned a flag off is marked -, and the offer +"):
         assert strip_line(model, DASH_LINE)["mark"] == "-"
@@ -256,7 +261,7 @@ def test_the_band_reads_its_flags_and_each_line_mark_from_the_screen_model(home)
         model = screen(home)
     with then("the band section follows, and the setting lines are marked ~ and -"):
         assert model["band"] == {"runs": True, "notices": False, "offers": True,
-                                 "chats": False, "tasks": False, "problems": True, "unread": True, "first_digit": 4,
+                                 "chats": True, "tasks": True, "problems": True, "unread": True, "first_digit": 4,
                                  "keep_minutes": 60, "offer_keep_minutes": 24 * 60, "collapse_minutes": 3}
         marks = [line["mark"] for line in model["strip"] if line["kind"] == "change"]
         assert marks[:3] == ["-", "~", "~"]
@@ -400,7 +405,7 @@ def test_an_older_settings_file_that_names_the_state_line_loses_it_on_the_next_w
 
 def test_while_away_guard_counts_the_user_away_a_change_stays_in_the_strip_until_they_are_back(home):
     with given("away_guard is off, and its state file still says the user is on a train"):
-        home.install()
+        home.install_without("away_guard")
         home.env["HUB_TEST_NOW"] = "2026-03-02T11:00:00Z"
         home.write_json(os.path.join(home.state, "away.json"),
                         {"since": calendar.timegm((2026, 3, 2, 10, 0, 0)), "until": calendar.timegm((2026, 3, 2, 18, 0, 0)),
@@ -623,6 +628,7 @@ def test_an_update_lists_new_behaviors_with_an_undo_and_new_parts_as_offers(home
         home.edit_manifest("demo_gate", lambda data: data["children"].append(
             {"id": "shouting", "default": "on", "privacy": "none", "does": "Stops a title in capitals."}))
         hello_part(home, "greeter")
+        home.edit_manifest("greeter", lambda part: part.update(default="off"))
         result = home.step("update")
     with then("hub update asked Claude Code to update the plugin, then applied"):
         assert ["plugin", "update", "hub@hub"] in home.claude_calls()

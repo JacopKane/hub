@@ -16,9 +16,11 @@ from steps import and_, given, then, when
 
 ANSWERS = os.path.join(FIXTURES, "agent_answers")
 STARTING_SET = {"core", "tuner", "scout", "demo_gate", "status_band", "pr", "pr_gif", "remote_control", "coordinator", "mail",
-               "setup_guard", "main_chat_file", "brew_update"}
-# Parts a new user turns on by hand. Setup never turns them on.
-OPT_IN = {"builder", "tier_rule"}
+                "setup_guard", "main_chat_file", "brew_update", "state_files", "away_guard", "builder", "chat_board",
+                "chat_names", "context_budget", "critic", "humanize", "knowledge_only", "path_rules", "permission_relay",
+                "planner", "researcher", "restart", "reviewer", "task_list", "tier_rule", "worker", "working_rules"}
+# Two parts that show in the agents folder and in the start text.
+TIER_PARTS = ("builder", "tier_rule")
 
 
 def work_laptop(home):
@@ -124,35 +126,36 @@ def tier_sentence(home):
         return handle.read().strip()
 
 
-def test_a_new_user_has_builder_and_the_tier_rule_off_until_they_turn_them_on(home):
+def test_a_new_user_has_builder_and_the_tier_rule_from_the_start_and_can_turn_both_off(home):
     with given("a new user on a work laptop who skips every setup question"):
         work_laptop(home)
         home.install()
         session_start(home)
         dialog = json.loads(setup(home, "--answer", os.path.join(ANSWERS, "work_laptop.json")).stdout)
         summary = setup(home, "--reply", replies(dialog, {"gate_mode": "Skip", "use": "Skip"})).stdout
-    with then("builder and the tier rule are off by default, and the summary does not list them"):
+    with then("builder and the tier rule run by default, and the summary lists them"):
         flags = home.show("--all")["flags"]
-        for part in OPT_IN:
-            assert not flags[part]["runs"] and flags[part]["by"] == "default", (part, flags[part])
-            assert f"- {part}:" not in summary, part
-    and_("there is no builder agent file, and the start text has no tier table and no tier rule sentence")
-    assert not os.path.lexists(builder_link(home))
+        for part in TIER_PARTS:
+            assert flags[part]["runs"] and flags[part]["by"] == "default", (part, flags[part])
+            assert f"- {part}:" in summary, part
+    and_("builder's agent file links to the shipped one, and the start text holds the tier table and its sentences")
+    assert os.readlink(builder_link(home)) == os.path.join(home.plugin, "parts", "builder", "agent.md")
+    start_text = home.show()["start_text"]
+    assert "| builder, reviewer | opus | high |" in start_text and "| scout | haiku |" in start_text
+    assert tier_sentence(home) in start_text
+    with when("the user turns builder and the tier rule off, and a later apply runs"):
+        for part in TIER_PARTS:
+            home.step("off", part)
+        home.step("apply")
+    with then("both stay off, set by the user, and builder's agent file is gone"):
+        flags = home.show("--all")["flags"]
+        for part in TIER_PARTS:
+            assert not flags[part]["runs"] and flags[part]["by"] == "user", (part, flags[part])
+        assert not os.path.lexists(builder_link(home))
+    and_("the start text has no tier table and no tier rule sentence")
     start_text = home.show()["start_text"]
     assert "| Judgement |" not in start_text and "| Mechanical |" not in start_text
     assert tier_sentence(home) not in start_text
-    with when("the user turns builder and the tier rule on"):
-        home.step("on", "builder")
-        home.step("on", "tier_rule")
-    with then("both run, set by the user, and builder's agent file links to the shipped one"):
-        flags = home.show("--all")["flags"]
-        for part in OPT_IN:
-            assert flags[part]["runs"] and flags[part]["by"] == "user", (part, flags[part])
-        assert os.readlink(builder_link(home)) == os.path.join(home.plugin, "parts", "builder", "agent.md")
-    and_("the start text now holds the tier table with builder's row and the tier rule sentences")
-    start_text = home.show()["start_text"]
-    assert "| builder | opus | high |" in start_text and "| scout | haiku |" in start_text
-    assert tier_sentence(home) in start_text
 
 
 def test_a_skipped_question_changes_nothing(home):
@@ -168,6 +171,23 @@ def test_a_skipped_question_changes_nothing(home):
         history = home.history() if os.path.exists(os.path.join(home.state, "history.jsonl")) else []
         assert not [line for line in history if line.get("by") == "setup"]
         assert home.settings()["flags"] == {}
+
+
+def test_a_setup_option_that_would_lower_a_protection_says_that_setup_leaves_it(home):
+    with given("a setup answer with one option that turns off the state files guard and the chat names"):
+        home.install()
+        session_start(home)
+        path = os.path.join(home.root, "answer.json")
+        home.write_json(path, {"questions": [{"id": "fewer", "text": "Fewer parts?", "options": [
+            {"label": "Yes", "does": "Turns two parts off.", "flags": {"state_files": "off", "chat_names": "off"}}]}]})
+    with when("hub makes the dialog, and the user picks that option"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+        setup(home, "--reply", replies(dialog, {"fewer": "Yes"}))
+    with then("the option said that setup does not change the guard, which stays on while the other part is off"):
+        assert dialog["questions"][0]["options"][0]["does"] == (
+            "Turns two parts off. Setup does not change state_files, because it never lowers a protection.")
+        flags = home.show()["flags"]
+        assert flags["state_files"]["runs"] and not flags["chat_names"]["runs"]
 
 
 def test_compare_rules_turns_off_a_hub_instruction_the_user_already_has(home):
@@ -276,10 +296,9 @@ def test_on_day_9_the_tuner_turns_off_the_dash_warning_with_one_line_and_an_undo
         assert "private_paths" not in context
     with when("the recorded model answer picks the candidate, the pinned flag and scout"):
         decide(home, "tuner_picks_more.json")
-    with then("only the dash check is off, by the tuner, back at its shipped default, and the reason is in the "
-               "history"):
+    with then("only the dash check is off, stored as the tuner's, and the reason is in the history"):
         flags = home.settings()["flags"]
-        assert "demo_gate.dashes" not in flags
+        assert flags["demo_gate.dashes"] == {"by": "tuner", "value": "off"}
         assert not home.show("--all")["flags"]["demo_gate.dashes"]["runs"]
         assert flags["demo_gate.private_paths"] == {"value": "on", "by": "user"}
         assert "scout" not in flags and home.show()["flags"]["scout"]["runs"]
@@ -468,61 +487,6 @@ def test_a_screen_read_without_the_band_mark_hides_no_notice(home):
         assert f'Say "undo {change["id"]}"' in context
 
 
-def agent_transcript(home, number, tools):
-    """A made-up subagent transcript whose assistant turns call these tools."""
-    path = os.path.join(home.root, "transcripts", f"agent-{number}.jsonl")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as handle:
-        for name in tools:
-            handle.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "tool_use", "id": f"toolu_{number}", "name": name, "input": {}}]}}) + "\n")
-    return path
-
-
-def subagent_stop(home, number, agent_type, tools):
-    data = load_fixture("claude_code", "SubagentStop.json")
-    data.update(cwd=home.work, agent_id=f"a{number:016d}", agent_type=agent_type,
-                agent_transcript_path=agent_transcript(home, number, tools))
-    return home.send("claude_code", "SubagentStop", data)
-
-
-def offers(home):
-    path = os.path.join(home.state, "offers.json")
-    return [offer["id"] for offer in json.load(open(path))["offers"]] if os.path.exists(path) else []
-
-
-def test_four_builder_runs_with_no_edits_offer_researcher_and_never_switch_it_on(home):
-    with given("a set-up machine where the user turned builder on and researcher is off"):
-        on_day(home, 1)
-        home.switch_on("builder")
-        set_up(home)
-        assert not home.show()["flags"]["researcher"]["runs"]
-    with when("three builder runs make no edit, one makes an edit, and a scout run makes none"):
-        for number in range(3):
-            subagent_stop(home, number, "builder", ["Read", "Grep", "Bash"])
-        subagent_stop(home, 3, "builder", ["Read", "Edit"])
-        subagent_stop(home, 4, "scout", ["Read"])
-    with then("nothing is offered yet"):
-        assert "researcher" not in offers(home)
-    with when("a fourth builder run makes no edit"):
-        subagent_stop(home, 5, "builder", ["Read"])
-    with then("researcher is offered in offers.json and the strip, with the reason, and it stays off"):
-        assert "researcher" in offers(home)
-        strip = json.loads(home.step("screen", "--json").stdout)["strip"]
-        offered = [entry for entry in strip if entry["id"] == "offer:researcher"]
-        assert len(offered) == 1 and offered[0]["reason"] == "4 builder runs made no edits"
-        assert not home.show()["flags"]["researcher"]["runs"]
-    and_("the log holds the runs, with no word of the transcripts")
-    assert [line["signal"] for line in home.signals() if line["flag"] == "builder"] == ["no_edit"] * 4
-    with when("the user says no, and four more builder runs make no edit"):
-        home.step("no", "researcher")
-        for number in range(6, 10):
-            subagent_stop(home, number, "builder", ["Read"])
-    with then("researcher is not offered again, and it stays off"):
-        assert "researcher" not in offers(home)
-        assert not home.show()["flags"]["researcher"]["runs"]
-
-
 # The side call
 
 def tuner_ask(home):
@@ -557,9 +521,9 @@ def test_where_the_mod_runs_the_candidates_go_to_its_side_call_and_the_chat_stay
     with when("the model's answer goes to hub tuner decide on stdin"):
         decided = home.run([sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"), "tuner", "decide",
                             "--answer", "-"], stdin='{"pick": ["demo_gate.dashes"]}')
-    with then("the dash check is off by the tuner, back at its shipped default, and nothing waits"):
+    with then("the dash check is off, stored as the tuner's, and nothing waits"):
         assert "demo_gate.dashes" in decided.stdout
-        assert "demo_gate.dashes" not in home.settings()["flags"]
+        assert home.settings()["flags"]["demo_gate.dashes"] == {"by": "tuner", "value": "off"}
         assert not home.show("--all")["flags"]["demo_gate.dashes"]["runs"]
         last = home.history()[-1]
         assert (last["flag"], last["by"], last["old"], last["new"]) == ("demo_gate.dashes", "tuner", "on", "off")

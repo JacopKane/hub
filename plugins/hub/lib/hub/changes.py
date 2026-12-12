@@ -4,7 +4,7 @@ A value set by the user is pinned: it stays in the file even when it equals
 the default, and setup and the tuner leave it alone. hub sets who made a change from where it runs,
 never from what the caller says: a change inside a tool call is set by the
 model, and it is never a pin. A value from setup, the tuner or the model that
-equals the default is dropped.
+equals the default is dropped, except an "off", which is always stored.
 
 Setup and the tuner leave a protected flag (see protect.py) and a value the
 user set by hand alone. The user and a command the model runs may change any
@@ -99,14 +99,14 @@ def on_value(node):
 MODEL_CHOICES = ("model",)
 
 
-def drops_default(node, by):
+def drops_default(node, value, by):
     """Whether a value equal to the default leaves the file instead of being stored.
 
-    The user's own values are always stored, as pins. A model the user asked
-    Claude for is stored too, so a release that moves the default does not
-    move it. Setup and the tuner store only what differs from the default.
+    The user's own values are always stored, as pins. So is every "off" and a
+    model the user asked Claude for, so a release that moves the default does
+    not move them. Any other value stays only when it differs from the default.
     """
-    if by == "user":
+    if by == "user" or value == "off":
         return False
     return not (by == "model" and node.name in MODEL_CHOICES)
 
@@ -116,7 +116,7 @@ def planned(data, node, value, by):
     changed = copy.deepcopy(data)
     profile = resolve.load_profile()
     default = resolve.default_value(node, profile, resolve.facts_for("claude_code", profile))
-    if drops_default(node, by) and value == default:
+    if drops_default(node, value, by) and value == default:
         settings.drop(changed, node.id)
     else:
         settings.put(changed, node.id, value, by)
@@ -241,7 +241,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         if expected is not ANY and old != expected:
             raise ChangeError(f"{undoes or flag_id} can not be undone, because {flag_id} changed since. It is "
                               f"{json.dumps(old, ensure_ascii=False)} now. Set it again by name.")
-        if drops_default(node, by) and value == default:
+        settings.layers()  # the apply below reads these files too, so a broken one stops the change before any write
+        if drops_default(node, value, by) and value == default:
             settings.drop(data, flag_id)
         else:
             settings.put(data, flag_id, value, by)

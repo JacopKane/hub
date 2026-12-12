@@ -321,12 +321,19 @@ class Home:
     def switch_on(self, *flag_ids):
         """Turn flags on in the user's settings file, as the user does by hand. Runs no apply.
 
-        Before install it gives a user who already turned these parts on, such as builder and
-        tier_rule, which a new user has off.
+        Before install it gives a user who already pinned these parts on.
         """
+        self._pin("on", flag_ids)
+
+    def install_without(self, *flag_ids):
+        """Install for a user who already turned these parts off, as a hub with few parts running."""
+        self._pin("off", flag_ids)
+        self.install()
+
+    def _pin(self, value, flag_ids):
         data = self.settings() if os.path.exists(self.user_file) else {"version": 1, "flags": {}}
         for flag_id in flag_ids:
-            data.setdefault("flags", {})[flag_id] = {"by": "user", "value": "on"}
+            data.setdefault("flags", {})[flag_id] = {"by": "user", "value": value}
         self.write_json(self.user_file, data)
 
     def edit_manifest(self, part, change):

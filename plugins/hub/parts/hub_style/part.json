@@ -4,7 +4,7 @@
   "family": "rules",
   "kind": "style",
   "default": "off",
-  "offer_when": "true",
+  "off_because": "It would replace the output style you picked in Claude Code.",
   "runs_in": ["claude_code"],
   "does": "An output style with a status block around each step, short plain replies, linked references and big jobs handed to agents.",
   "children": [

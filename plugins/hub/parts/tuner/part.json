@@ -8,12 +8,9 @@
     "claude_code"
   ],
   "cost": "listing",
-  "does": "Sets hub up on the first run. After that it keeps the set small, turning off what you go past and offering what you need.",
+  "does": "Sets hub up on the first run. After that it keeps the set small, turning off what you go past.",
   "handlers": {
     "SessionStart": {
-      "tools": []
-    },
-    "SubagentStop": {
       "tools": []
     }
   },
@@ -95,11 +92,6 @@
           "id": "turn_off",
           "default": "on",
           "does": "May turn a part, behavior or instruction off."
-        },
-        {
-          "id": "offers",
-          "default": "on",
-          "does": "May offer a part. It never turns one on."
         },
         {
           "id": "every_hours",

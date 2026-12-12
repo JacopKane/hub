@@ -23,8 +23,9 @@ def add_part(home, data):
 
 
 def install_with_demo_beta(home):
-    """hub is installed, then an update adds demo_beta and reviewer is new to it too."""
+    """hub is installed, then an update adds demo_beta, and reviewer, which starts off here, is new to it too."""
     home.install()
+    home.edit_manifest("reviewer", lambda part: part.update(default="off"))
     seen = home.state_file("seen.json")
     seen["parts"] = [part for part in seen["parts"] if part != "reviewer"]
     home.write_json(os.path.join(home.state, "seen.json"), seen)
@@ -111,8 +112,8 @@ def test_setup_leaves_a_beta_part_off_and_every_step_that_turns_one_on_notes_the
     with when("the model turns it off from a tool call, though the user set it by hand"):
         home.env.update(TOOL_CALL)
         off = home.step("set", "demo_beta", "off")
-    with then("the part is off again, and the model's value is dropped, since it is the default"):
-        assert beta_state(home) == ("off", False, "default")
+    with then("the part is off again, and the off is stored as the model's, though it is the default"):
+        assert beta_state(home) == ("off", False, "model")
     with when("the user turns it on again with --json"):
         for name in TOOL_CALL:
             home.env.pop(name)
@@ -126,8 +127,8 @@ def test_setup_leaves_a_beta_part_off_and_every_step_that_turns_one_on_notes_the
         assert "beta" not in other.stdout
 
 
-def test_a_beta_flag_that_could_default_on_be_offered_or_sit_outside_a_beta_part_fails_the_tree_check(home):
-    with given("hub is installed, then six made-up parts are added"):
+def test_a_beta_flag_that_could_default_on_or_sit_outside_a_beta_part_fails_the_tree_check(home):
+    with given("hub is installed, then five made-up parts are added"):
         home.install()
         extra = {"family": "tools", "kind": "extra", "runs_in": ["claude_code"], "does": "x"}
         add_part(home, dict(extra, id="beta_on", stage="beta", default="on"))
@@ -135,7 +136,6 @@ def test_a_beta_flag_that_could_default_on_be_offered_or_sit_outside_a_beta_part
         add_part(home, dict(extra, id="beta_child", stage="beta", default="off", children=[
             {"id": "trial", "stage": "beta", "does": "x"},
             {"id": "fine", "stage": "beta", "default": "off", "does": "x"}]))
-        add_part(home, dict(extra, id="beta_offer", stage="beta", default="off", offer_when="true"))
         add_part(home, dict(extra, id="mixed", default="on", children=[
             {"id": "trial", "stage": "beta", "default": "off", "does": "x"}]))
         add_part(home, dict(extra, id="odd_stage", stage="alpha"))
@@ -151,7 +151,6 @@ def test_a_beta_flag_that_could_default_on_be_offered_or_sit_outside_a_beta_part
         assert named("beta_on", "a beta flag must default off")
         assert named("beta_maybe", "a beta flag must default off")
         assert named("beta_child.trial", "a beta flag must default off")
-        assert named("beta_offer", "a beta part is never offered")
         assert named("mixed.trial", "a beta flag needs a beta part")
         assert named("odd_stage", "stage must be one of ['beta']")
     with and_("a beta child that defaults off passes"):

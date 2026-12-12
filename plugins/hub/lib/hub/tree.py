@@ -31,8 +31,8 @@ BETA_NOTE = "{part} is in beta and untested. Type /hub off {part} to turn it off
 
 NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "needs", "needs_any",
                "relevant_if", "signals", "cost", "text", "text_from_option", "privacy", "range",
-               "stage", "children"}
-PART_FIELDS = NODE_FIELDS | {"$schema", "family", "offer_when", "never_offered", "handlers", "requires",
+               "stage", "off_because", "children"}
+PART_FIELDS = NODE_FIELDS | {"$schema", "family", "handlers", "requires",
                              "keeps_on_uninstall", "commands", "when_switched"}
 WHEN_SWITCHED_FIELDS = {"script", "on", "off"}
 # The step's own verbs. A part command may not take one of these names.
@@ -72,7 +72,6 @@ class Node:
         self.stage = data.get("stage", parent.stage if parent else None)
         self.default_expr = None
         self.relevant_expr = None
-        self.offer_expr = None
 
     @property
     def mode_owner(self):
@@ -199,7 +198,6 @@ def _check_node(node, problems, part_dir):
         if node.default_expr and node.default_expr[0] == "value" and node.default_expr[1] not in node.allowed_values():
             problems.append(f"{where}: {node.id}: default {default!r} is not one of {node.allowed_values()}")
     node.relevant_expr = _compile(node, "relevant_if", problems, where)
-    node.offer_expr = _compile(node, "offer_when", problems, where)
 
 
 def _check_stage(node, problems, where):
@@ -212,8 +210,6 @@ def _check_stage(node, problems, where):
             problems.append(f"{where}: {node.id}: a beta flag must default off, so only a direct switch turns it on")
     if "stage" in data and node.parent is not None and node.parent.stage != BETA:
         problems.append(f"{where}: {node.id}: a beta flag needs a beta part, because the doors mark beta on the part")
-    if node.stage == BETA and node.parent is None and "offer_when" in data:
-        problems.append(f"{where}: {node.id}: a beta part is never offered, so it can not have offer_when")
 
 
 def _check_commands(node, problems, where, part_dir):

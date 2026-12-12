@@ -90,7 +90,7 @@ def test_a_value_equal_to_the_default_is_dropped_unless_pinned(home):
         assert found[f"{GATE}.dashes"]["value"] == "on" and found[f"{GATE}.dashes"]["effective"] == "warn"
 
 
-def test_a_part_that_is_new_in_an_update_arrives_as_an_offer(home):
+def test_a_part_that_is_new_in_an_update_and_starts_on_runs_with_no_step_by_the_user(home):
     with given("apply has seen every part of a first plugin copy"):
         home.install()
         assert home.state_file("offers.json") == {"offers": []}
@@ -102,22 +102,24 @@ def test_a_part_that_is_new_in_an_update_arrives_as_an_offer(home):
         home.edit_manifest(GATE, lambda data: data["children"].append(
             {"id": "new_check", "kind": "behavior", "default": "on", "does": "A check that arrives in an update"}))
         home.step("apply")
-    with then("the new part stays off and is in offers.json"):
+    with then("the new part runs by its default, and nothing is offered"):
         flags = home.show("--all")["flags"]
-        assert flags["demo_extra"]["value"] == "off" and not flags["demo_extra"]["runs"]
-        assert [offer["id"] for offer in home.state_file("offers.json")["offers"]] == ["demo_extra"]
-    with and_("the new behavior runs and is in update-summary.json"):
+        assert flags["demo_extra"]["by"] == "default" and flags["demo_extra"]["runs"]
+        assert home.state_file("offers.json") == {"offers": []}
+    with and_("the new behavior runs too, and update-summary.json lists both"):
         assert flags[f"{GATE}.new_check"]["runs"]
-        assert [change["id"] for change in home.state_file("update-summary.json")["changes"]] == [f"{GATE}.new_check"]
-    with and_("a second apply offers nothing twice"):
+        assert [change["id"] for change in home.state_file("update-summary.json")["changes"]] \
+            == ["demo_extra", f"{GATE}.new_check"]
+    with and_("a second apply lists nothing twice"):
         home.step("apply")
-        assert len(home.state_file("offers.json")["offers"]) == 1
-        assert len(home.state_file("update-summary.json")["changes"]) == 1
-    with when("the user takes the offer"):
-        home.step("on", "demo_extra")
-    with then("the part runs, pinned on"):
-        assert home.show()["flags"]["demo_extra"]["runs"]
-        assert home.settings()["flags"]["demo_extra"] == {"by": "user", "value": "on"}
+        assert len(home.state_file("update-summary.json")["changes"]) == 2
+    with when("the user turns the part off, and a later apply runs"):
+        home.step("off", "demo_extra")
+        home.step("apply")
+    with then("the part stays off, and nothing offers it"):
+        assert not home.show()["flags"]["demo_extra"]["runs"]
+        assert home.settings()["flags"]["demo_extra"] == {"by": "user", "value": "off"}
+        assert home.state_file("offers.json") == {"offers": []}
 
 
 def test_relevance_hides_and_never_turns_off(home):
