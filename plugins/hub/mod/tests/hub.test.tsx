@@ -1769,7 +1769,7 @@ test('the coordinator shows each waiting prompt in its own dialog, and a button 
 
 test('a chat where the relay is off never asks it', async ($, on) => {
   const { fake, answer } = relayFake([WEB])
-  fake.screen = DAY9
+  fake.screen = { ...DAY9, relay: false } as HubScreen
   const { asked, calls, clock } = await startRelay($, on, answer)
 
   await $.turn.complete(TURN)
@@ -1806,7 +1806,7 @@ test('a prompt box that can not be read stops the phone name and not the relay',
 
 test('/hub relay in a chat where the relay is off points to /hub on, not to a terminal command', async ($, on) => {
   const { fake, answer } = relayFake([WEB])
-  fake.screen = DAY9
+  fake.screen = { ...DAY9, relay: false } as HubScreen
   const { calls } = await startRelay($, on, answer)
 
   const result = await $.command.run({ command: 'hub', args: 'relay', origin: TYPED })

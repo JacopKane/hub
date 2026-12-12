@@ -36,6 +36,7 @@ from . import alarms, apply, board as board_module, changes as changes_module, d
 from . import resolve, sessions, slots, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
+STRIP_UPDATES = 3  # more than this many flags an update switched or added share one line
 KEEP_MINUTES = "status_band.notices.keep_minutes"
 KEEP_MINUTES_DEFAULT = 5
 COLLAPSE_MINUTES = "status_band.collapse_minutes"
@@ -92,6 +93,33 @@ def offered(offer):
     return f"hub offers {offer['id']}, " + does[:1].lower() + does[1:] if does else f"hub offers {offer['id']}"
 
 
+def update_line(change):
+    """The strip line of one flag an update added or switched. Its button takes that back."""
+    flag_id, value = change["id"], said(change.get("value"))
+    off = value == "off"
+    text = f"this update added {flag_id}, which is {value}"
+    if change.get("switched"):
+        text = f"this update turned {'off' if off else 'on'} {flag_id}"
+    button = {"label": "Turn on", "args": ["on", flag_id]} if off else {"label": "Turn off", "args": ["off", flag_id]}
+    return {"id": f"update:{flag_id}", "kind": "update", "mark": "-" if off else "+", "time": change.get("since"),
+            "text": text, "reason": "", "buttons": [button]}
+
+
+def update_lines(changes):
+    """One line per flag an update added or switched, or one line for all of them when they are many."""
+    if len(changes) <= STRIP_UPDATES:
+        return [update_line(change) for change in changes]
+    verbs = []
+    for verb, is_off in (("turned on", False), ("turned off", True)):
+        ids = [change["id"] for change in changes if (change.get("value") == "off") is is_off]
+        what = "parts and switches" if any("." in flag_id for flag_id in ids) else "parts"
+        if ids:
+            verbs.append(f"{verb} {', '.join(ids) if len(ids) <= STRIP_UPDATES else f'{len(ids)} {what}'}")
+    return [{"id": "update:many", "kind": "update", "mark": "~", "text": "this update " + " and ".join(verbs),
+             "time": max((change.get("since") for change in changes), key=seconds), "reason": "",
+             "buttons": [{"label": "Show", "args": ["show"], "prints": True}]}]
+
+
 def strip(keep_minutes, now=None, away_since=None):
     """While the user is away, every change made since they left stays too, so they see it when they are back."""
     now = now or resolve.epoch()
@@ -121,12 +149,8 @@ def strip(keep_minutes, now=None, away_since=None):
                       "reason": offer.get("reason", ""),
                       "buttons": [{"label": "Turn on", "args": ["on", offer["id"]]},
                                   {"label": "No", "args": ["no", offer["id"]]}]})
-    for change in files.read_json(files.state_path("update-summary.json"), {"changes": []}).get("changes", []):
-        if seconds(change.get("since")) < oldest:
-            continue
-        lines.append({"id": f"update:{change['id']}", "kind": "update", "mark": "+", "time": change.get("since"),
-                      "text": f"this update added {change['id']}, which is {said(change.get('value'))}",
-                      "reason": "", "buttons": [{"label": "Turn off", "args": ["off", change["id"]]}]})
+    summary = files.read_json(files.state_path("update-summary.json"), {"changes": []})
+    lines += update_lines([change for change in summary.get("changes", []) if seconds(change.get("since")) >= oldest])
     # Newest first. Within one second, a later history line is newer.
     lines.sort(key=lambda entry: (seconds(entry["time"]), entry.get("place", 0)), reverse=True)
     for entry in lines:

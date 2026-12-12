@@ -48,7 +48,8 @@ def files_time():
 
 
 def lines():
-    return files.read_lines(path())
+    """Every change in the log, oldest first. A cut-off or damaged line is left out, so it stops no apply or undo."""
+    return [line for line in files.read_lines(path(), skip_damaged=True) if isinstance(line, dict)]
 
 
 def last_undoable():

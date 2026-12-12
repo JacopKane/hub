@@ -42,6 +42,14 @@ The commit check looks at each commit on its own:
 - A merge commit is checked only on the changes it makes itself, not on what it brings in from its parents.
 - `main` takes squash merges, so the whole PR lands as one commit. The two rules about `.hub/` files therefore also hold for the PR as a whole. Put a change to `.hub/maintainers`, `.hub/revoked` or the checker's files in a PR of its own. `--squash` runs this part of the check.
 
+## Every part starts on
+
+Give a new part `"default": "on"` in its `part.json`. It then runs in every hub that updates, with no step from the user, unless they turned it off. The reason is that a feature that waits to be found and switched on does not help the people it was built for, and each user can still turn any part off.
+
+A part or a switch inside it starts off only when running it unasked would spend money, send data out or change something outside hub. There are three more cases. `hub_style` starts off, because it would replace the output style the user picked in Claude Code. A stricter form of something that already runs starts off, because both would do the same job, and so does a part marked beta until it is tested. Say why in its `off_because` field. `tests/test_parts_on_by_default.py` fails a new part or switch that starts off with no reason. It also fails when the README's feature flags table and the manifest disagree on how a part starts.
+
+Two parts start on although they change something outside hub. `remote_control` writes two Claude Code settings, so you can follow new chats from claude.ai or the Claude app. `brew_update` writes an env setting, after which Claude Code runs `brew upgrade` by itself, as it already updates a native install by itself.
+
 ## Every control works from the coordinator chat
 
 Every control a part offers must work from the coordinator chat. That means turning the part on or off, its kill switch, and any change it protects. The user should never have to type in one topic chat's own window, except to answer a permission prompt there.

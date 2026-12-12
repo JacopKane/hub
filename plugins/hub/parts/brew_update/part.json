@@ -4,7 +4,6 @@
   "family": "tools",
   "kind": "extra",
   "default": "on",
-  "never_offered": true,
   "runs_in": ["claude_code"],
   "does": "Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings, and Claude Code then runs brew upgrade on its own. It stays off while DISABLE_AUTOUPDATER or DISABLE_UPDATES is set. If your shell exports the key with another value before hub first writes it, the part turns off and keeps your value. After hub has written the key, an export changes nothing, because the value in your settings wins. Turning the part off puts back what the key held before, from the next launch."
 }

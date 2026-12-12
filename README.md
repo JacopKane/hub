@@ -20,7 +20,7 @@ hub is early software for macOS and Linux, and an update can break things. The c
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+- Own repos and a learn skill are planned. So is the sweep, which reads your sources for you. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -52,7 +52,7 @@ API is ready to push the fix and open a draft pull request, and DOCS is ready to
 
 hub's pull request rules are on by default. They tell Claude to hold pushes, new pull requests, comments and reviews until you order them. They are instructions that Claude follows, not a lock. New pull requests open as drafts. By default these steps also wait from 22:00 to 07:00. You can change the hours or turn the wait off.
 
-The coordinator also names where a state comes from. When it asks you to merge, push or delete because of a state, such as "CI passes on #12, merge it?", it adds its check, such as "Checked: gh pr view 12". If hub has no record of that check since the owning chat last started or merged, the question comes with a "Not checked" notice. The notice blocks nothing. A switch, off by default, makes the coordinator check once and ask again instead.
+The coordinator also names where a state comes from. When it asks you to merge, push or delete because of a state, such as "CI passes on #12, merge it?", it adds its check, such as "Checked: gh pr view 12". If hub has no record of that check since the owning chat last started or merged, the question comes with a "Not checked" notice. The notice blocks nothing. A stricter switch makes the coordinator check once and ask again instead. It starts off.
 
 ### A closed chat still gets its message
 
@@ -72,9 +72,9 @@ HUB also looks at jobs that have been open for a day or more, and tells you abou
 
 ### Your other chats stay in view
 
-The status band is a few rows above the prompt. At first it shows your unread notes and the newest change or offer. Say "turn on the chat board", and it also shows your other chats, their questions and their tasks.
+The status band is a few rows above the prompt. It shows your unread notes, the newest change or offer, and your other chats with their questions and tasks. Say "turn off the chat board" to leave your other chats out.
 
-The rows below the top one fold away after three minutes. If you turn on the away guard, they stay while you are away.
+The rows below the top one fold away after three minutes, but they stay while you are away.
 
 ![Above the prompt, the top row lists the chats SHOP, DOCS and API and one unread note. The two rows below say that DOCS is updating the help page and API is fixing the currency in order emails.](docs/media/band.png)
 
@@ -87,18 +87,22 @@ A simple search does not need the most expensive model. hub has seven agents.
 | Model | Agents | How they start |
 |---|---|---|
 | Haiku | scout counts and searches | On |
-| Sonnet | researcher reads, and worker carries out an exact plan | Off |
-| Opus | builder, reviewer, planner and critic do the work that needs judgement | Off |
+| Sonnet | researcher reads, and worker carries out an exact plan | On |
+| Opus | builder, reviewer, planner and critic do the work that needs judgement | On |
 
-More agents is not always better. For work that goes step by step, one chat often does best. The tier rule, which starts off, tells Claude which agent fits which job.
+More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job.
 
-## Start small
+## What starts on
 
-Twelve parts start on, and the rest wait for you. The twelve are the coordinator, mail, the status band, the pull request rules, GIFs for pull requests, scout, setup and tuning, the setup guard, Homebrew updates, remote control, the main chat file, and core, which holds the settings. hub's own list leaves core out of its count.
+Thirty-one parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, and core, which holds the settings. hub's own list leaves core out of its count.
 
-On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn on more parts. After that, the tuner may turn off what you keep going past and offer a part you may need. It never turns a part on by itself.
+A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
-Two parts that start off keep a chat's context small. This helps because each step of a chat reads its whole context again.
+Only the hub style starts off, because it would replace the output style you picked in Claude Code. Two smaller switches start off too. One is the stricter check described above, which holds a question back. The other saves your replies as drafts on other platforms, which sends the text out of hub.
+
+On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner may turn off what you keep going past, but it never turns a part on.
+
+Two parts keep a chat's context small. This helps because each step of a chat reads its whole context again.
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file.
 - The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents, and warns you and the chat when the chat keeps auto-compacting.
@@ -138,7 +142,7 @@ Tell Claude what to change in plain words.
 
 ```
 "what does hub have on?"      list the parts and their flags
-"turn on humanize"            switch a part on
+"turn on the hub style"       switch a part on
 "turn off the status band"    switch a part off
 "undo that"                   take back the last change
 "what did hub change?"        list recent changes with their ids
@@ -146,7 +150,7 @@ Tell Claude what to change in plain words.
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. Setup and the tuner never lower a protection or change a hub value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. While no coordinator chat runs, the chat you type in can do it the same way. A background chat can not. Setup and the tuner never lower a protection or change a hub value you set yourself.
 
 ## Known limits
 
@@ -172,48 +176,47 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 31 parts and one planned part, and how they start</summary>
+<summary>Core, 31 parts and three planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
 | core | Holds the settings, the dispatcher and the private words list | on | Always on |
-| tuner | Sets hub up on the first run, then turns off what you keep ignoring and offers what you need | on | "turn off the tuner" |
-| hub_style | An output style with a status block, short replies and linked sources | off | "turn on the hub style" |
-| humanize | Hands writing work to your own writing skill, or says how to add one | off | "turn on humanize" |
+| tuner | Sets hub up on the first run and may offer a part that is off. After that, it turns off what you keep ignoring | on | "turn off the tuner" |
+| hub_style | An output style with a status block, short replies and linked sources. It starts off because it would replace the output style you picked in Claude Code | off | "turn on the hub style" |
+| humanize | Hands writing work to your own writing skill, or says how to add one | on | "turn off humanize" |
 | pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | "turn off pr_gif" |
-| path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | off | "turn on the path rules" |
-| working_rules | Start text with rules for shared links, questions, reading, writing and delivery | off | "turn on the working rules" |
+| path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | on | "turn off the path rules" |
+| working_rules | Start text with rules for shared links, questions, reading, writing and delivery. Its rule to save your replies as drafts on other platforms starts off, because that sends the text out of hub. Say "turn on save reply drafts" to use it | on | "turn off the working rules" |
 | main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` unless you set another path. Subagents never get it, so rules that only the main chat needs stay out of their context. While the default path holds no file, it adds nothing and the doctor stays quiet. Teammates in split panes are not tested | on | "turn off the main chat file" |
 | pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
 | own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | "turn on own repos" |
 | setup_guard | For hub maintainers. Once you set its hub_repo option, it stops a commit or push that puts a new hook, script, agent, command or shared skill into your personal Claude config repo, unless the commit says why the change is personal. Without hub_repo it does nothing | on | "turn off the setup guard" |
 | scout | A small, cheap agent for one mechanical job (Haiku) | on | "turn off scout" |
-| researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | off | "turn on researcher" |
-| worker | An agent that carries out an exact plan (Sonnet, medium effort) | off | "turn on worker" |
-| builder | An agent for work that needs judgement (Opus, high effort) | off | "turn on builder" |
-| reviewer | A read-only agent for code and text review (Opus, high effort) | off | "turn on reviewer" |
-| planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | off | "turn on planner" |
-| critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | off | "turn on critic" |
+| researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | on | "turn off researcher" |
+| worker | An agent that carries out an exact plan (Sonnet, medium effort) | on | "turn off worker" |
+| builder | An agent for work that needs judgement (Opus, high effort) | on | "turn off builder" |
+| reviewer | A read-only agent for code and text review (Opus, high effort) | on | "turn off reviewer" |
+| planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | on | "turn off planner" |
+| critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | on | "turn off critic" |
 | sweeper | A read-only agent that reads one source for a sweep and hands back what matters (Sonnet, medium effort) | off | "turn on sweeper" |
-| tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
-| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat
-  at the next start. Say "turn off the compaction loop" to stop only that | off | "turn on the context budget" |
-| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat | off | "turn on the state files guard" |
-| away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
-| knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
+| tier_rule | Start text that says which agent tier fits a job | on | "turn off the tier rule" |
+| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat at the next start. Say "turn off the compaction loop" to stop only that | on | "turn off the context budget" |
+| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat. While no coordinator chat runs, any chat you type in can do it | on | "turn off the state files guard" |
+| away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | on | "turn off the away guard" |
+| knowledge_only | Reminds the chat to explain shared material and change nothing | on | "turn off knowledge only" |
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When you type the name of a row that waits on you, such as "deck order: swap it", hub records your answer and tells the coordinator which chat gets your words. A bare yes or ok never picks a row, and a message from another chat or an agent never counts as yours. Reopen undoes a wrong match, and defer puts a row off until a date or a time. Say "turn off answer match" to stop that. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. That chat opens behind the tab you are looking at. When hub closes the tab you are looking at, the view goes back to the coordinator. Say "turn off return focus" to stop that. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop only the reminders about idle chats, and chats dispose still works. Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two chats that write at once never lose a line. A project's first line makes its ledger. While it runs, a chat that sends one of its agents a new rule is reminded to add the rule to its section of the ledger and pass it to its other running agents. Say "turn off the rule broadcast" to stop that | on | "turn off the coordinator" |
-| chat_board | Shows every chat as busy, idle, offline or needs you. Each chat's rows are work, needs you (a question you answer by the row's short name) or later, which never shows on the band. No row closes on its own. A row that an older hub closed still shows as closed, not done. When a chat ends, its rows stay under "chat ended" until someone ends them. A job that a chat proposes waits as a row until you click Add or Skip, and one line counts the blocked alarms. A chat started before an update keeps the old hub until you restart it | off | "turn on the chat board" |
+| chat_board | Shows every chat as busy, idle, offline or needs you. Each chat's rows are work, needs you (a question you answer by the row's short name) or later, which never shows on the band. No row closes on its own. A row that an older hub closed still shows as closed, not done. When a chat ends, its rows stay under "chat ended" until someone ends them. A job that a chat proposes waits as a row until you click Add or Skip, and one line counts the blocked alarms. A chat started before an update keeps the old hub until you restart it | on | "turn off the chat board" |
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | sweep | Reads your sources in one step and brings back only what needs you, through read-only reader agents. Nothing in any source is written, posted or marked read. On demand | off | "turn on the sweep" |
-| chat_names | Sends a message by chat name to the live chat of that name | off | "turn on chat names" |
-| task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | off | "turn on the task list" |
-| permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | off | "turn on the permission relay" |
-| restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down. A restart of only some chats upgrades only when you ask for it, and any restart can skip the upgrade. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back. When a newer Claude Code is on disk and older chats still run, it tells you once per version, in the coordinator chat or in every chat when none runs | off | "turn on restart" |
+| chat_names | Sends a message by chat name to the live chat of that name | on | "turn off chat names" |
+| task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | on | "turn off the task list" |
+| permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | on | "turn off the permission relay" |
+| restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down. A restart of only some chats upgrades only when you ask for it, and any restart can skip the upgrade. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back. When a newer Claude Code is on disk and older chats still run, it tells you once per version, in the coordinator chat or in every chat when none runs | on | "turn off restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 
-own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
+own_repos is planned. So are sweep and sweeper. Their rows show what they will do, but you cannot turn them on yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 

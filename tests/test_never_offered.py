@@ -1,10 +1,9 @@
-"""A part marked never_offered is never offered.
+"""A part that starts on is never offered.
 
-A part that is new in an update usually goes to offers.json and stays off.
-A part marked never_offered skips that. It takes its default for every user
-who did not turn it off, an apply drops an open offer for it, and setup
-drops it from the tuner's answer. A user who said no to an earlier offer
-keeps it off, because saying no pins the part off.
+A new part that starts off goes to offers.json and stays off. A part that
+starts on skips that. It runs for every user who did not turn it off, an
+apply drops an open offer for it, and setup drops it from the tuner's answer. A user who said no to an earlier
+offer keeps it off, because saying no pins the part off.
 """
 import os
 
@@ -33,25 +32,28 @@ def make_new_in_the_next_apply(home):
 def offered_as_new(home):
     """hub installed, and the part arrived in an update and waits in an open offer."""
     home.install()
+    home.edit_manifest(PART, ship_off)
     make_new_in_the_next_apply(home)
     home.step("apply")
 
 
-def ship_on_and_never_offered(part):
+def ship_off(part):
+    part["default"] = "off"
+
+
+def ship_on(part):
     part["default"] = "on"
-    part["never_offered"] = True
-    part.pop("offer_when", None)
 
 
-def test_a_never_offered_part_drops_its_open_offer_and_runs_for_a_user_who_never_turned_it_off(home):
+def test_a_part_that_starts_on_drops_its_open_offer_and_runs_for_a_user_who_never_turned_it_off(home):
     with given("hub is installed, and the part came in an update and waits in an open offer"):
         offered_as_new(home)
     with then("the part is off because of the offer"):
         assert offered_ids(home) == [PART] and f"offer:{PART}" in strip_ids(home)
         record = home.show()["flags"][PART]
         assert record["by"] == "offer" and not record["runs"]
-    with when("the next update ships the part on and marked never_offered, and apply runs"):
-        home.edit_manifest(PART, ship_on_and_never_offered)
+    with when("the next update ships the part on, and apply runs"):
+        home.edit_manifest(PART, ship_on)
         home.step("apply")
     with then("the offer is gone and the part runs by default"):
         assert offered_ids(home) == [] and f"offer:{PART}" not in strip_ids(home)
@@ -64,13 +66,13 @@ def test_a_never_offered_part_drops_its_open_offer_and_runs_for_a_user_who_never
         assert offered_ids(home) == [] and home.show()["flags"][PART]["runs"]
 
 
-def test_a_never_offered_part_stays_off_for_a_user_who_said_no_and_setup_never_offers_it(home):
+def test_a_part_that_starts_on_stays_off_for_a_user_who_said_no_and_setup_never_offers_it(home):
     with given("hub is installed, the part came in an update, and the user said no to its offer"):
         offered_as_new(home)
         home.step("no", PART)
         assert home.settings()["flags"][PART] == {"by": "user", "value": "off"}
-    with when("the next update ships the part on and marked never_offered, and apply runs"):
-        home.edit_manifest(PART, ship_on_and_never_offered)
+    with when("the next update ships the part on, and apply runs"):
+        home.edit_manifest(PART, ship_on)
         home.step("apply")
     with then("the part stays off and nothing is offered"):
         assert offered_ids(home) == [] and not home.show()["flags"][PART]["runs"]

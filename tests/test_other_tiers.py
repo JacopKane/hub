@@ -68,11 +68,9 @@ def section_lines(path):
     return read(path).split("---\n", 2)[2]
 
 
-def test_the_new_agents_ship_off_and_each_one_switched_on_adds_its_row(home):
-    with given("hub is installed with its defaults, and the user turned builder and the tier rule on, which a new "
-               "user has off"):
-        home.switch_on("builder", "tier_rule")
-        home.install()
+def test_each_agent_the_user_switches_on_adds_its_row(home):
+    with given("hub is installed, and the user turned every agent but scout and builder off"):
+        home.install_without(*NEW_AGENTS)
         text, _ = session_start(home)
     with then("only scout and builder run, so the table has the mechanical and judgement rows"):
         assert tiers(text) == ["Mechanical", "Judgement"]
@@ -152,16 +150,15 @@ def test_the_new_agent_texts_stay_generic():
                 assert word not in lowered, (name, word)
 
 
-def test_the_shipped_agent_parts_are_off_by_default_with_no_offer_condition():
+def test_the_shipped_agent_parts_are_on_by_default():
     with given("the five part manifests"):
         manifests = {}
         for name in NEW_AGENTS:
             with open(os.path.join(PLUGIN, "parts", name, "part.json")) as handle:
                 manifests[name] = json.load(handle)
-    with then("each is an agent of the tiers family, off, with no offer_when"):
+    with then("each is an agent of the tiers family and starts on"):
         for name, data in manifests.items():
-            assert (data["kind"], data["family"], data["default"]) == ("agent", "tiers", "off"), name
-            assert "offer_when" not in data, name
+            assert (data["kind"], data["family"], data["default"]) == ("agent", "tiers", "on"), name
 
 
 # the checks each tier carries
@@ -370,8 +367,8 @@ def budget_signals(home, flag):
 
 
 def test_an_agent_is_reminded_once_each_time_its_context_crosses_a_point(home):
-    with given("hub is installed, where the context budget ships off, and an agent is at 135k context"):
-        home.install()
+    with given("hub is installed with the context budget turned off, and an agent is at 135k context"):
+        home.install_without("context_budget")
         assert not home.show()["flags"]["context_budget"]["runs"]
         transcript = agent_transcript(home)
         transcript.step(60000)
@@ -635,8 +632,8 @@ def main_call(home, at, session="00000000-0000-4000-8000-000000000001"):
 
 
 def test_the_main_chat_is_told_once_a_day_when_the_ledger_outgrows_its_limits(home):
-    with given("hub is installed with the budget off, and the project ledger is 30k bytes with old dated entries"):
-        home.install()
+    with given("hub is installed with the budget turned off, and the project ledger is 30k bytes with old dated entries"):
+        home.install_without("context_budget")
         write_ledger(home, ["# Ledger", "- 2026-10-30 an old item", "- 3 Okt: an old German date",
                             "- 2 Mai: German May", "- 5. März: German March", "- 6 Mrz short German March",
                             "## 1 Nov 2026", "- 12 Dec, which in November means last December",
@@ -753,13 +750,12 @@ def test_the_size_reminder_stays_quiet_when_all_is_under_the_limits_or_the_files
         assert not home.errors(), home.errors()
 
 
-def test_the_context_budget_runs_once_switched_on(home):
-    with given("hub is installed and the user switched the context budget on"):
+def test_the_context_budget_runs_by_default(home):
+    with given("hub is installed"):
         home.install()
-        home.step("on", "context_budget")
     with then("it runs"):
         assert home.show()["flags"]["context_budget"]["runs"]
-    with and_("it ships off and is offered at any time"):
+    with and_("it ships on, in the tiers family"):
         with open(os.path.join(PLUGIN, "parts", "context_budget", "part.json")) as handle:
             data = json.load(handle)
-        assert (data["default"], data["offer_when"], data["family"]) == ("off", "true", "tiers")
+        assert (data["default"], data["family"]) == ("on", "tiers")

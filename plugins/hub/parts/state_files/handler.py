@@ -19,21 +19,25 @@ can not split passes. Any error goes to errors.log and the call runs.
 No chat or agent changes the allowed list on its own. A shell call that runs
 hub's set on the list is refused in every chat; the user's own set, typed
 outside a chat, fires no hook. The allow-file command runs only in the
-coordinator chat, never from its agents, and only when its --words name the
-path and are the user's own: a prompt typed in this chat, or an answer picked
-in this chat's question dialog, read from the last part of its transcript.
-Words that only an assistant wrote, or that came in a message from another
-chat, do not count.
+coordinator chat, or in an interactive main chat while no coordinator chat
+runs, never from an agent, and only when its --words name the path and are
+the user's own: a prompt typed in this chat, or an answer picked in this
+chat's question dialog, read from the last part of its transcript. Words that
+only an assistant wrote, or that came in a message from another chat, do not
+count.
 
 No chat or agent lowers the guard on its own either. A shell call that runs
 hub's off or set to off on a state_files flag, or an undo that would turn one
 off or put a path back on the allowed list, is refused. The coordinator chat,
-not its agents, may run it when the user's newest message there, typed or
-picked in its dialog, names the state files guard. An on passes. The user's
-own off, set or undo, typed outside a chat, fires no hook.
+or an interactive main chat while no coordinator chat runs, may run it when
+the user's newest message there, typed or picked in its dialog, names the
+state files guard. An agent may not, and neither may a background chat that
+is not the coordinator. An on passes. The user's own off, set or undo, typed
+outside a chat, fires no hook.
 
 Like every hub check, this is a hint, not a boundary: a chat could still
-write hub's settings file itself.
+write hub's settings file itself. A brief on the command line that starts an
+interactive chat also looks like words the user typed there.
 """
 import importlib.util
 import os
@@ -139,7 +143,7 @@ def change_refusal(hook_input, flags, command):
     return None
 
 
-# lowering the guard: only the user's own step, or the coordinator with the user's newest words
+# lowering the guard: only the user's own step, or the chat that speaks for the user with their newest words
 
 SWITCH_PROGRAM = "hub_switch.py"
 SWITCH_OPTIONS_WITH_VALUE = frozenset(["--scope"])
@@ -194,9 +198,34 @@ def undo_lowers(line_id):
     return old == "off" and new != "off"
 
 
+PRINT_FLAGS = frozenset(["-p", "--print"])
+
+
+def speaks_for_user(hook_input, flags):
+    """Whether this is the coordinator chat, or an interactive main chat while no coordinator chat runs.
+
+    An agent never is. Nobody types in a background chat or a claude -p run, so neither counts. The chat
+    listing must show the chat as interactive. A chat it leaves out, or a listing that fails, does not count."""
+    if hook_input.get("agent_id"):
+        return False
+    has_coordinator = flags.runs("coordinator")
+    if has_coordinator and coordinator().is_coordinator(hook_input, flags):
+        return True
+    from hub import sessions  # only a change to the guard needs it, not every call this hook checks
+    rows = [row for row in sessions.listing(max_age=0) or [] if isinstance(row, dict)]
+    if has_coordinator and any(sessions.same_name(row.get("name"), coordinator().coordinator_name(flags))
+                               and sessions.live_chat(row) for row in rows):
+        return False  # a coordinator in the background counts too, which mail's own check leaves out
+    session = hook_input.get("session_id")
+    program, *arguments = (sessions.record(session) or {}).get("args") or [""]
+    if os.path.basename(program) == "claude" and PRINT_FLAGS.intersection(arguments):
+        return False
+    return any(row.get("sessionId") == session and row.get("kind") == "interactive" for row in rows)
+
+
 def lower_refusal(hook_input, flags):
-    """The coordinator, not its agents, lowers the guard when the user's newest message there names it."""
-    if hook_input.get("agent_id") or not coordinator().is_coordinator(hook_input, flags):
+    """The chat that speaks for the user lowers the guard when the user's newest message there names it."""
+    if not speaks_for_user(hook_input, flags):
         return change_text(flags)
     transcript = hook_input.get("transcript_path")
     try:
@@ -209,15 +238,15 @@ def lower_refusal(hook_input, flags):
 
 
 def change_text(flags, path=None):
-    """The one line for every refused change to the guard. It names the path when the coordinator ran allow-file."""
+    """The one line for every refused change to the guard. It names the path when allow-file was tried with one."""
     return (flags.text(f"{PART}.change_refusal")
             .replace("{coordinator}", coordinator().coordinator_name(flags))
             .replace("{path}", path or "the file's path"))
 
 
 def allow_file_refusal(hook_input, flags, words):
-    """allow-file runs in the coordinator, not from its agents, with the user's own words that name the path."""
-    if hook_input.get("agent_id") or not coordinator().is_coordinator(hook_input, flags):
+    """allow-file runs in the chat that speaks for the user, with the user's own words that name the path."""
+    if not speaks_for_user(hook_input, flags):
         return change_text(flags)
     allow = allow_command()
     found = allow.arguments(words)

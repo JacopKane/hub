@@ -14,7 +14,7 @@ from chats import SESSIONS, Chats
 from conftest import FIXTURES, PLUGIN, Home
 from steps import and_, given, then, when
 from test_coordinator import QUESTION, part_text
-from test_dispatch_order import EveryToolGroup
+from test_dispatch_order import AWAKE_PARTS, EveryToolGroup
 from test_plain_words import step as step_from_tool_call
 
 START_LINE = "To start it, type /rename HUB in the chat you want."
@@ -80,8 +80,6 @@ def set_up(home):
 def as_in_0_20_2(part):
     """The coordinator's manifest before it was on by default, off and offered, never on by itself."""
     part["default"] = "off"
-    part.pop("never_offered", None)
-    part["offer_when"] = "profile.chats_running >= 2"
 
 
 def ship_this_version(home):
@@ -92,8 +90,9 @@ def ship_this_version(home):
 def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its_name(home, tmp_path):
     chats = Chats(home)
     try:
-        with given("a fresh install, set up with nothing picked, and one chat, WEB, with no name"):
-            home.install()
+        with given("a fresh install without the parts that answer every call, set up with nothing picked, and one "
+                   "chat, WEB, with no name"):
+            home.install_without(*AWAKE_PARTS)
             summary = set_up(home)
             chats.start("WEB")
             groups = Groups(home, chats)
@@ -199,7 +198,7 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
                 other.close()
     with then("the coordinator runs in the first install, by its default"):
         assert updated.show()["flags"]["coordinator"]["runs"]
-        assert parts_marked(updated, "tool_parts/Edit") == ["coordinator"]
+        assert parts_marked(updated, "tool_parts/Edit") == ["coordinator", "state_files"]
     with and_("it stays off for the user who switched it off, with no hook marker"):
         assert not pinned.show()["flags"]["coordinator"]["runs"]
         assert "coordinator" not in parts_marked(pinned, "tool_parts/Edit")

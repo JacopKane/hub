@@ -19,6 +19,12 @@ POST_TOOL_PARTS = "post_tool_parts"
 EVENT_MARKERS = {"PostToolUse": os.path.join(POST_TOOL_PARTS, "Read"), "Stop": "stop_parts"}
 USER_PROMPT_PARTS = "user_prompt_parts"
 TOOL_PARTS, MARKERS_DONE = "tool_parts", "markers_done"
+# Parts whose hooks start Python on ordinary calls, prompts and reply ends. Without them only parts that
+# sleep stay, such as the coordinator, so a test can see which one part starts the dispatcher.
+AWAKE_PARTS = ("away_guard", "chat_board", "chat_names", "context_budget", "knowledge_only", "path_rules",
+               "permission_relay", "restart", "task_list")
+
+
 def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
     from hub import tree
@@ -161,9 +167,9 @@ def marker(home, name=EVERY_TOOL_PARTS):
 
 
 def test_the_group_for_every_other_tool_starts_python_only_when_a_part_that_handles_every_tool_may_run(home):
-    with given("hub is installed as it ships, where no part that handles every tool runs, "
+    with given("hub is installed without the parts that answer every call, where no part that handles every tool runs, "
                "and an agent is at 135k context"):
-        home.install()
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home)
         agent_at(home, "a0000000000000021", 135000)
     with then("apply leaves no marker in the state folder"):
@@ -220,8 +226,8 @@ def test_the_group_for_every_other_tool_starts_python_only_when_a_part_that_hand
 
 
 def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_parts_may_run(home):
-    with given("hub is installed as it ships, with path_rules and chat_board off"):
-        home.install()
+    with given("hub is installed without the parts that answer every call, with path_rules and chat_board off"):
+        home.install_without(*AWAKE_PARTS)
         groups = {event: EveryToolGroup(home, event, 0) for event in EVENT_MARKERS}
         read_input = load_fixture("claude_code", "PostToolUse.Read.json")
         read_input.update(cwd=home.work, tool_input={"file_path": os.path.join(home.work, "notes.md")})
@@ -272,9 +278,9 @@ def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_p
 
 
 def test_the_prompt_group_starts_python_for_one_of_its_parts_or_a_notice_that_waits_for_a_chat(home):
-    with given("hub is installed as it ships, where the only part that handles a typed prompt is the coordinator, "
+    with given("hub is installed without the parts that answer every call, where the only part that handles a typed prompt is the coordinator, "
                "and no chat has its name"):
-        home.install()
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "UserPromptSubmit", 0)
         typed = load_fixture("claude_code", "UserPromptSubmit.json")
         typed.update(cwd=home.work, prompt="Add the layout test.")
@@ -335,7 +341,7 @@ def agent_part(home):
 def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_part_names(home):
     with given("hub is installed with one more part that is off and names Agent, and the coordinator runs, but "
                "no chat has the coordinator's name"):
-        home.install()
+        home.install_without(*AWAKE_PARTS, "state_files")
         agent_part(home)
         home.step("apply")
         group = EveryToolGroup(home, "PreToolUse", 1)
@@ -417,8 +423,8 @@ def break_markers(home, how):
 
 @pytest.mark.parametrize("how", BROKEN_MARKS)
 def test_markers_the_check_can_not_trust_start_the_dispatcher(home, how):
-    with given(f"hub is installed as it ships, and {how}"):
-        home.install()
+    with given(f"hub is installed without the parts that answer every call, and {how}"):
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 1)
         folder = break_markers(home, how)
     try:
@@ -439,8 +445,8 @@ def test_markers_the_check_can_not_trust_start_the_dispatcher(home, how):
 
 @pytest.mark.parametrize("event", ["PostToolUse", "UserPromptSubmit", "Stop"])
 def test_without_a_done_mark_the_other_groups_start_the_dispatcher_too(home, event):
-    with given(f"hub is installed as it ships, with no {event} part on, and the done mark is missing"):
-        home.install()
+    with given(f"hub is installed without the parts that answer every call, with no {event} part on, and the done mark is missing"):
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, event, 0)
         data = load_fixture("claude_code", {"PostToolUse": "PostToolUse.Read.json",
                                             "UserPromptSubmit": "UserPromptSubmit.json", "Stop": "Stop.json"}[event])
@@ -455,14 +461,14 @@ def test_without_a_done_mark_the_other_groups_start_the_dispatcher_too(home, eve
 
 
 def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(home):
-    with given("hub is installed as it ships, where only the coordinator names Bash, and no chat has its name"):
-        home.install()
+    with given("hub is installed without the parts that answer every call, where the coordinator and state_files name Bash, and no chat is HUB"):
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
         listing = home.hook_input("claude_code", "PreToolUse", "ls")
         listing.update(cwd=home.work)
-    with then("apply marks Bash for the coordinator, and a command starts only the shell and cat, since the "
-              "coordinator's hooks sleep"):
-        assert tool_marker(home, "Bash") == ["coordinator"]
+    with then("apply marks Bash for both, and a command starts only the shell and cat, since the "
+              "coordinator's hooks sleep and state_files has nothing to check in it"):
+        assert tool_marker(home, "Bash") == ["coordinator", "state_files"]
         result, _seconds = group.send(listing)
         assert result.output == {} and group.python_starts() == 0 and not any(group.errors)
     with when("a chat named HUB starts, which wakes the coordinator's hooks"):
@@ -474,8 +480,9 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
         group.send(listing)
     with then("the command starts the dispatcher"):
         assert group.python_starts() == 1
-    with when("the user switches it off again in /hub"):
+    with when("the user switches both parts off in /hub"):
         home.step_from_mod("off", "coordinator")
+        home.step_from_mod("off", "state_files")
         group.send(listing)
     with then("no marker is left, and Python does not start"):
         assert tool_marker(home, "Bash") is None and group.python_starts() == 1
@@ -486,13 +493,13 @@ def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_fill
     from hub import tree
 
     part_folder = os.path.join(home.plugin, "parts", "demo_needs")
-    part = {"id": "demo_needs", "family": "tools", "kind": "hook", "default": "on", "never_offered": True,
+    part = {"id": "demo_needs", "family": "tools", "kind": "hook", "default": "on",
             "runs_in": ["claude_code"], "does": "A made-up part whose Bash handler needs its own text option",
             "handlers": {"PreToolUse": {"tools": ["Bash"], "needs": ["demo_needs.target"]}},
             "children": [{"id": "target", "kind": "option", "type": "text", "default": "",
                           "does": "Empty until the user fills it in"}]}
     with given("hub as it ships, plus a part that is on and whose Bash handler needs its empty text option"):
-        home.install()
+        home.install_without(*AWAKE_PARTS)
         home.write_json(os.path.join(part_folder, "part.json"), part)
         with open(os.path.join(part_folder, "handler.py"), "w") as handle:
             handle.write("def handle(event, hook_input, flags, answer):\n    pass\n")
@@ -501,7 +508,7 @@ def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_fill
         assert home.show("--all")["flags"]["demo_needs"]["runs"]
         handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
         assert "demo_needs" not in [entry["part"] for entry in handlers.get("PreToolUse", [])]
-        assert tool_marker(home, "Bash") == ["coordinator"]
+        assert tool_marker(home, "Bash") == ["coordinator", "state_files"]
     with when("the user fills in the option"):
         home.step("set", "demo_needs.target", "example/hub")
     with then("the handler loads, and the Bash marker names the part"):
@@ -540,7 +547,7 @@ def stored_answers(home):
 
 def test_a_bash_call_a_part_lets_through_loads_only_the_code_it_needs(home):
     with given("hub is installed, with the coordinator on, so a Bash call has a part that checks it"):
-        home.install()
+        home.install_without(*AWAKE_PARTS)
         home.step("on", "coordinator")
     with when("the main chat runs git status"):
         result, names = dispatch_loading(home, "git status")
@@ -554,7 +561,7 @@ def test_a_bash_call_a_part_lets_through_loads_only_the_code_it_needs(home):
 
 def test_a_marker_that_can_not_be_read_or_is_empty_still_starts_the_dispatcher(home):
     with given("the coordinator is on, so Read and Edit have markers"):
-        home.install()
+        home.install_without(*AWAKE_PARTS)
         home.step("on", "coordinator")
         group = EveryToolGroup(home, "PreToolUse", 1)
         os.chmod(os.path.join(home.state, TOOL_PARTS, "Read"), 0)
@@ -570,8 +577,8 @@ def test_a_marker_that_can_not_be_read_or_is_empty_still_starts_the_dispatcher(h
 @pytest.mark.parametrize("case", ["the name appears twice", "the name is not text", "the name has odd characters",
                                   "the name is missing", "the name is escaped", "the input is not JSON"])
 def test_a_tool_name_the_check_can_not_read_starts_the_dispatcher(home, case):
-    with given("hub is installed as it ships, where no running part names Read"):
-        home.install()
+    with given("hub is installed without the parts that answer every call, where no running part names Read"):
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 1)
         data = load_fixture("claude_code", "PreToolUse.SubagentHandback.json")
         data.update(cwd=home.work, tool_use_id="toolu_odd_000001", tool_input={"file_path": "notes.md"})
@@ -596,10 +603,86 @@ def test_a_tool_name_the_check_can_not_read_starts_the_dispatcher(home, case):
         assert group.python_starts() == 1
 
 
+def waiting_record(home):
+    """A permission prompt opens in another chat, so the relay keeps a record. Returns the record's path."""
+    data = load_fixture("claude_code", "tasks", "PermissionRequest.Bash.allowed.json")
+    data.update(cwd=home.work, session_id="another-chat", tool_input={"command": "make deploy"})
+    home.send("claude_code", "PermissionRequest", data)
+    folder = os.path.join(home.state, "relay", "waiting")
+    [name] = os.listdir(folder)
+    return os.path.join(folder, name)
+
+
+def test_after_a_call_the_relay_starts_python_only_while_a_prompt_may_wait(home):
+    with given("the permission relay is the only part that handles every call that ended, and no prompt waits"):
+        home.install_without(*[part for part in AWAKE_PARTS if part != "permission_relay"])
+        groups = [EveryToolGroup(home, "PostToolUse", index) for index in (0, 1)]
+        ended = []
+        for tool, tool_input in (("Read", {"file_path": os.path.join(home.work, "notes.md")}), ("Grep", {"pattern": "x"})):
+            data = load_fixture("claude_code", "PostToolUse.Read.json")
+            data.update(cwd=home.work, tool_name=tool, tool_input=tool_input)
+            ended.append(data)
+
+        def starts():
+            """How often each group starts the dispatcher for one more call."""
+            before = [group.python_starts() for group in groups]
+            for group, data in zip(groups, ended):
+                assert group.send(data)[0].output == {}
+            return [group.python_starts() - count for group, count in zip(groups, before)]
+    with then("the relay alone is in the marker, and no relay folder exists yet"):
+        assert marker(home, "post_tool_use_every_parts") == ["permission_relay"]
+        assert not os.path.exists(os.path.join(home.state, "relay"))
+    with when("a read and a search end"):
+        with then("neither group starts Python"):
+            assert starts() == [0, 0] and all(group.fast_path() for group in groups)
+
+    with when("a permission prompt waits in another chat, and a read and a search end"):
+        record = waiting_record(home)
+        with then("each group starts the dispatcher, and the record of the other chat stays"):
+            assert starts() == [1, 1] and os.path.isfile(record)
+    with when("the prompt is answered, so its folder stays but is empty"):
+        os.unlink(record)
+        with then("neither group starts Python"):
+            assert starts() == [0, 0]
+
+    for folder in (os.path.dirname(record), os.path.dirname(os.path.dirname(record))):
+        with when(f"the folder {os.path.basename(folder)} can not be read"):
+            os.chmod(folder, 0)
+            try:
+                with then("each group starts the dispatcher"):
+                    # The relay makes the folder private again, so the second group is tried on its own.
+                    for group, data in zip(groups, ended):
+                        os.chmod(folder, 0)
+                        before = group.python_starts()
+                        group.send(data)
+                        assert group.python_starts() == before + 1
+            finally:
+                os.chmod(folder, 0o700)
+
+    with when("a call fails while only the relay handles a failed call, first with no prompt and then with one"):
+        failed = EveryToolGroup(home, "PostToolUseFailure", 0)
+        with open(os.path.join(home.state, "post_tool_use_failure_parts"), "w") as handle:
+            handle.write("permission_relay\n")
+        data = dict(ended[0], hook_event_name="PostToolUseFailure", error="no such file")
+        failed.send(data)
+        with then("Python starts only for the second"):
+            assert failed.python_starts() == 0
+            record = waiting_record(home)
+            failed.send(data)
+            assert failed.python_starts() == 1
+            os.unlink(record)
+
+    with when("another part also handles every call that ended, and no prompt waits"):
+        with open(os.path.join(home.state, "post_tool_use_every_parts"), "a") as handle:
+            handle.write("task_list\n")
+        with then("each group starts the dispatcher"):
+            assert starts() == [1, 1]
+
+
 def test_the_post_tool_use_group_for_every_other_tool_starts_python_only_while_a_part_handles_every_tool(home):
     every_marker = "post_tool_use_every_parts"
-    with given("hub is installed as it ships, with the permission relay off"):
-        home.install()
+    with given("hub is installed without the parts that answer every call, with the permission relay off"):
+        home.install_without(*AWAKE_PARTS)
         named, every = EveryToolGroup(home, "PostToolUse", 0), EveryToolGroup(home, "PostToolUse", 1)
         bash_input = load_fixture("claude_code", "PostToolUse.Read.json")
         bash_input.update(cwd=home.work, tool_name="Bash", tool_input={"command": "make"},
@@ -612,13 +695,14 @@ def test_the_post_tool_use_group_for_every_other_tool_starts_python_only_while_a
         result, _seconds = every.send(bash_input)
     with then("the group ends with no answer, and Python never starts"):
         assert result.output == {} and every.python_starts() == 0
-    with when("the user switches the coordinator and the relay on, and a shell call and a read end"):
+    with when("the user switches the coordinator and the relay on, a prompt waits, and a shell call and a read end"):
         home.step("on", "coordinator")
         home.step("on", "permission_relay")
+        waiting_record(home)
         every.send(bash_input)
         named.send(read_input)
     with then("apply marks the relay as a part for every tool, which both groups read, "
-              "and each group starts the dispatcher once"):
+              "and each group starts the dispatcher once, since a prompt waits"):
         assert marker(home, every_marker) == ["permission_relay"]
         assert marker(home, EVENT_MARKERS["PostToolUse"]) is None
         assert every.python_starts() == 1 and named.python_starts() == 1

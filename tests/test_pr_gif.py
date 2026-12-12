@@ -100,7 +100,7 @@ def test_a_new_install_lists_hub_pr_gif_and_its_text_walks_from_recording_to_the
         assert read(os.path.join(skill_link(home), "SKILL.md")) == text
 
 
-def test_an_update_that_brings_pr_gif_keeps_it_off_and_offers_it_and_the_offer_links_the_skill(home):
+def test_an_update_that_brings_pr_gif_turns_it_on_and_links_the_skill_and_an_off_takes_it_away(home):
     with given("hub from before pr_gif shipped is installed, with pr on by default"):
         shutil.copytree(PLUGIN, home.plugin, ignore=shutil.ignore_patterns("__pycache__", PART))
         home.step("apply")
@@ -111,16 +111,24 @@ def test_an_update_that_brings_pr_gif_keeps_it_off_and_offers_it_and_the_offer_l
         shutil.copytree(os.path.join(PLUGIN, "parts", PART), os.path.join(home.plugin, "parts", PART),
                         ignore=shutil.ignore_patterns("__pycache__"))
         home.step("apply")
-    with then("pr_gif stays off, is offered once, and the PR part still runs"):
+        _, output = session_start(home)
+    with then("pr_gif runs by its default, the update names it once, nothing offers it, and the PR part still runs"):
         flags = home.show("--all")["flags"]
-        assert (flags[PART]["value"], flags[PART]["runs"]) == ("off", False)
-        assert offered(home) == [PART]
+        assert (flags[PART]["value"], flags[PART]["runs"], flags[PART]["by"]) == ("on", True, "default")
+        assert [change["id"] for change in home.state_file("update-summary.json")["changes"]] == [PART]
+        assert offered(home) == []
         assert flags["pr"]["runs"]
-    with and_("no skill is linked for it, and a second apply offers nothing twice"):
-        assert not os.path.lexists(skill_link(home)) and SKILL_NAME not in listed_skills(home)
+    with and_("its skill is linked, and the session reads the skills again"):
+        assert SKILL_NAME in listed_skills(home)
+        assert output["hookSpecificOutput"]["reloadSkills"] is True
+    with when("the user turns pr_gif off, hub applies again and a session starts"):
+        home.step("off", PART)
         home.step("apply")
-        assert offered(home) == [PART]
-    with when("the user takes the offer and a session starts"):
+        session_start(home)
+    with then("no skill is linked for it, and nothing offers it"):
+        assert not os.path.lexists(skill_link(home)) and SKILL_NAME not in listed_skills(home)
+        assert offered(home) == []
+    with when("the user turns it on again and a session starts"):
         home.step("on", PART)
         _, output = session_start(home)
     with then("pr_gif runs, pinned on by the user, and the session reads the skills again"):

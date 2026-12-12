@@ -347,7 +347,7 @@ def test_with_chat_board_off_no_state_file_is_written_and_with_it_on_each_event_
         return spent
 
     with given("chat_board is off"):
-        home.install()
+        home.install_without("chat_board")
         clock(home, T)
     with when("hook events of four chats arrive"):
         send_all()

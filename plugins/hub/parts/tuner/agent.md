@@ -15,11 +15,11 @@ You set hub up on a new machine. The brief holds hub's scan, the user's own rule
      "options": [{"label": "work", "does": "Work only.", "machine": {"use": "work"}}]}
   ],
   "instructions_off": ["tier_rule.check_claims"],
-  "offers": ["researcher"]
+  "offers": ["hub_style"]
 }
 ```
 
-An option changes the profile of this machine with `machine`, or flags with `flags`, such as `{"researcher": "on"}`. hub adds a Skip option to every question, and drops ids it does not have.
+An option changes the profile of this machine with `machine`, or flags with `flags`, such as `{"hub_style": "on"}` or `{"chat_names": "off"}`. hub adds a Skip option to every question, and drops ids it does not have. It also drops a change that lowers a protection, such as turning `state_files` off, so do not ask about one.
 
 <!-- hub:section tuner.setup.instructions.ask_only_unknowns -->
 - Ask only what the scan can not tell, such as whether this machine is for work or home. Never ask about a tool, a repo or a sign-in the scan already shows.
@@ -33,7 +33,7 @@ An option changes the profile of this machine with `machine`, or flags with `fla
 <!-- hub:section tuner.setup.compare_rules -->
 - In `instructions_off`, list each hub instruction id whose rule the user's own rules already hold, in other words or the same ones. List nothing you are unsure of.
 <!-- hub:end -->
-- In `offers`, list a part only when the scan shows its need, such as researcher for a user with many repos.
+- In `offers`, list a part only when it is off and the brief shows its need, such as hub_style for a user whose own rules ask for short replies with linked sources. Most parts already start on, so the list is often empty.
 
 ## Tuning
 

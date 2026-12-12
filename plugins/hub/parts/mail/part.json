@@ -4,7 +4,6 @@
   "family": "chats",
   "kind": "hook",
   "default": "on",
-  "never_offered": true,
   "runs_in": ["claude_code"],
   "handlers": {
     "SessionStart": {"tools": []},

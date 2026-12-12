@@ -98,9 +98,9 @@ def builder_agent(home):
 # scenarios
 
 def test_an_orphaned_copy_leaves_the_links_and_built_files_as_they_are_and_its_hooks_still_work(home):
-    with given("a chat that runs an old plugin copy, which built every link and copy"):
+    with given("a chat that runs an old plugin copy, which built every link and copy, with builder off"):
         old = put_old_copy(home)
-        from_copy(home, old).step("apply")
+        from_copy(home, old).step("off", "builder")
         old_built = linked_and_built(home)
         assert OLD_LINE in texts_of(old_built)
     with and_("an update put a new copy next to it, and Claude Code marked the old one orphaned"):

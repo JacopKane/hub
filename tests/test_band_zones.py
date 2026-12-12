@@ -208,7 +208,7 @@ def test_turning_off_the_chats_zone_removes_only_that_zone(home, chats):
 
 def test_with_chat_board_off_the_band_has_no_chats_zone(home, chats):
     with given("the band is on, and chat_board is off"):
-        home.install()
+        home.install_without("chat_board")
         home.env["HUB_NOW"] = str(T)
         web = start(chats, "WEB")["WEB"]
     with then("status_band.chats does not run, since it needs chat_board"):

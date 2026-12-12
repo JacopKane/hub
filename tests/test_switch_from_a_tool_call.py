@@ -18,7 +18,7 @@ SECRETS = "demo_gate.secrets"
 DASHES = "demo_gate.dashes"
 DEMO_BETA = {"id": "demo_beta", "family": "tools", "kind": "extra", "stage": "beta", "default": "off",
              "runs_in": ["claude_code"], "does": "A made-up beta part for the tests."}
-DEMO_OFFER = {"id": "demo_extra", "family": "tools", "kind": "extra", "default": "on",
+DEMO_OFFER = {"id": "demo_extra", "family": "tools", "kind": "extra", "default": "off",
               "runs_in": ["claude_code"], "does": "A part that arrives in an update"}
 
 
@@ -102,10 +102,11 @@ def test_a_value_the_user_set_by_hand_changes_from_a_tool_call_and_setup_and_the
         as_model(home)
         dashes = home.step("off", DASHES, check=False)
         gate = home.step("off", GATE, "--scope", "local", check=False)
-    with then("both apply, and the user's dash value is gone, since the model's off is the default"):
+    with then("both apply, and the model's off takes the place of the user's dash value, though it is the default"):
         assert dashes.returncode == 0, dashes.stderr
         assert gate.returncode == 0, gate.stderr
-        assert DASHES not in home.settings()["flags"] and not flag(home, DASHES)["runs"]
+        assert home.settings()["flags"][DASHES] == {"by": "model", "value": "off"}
+        assert not flag(home, DASHES)["runs"]
         assert flag(home, GATE)["value"] == "off" and flag(home, GATE)["scope"] == "local"
     with and_("setup still can not lower the gate's secrets check"):
         home.set_by("setup", SECRETS, "off")

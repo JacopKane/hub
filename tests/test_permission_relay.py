@@ -1353,9 +1353,9 @@ def test_records_stay_private_in_hubs_state_folder_and_their_number_is_capped(ho
         assert home.errors() == ""
 
 
-def test_the_relay_is_off_by_default(home, relay):
-    with given("hub is installed with the coordinator on and the relay as it ships"):
-        home.install()
+def test_the_relay_does_nothing_while_the_user_has_it_off(home, relay):
+    with given("hub is installed with the coordinator on, and the user turned the relay off"):
+        home.install_without(PART)
         home.step("on", "coordinator")
         relay.start("HUB", "WEB")
     with when("WEB waits on a prompt and reads the relay folder"):

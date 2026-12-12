@@ -11,8 +11,6 @@
     take_notices(tool)     the tuner's one-line notices a session start shows once
     band_read(model)       the band's read of the screen model: it notes the line the band shows
                            and hides the lines a chat already told, so each notice shows once
-    builder_run(...)       logs a builder run that made no edit, at SubagentStop, and offers
-                           researcher after a few. No model runs, since an offer turns nothing on
 
 The filter never picks a flag the user pinned, a flag a project or local
 file sets, a flag that is off already, or a protected flag (see protect.py). Each rule is a named constant, so
@@ -21,7 +19,7 @@ its test can name it.
 import json
 import os
 
-from . import build, changes, files, history, protect, resolve, signals, tree as tree_module
+from . import build, changes, files, history, protect, resolve, tree as tree_module
 
 SIGNALS = "signals.jsonl"
 FOLDER = "tuner"
@@ -41,12 +39,6 @@ AGENT_TUNING = "## Tuning"
 WENT_PAST_MIN_WARNINGS = 10
 WENT_PAST_SHARE = 0.8
 TOOLS = ("claude_code",)
-
-# Builder runs that edit nothing are read-only work, which the cheaper researcher does.
-BUILDER = "builder"
-NO_EDIT_RUNS_FOR_OFFER = 4
-READ_ONLY_OFFER = "researcher"
-EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
 def signal_lines(keep_days=None):
@@ -219,59 +211,6 @@ def make_picked(picked, cwd):
     return made
 
 
-def made_an_edit(transcript_path):
-    """Whether a subagent transcript holds a call to an edit tool. Unreadable counts as an edit."""
-    try:
-        with open(transcript_path, encoding="utf-8", errors="replace") as handle:
-            for raw in handle:
-                if '"tool_use"' not in raw:
-                    continue
-                try:
-                    content = (json.loads(raw).get("message") or {}).get("content") or []
-                except ValueError:
-                    continue
-                if any(isinstance(block, dict) and block.get("type") == "tool_use"
-                       and block.get("name") in EDIT_TOOLS for block in content):
-                    return True
-    except (OSError, TypeError):
-        return True
-    return False
-
-
-def builder_run(cwd, tool, agent_type, transcript_path):
-    """Log a builder run with no edit. Returns the offer it made, or None."""
-    if agent_type != BUILDER or made_an_edit(transcript_path):
-        return None
-    flags = tool_flags(cwd, tool)
-    if flags.get("tuner.signals", {}).get("runs"):
-        signals.log(BUILDER, "SubagentStop", "no_edit")
-    if not flags.get("tuner.tune.offers", {}).get("runs"):
-        return None
-    keep = flags.get("tuner.signals.keep_days", {}).get("value")
-    runs = counts(signal_lines(keep)).get(BUILDER, {}).get("no_edit", 0)
-    record = flags.get(READ_ONLY_OFFER)
-    if runs < NO_EDIT_RUNS_FOR_OFFER or record is None or record["runs"] or record["by"] == "user":
-        return None
-    return offer(READ_ONLY_OFFER, f"{runs} builder runs made no edits")
-
-
-def offer(part_id, reason):
-    """Put a part in offers.json with the reason, once, and queue its one line."""
-    from . import tree as tree_module
-    with files.locked():
-        path = files.state_path("offers.json")
-        offers = files.read_json(path, {"offers": []}) or {"offers": []}
-        if any(entry["id"] == part_id for entry in offers["offers"]):
-            return None
-        made = {"id": part_id, "since": resolve.now(), "does": tree_module.load(files.PARTS_DIR).nodes[part_id].does,
-                "reason": reason, "by": "tuner"}
-        offers["offers"].append(made)
-        files.write_json(path, offers)
-    queue_notice({"offer": part_id, "text": f"hub's tuner offers {part_id}, because {reason}. "
-                                            f"Say \"turn on {part_id}\" to turn it on."})
-    return made
-
-
 def notice_text(line):
     return (f"hub's tuner turned {line['flag']} {line['new']}, because {line['reason']}. "
             f"Say \"undo {line['id']}\" to take it back.")
@@ -303,11 +242,8 @@ def take_notices(tool):
     every = history.lines()
     lines = {line["id"]: line for line in every if "flag" in line}
     undone = {line.get("undoes") for line in every}
-    offered = {entry["id"] for entry in (files.read_json(files.state_path("offers.json"), {}) or {}).get("offers", [])}
 
     def still_true(notice):
-        if "offer" in notice:
-            return notice["offer"] in offered
         line = lines.get(notice.get("id"))
         return line is not None and line["id"] not in undone and changes.holds(tree, line)
 
@@ -315,11 +251,6 @@ def take_notices(tool):
     if tool == "claude_code":
         waiting = not_on_the_band(waiting)
     return [files.one_line(notice.get("text", "")) for notice in waiting]
-
-
-def strip_id(notice):
-    """The id of the screen's strip line for a notice: the history line, or the offer."""
-    return f"offer:{notice['offer']}" if "offer" in notice else notice.get("id")
 
 
 def band_state():
@@ -337,9 +268,9 @@ def not_on_the_band(notices):
     with files.locked("tuner.lock"):
         state = band_state()
         shown = set(state["shown"])
-        left = [notice for notice in notices if strip_id(notice) not in shown]
+        left = [notice for notice in notices if notice.get("id") not in shown]
         if left:
-            state["told"].extend(strip_id(notice) for notice in left if strip_id(notice))
+            state["told"].extend(notice["id"] for notice in left if notice.get("id"))
             keep_band_state(state)
     return left
 

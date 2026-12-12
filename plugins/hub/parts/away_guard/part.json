@@ -3,8 +3,7 @@
   "id": "away_guard",
   "family": "questions",
   "kind": "hook",
-  "default": "off",
-  "offer_when": "true",
+  "default": "on",
   "runs_in": ["claude_code"],
   "handlers": {
     "PreToolUse": {"tools": ["AskUserQuestion"]},

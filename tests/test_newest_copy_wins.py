@@ -103,9 +103,10 @@ def stamp(home):
 
 
 def test_an_older_copy_leaves_a_newer_build_alone_and_a_newer_copy_takes_over(home):
-    with given("hub 0.20.10 is installed with a part that has start text, and has built the shared files"):
+    with given("hub 0.20.10 has built the shared files, with a part that has start text and without chat_board, "
+               "since each chat writes its own card there"):
         home.switch_on("tier_rule")
-        home.install()
+        home.install_without("chat_board")
         newer = cached_copy(home, "0.20.10", "0.20.10")
         step(home, newer, "apply")
         assert points_into(home, newer)

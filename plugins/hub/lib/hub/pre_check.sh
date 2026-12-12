@@ -40,6 +40,9 @@
 # pick step. The setup guard may skip a Bash call whose input has no git or
 # gh in it. Any other part, or an
 # empty marker, starts the dispatcher.
+# After a call, the permission relay only removes records of answered prompts.
+# So a PostToolUse or PostToolUseFailure marker that names only the relay starts
+# the dispatcher only while relay/waiting has a record or can not be read.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -73,6 +76,22 @@ no_coordinator_chat() {  # whether no chat in coordinator_chats may run
     read -r pid < "$chat" 2>/dev/null || :
     case $pid in ''|*[!0-9]*) continue ;; esac
     kill -0 "$pid" 2>/dev/null && return 1
+  done
+  return 0
+}
+
+no_waiting_prompt() {  # whether the marker $1 names only the permission relay, and it surely has no record to remove
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  first= second=
+  { read -r first; read -r second; } < "$1" || :
+  [ "$first" = permission_relay ] && [ -z "$second" ] || return 1
+  relay="$state/relay"
+  [ -e "$relay" ] || return 0
+  [ -d "$relay" ] && [ -x "$relay" ] || return 1
+  [ -e "$relay/waiting" ] || return 0
+  [ -d "$relay/waiting" ] && [ -r "$relay/waiting" ] && [ -x "$relay/waiting" ] || return 1
+  for record in "$relay/waiting"/*; do
+    [ -e "$record" ] && return 1
   done
   return 0
 }
@@ -177,7 +196,7 @@ case "$1" in
   PostToolUse)
     marker=post_tool_use_every_parts
     if [ "$2" != every ]; then
-      [ -e "$state/$marker" ] && dispatch
+      [ ! -e "$state/$marker" ] || no_waiting_prompt "$state/$marker" || dispatch
       named_tool post_tool_parts
     fi ;;
   PostToolUseFailure) marker=post_tool_use_failure_parts ;;
@@ -193,6 +212,8 @@ esac
 if [ -e "$state/$marker" ]; then
   if [ "$1" = Stop ]; then
     asleep "$state/$marker" || other_chat "$state/$marker" || dispatch
+  elif [ "$1" = PostToolUse ] || [ "$1" = PostToolUseFailure ]; then
+    asleep "$state/$marker" || no_waiting_prompt "$state/$marker" || dispatch
   else
     asleep "$state/$marker" || dispatch
   fi

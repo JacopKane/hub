@@ -4,7 +4,6 @@
   "family": "rules",
   "kind": "rule",
   "default": "on",
-  "never_offered": true,
   "runs_in": [
     "claude_code"
   ],

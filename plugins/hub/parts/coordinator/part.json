@@ -4,7 +4,6 @@
   "family": "chats",
   "kind": "skill",
   "default": "on",
-  "never_offered": true,
   "runs_in": ["claude_code"],
   "handlers": {
     "SessionStart": {"tools": []},
@@ -51,6 +50,7 @@
       "does": "When the coordinator asks for a merge, push or delete because of a result such as passing checks, and no check of its own after that chat last started, merged or pushed backs it, the user sees a Not checked notice. It blocks nothing. The coordinator runs a read-only check of its own only when really needed, such as when a permission block holds the chat that owns it.",
       "children": [
         {"id": "block_once", "kind": "option", "type": "switch", "default": "off", "privacy": "loosens",
+         "off_because": "It holds your question back until the coordinator has checked. The notice already marks an unchecked result.",
          "does": "Instead of only the notice, the first such question or reply end in each user prompt is held back once, so the coordinator checks and asks again. A project file can turn it off but never on."}
       ]
     },

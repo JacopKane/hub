@@ -15,7 +15,7 @@ import pytest
 from conftest import PLUGIN, load_fixture
 from dialogs import prompt
 from steps import and_, given, then, when
-from test_dispatch_order import EveryToolGroup
+from test_dispatch_order import AWAKE_PARTS, EveryToolGroup
 
 PART = "task_list"
 GLYPHS = "▶✓✗■?"
@@ -466,8 +466,8 @@ def test_the_owner_is_the_chat_title_from_the_hook_input(tasks_on):
 
 
 def test_the_command_refuses_while_the_part_is_off(home):
-    with given("hub as it ships, with the task list off"):
-        home.install()
+    with given("hub is installed, with the task list off"):
+        home.install_without(PART)
     with then("tasks says how to switch it on"):
         result = home.step("tasks", check=False)
         assert result.returncode != 0 and "turn on task_list" in result.stdout + result.stderr
@@ -491,8 +491,8 @@ def test_the_tasks_command_reads_only_hubs_own_task_list(tasks_on, tmp_path):
 
 
 def test_a_shell_result_starts_python_only_while_the_task_list_or_a_part_for_that_tool_runs(home):
-    with given("hub as it ships, and the PostToolUse group for named tools"):
-        home.install()
+    with given("hub without the parts that answer every call, and the PostToolUse group for named tools"):
+        home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PostToolUse", 0)
         shell = payload(home, "PostToolUse.Bash.background.json")
         read = load_fixture("claude_code", "PostToolUse.Read.json")

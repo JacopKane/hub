@@ -910,9 +910,9 @@ def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(w
 
 
 def test_a_turn_end_marks_a_waiting_restart_without_starting_python(home):
-    from test_dispatch_order import EveryToolGroup
-    with given("restart is on, and a run waits for HUB's turn to end"):
-        home.install()
+    from test_dispatch_order import AWAKE_PARTS, EveryToolGroup
+    with given("restart is on, the other parts that answer every call are off, and a run waits for HUB's turn to end"):
+        home.install_without(*AWAKE_PARTS)
         home.step("on", "restart")
         group = EveryToolGroup(home, "Stop", 0)
         pending = os.path.join(home.state, "restart", "pending")

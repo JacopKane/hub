@@ -98,12 +98,13 @@ def test_a_compacting_subagent_leaves_the_setup_text_the_tuners_lines_and_a_skil
         main_start = start(home, main_chat_input(home, "startup"))
     with then("it gets the setup text and the skill reload hub's install asked for"):
         assert SETUP_FIRST in main_start["text"] and main_start["reload"]
-    with given("setup ran, the tuner turned off the dash check setup had turned on, and the band is off, so the "
-               "change waits as a one-time line"):
+    with given("setup ran, the tuner turned off the dash check setup had turned on, and the band and humanize are "
+               "off, so the change waits as a one-time line"):
         setup(home, "--answer", os.path.join(ANSWERS, "nothing.json"))
         setup(home, "--reply", "{}")
         dash_check_on_by_setup(home)
         home.step("off", "status_band")
+        home.step("off", "humanize")
         seed_signals(home, "demo_gate.dashes")
         start(home, main_chat_input(home, "startup"))
         decide(home, "tuner_picks_more.json")

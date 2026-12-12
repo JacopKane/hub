@@ -38,7 +38,8 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "cursor_link.tuner_chat_line", "tuner.tune.soften_gates", "tuner.tune.profile_facts",
                  "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
                  "coordinator.work_guard", "coordinator.work_guard.allowed", "tier_rule.guard",
-                 "tier_rule.guard.allowed", "chat_board.tasks.auto_close", "chat_board.instructions.auto_close_rule")
+                 "tier_rule.guard.allowed", "chat_board.tasks.auto_close", "chat_board.instructions.auto_close_rule",
+                 "tuner.tune.offers")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
                  "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock",
@@ -260,12 +261,21 @@ def append_line(path, data):
     append_text(path, json.dumps(data, sort_keys=True, ensure_ascii=False) + "\n")
 
 
-def read_lines(path):
+def read_lines(path, skip_damaged=False):
+    """The JSON value of each line. A line that is no JSON raises ValueError, or is left out with skip_damaged."""
+    found = []
     try:
-        with open(path, encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
+        with open(path, encoding="utf-8", errors="replace" if skip_damaged else "strict") as handle:
+            for line in handle:
+                if line.strip():
+                    try:
+                        found.append(json.loads(line))
+                    except ValueError:
+                        if not skip_damaged:
+                            raise
     except FileNotFoundError:
-        return []
+        pass
+    return found
 
 
 LOCK_TRY_GAP = 0.05  # seconds between tries while a lock with a wait is held

@@ -80,7 +80,7 @@ def write_listing(path, data):
 
 def test_each_chat_is_told_to_keep_its_task_line_only_while_the_board_runs(home):
     with given("hub is applied, and chat_board is off"):
-        home.install()
+        home.install_without("chat_board")
         text = keep_text(home)
     with then("the start text has no task line instruction"):
         assert text not in start_text(home)
@@ -126,7 +126,7 @@ def test_every_command_the_task_line_instruction_names_works_in_a_chat(home, cha
 
 def test_the_coordinator_reads_the_board_only_while_the_board_runs(home):
     with given("the coordinator is on, and chat_board is off"):
-        home.install()
+        home.install_without("chat_board")
         home.step("on", "coordinator")
         shipped = read(part_file(home, "coordinator", "skill", "SKILL.md"))
         wanted = section(shipped, READ_BOARD)

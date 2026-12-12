@@ -15,7 +15,7 @@ import time
 
 from chats import SESSIONS, Chats
 from steps import and_, given, then, when
-from test_dispatch_order import EveryToolGroup
+from test_dispatch_order import AWAKE_PARTS, EveryToolGroup
 from test_never_offered import offered_ids
 
 T = 1_800_000_000
@@ -158,8 +158,8 @@ def blocked(result):
 def test_a_topic_chat_leaves_a_note_for_the_coordinator_who_gets_it_at_its_next_turn_or_reply_end(home):
     chats = Chats(home)
     try:
-        with given("a fresh install with the default parts, the fixed clock, and two live chats, HUB and WEB"):
-            home.install()
+        with given("hub without the parts that answer every call, the fixed clock, and two live chats, HUB and WEB"):
+            home.install_without(*AWAKE_PARTS)
             set_clock(home, T)
             hub = chats.start("HUB", title="HUB", live=True, commands=True)
             web = chats.start("WEB", title="WEB", live=True, commands=True)
@@ -382,8 +382,9 @@ def test_a_script_sends_a_note_body_from_standard_input(home):
 def test_a_script_outside_any_chat_leaves_a_note_for_the_user(home):
     chats = Chats(home)
     try:
-        with given("HUB, WEB and MUSIC run, and a daily script runs outside any chat"):
-            home.install()
+        with given("hub without the parts that answer every call, the chats HUB, WEB and MUSIC, and a daily script "
+                   "that runs outside any chat"):
+            home.install_without(*AWAKE_PARTS)
             set_clock(home, T)
             hub = chats.start("HUB", title="HUB", live=True, commands=True)
             web = chats.start("WEB", title="WEB", live=True, commands=True)

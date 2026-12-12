@@ -1,4 +1,4 @@
-"""A small condition language for `default`, `relevant_if` and `offer_when`.
+"""A small condition language for `default` and `relevant_if`.
 
 It is parsed by hand and never passed to eval. It knows dot names into the
 profile (`profile.chats_running`), the facts in FACTS, numbers, quoted strings,
