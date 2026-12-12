@@ -26,7 +26,7 @@ WORDS = {
     "you": [], "count_free": ["count"], "count_wait": ["count"], "count_you": ["count"], "count_look": ["count"],
     "legend": ["free", "wait"], "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
     "said": ["words"], "said_early": ["words"], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
-    "step_dropped": [], "step_gone": [], "more_steps": ["count"],
+    "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
 }
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")

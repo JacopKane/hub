@@ -13,5 +13,6 @@ recorded_yes={chat} recorded the yes
 links_lost=links lost
 chat_ended=chat ended
 step_dropped=a step before it was dropped
+yes_missing=a yes before it is missing
 step_gone=a step before it is gone
 more_steps=+ {count} more steps

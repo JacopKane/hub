@@ -32,6 +32,7 @@ CHATS = os.path.join(FOLDER, "chats")
 TASKS = os.path.join(FOLDER, "tasks")
 LISTING = os.path.join(FOLDER, "listing.json")
 STRIP = os.path.join(FOLDER, "strip.jsonl")
+WAITS = os.path.join(FOLDER, "waits.json")  # the rows that wait for others, so a wait an older hub dropped shows
 TITLES = os.path.join(FOLDER, "titles.json")  # the titles found in ended chats' transcripts
 DOCTOR_LAST = "doctor-last.json"
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
@@ -55,9 +56,11 @@ LEDGER_DAYS = 7
 TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
+ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
+COORDINATOR_FLAG = "coordinator.name"
 SCHEDULE_FLAG = "coordinator.schedule"
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
 STRIP_HOURS = 24
@@ -70,6 +73,7 @@ ENDED_SHOWN = 5  # /hub board shows this many ended chats, and --all shows every
 EMPTY = "No chats yet. A Claude Code chat shows here after its first prompt."
 NAME_CELLS = 40  # a chat or machine name is cut to this many terminal cells
 TEXT_CHARS = 120  # a question, a task or a strip reason is cut to this many characters
+WAIT_CHARS = 60  # what a row waits for outside the board is cut to this many characters
 LONG_CHARS = 600  # a waiting row's question or its answer is cut to this many characters
 HIDDEN = ("Cc", "Cf", "Cs")  # control, format and surrogate characters, such as escapes and direction overrides
 
@@ -237,13 +241,18 @@ def kept_strip(at):
 
 # the listing
 
-def listing_rows():
-    """The newest listing rows, or [] when none was kept and the chat listing failed."""
+def kept_listing():
+    """The newest listing hub kept, or None. It starts no process."""
     copies = [read(files.state_path(LISTING)), read(files.state_path(sessions.LISTING))]
     copies = [copy for copy in copies if isinstance(copy, dict) and isinstance(copy.get("rows"), list)
               and is_number(copy.get("time"))]
-    if copies:
-        newest = max(copies, key=lambda copy: copy["time"])
+    return max(copies, key=lambda copy: copy["time"]) if copies else None
+
+
+def listing_rows():
+    """The newest listing rows, or [] when none was kept and the chat listing failed."""
+    newest = kept_listing()
+    if newest:
         return [row for row in newest["rows"] if isinstance(row, dict)], newest["time"]
     try:
         rows = sessions.listing()
@@ -287,6 +296,31 @@ def waiting_parts(task):
             **({"options": found} if found else {})}
 
 
+def link_of(link):
+    """One row another row waits for, or None when a field is broken."""
+    whole = isinstance(link, dict) and isinstance(link.get("session"), str) and isinstance(link.get("text"), str)
+    return {"session": safe(link["session"]), "text": clean(link["text"])} if whole else None
+
+
+def after_parts(task):
+    """What the row waits for: the rows before it (steps), one wait outside the board, when its first wait was set
+    and when each kind was cleared. A field that can not be read marks the whole broken, so the row never reads as
+    free."""
+    if "after" not in task:
+        return {}
+    after = task["after"] if isinstance(task["after"], dict) else {}
+    steps, outside, cleared = after.get("steps"), after.get("outside"), after.get("cleared", {})
+    links = [link_of(link) for link in steps] if isinstance(steps, list) else [None]
+    outside_read = isinstance(outside, dict) and clean(outside.get("text")) != "" and is_number(outside.get("since"))
+    cleared_read = isinstance(cleared, dict) and all(is_number(moment) for moment in cleared.values())
+    broken = after.get("broken") is True or None in links or not cleared_read or not (outside is None or outside_read)
+    return {"after": {
+        "steps": [link for link in links if link], "cleared": cleared if cleared_read else {},
+        **({"outside": {"text": clean(outside["text"], WAIT_CHARS), "since": outside["since"]}} if outside_read else {}),
+        **({"set": after["set"]} if is_number(after.get("set")) else {}),
+        **({"in_turn": True} if after.get("in_turn") is True else {}), **({"broken": True} if broken else {})}}
+
+
 def task_of(task, ledger_time):
     """One plain row of a ledger. An unknown state reads as queued. A waiting row keeps its question and options,
     an ended row the state it had before (was), and a row the old timer closed why it closed."""
@@ -297,7 +331,7 @@ def task_of(task, ledger_time):
     was = {"was": task["was"]} if task.get("was") in STORED and task.get("was") not in ENDED else {}
     closed = clean(task.get("closed"), 40) if state == "done" and isinstance(task.get("closed"), str) else ""
     marks = {"closed": closed, "told": task.get("told") is True} if closed else {}
-    return {**row, **waiting_parts(task), **was, **marks}
+    return {**row, **waiting_parts(task), **was, **marks, **after_parts(task)}
 
 
 def tasks_of(data, ledger_time):
@@ -325,14 +359,82 @@ def ledger_file(session):
 
 
 def ledger(session):
-    """The chat's tasks."""
-    return ledger_file(session)[1]
+    """The chat's tasks, with a mark on each row that waits for another."""
+    return task_ledgers().get(safe(session), (None, []))[1]
+
+
+def noted_waits():
+    """{session: [[row, asked]]} of the rows that were seen with a wait, or {} when the file is missing or broken."""
+    data = read(files.state_path(WAITS))
+    return {session: [note for note in notes if isinstance(note, list)] for session, notes in data.items()
+            if isinstance(notes, list)} if isinstance(data, dict) else {}
+
+
+def wait_note(task):
+    """What tells a row from a later one of the same name, in fields that an older hub keeps."""
+    return [task["text"], task.get("asked")]
+
+
+def lost_wait(task, tasks, notes):
+    """Whether the row had a wait that an older hub dropped. When that hub asks a question again, the asked time
+    changes too, so a note that fits none of the tasks counts for the row of that name."""
+    carried = [wait_note(other) for other in tasks]
+    return "after" not in task and any(note == wait_note(task) or (note[:1] == [task["text"]] and note not in carried)
+                                       for note in notes)
+
+
+def waits_unsettled(task):
+    """Whether the row's waits still count. They do while it is open, and after a yes that came before its turn."""
+    return is_open(task) or (task["state"] == "answered" and needs_you.reads_as_approval(task)
+                             and not task.get("after", {}).get("in_turn"))
+
+
+def keep_waits(changed):
+    """Note which rows of the changed ledgers wait, {session: rows}, under the ledgers' lock. A note that fails to
+    write costs only the hint that a wait got lost."""
+    noted = noted_waits()
+    kept = {session: [wait_note(task) for task in tasks if waits_unsettled(task)
+                      and ("after" in task or lost_wait(task, tasks, noted.get(session, [])))]
+            for session, tasks in changed.items()}
+    every = {session: notes for session, notes in {**noted, **kept}.items() if notes}
+    try:
+        if every != noted:
+            write(files.state_path(WAITS), every)
+    except OSError:
+        pass
+
+
+def note_waits():
+    """Note which rows wait, for each coordinator prompt. When nothing waits it takes no lock and writes nothing. A
+    busy lock or an unreadable folder leaves the notes as they are."""
+    def stored():
+        return {session: ledger_file(session)[1] for session, _ in read_folder(TASKS)}
+    try:
+        if noted_waits() or any("after" in task for tasks in stored().values() for task in tasks):
+            with tasks_locked():
+                keep_waits({**{session: [] for session in noted_waits()}, **stored()})
+    except OSError:  # TimeoutError is one too
+        pass
+
+
+def without_marks(task):
+    """The row as its ledger stores it. An early yes that a read showed as still open is stored as the answer it is,
+    and a lost wait as a broken one, so it stays lost until a command sets or clears it."""
+    waits = task.get("waits")
+    if not waits:
+        return task
+    kept = {key: value for key, value in task.items() if key != "waits"}
+    state = {"state": "answered"} if waits.get("early") and task["state"] == "needs_you" else {}
+    lost = {"after": {"steps": [], "broken": True}} if waits.get("lost") and "after" not in task else {}
+    return {**kept, **state, **lost}
 
 
 def write_ledger(session, tasks, changed=None):
     """Write the chat's ledger with the chat's name, so its rows keep a name after the chat ended. A write that is
     not the chat's own, such as the close, passes changed, the time the chat last changed it, so the close does not
     count as a change."""
+    tasks = [without_marks(task) for task in tasks]
+    keep_waits({safe(session): tasks})
     name = live_name(session) or ledger_name(read(ledger_path(session)) if ledger_path(session) else None)
     data = {"session": safe(session), "time": now(), "tasks": tasks, **({"name": name} if name else {})}
     write(ledger_path(session), data if changed is None else dict(data, changed=changed))
@@ -408,12 +510,20 @@ def has_open_task(data):
     return any(is_open(task) for task in tasks_of(data, now()))
 
 
-def prune_ledgers(cards, at):
+def waited_sessions(ledgers):
+    """The chats that have a row an open row waits for."""
+    return {link["session"] for _, tasks in ledgers.values() for task in tasks if is_open(task)
+            for link in task.get("after", {}).get("steps", [])}
+
+
+def prune_ledgers(cards, at, ledgers):
     """Remove the ledger of a chat that left the board more than a week ago. A ledger with an open row always
-    stays, since no row ends on its own."""
+    stays, since no row ends on its own, and so does one with a row that an open row waits for."""
+    waited = waited_sessions(ledgers)
     for session, data in read_folder(TASKS):
         if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400 \
-                and not has_open_task(data):
+                and not has_open_task(data) and session not in waited \
+                and not any(is_open(task) for task in ledgers.get(session, (None, []))[1]):
             try:
                 os.unlink(ledger_path(session))
             except FileNotFoundError:
@@ -428,8 +538,31 @@ def card_files():
 
 
 def task_ledgers():
-    """{session: (ledger time, tasks)} for every task ledger."""
-    return {session: ledger_file(session) for session, _ in read_folder(TASKS)}
+    """{session: (ledger time, tasks)} for every task ledger, with a mark on each row that waits for another."""
+    return with_waits({session: ledger_file(session) for session, _ in read_folder(TASKS)})
+
+
+def speaks_for_user(name):
+    """Whether the chat of that name is the coordinator, whose record of a yes counts as the user's."""
+    from . import resolve  # only an approval that another step waits for pays for resolving the flags
+    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    return sessions.same_name(name, mail.value(flags, COORDINATOR_FLAG) or closed_chats.COORDINATOR_NAME)
+
+
+def with_waits(ledgers):
+    """The ledgers with a mark, waits, on each row that waits for another (roadmap.marked). No mark is ever stored.
+    When the marking fails, every row with a wait reads as lost, so no step gets free and every other row stays."""
+    noted = noted_waits()
+    if not noted and not any("after" in task for _, tasks in ledgers.values() for task in tasks):
+        return ledgers
+    try:
+        from . import roadmap  # a board without waits never loads it, and an error in it stays in here
+        return roadmap.marked(ledgers, noted, speaks_for_user)
+    except Exception:  # noqa: BLE001  the roadmap never costs the board its rows
+        return {session: (moment, [dict(task, waits={"state": "look", "lost": True, "why": [["links_lost", ""]]})
+                                   if is_open(task) and ("after" in task or
+                                                         lost_wait(task, tasks, noted.get(session, [])))
+                                   else task for task in tasks]) for session, (moment, tasks) in ledgers.items()}
 
 
 @functools.lru_cache(maxsize=1)
@@ -492,10 +625,15 @@ def alarm_count_line(data):
 
 def record_answer(tasks, task, words, by, at, pick=None):
     """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
-    picked option and who recorded it, and the state it had before, so reopen brings it back."""
+    picked option and who recorded it, and the state it had before, so reopen brings it back. An
+    answer given after all the row's waits ended is marked in_turn."""
     picked = {"pick": clean(pick, 80)} if pick else {}
-    answered = {**task, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
+    asked = {key: value for key, value in task.items() if key != "pick"}  # an early answer may have left one
+    answered = {**asked, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
                 "by": clean(by, LONG_CHARS), **picked}
+    if "after" in task:
+        in_turn = {"in_turn": True} if (task.get("waits") or {}).get("state") == "free" else {}
+        answered["after"] = {**{key: value for key, value in task["after"].items() if key != "in_turn"}, **in_turn}
     return [answered if row is task else row for row in tasks], answered
 
 
@@ -507,11 +645,22 @@ def without_hidden(value):
 
 def answer_forward(session, task, at, words):
     """The line that says where to send an answered row's answer, with reopen as the undo. It carries the user's
-    words whole, line breaks included, since the row keeps only a short copy."""
+    words whole, line breaks included, since the row keeps only a short copy. A yes that came before its turn gets
+    a line that says not to send it on."""
+    if (task.get("waits") or {}).get("state") in ("waits", "look") and needs_you.reads_as_approval(task):
+        return part_text(ANSWER_EARLY).format(name=task["text"], chat=chat_name(session), waits=waits_text(task))
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
                            words=without_hidden(words))
+
+
+def waits_text(task):
+    """What a marked row still waits for, as "row" (chat), and the outside wait."""
+    waits, outside = task.get("waits") or {}, task.get("after", {}).get("outside")
+    names = [f'"{link["text"]}" ({chat_name(link["session"])})' for link in waits.get("left", [])]
+    lost = ["steps hub lost the links to"] if waits.get("lost") else []
+    return ", ".join(names + lost + ([outside["text"]] if outside else []))
 
 
 def task_mark(task):
@@ -588,12 +737,7 @@ def load(at=None, notice=True, unread=None, flags=None):
         session = card["session"]
         record = record_of(session)
         row = by_session.get(session)
-        if record is not None:
-            alive = is_pid(record.get("pid")) and sessions.is_alive(record)
-        elif row is not None:
-            alive = card_for_row(row, here)["state"] != "offline"
-        else:
-            alive = True  # hub can not tell, so the card keeps its own state
+        alive = chat_runs(record, row, here) is not False  # when hub can not tell, the card keeps its own state
         if card.get("state") == "offline" and (
                 (record is None and row is None) or
                 (card.get("since") is not None and at - card["since"] >= OFFLINE_HOURS * 3600)):
@@ -609,9 +753,10 @@ def load(at=None, notice=True, unread=None, flags=None):
     for session, row in by_session.items():
         if session and session not in cards:
             cards[session] = card_for_row(row, here)
-    prune_ledgers(cards, at)
+    ledgers = task_ledgers()
+    prune_ledgers(cards, at, ledgers)
     for session, card in cards.items():
-        tasks = [] if card["machine"] != here else ordered(ledger(session))
+        tasks = [] if card["machine"] != here else ordered(ledgers.get(safe(session), (None, []))[1])
         if card["state"] == "needs_you":
             tasks = [dict(task, state="needs_you") if task.get("state") == "working" else task for task in tasks]
         card["tasks"] = tasks
@@ -636,23 +781,41 @@ def load(at=None, notice=True, unread=None, flags=None):
         card["shown_tasks"] = [task for task in card["tasks"]
                                if not ended_long_ago(task, at)]
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
-            "columns": columns, "ended": ended_chats(cards, at, here), "schedule": jobs,
+            "columns": columns, "ended": ended_chats(cards, at, here, ledgers), "schedule": jobs,
             "alarms_blocked": blocked_alarms(), "listing_age": max(0, time.time() - listing_time)}
 
 
-def ended_chats(cards, at, here):
+def chat_runs(record, row, here):
+    """Whether a chat's process runs, from hub's record of it, else from its listing row, else None."""
+    if record is not None:
+        return is_pid(record.get("pid")) and sessions.is_alive(record)
+    return card_for_row(row, here)["state"] != "offline" if row is not None else None
+
+
+def chats_ended(found):
+    """Which of the sessions are chats that ended. It reads state files only, and starts no chat listing."""
+    cards, rows, here = card_files(), (kept_listing() or {"rows": []})["rows"], machine()
+    by_session = {clean(row.get("sessionId"), 80): row for row in rows if isinstance(row, dict)}
+
+    def ended(session):
+        runs = chat_runs(record_of(session), by_session.get(session), here)
+        return runs is False or (runs is None and cards.get(session, {"state": "offline"})["state"] == "offline")
+    return {session for session in found if ended(session)}
+
+
+def ended_chats(cards, at, here, marked):
     """The chats whose ledger has rows but which have no card, because they exited or their offline card left.
     A chat shows while it has an open row or a row that ended less than a day ago, so no row leaves unseen.
     Each one has its name, its rows and the rows the board shows, sorted by name."""
     on_board = {safe(session) for session in cards}
-    ledgers = read_folder(TASKS)
+    ledgers = [(session, data) for session, data in read_folder(TASKS) if session in marked]
     titles = found_titles()
     known = len(titles)
     found = []
     for session, data in ledgers:
         if session in on_board:
             continue
-        tasks = ordered(tasks_of(data, ledger_time_of(data, ledger_path(session)) or at))
+        tasks = ordered(marked[session][1])
         shown = [task for task in tasks if not ended_long_ago(task, at)]
         if shown:
             found.append({"session": session, "name": ended_name(session, data, titles), "machine": here,
