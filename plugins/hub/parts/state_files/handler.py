@@ -68,7 +68,7 @@ def handle(event, hook_input, flags, answer):
     tool_input = hook_input.get("tool_input") or {}
     tool = hook_input.get("tool_name")
     if tool == "Bash":
-        text = list_refusal(hook_input, flags, tool_input.get("command"))
+        text = change_refusal(hook_input, flags, tool_input.get("command"))
         if text:
             answer.refuse(text)
             answer.signal(CHECK, "refused")
@@ -122,14 +122,14 @@ def allow_command():
 
 # the allowed list: only the user's own words add a path
 
-def list_refusal(hook_input, flags, command):
+def change_refusal(hook_input, flags, command):
     """The refusal for a shell call that changes the allowed list without the user's words, or that lowers
     the guard without them, or None."""
     for words in segments(command):
         if ALLOW_COMMAND in words:
             text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
         elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
-            text = text_with(flags, "list_refusal")
+            text = change_text(flags)
         elif lowers_guard(words):
             text = lower_refusal(hook_input, flags)
         else:
@@ -197,7 +197,7 @@ def undo_lowers(line_id):
 def lower_refusal(hook_input, flags):
     """The coordinator, not its agents, lowers the guard when the user's newest message there names it."""
     if hook_input.get("agent_id") or not coordinator().is_coordinator(hook_input, flags):
-        return text_with(flags, "lower_refusal")
+        return change_text(flags)
     transcript = hook_input.get("transcript_path")
     try:
         texts = user_texts(transcript) if isinstance(transcript, str) else []
@@ -205,26 +205,28 @@ def lower_refusal(hook_input, flags):
         texts = []
     if texts and NAMES_GUARD.search(texts[-1]):
         return None
-    return text_with(flags, "lower_words_refusal")
+    return change_text(flags)
 
 
-def text_with(flags, name, path=None):
-    text = flags.text(f"{PART}.{name}").replace("{coordinator}", coordinator().coordinator_name(flags))
-    return text.replace("{path}", path) if path else text
+def change_text(flags, path=None):
+    """The one line for every refused change to the guard. It names the path when the coordinator ran allow-file."""
+    return (flags.text(f"{PART}.change_refusal")
+            .replace("{coordinator}", coordinator().coordinator_name(flags))
+            .replace("{path}", path or "the file's path"))
 
 
 def allow_file_refusal(hook_input, flags, words):
     """allow-file runs in the coordinator, not from its agents, with the user's own words that name the path."""
     if hook_input.get("agent_id") or not coordinator().is_coordinator(hook_input, flags):
-        return text_with(flags, "list_refusal")
+        return change_text(flags)
     allow = allow_command()
     found = allow.arguments(words)
     full = allow.usable(found[0]) if found else None
     if full is None:
-        return text_with(flags, "words_refusal", found[0] if found else "the file's path")
+        return change_text(flags, found[0] if found else None)
     quoted = found[1]
     if "$" in quoted or "`" in quoted or not allow.names(quoted, full) or not user_wrote(hook_input, quoted):
-        return text_with(flags, "words_refusal", full)
+        return change_text(flags, full)
     return None
 
 

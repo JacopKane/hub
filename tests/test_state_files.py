@@ -2,20 +2,50 @@
 
 Each chat is the hook input it would send, fed to the real dispatcher in a
 temporary HOME. The project folder is the folder of the chat's transcript,
-here HOME/.claude/projects/demo.
+here HOME/.claude/projects/demo. The last scenarios pin the part's two texts
+and its README row.
 """
 import json
 import os
+import re
 import shlex
 
 import pytest
 
 from chats import SESSIONS, Chats
+from conftest import DASH, PLUGIN, REPO
 from steps import and_, given, then, when
 from test_dispatch_order import EveryToolGroup, named_call
+from test_setup_guard_texts import PRIVATE_PATH, one_line, read, row_after, table_rows
 
 STEP = "python3 -I ~/.claude/plugins/cache/hub/hub/0.20.74/lib/hub_switch.py"
 CHAT_TOOL_CALL = "claude_code_agent"  # what files.in_tool_call reads in a command a chat runs
+
+TEXTS = os.path.join(PLUGIN, "parts", "state_files", "text")
+VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
+FILLED = {"{path}": "project/findings.md", "{ledger}": "project/ledger.md", "{memory}": "project/memory",
+          "{coordinator}": "HUB"}
+REFUSAL_LINE = (
+    "hub refused this call, because project/findings.md would be a new working-state file in the project's Claude "
+    "folder. Put open items, dated state and notes for agents in the ledger (project/ledger.md) with hub's `ledger "
+    "append` command, and lasting facts in a memory note (project/memory). Chats made extra knowledge files nobody "
+    "asked for, and each one drifts and has to be loaded, so working state stays in those two places. If the user "
+    "wants this file anyway, send its path to the coordinator chat (HUB). The coordinator adds it with hub's "
+    "`allow-file` command, and only with the user's own words that name the path. The user can also add it with "
+    "hub's set command, typed outside a chat.")
+CHANGE_REFUSAL_LINE = (
+    "hub refused this call, because no chat or agent changes the state files guard's allowed list, turns the guard "
+    "off or undoes a change to it on its own. Only the coordinator chat (HUB) makes such a change, and only with the "
+    "user's own words, typed there or picked in its question dialog. To allow a file, it runs hub's `allow-file` "
+    "command with --words copied exactly from the user, and those words name project/findings.md in full. To turn the "
+    "guard off or undo a change to it, the user's newest message there must name the state files guard. If this chat "
+    "is the coordinator, ask the user about the change, and run it again once those words are there. Any other chat or "
+    "agent sends the change to the coordinator. The user can also run hub's command outside a chat.")
+NO_PATH = CHANGE_REFUSAL_LINE.replace("project/findings.md", "the file's path")  # a refusal with no path to name
+STATE_FILES_ROW = (
+    "| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, "
+    "and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed "
+    "outside a chat, or in your own words to the coordinator chat | off | \"turn on the state files guard\" |")
 
 
 def transcript(chats, name, records):
@@ -211,10 +241,9 @@ def test_no_topic_chat_no_coordinator_agent_and_no_plain_set_changes_the_allowed
         plain = chats.tool("HUB", "Bash", {"command": f"{STEP} set state_files.allowed {mesmer}"})
         chained = chats.tool("WEB", "Bash", {"command": f"cd ~ && {STEP} set --scope user state_files.allowed "
                                                         f"{mesmer}"})
-    with then("each one is refused with the reason that names the two ways a path gets on the list"):
+    with then("each one is refused with the line that says who may change the guard, and how"):
         assert (topic.refused, agent.refused, plain.refused, chained.refused) == (True, True, True, True)
-        assert "no chat or agent changes the state files guard's allowed list on its own" in topic.reason
-        assert "The coordinator chat (HUB) runs hub's `allow-file` command" in topic.reason
+        assert NO_PATH in topic.reason
         assert all(call.reason == topic.reason for call in (agent, plain, chained))
     with and_("the file is still refused"):
         assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).refused
@@ -250,10 +279,16 @@ def test_the_coordinator_adds_a_path_only_with_the_words_the_user_typed_or_picke
             "question": chats.tool("HUB", "Bash", allow_file(paths["asked-notes"], f"Allow {paths['asked-notes']}?")),
             "other path": chats.tool("HUB", "Bash", allow_file(paths["other-notes"], typed_words)),
         }
-    with then("each one is refused, and the reason asks for the user's own words for that path"):
+    with then("each one is refused, and the reason asks for the user's exact words that name that path in full"):
         assert {name: call.refused for name, call in refused.items()} == {name: True for name in refused}
-        assert "the user did not write these --words in this chat" in refused["assistant"].reason
-        assert paths["other-notes"] in refused["other path"].reason
+        assert {name: f"--words copied exactly from the user, and those words name {paths[named]} in full" in
+                refused[name].reason for name, named in
+                (("assistant", "assistant-notes"), ("relayed", "relayed-notes"), ("question", "asked-notes"),
+                 ("other path", "other-notes"))} == {name: True for name in refused}
+    with when("the coordinator runs allow-file without a path and without words"):
+        bare = chats.tool("HUB", "Bash", {"command": f"{STEP} allow-file"})
+    with then("it is refused with the same line, which then asks for the file's path"):
+        assert bare.refused and NO_PATH in bare.reason
     with when("the coordinator runs allow-file with the typed words and with the picked answer"):
         by_typed = chats.tool("HUB", "Bash", allow_file(f"{short}/typed-notes.md", typed_words))
         by_dialog = chats.tool("HUB", "Bash", allow_file(paths["picked-notes"], picked_words))
@@ -318,15 +353,13 @@ def test_no_topic_chat_no_agent_and_no_coordinator_without_the_users_words_turns
     with then("each one is refused"):
         for calls in (topic, agent, hub):
             assert {name: call.refused for name, call in calls.items()} == {name: True for name in lowering}
-    with and_("the topic chat and the agent are told to send the change to the coordinator"):
+    with and_("all three get one line, which sends other chats and agents to the coordinator, and tells the "
+              "coordinator that the user's newest message must name the guard"):
         reason = topic["off"].reason
-        assert "no chat or agent turns the state files guard off" in reason
-        assert "Any other chat sends the change to the coordinator." in reason
-        assert "(HUB)" in reason and "{" not in reason
-        assert all(call.reason == reason for call in [*topic.values(), *agent.values()])
-    with and_("the coordinator is told that the user's newest message does not name the guard"):
-        assert "the user's newest message in this chat does not name the state files guard" in hub["off"].reason
-        assert all(call.reason == hub["off"].reason for call in hub.values())
+        assert NO_PATH in reason and "{" not in reason
+        assert "Any other chat or agent sends the change to the coordinator." in reason
+        assert "the user's newest message there must name the state files guard" in reason
+        assert all(call.reason == reason for calls in (topic, agent, hub) for call in calls.values())
     with when("the topic chat runs a plain undo while the newest change is tier_rule, and turns the guard on"):
         other_undo = chats.tool("WEB", "Bash", switch("undo"))
         turn_on = chats.tool("WEB", "Bash", switch("on", "state_files"))
@@ -400,3 +433,44 @@ def test_the_hooks_start_python_for_the_guard_only_when_a_call_names_a_md_file_o
         named_call(group, "Bash", switch("undo"), **at)
     with then("the dispatcher starts for it too"):
         assert group.python_starts() == 3
+
+
+def filled(line):
+    line = line.rstrip("\n")
+    for value, example in FILLED.items():
+        line = line.replace(value, example)
+    return line
+
+
+def test_the_part_has_two_texts_one_for_a_new_file_and_one_for_every_change_to_the_guard():
+    with when("the part's text folder is read"):
+        lines = {name: read(os.path.join(TEXTS, name)) for name in sorted(os.listdir(TEXTS))}
+    with then("it holds the refusal of a new file and the refusal of a change to the guard, and nothing else"):
+        assert list(lines) == ["change_refusal.md", "refusal.md"]
+    with and_("each is one line with no em dash and no home or temp folder path"):
+        for line in lines.values():
+            assert one_line(line)
+            assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("the refusal of a new file fills the file, the ledger, the memory folder and the coordinator's name"):
+        assert VALUE.findall(lines["refusal.md"]) == ["path", "ledger", "memory", "coordinator"]
+    with and_("the refusal of a change fills the coordinator's name and the path"):
+        assert VALUE.findall(lines["change_refusal.md"]) == ["coordinator", "path"]
+    with and_("with each value filled in, they read as the agreed lines"):
+        assert filled(lines["refusal.md"]) == REFUSAL_LINE
+        assert filled(lines["change_refusal.md"]) == CHANGE_REFUSAL_LINE
+
+
+def test_the_readme_lists_state_files_as_a_part_that_starts_off_and_no_longer_as_planned():
+    with given("the README"):
+        readme = read(os.path.join(REPO, "README.md"))
+    with when("the feature flags table is read"):
+        rows = table_rows(readme)
+    with then("the state_files row comes right after the context_budget row, starts off and names both ways to allow a file"):
+        assert row_after(rows, "| context_budget |") == STATE_FILES_ROW
+    with and_("the row has no em dash"):
+        assert DASH not in STATE_FILES_ROW
+    with and_("the README counts state_files as a part, and only own_repos and the learn skill stay planned"):
+        assert "own_repos is planned." in readme
+        assert "Core, 31 parts and one planned part" in readme
+        assert "Own repos and a learn skill are planned." in readme
+        assert "a guard for working-state files" not in readme

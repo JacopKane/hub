@@ -1,1 +1,0 @@
-hub refused this call, because the user did not write these --words in this chat, or they do not name {path} in full. Ask the user about this path. Then run `allow-file` again with the user's words copied exactly, or with the answer they picked in a question dialog.
