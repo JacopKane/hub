@@ -123,7 +123,7 @@ You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested 
 4. Open one more chat for each topic. Two topics are enough to start.
 5. Send your next request only to HUB.
 
-hub updates itself. It turns on Claude Code's auto-update for hub's marketplace without asking, and tells you so in one line. Claude Code then installs new versions in the background during a chat, and chats you start later use them. So a new version runs on your machine before you read what changed. If you do not want that, say "turn off self_update", and hub changes only when you update it.
+hub updates itself. It turns on Claude Code's auto-update for hub's marketplace without asking, and tells you so in one line. Claude Code then installs new versions in the background during a chat, and chats you start later use them. So a new version runs on your machine before you read what changed. If you do not want that, say "turn off self_update", and hub changes only when you update it. A chat that is already open can still install one last update.
 
 To update hub by hand, run these two commands and then start a new chat.
 
