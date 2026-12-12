@@ -184,6 +184,22 @@
           "does": "Keeps text to about 30 seconds of reading."
         },
         {
+          "id": "plan_summary",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/writing_plan_summary.md",
+          "cost": "start text",
+          "does": "Opens a longer plan with a summary the user can read in one minute."
+        },
+        {
+          "id": "plain_charts",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/writing_plain_charts.md",
+          "cost": "start text",
+          "does": "Draws charts that someone new to the project can read."
+        },
+        {
           "id": "paste_ready",
           "kind": "instruction",
           "default": "on",

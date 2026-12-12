@@ -12,7 +12,7 @@ import pytest
 
 from conftest import DASH, FIXTURES, PLUGIN, REPO, load_fixture
 from steps import and_, given, then, when
-from test_start_text_and_links import SLOT_LIMIT, read, session_start, slot_files, text_of
+from test_start_text_and_links import SLOT_LIMIT, agent_link, read, session_start, slot_files, text_of
 
 STYLE_NAME = "hub-style"
 EVAL = os.path.join(REPO, "evals", "shared_link_changes_nothing")
@@ -279,6 +279,67 @@ def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning
         assert reason_rule not in after
         assert all(text in after for text in other_rules)
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
+def test_a_fresh_install_asks_for_a_plan_summary_and_plain_charts_and_each_rule_switches_off_alone(home):
+    summary_flag, charts_flag = "working_rules.writing.plan_summary", "working_rules.writing.plain_charts"
+    with given("hub is installed, and the user switched nothing"):
+        home.install()
+        rules = dict(rule_texts(home))
+        assert summary_flag in rules and charts_flag in rules, "both rules sit under working_rules.writing"
+        summary, charts = rules[summary_flag], rules[charts_flag]
+        starts_off = "working_rules.writing.save_reply_drafts"
+        other_rules = [text for flag, text in rules.items()
+                       if ".writing." in flag and flag not in (summary_flag, charts_flag, starts_off)]
+    with when("a chat starts"):
+        fresh, _ = session_start(home)
+    with then("its start text holds both rules once, under the writing heading, with the other writing rules"):
+        heading = fresh.index(text_of(home, "working_rules", "writing.md"))
+        assert fresh.count(summary) == 1 and heading < fresh.index(summary)
+        assert fresh.count(charts) == 1 and heading < fresh.index(charts)
+        assert all(text in fresh for text in other_rules)
+    with and_("a plan opens with the summary both in chat and in a file"):
+        assert '"Read in 1 minute"' in summary and summary.startswith("- Open a plan that takes more than a minute to read")
+        assert "in chat or in a file" in summary
+    with and_("a chart has a caption and plain labels, and no unexplained command, path or term"):
+        assert "new to the project" in charts and "one-line caption" in charts
+        assert "plain words" in charts and "only names the shape" in charts
+        assert all(word in charts for word in ("command", "path", "term"))
+    with when("the user turns the plan summary rule off and the next chat starts"):
+        home.step("off", summary_flag)
+        without_summary, _ = session_start(home)
+    with then("only that rule is gone"):
+        assert summary not in without_summary
+        assert charts in without_summary and all(text in without_summary for text in other_rules)
+    with when("the user turns it on again, turns the chart rule off, and the next chat starts"):
+        home.step("on", summary_flag)
+        home.step("off", charts_flag)
+        without_charts, _ = session_start(home)
+    with then("only the chart rule is gone, and no slot reaches 10,000 characters"):
+        assert charts not in without_charts
+        assert summary in without_charts and all(text in without_charts for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
+def test_the_planner_opens_with_the_summary_and_draws_plain_diagrams_also_when_the_chat_rules_are_off(home):
+    with given("hub is installed, and the user switched nothing"):
+        home.install()
+    with when("Claude Code reads the planner agent's file"):
+        planner = read(agent_link(home, "planner"))
+    with then("it asks for the summary at the top of the plan, before it names the plan's parts"):
+        assert '"Read in 1 minute"' in planner, "the planner is not told to open a plan with a summary"
+        assert planner.index('"Read in 1 minute"') < planner.index("the split into pull requests")
+    with and_("its diagrams are in plain words and have a caption"):
+        assert "in plain words and with a one-line caption" in planner
+    with when("the user turns the chat's two rules off"):
+        home.step("off", "working_rules.writing.plan_summary")
+        home.step("off", "working_rules.writing.plain_charts")
+    with then("the planner keeps its own words, because an agent never gets the chat's start text"):
+        assert read(agent_link(home, "planner")) == planner
+    with when("the user turns the planner's plan shape off"):
+        home.step("off", "planner.instructions.plan_shape")
+    with then("the summary goes with it"):
+        assert '"Read in 1 minute"' not in read(agent_link(home, "planner"))
 
 
 def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):

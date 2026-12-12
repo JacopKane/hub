@@ -1,0 +1,1 @@
+- Open a plan that takes more than a minute to read, in chat or in a file, with a short summary under the heading "Read in 1 minute", so the user gets the point before the detail.
