@@ -218,15 +218,15 @@ def safe_text(text, chars=board.TEXT_CHARS):
     return board.clean(text, chars).replace("`", "'")
 
 
-def wrapped(text, indent=""):
-    """The text as lines of at most COLUMNS cells. Every line after the first starts with four spaces."""
+def wrapped(text, indent="", columns=COLUMNS):
+    """The text as lines of at most that many cells. Every line after the first starts with four spaces."""
     lines, line = [], indent
     for word in text.split():
         joined = line + word if not line.strip() else f"{line} {word}"
-        if board.cells(joined) > COLUMNS and line.strip():
+        if board.cells(joined) > columns and line.strip():
             lines, joined = [*lines, line], "    " + word
-        while board.cells(joined) > COLUMNS:
-            size = next(size for size in range(len(joined), 0, -1) if board.cells(joined[:size]) <= COLUMNS)
+        while board.cells(joined) > columns:
+            size = next(size for size in range(len(joined), 0, -1) if board.cells(joined[:size]) <= columns)
             lines, joined = [*lines, joined[:size]], "    " + joined[size:]
         line = joined
     return [*lines, line]
@@ -326,34 +326,41 @@ def lines_above_count(key, group, steps, before):
     return bool(nears) and above <= before[key] and set(nears) <= above
 
 
-def after_lines(nears, steps, labels):
+def after_lines(nears, steps, labels, columns=COLUMNS):
     """One line for each step the row waits for, with its chat only where the name alone would fit two steps."""
     def short(text):
-        return board.cut_cells("  " + words()["after"].format(step=safe_text(text)), COLUMNS)
+        return board.cut_cells("  " + words()["after"].format(step=safe_text(text)), columns)
 
     def line(key):
         alike = sum(1 for _, text in steps if short(text) == short(key[1]))
-        return [short(key[1])] if alike == 1 else wrapped(words()["after"].format(step=labels[key]), "  ")
+        return [short(key[1])] if alike == 1 else wrapped(words()["after"].format(step=labels[key]), "  ", columns)
     return [text for near in nears for text in line(near)]
 
 
-def step_lines(key, group, steps, before, labels, ended, at):
-    """The lines of one step: its mark and name, why it needs a look, and what it waits for."""
-    task, nears = steps[key]
-    mark, covers_above = task.get("waits", {}), lines_above_count(key, group, steps, before)
+def detail_lines(key, steps, labels, ended, at, named, also, columns=COLUMNS):
+    """The lines under a step's name: why it needs a look, the steps in named that it waits for, and its other waits.
+    also says that the drawing already shows a wait for it."""
+    task = steps[key][0]
+    mark = task.get("waits", {})
     outside = task.get("after", {}).get("outside") if mark.get("state") in ("waits", "look") else None
     early = [early_line(task)] if mark.get("early") and mark["state"] == "free" else []
     reasons = [reason_line(reason, value) for reason, value in mark.get("why", []) if mark["state"] == "look"]
     age = at - outside["since"] if outside else 0
-    wait = [words()["also_waits_for" if covers_above else "waits_for"].format(
+    wait = [words()["also_waits_for" if also else "waits_for"].format(
         wait=safe_text(outside["text"]) + (f", {board.since(age)}" if age >= DAY else ""))] if outside else []
     put_off = [words()["waits_for"].format(wait=board.time.strftime("%Y-%m-%d %H:%M", board.time.localtime(task["until"])))] \
         if needs_you.is_time(task.get("until")) and task["until"] > at else []
-    return [*wrapped(f"{mark_char(task, key[0] in ended, at)} {labels[key]}"),
-            *[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ")],
+    return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ", columns)],
             *(["  " + words()["chat_ended"]] if key[0] in ended else []),
-            *([] if covers_above else after_lines(nears, steps, labels)),
-            *[line for text in wait + put_off for line in wrapped(text, "  ")]]
+            *after_lines(named, steps, labels, columns),
+            *[line for text in wait + put_off for line in wrapped(text, "  ", columns)]]
+
+
+def step_lines(key, group, steps, before, labels, ended, at):
+    """The lines of one step: its mark and name, why it needs a look, and what it waits for."""
+    covers_above = lines_above_count(key, group, steps, before)
+    return [*wrapped(f"{mark_char(steps[key][0], key[0] in ended, at)} {labels[key]}"),
+            *detail_lines(key, steps, labels, ended, at, [] if covers_above else steps[key][1], covers_above)]
 
 
 def within(groups, limit):
@@ -382,12 +389,12 @@ def count_lines(marks):
     return ",\n".join(lines)
 
 
-def drawing(ledgers, at, every=False):
-    """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
-    else at most STEP_LINES lines of them."""
+def planned(ledgers, at):
+    """What a drawing is made of, or None when no step waits: the steps, the steps before each one, the groups, and
+    each step's label and mark, with the chats that ended."""
     steps = steps_to_draw(ledgers)
     if not steps:
-        return ""
+        return None
     sessions = {session for session, _ in steps}
     ended = board.chats_ended(sessions)
     names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
@@ -396,6 +403,19 @@ def drawing(ledgers, at, every=False):
     marks = {key: mark_char(task, key[0] in ended, at) for key, (task, _) in steps.items()}
     before = all_before(steps)
     groups = groups_of(steps, before, {key for key, mark in marks.items() if mark in (YOURS, LOOK)})
+    return steps, before, groups, labels, marks, ended
+
+
+def drawing(ledgers, at, every=False):
+    """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
+    else at most STEP_LINES lines of them."""
+    plan = planned(ledgers, at)
+    return drawn(plan, at, every) if plan else ""
+
+
+def drawn(plan, at, every):
+    """The text of one plan."""
+    steps, before, groups, labels, marks, ended = plan
     blocks, _ = within([[step_lines(key, group, steps, before, labels, ended, at) for key in group]
                         for group in groups], None if every else STEP_LINES)
     legend = [words()["legend"].format(free=FREE, wait=WAITS)]

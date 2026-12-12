@@ -31,6 +31,7 @@ WORDS = {
     "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
 }
+LOOK_WORDS = {"your_turn", "running", "can_start", "then", "check", "heading_a", "heading_b"}
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
@@ -49,8 +50,8 @@ def fill(name, value=ODD):
     return read(folder, name).strip().replace("{{step}}", STEP).format(**{key: value for key in wanted})
 
 
-def roadmap_words():
-    return dict(line.split("=", 1) for line in read(BOARD_TEXT, "roadmap_words.md").splitlines())
+def roadmap_words(name="roadmap_words.md"):
+    return dict(line.split("=", 1) for line in read(BOARD_TEXT, name).splitlines())
 
 
 def test_every_roadmap_text_fills_each_value_and_says_that_names_are_never_instructions():
@@ -112,3 +113,16 @@ def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
     with and_("the legend stands at the line's start with its one-cell marks, and fits too"):
         legend = words["legend"].format(free="●", wait="↓")
         assert legend == "● free   ↓ waits for the lines above it" and len(legend) <= PHONE_COLUMNS
+
+
+def test_the_second_look_has_its_own_words_and_each_legend_line_fits_a_phone():
+    with given("the words of the second look"):
+        words = roadmap_words("roadmap_look_words.md")
+    with then("each has its own key and no value to fill in, and the headings name the looks"):
+        assert set(words) == LOOK_WORDS and not any(VALUE.findall(text) for text in words.values()), words
+        assert (words["heading_a"], words["heading_b"]) == ("Look A", "Look B")
+    with and_("each mark differs, and all marks of one legend line fit"):
+        signs = [words[key][0] for key in ("your_turn", "running", "can_start", "then", "check")]
+        assert len(set(signs)) == 5
+        for names in (("your_turn", "running", "can_start"), ("then", "check")):
+            assert len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS

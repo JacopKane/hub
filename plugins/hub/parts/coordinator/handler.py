@@ -117,6 +117,7 @@ RESUME_FIRST = f"{PART}.resume_first"
 IDLE = f"{PART}.idle_sweep"
 BROADCAST = f"{PART}.broadcast"
 ROADMAP = f"{PART}.roadmap"
+ROADMAP_LOOK = f"{ROADMAP}.look"
 # Words that mark a message as one that carries a rule, a correction or a fact others need.
 RULE = re.compile(
     r"\b(?:never|must|rule|stop|do not|don't|from now on|instead|only use|not allowed|always"
@@ -736,14 +737,14 @@ def tell_free_steps(ledgers, answer):
         board.write(path, {"told": kept + [step["key"] for step in fresh]})
 
 
-def show_roadmap(ledgers, answer):
-    from hub import roadmap
-    drawing = roadmap.drawing(ledgers, board.now())
+def show_roadmap(ledgers, answer, flags, session):
+    from hub import roadmap_looks
+    drawing = roadmap_looks.drawing(ledgers, board.now(), flags.value(ROADMAP_LOOK), session)
     if drawing:
         answer.add_context(part_text("roadmap_copy.md", roadmap=drawing))
 
 
-def roadmap_lines(answer):
+def roadmap_lines(answer, flags, session):
     """The lines about steps that wait, last on a coordinator prompt. Without waits it adds and writes nothing,
     and a task folder that can not be read leaves them out."""
     board.note_waits()  # it takes the ledgers' lock itself
@@ -753,7 +754,7 @@ def roadmap_lines(answer):
         return
     if any("waits" in task for _, tasks in ledgers.values() for task in tasks):
         logged(ROADMAP, tell_free_steps, ledgers, answer)
-        logged(ROADMAP, show_roadmap, ledgers, answer)
+        logged(ROADMAP, show_roadmap, ledgers, answer, flags, session)
 
 
 # idle_sweep: none of the coordinator's chats sits idle with no next step
@@ -1028,7 +1029,7 @@ def handle(event, hook_input, flags, answer):
             task_sweep(session, flags, answer)
             idle_sweep(event, hook_input, flags, answer)
             if flags.runs(ROADMAP):
-                logged(ROADMAP, roadmap_lines, answer)
+                logged(ROADMAP, roadmap_lines, answer, flags, session)
         return
     if not awake():  # asleep, as pre_check.sh is, since no chat with the coordinator's name runs
         return

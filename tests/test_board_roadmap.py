@@ -658,3 +658,139 @@ def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_an
     with then("the command says so in one line and prints no roadmap"):
         assert (failed.returncode, failed.stdout) == (1, "")
         assert failed.stderr == "hub could not draw the roadmap (RuntimeError). Every row is still in /hub board tasks.\n"
+
+
+def example(home, chats):
+    """The rows of one small job. Returns its chats: a question with a step behind it, a running step with one behind
+    it, and a step whose wait was dropped."""
+    lobby, shop, guide = start(home, chats, "SHOP", "GUIDE")
+    task(home, shop, "now", "cart")
+    task(home, shop, "add", "test cart", "--after", "SHOP: cart")
+    task(home, shop, "add", "map")
+    task(home, guide, "add", "paint", "--after", "SHOP: map")
+    task(home, shop, "drop", "map")
+    ask(home, shop, "push page", "Yes, push", "Hold", extra=("--approval",))
+    task(home, shop, "add", "announce", "--after", "SHOP: push page")
+    return lobby, shop, guide
+
+
+EXAMPLE_A = """1 free, 2 wait, 1 for you now,
+1 to check
+
+? GUIDE: paint
+  a step before it was dropped
+
+! YOU: push page
+↓ SHOP: announce
+
+● SHOP: cart
+↓ SHOP: test cart
+
+● free   ↓ waits for the lines above it"""
+EXAMPLE_B = """ ? GUIDE: paint
+   a step before it was dropped
+
+ ▶ YOU: push page
+     ↓
+   SHOP: announce
+
+ ● SHOP: cart
+     ↓
+   SHOP: test cart
+
+▶ your turn  ● running
+↓ then  ? needs a check"""
+
+
+def look(home, value):
+    home.step("set", "coordinator.roadmap.look", value)
+
+
+def test_the_second_look_draws_the_same_steps_with_arrows_only_where_it_is_set(home, chats):
+    with given("a question, a running step and a step that needs a look, with no look set"):
+        lobby, shop, guide = example(home, chats)
+    with then("the roadmap is the first look, and setting it by name changes nothing"):
+        assert roadmap(home) == EXAMPLE_A
+        look(home, "a")
+        assert roadmap(home) == EXAMPLE_A
+    with when("the second look is set"):
+        look(home, "b")
+    with then("the same steps come in the same groups, and the legend names only the marks in it"):
+        assert roadmap(home) == EXAMPLE_B
+    with when("another step runs in place of the cart, and the step for a look is done"):
+        task(home, shop, "now", "sweep")
+        task(home, guide, "done", "paint")
+    with then("the step shows as one that can start, not as running"):
+        assert roadmap(home) == (" ▶ YOU: push page\n     ↓\n   SHOP: announce\n\n ○ SHOP: cart\n     ↓\n   SHOP: test cart\n\n"
+                                 "▶ your turn  ○ can start\n↓ then")
+    with when("the settings file holds a look that hub does not have"):
+        data = home.settings()
+        data["flags"]["coordinator.roadmap.look"]["value"] = "c"
+        home.write_json(home.user_file, data)
+    with then("the roadmap is the first look"):
+        assert roadmap(home).startswith("1 free, 2 wait, 1 for you now\n\n! YOU: push page\n↓ SHOP: announce")
+    with when("nothing waits any more"):
+        for name in ("test cart", "announce"):
+            task(home, shop, "done", name)
+    with then("no look draws anything"):
+        for value in ("a", "b", "both"):
+            look(home, value)
+            assert roadmap(home) == NO_ROADMAP
+
+
+def test_an_arrow_in_the_second_look_claims_only_the_step_right_above(home, chats):
+    with given("steps that wait for one row, for two, for a row of another group and for something outside the board"):
+        lobby, shop, docs = start(home, chats, "SHOP", "DOCS")
+        look(home, "b")
+        task(home, shop, "add", "print menu", "--waits-for", "the printer")
+        alone = roadmap(home)
+        task(home, shop, "add", "cart")
+        task(home, shop, "add", "test cart", "--after", "SHOP: cart")
+        task(home, shop, "add", "write help", "--after", "SHOP: cart")
+        task(home, shop, "add", "release", "--after", "SHOP: test cart", "--after", "SHOP: write help")
+        task(home, shop, "add", "send news", "--after", "SHOP: cart")
+        task(home, docs, "add", "thank all", "--after", "SHOP: send news", "--waits-for", "the new sign")
+    with then("a wait outside the board has no arrow, and with no mark in the drawing there is no legend"):
+        assert alone == "   SHOP: print menu\n   waits for the printer"
+    with and_("a step that waits for more than the line above it names each one, and an arrow stands only below its wait"):
+        blocks = roadmap(home).split("\n\n")
+        assert sorted(blocks[:-1]) == sorted([
+            alone, " ○ SHOP: cart\n     ↓\n   SHOP: send news\n     ↓\n   DOCS: thank all\n   also waits for the new sign",
+            "   SHOP: test cart\n   after cart",
+            "   SHOP: write help\n   after cart\n     ↓\n   SHOP: release\n   after test cart\n   after write help"]), blocks
+        assert blocks[-1] == "○ can start\n↓ then"
+    with when("the ledger of DOCS holds two steps that wait for each other"):
+        row = ledger(home, "DOCS")["tasks"][0]
+        ring = [dict(row, text=name, after={"steps": [{"session": SESSIONS["DOCS"], "text": other}], "set": T})
+                for name, other in (("notes", "index"), ("index", "notes"))]
+        with open(ledger_file(home, "DOCS"), encoding="utf-8") as handle:
+            data = json.load(handle)
+        with open(ledger_file(home, "DOCS"), "w", encoding="utf-8") as handle:
+            json.dump(dict(data, tasks=ring), handle)
+    with then("both need a check, with no arrow between them"):
+        assert roadmap(home).startswith(" ? DOCS: index\n   links lost\n\n ? DOCS: notes\n   links lost\n\n")
+    with when("a chain of 35 steps comes, after every other row is gone"):
+        rewrite(home, "DOCS", lambda row: None)
+        rewrite(home, "SHOP", lambda row: None)
+        for number in range(1, 36):
+            task(home, shop, "add", f"part {number}", *(("--after", f"SHOP: part {number - 1}") if number > 1 else ()))
+        cut, whole = roadmap(home), roadmap(home, "--all")
+    with then("the steps stop at 30 lines with the count of the rest, and --all shows each one"):
+        shown = cut.split("\n\n")[0].splitlines()
+        assert len(shown) == 30 and shown[-2:] == ["   SHOP: part 15", "+ 20 more steps"], cut
+        assert all(f"SHOP: part {number}\n" in whole for number in range(1, 36)) and "more steps" not in whole
+
+
+def test_a_cut_drawing_names_no_mark_that_fell_off(home, chats):
+    with given("the second look, a chain of 20 steps, and a step that can start in a group below the cut"):
+        lobby, shop = start(home, chats, "SHOP")
+        look(home, "b")
+        task(home, shop, "now", "part 1")
+        for number in range(2, 21):
+            task(home, shop, "add", f"part {number}", "--after", f"SHOP: part {number - 1}")
+        at(home, T + HOUR)
+        task(home, shop, "add", "shelf")
+        task(home, shop, "add", "test shelf", "--after", "SHOP: shelf")
+    with then("the legend leaves its mark out, and --all has it"):
+        assert roadmap(home).endswith("\n+ 7 more steps\n\n● running\n↓ then"), roadmap(home)
+        assert roadmap(home, "--all").endswith("\n\n● running  ○ can start\n↓ then")
