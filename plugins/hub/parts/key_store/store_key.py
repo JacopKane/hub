@@ -9,9 +9,10 @@ the key. When more text follows the line break, the paste was not one key, so
 hub reads the rest away, stores nothing, and no part of it reaches the shell.
 
 There is no way to give the value as a word, through a pipe or inside a chat's
-tool call. Each refusal is one line with the fix, and never repeats what was
-typed. It exits with 0 when the key is stored, 130 when the user stopped, and
-1 for everything else.
+tool call. Space around the key is left out, and hub says so. Each refusal is
+one line with the fix. It repeats what was typed only when that has the form of
+a name. It exits with 0 when the key is stored, 130 when the user stopped, and 1
+for everything else.
 """
 import os
 import select
@@ -89,18 +90,18 @@ def read_hidden(prompt):
 
 
 def checked_text(value):
-    """The value as text, or the reason hub does not take it."""
+    """The value as text without the space around it, or the reason hub does not take it."""
     try:
-        text = value.decode("utf-8")
+        text = value.decode("utf-8").strip()
     except UnicodeDecodeError:
         raise KeyStoreError("The paste is not plain text, so nothing was stored. Copy the key and run this "
                             "again.") from None
-    if not text.strip():
+    if not text:
         raise KeyStoreError("The key is empty, so nothing was stored. Copy the key and run this again.")
     if len(text) < key_items.SHORTEST_VALUE:
         raise KeyStoreError(f"A key has at least {key_items.SHORTEST_VALUE} characters, because hiding a shorter one "
                             "would blank normal output. Nothing was stored. Copy the whole key and run this again.")
-    if len(value) > key_items.LONGEST_VALUE:
+    if len(text.encode("utf-8")) > key_items.LONGEST_VALUE:
         raise KeyStoreError(f"A key has at most {key_items.LONGEST_VALUE:,} bytes, so nothing was stored. Keep a "
                             "longer one in a file.")
     if any(ord(char) < 32 or 127 <= ord(char) < 160 for char in text):
@@ -119,10 +120,13 @@ def store(words):
     if key_items.is_stored(name):
         raise KeyStoreError(f"{name} is already stored, and its value stays as it is. To store a new one, first delete "
                             f"the old one with `{key_items.delete_line(name)}`")
-    value = read_hidden(f"Paste {name} and press Enter. Nothing shows while you paste: ")
-    text = checked_text(value)
+    pasted = read_hidden(f"Paste {name} and press Enter. Nothing shows while you paste: ")
+    text = checked_text(pasted)
+    value = text.encode("utf-8")
     key_items.write(name, value)
     key_items.note_name(name)
+    if value != pasted:
+        print("The space around the key was left out.")
     print(f"Stored {name} ({len(text):,} characters). Chats see only its name.")
 
 

@@ -11,18 +11,23 @@ Otherwise the exit code is the command's own, or 128 and the signal's number.
 
 stdin and signals go to the command. Its stdout and stderr each pass through
 a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key, its URL and
-JSON forms and its base64, also inside a longer encoded text. A key that the
-command cuts up, encodes in another way, writes to a file or sends away is not
-hidden. with-key ends when everything that holds the command's output has
-ended, so a server the command leaves behind stays masked too.
+JSON forms, its shell quotes and its base64, also inside a longer encoded text
+and without the space around it. A key that the command cuts up, changes or
+encodes in another way, writes to a file or sends away is not hidden.
+
+with-key ends when everything that holds the command's output has ended, so a
+server the command leaves behind stays masked too. Once the command itself has
+ended, a signal ends with-key, with 128 and the signal's number.
 
 This file loads only key_items.py and the standard library, and runs on Python
 3.9, because a timer may start it with the Python that macOS ships.
 """
 import base64
+import contextlib
 import json
 import os
 import re
+import select
 import selectors
 import signal
 import subprocess
@@ -40,12 +45,26 @@ USAGE = "Use with-key KEY_NAME -- command, or with-key VARIABLE=KEY_NAME -- comm
 PASSED_SIGNALS = ("SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2")
 FROM_THE_KEYBOARD = ("SIGINT", "SIGQUIT")
 READ_SIZE = 65536
+# What printf %q puts a backslash before, in bash and in zsh.
+BACKSLASHED = (rb"""[ "$&'()*;<>?[\\\]^`{|}!,]""", rb"""[ "$&'()*;<>?[\\\]^`{|}#]""")
 
 
 def forms_of(value):
-    """Every form of the value the mask looks for, as bytes."""
+    """Every form of the value the mask looks for, as bytes.
+
+    A shell or a script often drops the space around a value, and an unquoted $KEY also makes one space of several.
+    """
     text = value.decode("utf-8", "surrogateescape")
-    forms = {value}
+    stripped = text.strip()
+    forms = set()
+    for spaced in {text, stripped, " ".join(stripped.split())}:
+        forms |= encoded_forms(spaced.encode("utf-8", "surrogateescape"))
+    return forms
+
+
+def encoded_forms(value):
+    text = value.decode("utf-8", "surrogateescape")
+    forms = {value, *shell_forms(value)}
     for unchanged in ("", "/", "!'()*"):  # what Python, curl and JavaScript leave as it is
         quoted = urllib.parse.quote(value, safe=unchanged)
         for url_form in (quoted, quoted.replace("%20", "+")):
@@ -59,6 +78,21 @@ def forms_of(value):
         forms.add(encode(value))
         forms.update(unchanging_base64(value, encode))
     return forms
+
+
+def shell_forms(value):
+    """The value as sh, bash and zsh quote it in set -x, set, export -p and printf %q.
+
+    The quotes at both ends are left out, because they differ and give nothing of the key away.
+    """
+    yield value.replace(b"'", rb"'\''").strip(b"'")  # bash
+    yield re.sub(rb"'+", rb"""'"\g<0>"'""", value).strip(b"'")  # dash, which is sh on Debian and Ubuntu
+    yield re.sub(rb"'+", lambda found: b"'" + rb"\'" * len(found.group()) + b"'", value).strip(b"'")  # zsh
+    yield re.sub(rb'["$\\`]', rb"\\\g<0>", value)  # export -p in bash
+    for backslashed in BACKSLASHED:
+        yield re.sub(backslashed, rb"\\\g<0>", value)
+    in_octal = re.sub(rb"[\\']", rb"\\\g<0>", value)  # bash, for a letter such as \u00e9 in a plain locale
+    yield re.sub(rb"[\x80-\xff]", lambda found: b"\\%03o" % found.group()[0], in_octal)
 
 
 def unchanging_base64(value, encode):
@@ -136,9 +170,18 @@ class Mask:
         shown.append(text[position:shown_until])
         return b"".join(shown)
 
+    def cut_off(self):
+        """The mark for a tail held back when a signal stops with-key, because the rest of that key may still come."""
+        tail = self.waiting
+        return next((mark for form, mark in self.marks if tail and (form in tail or form.startswith(tail))), b"")
+
 
 def read_words(words):
-    """({variable: key name}, the command's words). An error never repeats a word, because it could be a key."""
+    """({variable: key name}, the command's words).
+
+    An error here repeats no word, because it could be a key. A word that has the form of a name passes, and when
+    the keychain does not hold it, that error names it, so the user knows which key to store.
+    """
     if "--" not in words:
         raise KeyStoreError(f"There is no -- before the command, so nothing ran. {USAGE}")
     split = words.index("--")
@@ -170,13 +213,19 @@ def keyboard_reaches_the_command():
         os.close(terminal)
 
 
-def start(command, environment):
-    """The running command, with each signal that reaches with-key passed on to it."""
+def start(command, environment, stopped_by, wake):
+    """The running command, with each signal that reaches with-key passed on to it.
+
+    Once the command has ended, a signal goes into stopped_by, and a byte into wake.
+    """
     started, early = [], []
 
     def pass_on(number, _frame):
         if not started:
             early.append(number)
+        elif started[0].poll() is not None:
+            stopped_by.append(number)
+            os.write(wake, b"\0")
         elif signal.Signals(number).name not in FROM_THE_KEYBOARD or not keyboard_reaches_the_command():
             started[0].send_signal(number)
 
@@ -190,27 +239,44 @@ def start(command, environment):
     return process
 
 
-def write_all(target, text):
-    while text:
-        text = text[os.write(target, text):]
+def write_all(target, text, stopped_by):
+    """Write it all, also when the reader is slow.
+
+    Once a signal ends with-key, it gives up on a reader that takes nothing for a second.
+    """
+    rest = memoryview(text)
+    while rest:
+        if select.select([], [target], [], 1)[1]:
+            with contextlib.suppress(BlockingIOError):  # another program filled the pipe first
+                rest = rest[os.write(target, rest[:select.PIPE_BUF]):]
+        elif stopped_by:
+            raise TimeoutError
 
 
-def show_output(process, values):
-    """Pass both output streams on through a mask each, until both end."""
+def show_output(process, values, stopped_by, woken):
+    """Pass both output streams on through a mask each, until both end or a signal stops with-key."""
     with selectors.DefaultSelector() as waiting:
+        waiting.register(woken, selectors.EVENT_READ)
         for source, target in ((process.stdout, 1), (process.stderr, 2)):
             waiting.register(source, selectors.EVENT_READ, (target, Mask(values)))
-        while waiting.get_map():
+        while len(waiting.get_map()) > 1 and not stopped_by:
             for ready, _events in waiting.select():
+                if ready.fd == woken:
+                    continue
                 target, mask = ready.data
                 piece = os.read(ready.fd, READ_SIZE)
                 try:
-                    write_all(target, mask.passed(piece, at_end=not piece))
+                    write_all(target, mask.passed(piece, at_end=not piece), stopped_by)
                 except OSError:  # nobody reads this stream any more, so the command hears it too
                     piece = b""
                 if not piece:
                     waiting.unregister(ready.fileobj)
                     ready.fileobj.close()
+        for still_open in waiting.get_map().values():
+            if still_open.fd != woken:
+                target, mask = still_open.data
+                with contextlib.suppress(OSError):
+                    write_all(target, mask.cut_off(), stopped_by)
 
 
 def run(words):
@@ -219,15 +285,19 @@ def run(words):
     environment = dict(os.environb)
     for variable, name in names.items():
         environment[variable.encode("ascii")] = values[name]
+    stopped_by = []
+    woken, wake = os.pipe()
     try:
-        process = start(command, environment)
+        process = start(command, environment, stopped_by, wake)
     except FileNotFoundError:
         print("with-key: The command was not found, so nothing ran.", file=sys.stderr)
         return NOT_FOUND
     except (OSError, ValueError):
         print("with-key: The command may not run as a program, so nothing ran.", file=sys.stderr)
         return NOT_ALLOWED
-    show_output(process, values)
+    show_output(process, values, stopped_by, woken)
+    if stopped_by:
+        return 128 + stopped_by[0]
     code = process.wait()
     return code if code >= 0 else 128 - code
 

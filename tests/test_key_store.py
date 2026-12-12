@@ -49,7 +49,9 @@ class Terminal:
         while text not in self.shown:
             assert select.select([self.ours], [], [], max(0, deadline - time.monotonic()))[0], \
                 f"{text!r} did not show in {self.shown!r}"
-            self.shown += os.read(self.ours, 4096).decode("utf-8", "replace")
+            piece = os.read(self.ours, 4096)  # macOS gives nothing, again and again, once the program is gone
+            assert piece, f"the program ended before {text!r}, after {self.shown!r}"
+            self.shown += piece.decode("utf-8", "replace")
 
     def type(self, text):
         data = text if isinstance(text, bytes) else text.encode()
@@ -103,6 +105,12 @@ def items(home):
         return {}
     with open(path) as handle:
         return json.load(handle)
+
+
+def put(home, value):
+    """Store a value as a program other than store-key would, with every byte as it is."""
+    home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json"),
+                    {f"claude-hub/{NAME}": "hub1:" + base64.b64encode(value.encode()).decode()})
 
 
 def keychain_is(home, mode):
@@ -245,6 +253,122 @@ def test_a_running_command_keeps_its_stdin_its_signals_and_a_streaming_log(home)
         assert missing.returncode == 127 and "was not found" in missing.stderr
 
 
+LEFT_BEHIND = """
+import os, sys, time
+key, parent = os.environb[b"WEATHER_API_KEY"], int(sys.argv[1])
+while os.getppid() == parent:
+    time.sleep(0.01)
+os.write(1, b"left " + key + b" half " + key[:12])
+while sys.argv[2] == "noisy":
+    os.write(1, key + b"\\n")
+time.sleep(60)
+"""
+
+
+@contextlib.contextmanager
+def left_behind(home, kind):
+    """with-key, whose command ended and left a program behind that holds its output."""
+    process = subprocess.Popen(
+        [program(home, "with-key"), NAME, "--", "sh", "-c", '"$0" -c "$1" $$ "$2" &', sys.executable, LEFT_BEHIND,
+         kind],
+        cwd=home.work, env=home.env, stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        yield process
+    finally:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(20)
+
+
+def test_a_signal_ends_with_key_once_only_a_left_behind_program_holds_the_output(home):
+    with given("a stored key"):
+        home.install()
+        store(home, KEY)
+    mark = f"[{NAME} hidden]".encode()
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        with when(f"the command ended, its background program printed half of the key, and {number.name} comes"):
+            with left_behind(home, "quiet") as process:
+                shown = b""
+                while not shown.endswith(b" half "):
+                    shown += os.read(process.stdout.fileno(), 4096)
+                process.send_signal(number)
+                code = process.wait(10)
+                shown += process.stdout.read()
+        with then("with-key ends, and what it had read is there, with the half of the key hidden too"):
+            assert code == 128 + number and shown == b"left " + mark + b" half " + mark
+
+    with when("the background program prints without end, nobody reads it, and SIGTERM comes"):
+        with left_behind(home, "noisy") as process:
+            select.select([process.stdout], [], [], 20)
+            time.sleep(1)  # until the pipe is full
+            process.send_signal(signal.SIGTERM)
+            code = process.wait(10)
+            shown = process.stdout.read()
+    with then("with-key ends as well, and no key is in what it wrote"):
+        assert code == 128 + signal.SIGTERM and shown.count(mark) > 100 and not holds(shown, KEY)
+
+
+def test_a_full_output_that_does_not_block_loses_no_line(home):
+    with given("a stored key, and an output pipe that does not block, as Node leaves behind"):
+        home.install()
+        store(home, KEY)
+        ours, theirs = os.pipe()
+        os.set_blocking(theirs, False)
+    with when("a command prints 30,000 lines and the reader starts late"):
+        process = subprocess.Popen(
+            [program(home, "with-key"), NAME, "--", sys.executable, "-c",
+             "import sys\nfor number in range(30000): print('line', number)\nsys.stdout.flush()\nsys.exit(6)"],
+            cwd=home.work, env=home.env, stdout=theirs)
+        os.close(theirs)
+        select.select([ours], [], [], 20)
+        time.sleep(1)  # until the pipe is full
+        with open(ours, "rb") as reader:
+            shown = reader.read()
+    with then("every line arrives, and the command ran to its own end"):
+        assert shown == b"".join(b"line %d\n" % number for number in range(30000)) and process.wait(20) == 6
+
+
+def test_a_key_with_space_around_it_is_stored_without_it_and_hidden_also_when_a_command_drops_it(home):
+    with given("hub is installed"):
+        home.install()
+    with when("the user pastes a key with space around it"):
+        code, shown = store(home, " \t madeup-abcdef-123456 \u00a0")
+    with then("the key is stored without that space, and one line says so without the key"):
+        assert code == 0 and base64.b64decode(items(home)[f"claude-hub/{NAME}"][5:]) == b"madeup-abcdef-123456"
+        assert shown.count("The space around the key was left out.") == 1 and f"Stored {NAME} (20 characters)" in shown
+        assert "abcdef" not in shown
+    the_key_is_hidden(home, "  madeup  abcdef 123456 ", [
+        ["sh", "-c", f"echo ${NAME}"], ["sh", "-xc", f': ${NAME}; : "${NAME}"'],
+        [sys.executable, "-c", f"import os; print(os.environ['{NAME}'].strip())"]])
+
+    with when("the keychain holds only space"):
+        put(home, "   ")
+        result = with_key(home, [NAME], ["touch", "ran"])
+    with then("the command does not start"):
+        assert result.returncode == 125 and "changed outside hub" in result.stderr
+        assert not os.path.exists(os.path.join(home.work, "ran"))
+
+
+def test_a_key_is_hidden_in_the_quotes_that_bash_and_sh_print(home):
+    with given("hub is installed"):
+        home.install()
+    commands = [[shell, *words] for shell in ("bash", "sh")
+                for words in (["-xc", f': "${NAME}"'], ["-c", "set"], ["-c", "export -p"])]
+    commands.append(["bash", "-c", f'printf "%q" "${NAME}"'])
+    the_key_is_hidden(home, "'made'up''$x\"\\abcdef!", commands)
+    the_key_is_hidden(home, "made'up\\abcdef é", commands)
+
+
+def the_key_is_hidden(home, value, commands):
+    """Each command prints a value that has abcdef in it, and that reached the keychain without store-key."""
+    put(home, value)
+    for command in commands:
+        with when(f"a command prints the key: {' '.join(command)}"):
+            result = with_key(home, [NAME], command)
+        with then("the mark is there, and no part of the key"):
+            printed = result.stdout + result.stderr
+            assert f"[{NAME} hidden]" in printed and "abcdef" not in printed, printed
+
+
 def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
     with given("hub is installed and no key is stored"):
         home.install()
@@ -252,7 +376,9 @@ def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
 
     pastes = {
         "": "The key is empty",
+        " " * 12: "The key is empty",
         "short 1": "at least 8 characters",
+        "  short 1  ": "at least 8 characters",
         "x" * 2801: "at most 2,800 bytes",
         b"not \xff\xfe text at all": "not plain text",
         "with\ta tab in it": "control character",
@@ -487,6 +613,17 @@ def test_the_mask_finds_a_key_at_every_cut_and_holds_back_only_the_start_of_one(
         assert mask.passed(b"200 OK in 3 ms\n") == b"200 OK in 3 ms\n"
         assert mask.passed(b"key abc-ma") == b"key "
         assert mask.passed(b"tter\n") == b"abc-matter\n"
+    with and_("when nothing more is read, a tail that waits is hidden, because its rest may follow"):
+        for cut in range(1, len(first) + 1):
+            mask = module.Mask(values)
+            assert mask.passed(b"x " + first[:cut]) + mask.cut_off() == b"x [FIRST_KEY hidden]", cut
+        assert module.Mask(values).cut_off() == b""
+    with and_("a key is hidden as zsh on a Mac prints it, and as bash prints it in a plain locale"):
+        mask = module.Mask({"FIRST_KEY": b"'two''quotes'", "SECOND_KEY": b"#a $b,!c",
+                            "THIRD_KEY": "a'b \\c é!".encode()})
+        for printed, shown in ((rb"true \''two'\'\''quotes'\'", b"two"), (rb"\#a\ \$b,!c", b"b,!c"),
+                               (rb"K=$'a\'b \\c \303\251!'", b"303")):
+            assert shown not in mask.passed(printed, at_end=True)
 
 
 def test_the_setup_guard_looks_behind_with_key(home):

@@ -26,7 +26,7 @@ import re
 import subprocess
 import traceback
 
-from hub import files, links
+from hub import claims, files, links
 
 PART = "setup_guard"
 CHECK = f"{PART}.check"
@@ -46,7 +46,6 @@ WORD_END = " \t\n;&|()<>"
 # Words that come before the real command and change nothing the guard reads.
 PREFIX_WORDS = frozenset(["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command",
                           "exec", "nohup", "builtin"])
-WITH_KEY = frozenset(["with-key", "with_key.py"])  # the key store's program, which runs the command after its --
 SHELLS = frozenset(["sh", "bash", "zsh", "dash"])
 COMMIT_VALUE_OPTIONS = {"--message": "message", "--file": "file", "--trailer": "trailer",
                         "--reuse-message": "unknown", "--reedit-message": "unknown", "--template": "unknown",
@@ -281,7 +280,7 @@ def command_words(words):
             while index < len(words) and (words[index].value or "").startswith("-"):
                 index += 1
             continue
-        elif os.path.basename(word.value or word.raw.strip("\"'")) in WITH_KEY:
+        elif os.path.basename(word.value or word.raw.strip("\"'")) in claims.WITH_KEY:
             while index < len(words) and words[index].value != "--":
                 index += 1
         elif word.value not in PREFIX_WORDS:

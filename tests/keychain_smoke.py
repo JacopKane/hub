@@ -9,14 +9,25 @@ writes to the login keychain of the user it runs as.
 import os
 import pty
 import secrets
+import select
 import subprocess
 import sys
 import tempfile
+import time
 
 PART = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "hub", "parts", "key_store")
 NAME = "HUB_SMOKE_KEY"
 ITEM = ["-s", "claude-hub", "-a", NAME]
 SECONDS = 60
+
+
+def read_piece(terminal, deadline):
+    """What the terminal shows next, or nothing when the program closed it. macOS repeats that nothing forever."""
+    assert select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0], "store-key took too long"
+    try:
+        return os.read(terminal, 4096)
+    except OSError:
+        return b""
 
 
 def store(value, environment):
@@ -25,20 +36,21 @@ def store(value, environment):
     process = subprocess.Popen([sys.executable, os.path.join(PART, "store_key.py"), NAME], env=environment,
                                stdin=theirs, stdout=theirs, stderr=theirs)
     os.close(theirs)
+    deadline = time.monotonic() + SECONDS
     shown = b""
-    while b"press Enter" not in shown:
-        shown += os.read(ours, 4096)
-    os.write(ours, value.encode() + b"\n")
-    while True:
-        try:
-            piece = os.read(ours, 4096)
-        except OSError:
-            break
-        if not piece:
-            break
-        shown += piece
-    os.close(ours)
-    assert process.wait(SECONDS) == 0, "store-key failed"
+    try:
+        while b"press Enter" not in shown:
+            piece = read_piece(ours, deadline)
+            assert piece, "store-key ended before it asked for the key"
+            shown += piece
+        os.write(ours, value.encode() + b"\n")
+        while piece:
+            piece = read_piece(ours, deadline)
+            shown += piece
+        assert process.wait(SECONDS) == 0, "store-key failed"
+    finally:
+        process.kill()
+        os.close(ours)
     return shown.decode()
 
 

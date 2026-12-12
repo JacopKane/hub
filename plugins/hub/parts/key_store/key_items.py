@@ -10,9 +10,10 @@ A write goes to `security -i` on stdin, so the value is in no command line.
 That mode answers 0 also when its command failed, so each write is read back.
 key-names.json holds each name with the time it was stored, and no value.
 
-Every failure is a KeyStoreError, whose text never holds a value or a word
-that could be one. with_key.py loads this file alone and may run on Python 3.9,
-so hub's own modules load only in the functions that need them.
+Every failure is a KeyStoreError. Its text never holds a value, and it holds a
+word the user typed only when that has the form of a name. with_key.py loads
+this file alone and may run on Python 3.9, so hub's own modules load only in
+the functions that need them.
 """
 import base64
 import binascii
@@ -99,7 +100,7 @@ def read(name):
         value = base64.b64decode(stored, validate=True) if mark == ENCODING_MARK.encode("ascii") else b""
     except binascii.Error:
         value = b""
-    if not value:
+    if not value.decode("utf-8", "replace").strip():
         raise KeyStoreError(f"{name} in the keychain was changed outside hub, so hub can not read it. Delete it with "
                             f"`{delete_line(name)}` and store it again.")
     return value

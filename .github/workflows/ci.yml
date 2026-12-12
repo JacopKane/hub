@@ -95,4 +95,5 @@ jobs:
       - name: Store, use and delete a key in the real keychain
         env:
           HUB_REAL_KEYCHAIN_SMOKE: "1"
+        timeout-minutes: 5
         run: python tests/keychain_smoke.py /usr/bin/python3
