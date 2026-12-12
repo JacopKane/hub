@@ -652,6 +652,16 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             step = next(line for line in handle if line.startswith("2. "))
         assert step.split('"', 2)[1].startswith("[urgent] May I restart you?")
+    with and_("the ask and the answer rules keep hold for work a stop would lose, and send a watcher such as a CI "
+              "wait to ready, stopped and started again after the restart"):
+        with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
+            skill = handle.read()
+        ask = next(line for line in skill.splitlines() if line.startswith("2. ")).split('"', 2)[1]
+        answers = skill.split("## When you are asked whether you may be restarted or shut down", 1)[1]
+        assert "Hold only for work a stop would lose." in ask and "started again after the restart" in ask
+        assert "hold <why>` only for work in progress that a stop would lose" in answers
+        assert "loop that waits for CI" in answers and "is no reason to hold" in answers
+        assert "answer ready with `--jobs-may-stop`, and start it again after the restart" in answers
 
 
 def processes_named(path):
