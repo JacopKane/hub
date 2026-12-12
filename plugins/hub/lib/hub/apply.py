@@ -49,6 +49,7 @@ At session start the dispatcher and the eight slot hooks start at once. The
 first to take the lock applies, and the others then find it fresh.
 """
 import contextlib
+import importlib.util
 import os
 import re
 import shutil
@@ -86,6 +87,11 @@ REMOTE_PART, REMOTE_KEY = "remote_control", "remoteControlAtStartup"
 SESSION_LINK_KEY = "attribution.sessionUrl"  # false keeps the claude.ai link out of commits and pull requests
 # The Remote Control docs treat both the same, so either one keeps hub from turning it on.
 REMOTE_OPT_OUT = ("DO_NOT_TRACK", "DISABLE_TELEMETRY")
+BREW_PART, BREW_KEY = "brew_update", "env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE"
+BREW_OPT_OUT = ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES")  # either one keeps Claude Code from updating at all
+RELEASE_WATCH = os.path.join(files.PARTS_DIR, "restart", "release_watch.py")
+BREW_ON_LINE = ("hub turned on Claude Code's own Homebrew upgrade, so Claude Code now runs brew upgrade by itself. "
+                "Say \"turn off brew_update\" to stop it.")
 OLD_SLOT_TOOL = "cursor"  # an earlier hub wrote start text slots for Cursor, which apply removes
 # Claude Code writes this file into a plugin copy that an update replaced.
 ORPHANED_MARK = ".orphaned_at"
@@ -123,11 +129,14 @@ def run(tree=None):
     held = keys.pin_changed(lines, retake=(REMOTE_KEY,) if in_setup and not chosen_by_user(REMOTE_PART) else ())
     if keys.stand_down(REMOTE_KEY, True, REMOTE_PART, lines, REMOTE_OPT_OUT, users_value_counts=not in_setup):
         held.add(REMOTE_KEY)
+    if keys.stand_down(BREW_KEY, "1", BREW_PART, lines, BREW_OPT_OUT):
+        held.add(BREW_KEY)
     tree = tree or tree_module.load(files.PARTS_DIR)
     data = resolve.apply(tree, write=False)
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
+    set_brew_update(data, lines, held)
     slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:
@@ -184,6 +193,43 @@ def set_remote_control(data, lines, held=()):
     else:
         keys.release(REMOTE_KEY, lines)
         keys.release(SESSION_LINK_KEY, lines)
+
+
+def claude_install():
+    """The install of the claude on PATH, from release_watch.install_of, or None when it is missing or not one."""
+    program = shutil.which("claude")
+    if program is None:
+        return None
+    spec = importlib.util.spec_from_file_location("hub_part_restart_release_watch", RELEASE_WATCH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.install_of(os.path.realpath(program))
+
+
+def set_brew_update(data, lines, held=()):
+    """While brew_update runs and claude comes from Homebrew, the env key is "1". Off, or on a native install,
+    the key holds the user's earlier value again. A missing claude or a custom launcher changes nothing, so the
+    key never flaps with the PATH an apply happens to run under. The first write prints the opt-out line and
+    goes into the update summary, since a hook-run apply drops its lines."""
+    if BREW_KEY in held:
+        return
+    install = claude_install()
+    if not data["tools"]["claude_code"]["flags"].get(BREW_PART, {}).get("runs") or \
+            (install or {}).get("shape") == "native":
+        keys.release(BREW_KEY, lines)
+        return
+    if install is None:
+        return
+    first = keys.find(keys.read_record(), BREW_KEY) is None
+    keys.want(BREW_KEY, "1", BREW_PART, lines)
+    if not first or keys.find(keys.read_record(), BREW_KEY) is None:
+        return
+    lines.append(BREW_ON_LINE)
+    summary_path = files.state_path("update-summary.json")
+    summary = files.read_json(summary_path, {"changes": []})
+    if BREW_PART not in {change.get("id") for change in summary.get("changes", [])}:
+        summary.setdefault("changes", []).append({"id": BREW_PART, "value": "on", "since": resolve.now()})
+        files.write_json(summary_path, summary)
 
 
 def mark_group_parts(data):

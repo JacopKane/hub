@@ -501,6 +501,8 @@ def test_every_restart_round_upgrades_while_the_upgrade_behavior_is_on(world):
             ("stop", "DOCS"), ("stop", "WEB"), ("upgrade", None), ("resume", "DOCS"), ("resume", "WEB")]
         assert results["WEB"] == results["DOCS"] == "back"
         assert "Claude Code upgrade: 2.1.319 -> 2.1.320" in report
+    with and_("the round saves the new version as seen, so the chats it brought back raise no release notice"):
+        assert world.home.state_file(os.path.join("restart", "release.json"))["seen"] == "2.1.320"
     with when("both answer ready again and the next round runs with --no-upgrade"):
         for name in ("WEB", "DOCS"):
             world.answer(name, "ready")
@@ -756,9 +758,10 @@ def test_the_doctor_says_what_a_restart_would_do_and_names_the_chats_a_cut_off_r
         world.start("WEB", "tmux")
         world.start("API", "plain")
     with when("the user runs hub doctor"):
-        [line] = restart_lines(world)
+        [line, release_line] = restart_lines(world)
     with then("one note says the listing works, WEB could come back in tmux, and API would be left with its reason"):
         assert line.startswith("note: restart: the chat listing works.")
+        assert release_line.startswith("note: ") and "release watch" in release_line
         assert "WEB (tmux). Each one is asked first." in line
         assert "It leaves API, because its terminal is not an iTerm tab or tmux pane" in line
     with given("WEB answered ready, and the Claude Code upgrade will hang"):
@@ -1072,7 +1075,9 @@ def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(
         world.type("HUB", "/exit")
         wait_for(lambda: not world.row("HUB"), "HUB to exit")
         world.type("HUB", "sleep 120")
-        time.sleep(1)
+        server, pane, _tty = world.panes["HUB"]
+        wait_for(lambda: world.tmux(server, "display-message", "-p", "-t", pane, "#{pane_current_command}") == "sleep",
+                 "the command to run in HUB's tab")
         world.status("WEB", "idle")
     with when("the run ends"):
         started, report, results = world.finish(begun)

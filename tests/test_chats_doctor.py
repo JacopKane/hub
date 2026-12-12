@@ -54,10 +54,14 @@ def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, cha
         chats.set_listing([chats.row("LOBBY", pid=os.getpid()), chats.row("WEB", pid=os.getpid())])
     with when("the user runs hub doctor"):
         lines = doctor(home)
-    with then("each part has one note, and the coordinator's names LOBBY as running"):
+    with then("each part opens with one note, and the coordinator's names LOBBY as running"):
         for part in PARTS:
-            assert len(lines_about(lines, part)) == 1, (part, lines)
-            assert lines_about(lines, part)[0].startswith("note: ")
+            assert lines_about(lines, part)[0].startswith("note: "), (part, lines)
+    with and_("the coordinator and chat_names have only that note, and restart adds one for its release watch"):
+        assert len(lines_about(lines, "coordinator")) == len(lines_about(lines, "chat_names")) == 1, lines
+        assert len(lines_about(lines, "restart")) == 2, lines
+        assert lines_about(lines, "restart")[1].startswith("note: ") and \
+            "release watch" in lines_about(lines, "restart")[1], lines
         assert "LOBBY" in lines_about(lines, "coordinator")[0]
         assert "runs now" in lines_about(lines, "coordinator")[0]
         assert "listing works" in lines_about(lines, "chat_names")[0]

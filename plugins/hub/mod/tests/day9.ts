@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 13,
-    "parts_total": 30,
+    "parts_on": 14,
+    "parts_total": 31,
     "start_text": 2980
   },
   "strip": [
@@ -661,9 +661,26 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 1,
-      "parts_total": 1,
+      "parts_on": 2,
+      "parts_total": 2,
       "parts": [
+        {
+          "id": "brew_update",
+          "name": "brew_update",
+          "depth": 0,
+          "does": "Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings, and Claude Code then runs brew upgrade on its own. It stays off while DISABLE_AUTOUPDATER or DISABLE_UPDATES is set. If your shell exports the key with another value before hub first writes it, the part turns off and keeps your value. After hub has written the key, an export changes nothing, because the value in your settings wins. Turning the part off puts back what the key held before, from the next launch.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
         {
           "id": "remote_control",
           "name": "remote_control",
