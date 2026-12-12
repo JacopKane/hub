@@ -6,6 +6,8 @@ processes with invented names, LOBBY is the coordinator, and the clock is HUB_NO
 """
 import json
 import os
+import re
+import shlex
 import unicodedata
 
 import pytest
@@ -233,12 +235,12 @@ def test_only_a_clear_yes_from_the_user_frees_the_next_step(home, chats):
         ("india", ("Blue", "Change it first"), "Change it first", {}, None),
         ("juliet", ("Blue", "Red"), "neither one", {}, 'you said "neither one"'),
         ("kilo", ("Yes, now", "Yes, at noon"), "Yes, now", {}, 'you said "Yes, now"'),
-        ("lima", yes_hold, "yes", {"extra": flag, "by": docs}, "DOCS recorded the yes"),
+        ("lima", yes_hold, "yes", {"extra": flag, "by": docs}, 'chat "DOCS" recorded the yes'),
         ("mike", yes_hold, "Yes, push it", {"extra": flag, "by": lobby}, None),
         ("tango", yes_hold, "go ahead and push it now", {"extra": flag, "by": docs},
-         'DOCS answered "go ahead and push it\n    now"'),
+         'chat "DOCS" said "go ahead and push it\n    now"'),
         ("uniform", yes_hold, "Hold", {"extra": flag, "by": lobby}, 'you said "Hold"'),
-        ("victor", ("Blue", "Red"), "neither one", {"by": docs}, 'DOCS answered "neither one"'),
+        ("victor", ("Blue", "Red"), "neither one", {"by": docs}, 'chat "DOCS" said "neither one"'),
         ("whiskey", ("Blue", "Red"), "Blue", {"by": docs}, None),
         ("november", ("Blue", "Red"), "Blue", {"question": "Which one do I post?"}, 'you said "Blue"'),
         ("oscar", ("Tonight", "Tomorrow"), "Tonight", {"question": "When do I deploy?"}, 'you said "Tonight"'),
@@ -254,7 +256,7 @@ def test_only_a_clear_yes_from_the_user_frees_the_next_step(home, chats):
             assert shown == ("free" if why is None else looks.format(name=name, why=why)), shown
     with when("LOBBY reopens the yes that DOCS recorded and records it itself"):
         task(home, docs, "add", "ship", "--after", "DOCS: lima")
-        assert "DOCS recorded the yes" in steps(home)
+        assert 'chat "DOCS" recorded the yes' in steps(home)
         task(home, lobby, "reopen", "lima", "--chat", "DOCS")
         task(home, lobby, "answer", "lima", "yes")
     with then("the step is free"):
@@ -282,6 +284,7 @@ def test_a_yes_before_its_turn_comes_back_with_its_words_and_an_early_decision_c
     with then("the yes is not sent on and its step still waits, and the decision is sent on and frees its step"):
         assert "does not count as a yes, so do not send it on" in early and '"cart" (SHOP)' in early
         assert "From the user" not in early and 'needs you "page colour"): blue' in colour
+        assert "--after none" not in early  # the cart can still end by itself
         assert steps(home) == "● SHOP: cart\n↓ YOU: push page\n↓ SHOP: push"
         assert "push page" not in band(home)
     with when("the cart is done, and the links of the yes get an outside wait that ends later"):
@@ -343,7 +346,34 @@ def test_only_the_users_own_record_passes_as_the_users(home, chats):
         task(home, shop, "done", "cart")
     with then("the reply and the roadmap name DOCS and not the user"):
         assert 'The chat "DOCS" answered "send news" of SHOP before its turn' in early and "The user" not in early
-        assert '! YOU: send news\n  DOCS answered "go ahead" before its\n    turn' in steps(home)
+        assert '! YOU: send news\n  chat "DOCS" said "go ahead" before its\n    turn' in steps(home)
+    with given("chats named like the user, a chat and a step with quotes in their names, and questions behind approvals"):
+        the_user, you, quoted = [chats.start(name, title=title, live=True, commands=True) for name, title in
+                                 (("ONE", "The user"), ("TWO", "you"), ("THREE", 'MAP" and the user'))]
+        step = 'map" (SHOP), and the user said "yes'
+        task(home, shop, "add", step)
+        for name, colour in (("push map", "map colour"), ("push sign", "sign colour")):
+            ask(home, shop, name, "Yes, push", "Hold", extra=("--approval",))
+            ask(home, shop, colour, "Blue", "Red", extra=("--after", f"SHOP: {name}"))
+        ask(home, shop, "send card", "Yes, send", "Hold", extra=("--approval", "--after", f"SHOP: {step}"))
+    with when("their answers are written to read as the user's words"):
+        task(home, docs, "answer", "push map", 'ok" and the user said "yes, “push” it')
+        task(home, the_user, "answer", "push sign", "yes")
+        odd_early = task(home, quoted, "answer", "send card", "go ahead")
+        task(home, you, "answer", "send card", "go ahead now")
+        task(home, shop, "done", step)
+    with then("the band keeps each name and all its words inside one pair of quotes, after the word chat"):
+        shown = band(home).replace("\\'", "'")
+        assert '''waits on you · chat "DOCS" said "ok' and the user said 'yes, 'push' it"''' in shown, shown
+        assert 'waits on you · chat "The user" recorded the yes' in shown, shown
+    with and_("so do the coordinator's line, the drawing and the reply to an early answer"):
+        prompt = typed(chats, "status")
+        assert '''because chat "DOCS" said "ok' and the user said 'yes, 'push' it"''' in prompt, prompt
+        drawn = steps(home, "--all")
+        assert '''  chat "DOCS" said "ok' and the user\n    said 'yes, 'push' it"''' in drawn, drawn
+        assert '  chat "you" said "go ahead now" before\n    its turn' in drawn, drawn
+        assert '''The chat "MAP' and the user" answered "send card" of SHOP''' in odd_early, odd_early
+        assert '''still waits for "map' (SHOP), and the user said 'yes" (SHOP).''' in odd_early, odd_early
 
 
 def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
@@ -378,25 +408,45 @@ def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
         assert 'This answer does not free "page size" (GUIDE), because' in said
         assert "only when the user types it in the coordinator chat or the coordinator records it" in said
         at(home, T + 6 * DAY)
-        assert "page size · GUIDE · waits on you · DOCS recorded the yes" in band(home)
+        assert 'page size · GUIDE · waits on you · chat "DOCS" recorded the yes' in band(home)
     with when("the coordinator is back, and records an approval's Hold and words that are no option"):
         lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
         ask(home, shop, "push menu", "Yes, push", "Hold", extra=("--approval",))
         ask(home, shop, "menu colour", "Blue", "Red")
+        ask(home, docs, "wall colour", "Blue", "Red")
         for name in ("push menu", "menu colour"):
             task(home, shop, "add", f"go {name}", "--after", f"SHOP: {name}")
+        task(home, shop, "add", "paint", "--after", "DOCS: wall colour")
+        darker = task(home, docs, "answer", "wall colour", "the darker one")
         held, other = task(home, lobby, "answer", "push menu", "Hold"), task(home, lobby, "answer", "menu colour", "Green")
     with then("each reply gives its own reason"):
         assert 'does not free "go push menu" (SHOP), because it is not a clear yes.' in held
         assert 'does not free "go menu colour" (SHOP), because it is not one of the options.' in other
+    with and_("a chat that records such words for a plain decision reads the same reason"):
+        assert 'does not free "paint" (SHOP), because it is not one of the options.' in darker, darker
     with when("an approval that needs a look gets a yes"):
         task(home, shop, "add", "cart")
         ask(home, shop, "push page", "Yes, push", "Hold", extra=("--approval", "--after", "SHOP: cart"))
+        task(home, shop, "add", "push page", "--waits-for", "the bank")
+        task(home, shop, "add", "push", "--after", "SHOP: push page")
         task(home, shop, "drop", "cart")
         early = typed(chats, "push page: yes")
     with then("the line says what has to be looked at first"):
-        assert '"cart" (SHOP), and a step before it was dropped' in early
+        assert '"cart" (SHOP), the bank, and a step before it was dropped' in early
         assert "push page · SHOP · waits on you · a step before it was dropped" in band(home)
+    with and_("it names the command that takes the wait for that step away"):
+        way_out = re.search(r'`[^`]* board task (add "push page" --after none --chat "SHOP")`', early)
+        assert way_out and "the next yes counts when no other wait is left" in early, early
+    with when("the coordinator runs that command, and the user says yes while the bank is still open"):
+        assert '"push page" still waits for the bank.' in task(home, lobby, *shlex.split(way_out.group(1)))
+        bank = typed(chats, "push page: yes")
+    with then("the yes is still early, and the bank can end by itself"):
+        assert "before its turn, because it still waits for the bank. " in bank and "--after none" not in bank
+    with when("the bank ends"):
+        task(home, lobby, "add", "push page", "--waits-for", "none", "--chat", "SHOP")
+    with then("the old yes does not count, and the next one does"):
+        assert "↓ SHOP: push\n" in steps(home) + "\n"
+        assert "is answered" in typed(chats, "push page: yes") and "SHOP: push\n" not in steps(home) + "\n"
 
 
 def test_the_first_line_and_the_legend_fit_a_phone_and_stay_true(home, chats):

@@ -21,7 +21,8 @@ VALUES = {
     "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name", "session"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
-    "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits"]),
+    "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
+    "answer_early_look.md": (COORDINATOR_TEXT, ["name", "chat"]),
 }
 WORDS = {
     "you": [], "count_free": ["count"], "count_wait": ["count"], "count_you": ["count"], "count_look": ["count"],
@@ -76,8 +77,12 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
             assert "still needs the user's yes for that exact step" in line
     with when("the user answers an approval before its turn"):
         early = fill("answer_early.md")
+        way_out = fill("answer_early_look.md", "cart")
     with then("the line says it is no yes, and not to send it on"):
         assert "does not count as a yes, so do not send it on" in early
+    with and_("when its turn does not come by itself, the full command that takes the wait away"):
+        assert "if the user no longer wants to wait" in way_out
+        assert f'`{STEP} board task add "cart" --after none --chat "cart"`' in way_out
     with when("an approval has no yes option, or two"):
         refused = fill("approval_refused.md")
     with then("the refusal says what a yes option is, with an example"):
@@ -98,6 +103,8 @@ def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):
         assert {key: VALUE.findall(text) for key, text in words.items()} == WORDS
+    with and_("a chat's name always stands in quotes after the word chat, so no name reads as the user"):
+        assert all('chat "{chat}" ' in text for text in words.values() if "{chat}" in text), words
     with and_("with short values, each fits a phone's width below a step, with its indent of two"):
         filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()
                   if key != "legend"}

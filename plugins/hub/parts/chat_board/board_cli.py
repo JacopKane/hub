@@ -198,7 +198,8 @@ def not_freed_line(session, words):
     problem = needs_you.answer_problem(answered, board.speaks_for_user) if answered["state"] == "answered" else None
     if not problem:
         return None
-    reason = "who" if problem[0] != "said" else "approval" if needs_you.reads_as_approval(answered) else "decision"
+    # anyone may record a decision, so there only the words can be wrong
+    reason = "decision" if not needs_you.reads_as_approval(answered) else "approval" if problem[0] == "said" else "who"
     return text(os.path.join(TEXT, "answer_not_freed.md"), steps=named_rows(waiting), why=WHY_NOT_FREED[reason])
 
 

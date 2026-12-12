@@ -299,9 +299,11 @@ def mark_char(task, ended, at):
 
 
 def reason_line(reason, value):
-    """One reason in words. value is the user's words, a chat's name, or both as [chat, words]."""
+    """One reason in words. value is the user's words, a chat's name, or both as [chat, words]. Each stands in double
+    quotes and holds none, so it can not read as more of the sentence."""
     chat, said = value if isinstance(value, list) else (value, value)
-    return words()[reason].format(chat=board.cut_cells(safe_text(chat), NAME_CELLS), words=safe_text(said, SAID_CHARS))
+    return words()[reason].format(chat=board.cut_cells(board.in_quotes(safe_text(chat)), NAME_CELLS),
+                                  words=board.in_quotes(safe_text(said, SAID_CHARS)))
 
 
 def reasons_text(task, words_for_user):
