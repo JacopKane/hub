@@ -11,7 +11,9 @@ A block waits for the user only once its chat has stopped on it. "stopped_at"
 is when the chat's turn ended with no agent of it at work, and it goes when
 the chat works again. "refusals" has each blocked call, whose "went_on" says
 that its thread took another step after it. A call that auto mode gave no
-verdict on is no block, since Claude Code tells the chat to send it again.
+verdict on never opens a dialog, since Claude Code tells the chat to send it
+again. A call that never ran before its chat stopped, and that opens no
+dialog, gets one line in the coordinator (untold).
 
 holds.json lists the chats and tools the user kept blocked. A hold lasts
 while that chat runs as the same process, or until the user types /hub
@@ -71,6 +73,8 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, such as a colour or a clear
                   r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, such as a window title, to BEL or ST
                   r"|\x1b[ -/]*[0-~]?")  # any other escape
 SPACES = re.compile(r"\s+")
+# The rule auto mode names at the start of its reason, such as "[Self-Modification]".
+RULE = re.compile(r"\[[A-Z][A-Za-z-]*(?: [A-Za-z-]+){0,5}\]")
 
 
 def folder():
@@ -244,7 +248,7 @@ def too_old(record, now):
     except (TypeError, ValueError):
         return True
     is_block = record.get("kind") == BLOCK
-    if is_block and "refusals" in record and open_refusal(record):
+    if is_block and any(not refusal["told"] for refusal in record.get("refusals") or []):
         # The hour starts when the chat stops, since its agents can work on for longer.
         is_block = record["stopped_at"] is not None
         age = now - record["stopped_at"] if is_block else age
@@ -291,6 +295,7 @@ def add(kind, hook_input, reason=""):
     agent = str(hook_input.get("agent_id") or "")
     tool = clean(hook_input.get("tool_name") or "", 200)
     hashed = input_hash(tool_input)
+    is_counted = 0 if no_verdict(reason) else 1
     fold = [session, tool, kind] if kind == BLOCK else [session, agent, tool, hashed, kind]
     dedupe = hashlib.sha256("\0".join(fold).encode()).hexdigest()[:16]
     chat = chat_record(hook_input)
@@ -302,14 +307,16 @@ def add(kind, hook_input, reason=""):
             return None
         if same is not None:
             records.remove(same)
-            record = dict(same, count=int(same.get("count") or 1) + 1)
+            record = dict(same, count=int(same.get("count") or 0) + is_counted)
         else:
-            record = {"id": secrets.token_hex(8), "key": dedupe, "kind": kind, "session": session, "count": 1}
+            record = {"id": secrets.token_hex(8), "key": dedupe, "kind": kind, "session": session, "count": is_counted}
         record.update(agent=agent, tool=tool, input_hash=hashed, preview=preview(tool_input), pid=chat.get("pid"),
                       start=chat.get("start"), at=now(), seq=time.monotonic_ns())
         if kind == BLOCK:
+            rule = RULE.match(str(reason))
             refusal = {"agent": agent, "call": call_hash(tool_input), "preview": record["preview"],
-                       "went_on": False, "agent_ended": False}
+                       "went_on": False, "agent_ended": False, "no_verdict": no_verdict(reason), "told": False,
+                       "rule": rule.group() if rule else ""}
             others = [other for other in record.get("refusals") or []
                       if (other["agent"], other["call"]) != (agent, refusal["call"])]
             record.update(reason=clean(reason), stopped_at=None, refusals=(others + [refusal])[-PER_BLOCK:])
@@ -373,6 +380,15 @@ def call_ran(session, agent, tool, tool_input):
         change_blocks(session, change)
 
 
+def told_coordinator(session):
+    """The chat wrote to the coordinator itself, so its refusals so far need no line."""
+    def change(record):
+        for refusal in record["refusals"]:
+            refusal["told"] = True
+    with store():
+        change_blocks(session, change)
+
+
 def turn_started(session):
     with store():
         change_blocks(session, lambda record: record.update(stopped_at=None))
@@ -407,8 +423,17 @@ def has_stopped(record):
 
 
 def open_refusal(record):
-    """The newest refusal that its thread did nothing after, or None."""
-    return next((refusal for refusal in reversed(record["refusals"]) if not refusal["went_on"]), None)
+    """The newest refusal that its thread did nothing after, or None. A call without a verdict is none."""
+    return next((refusal for refusal in reversed(record["refusals"])
+                 if not refusal["went_on"] and not refusal["no_verdict"]), None)
+
+
+def untold(record):
+    """The refusals the chat stopped without, which open no dialog and which the coordinator was not told."""
+    if "refusals" not in record or not has_stopped(record):
+        return []
+    return [refusal for refusal in record["refusals"]
+            if not refusal["told"] and (refusal["went_on"] or refusal["no_verdict"])]
 
 
 def waits_for_user(record):

@@ -18,7 +18,9 @@ and its record's count. It skips each --skip id, which the mod puts off in
 memory after a dismissed dialog or a typed answer, but still counts it. An
 id with @COUNT is skipped only while the record's count is at most COUNT,
 so a newer block of that tool shows it again. A block whose chat or agent
-still works, or worked on after it, is neither counted nor shown.
+still works, or worked on after it, is neither counted nor shown. When such
+a chat stops and the blocked call never ran, the coordinator gets one line
+about it with its next prompt, with no text from the call.
 pick takes only the exact labels of that dialog's buttons, and none of them
 answers a prompt. "Open the tab" brings the chat's own tab or pane to the
 front. The dialog then stays away for 30 minutes, and after that until a
@@ -38,7 +40,7 @@ for folder in (LIB, HERE):
     if folder not in sys.path:
         sys.path.insert(0, folder)
 
-from hub import dispatch, resolve, sessions  # noqa: E402
+from hub import chat_notices, dispatch, resolve, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 import relay_store  # noqa: E402
@@ -111,6 +113,24 @@ def waiting(records):
     return [record for record in records if relay_store.waits_for_user(record)]
 
 
+def tell_once(session, records, held, secret):
+    """Leave the coordinator one line for each call a chat stopped without. Call it under store()."""
+    for record in records:
+        refusals = relay_store.untold(record)
+        if not refusals:
+            continue
+        for refusal in refusals:
+            refusal["told"] = True
+        relay_store.save(record, secret)
+        if relay_store.held(record, held):
+            continue
+        for template in dict.fromkeys(("no_verdict.md" if refusal["no_verdict"] else "not_done.md", refusal["rule"])
+                                      for refusal in refusals):
+            name, rule = template
+            chat_notices.leave(session, text(name).format(chat=chat_name(record), tool=record["tool"],
+                                                          rule=f" ({rule})" if rule else ""))
+
+
 def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -148,7 +168,8 @@ def next_dialog(args, flag_values):
     with relay_store.store():
         if not coordinator(args.session, flag_values):
             return {"hub": False}
-        records = others(args.session, relay_store.key())
+        secret = relay_store.key()
+        records = others(args.session, secret)
         moment = relay_store.now()
         by_id = {record["id"]: record for record in records}
         marks = {}
@@ -159,6 +180,7 @@ def next_dialog(args, flag_values):
                 marks[name] = value
         relay_store.save_marks(marks, records)
         held = relay_store.holds()
+        tell_once(args.session, records, held, secret)
         shown = None
         if flag_values.runs(f"{PART}.dialogs"):
             skipped = skips(args.skip)
