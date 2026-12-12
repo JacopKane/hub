@@ -1,0 +1,1 @@
+- Draw every chart or diagram for someone new to the project, with a one-line caption that says what it shows. Use plain words, leave out a label that only names the shape, and explain each command, path and term, or use a plain label for it.
