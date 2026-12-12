@@ -20,7 +20,7 @@ hub is early software for macOS and Linux, and an update can break things. The c
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
+- Own repos, a guard for working-state files and a learn skill are planned. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -172,7 +172,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 29 parts and one planned part, and how they start</summary>
+<summary>Core, 30 parts and two planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -198,6 +198,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | tier_rule | Start text that says which agent tier fits a job | off | "turn on the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat
   at the next start. Say "turn off the compaction loop" to stop only that | off | "turn on the context budget" |
+| state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. Only you can allow such a file, with hub's set command typed outside a chat | off | "turn on the state files guard" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | off | "turn on the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | off | "turn on knowledge only" |
 | coordinator | One chat you talk to, which forwards work and relays questions. It starts when you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and open no dialog of their own. Say "turn off the question guard" to stop that. An update turns it on too, unless you had turned it off. When it asks you to merge, push or delete because of a result such as passing checks, it names its check, or the question shows a "Not checked" notice. When you type the name of a row that waits on you, such as "deck order: swap it", hub records your answer and tells the coordinator which chat gets your words. A bare yes or ok never picks a row, and a message from another chat or an agent never counts as yours. Reopen undoes a wrong match, and defer puts a row off until a date or a time. Say "turn off answer match" to stop that. When no live chat owns the work, it brings back the closed chat that owned it instead of starting a new one. That chat opens behind the tab you are looking at. When hub closes the tab you are looking at, the view goes back to the coordinator. Say "turn off return focus" to stop that. It does not leave a chat it started or gave work to sitting idle. It gives that chat its next step, asks you about it, or closes it safely with chats dispose. Say "turn off the idle sweep" to stop only the reminders about idle chats, and chats dispose still works. Chats add and remove ledger lines with ledger append and ledger remove, which hold a lock, so two chats that write at once never lose a line. A project's first line makes its ledger. While it runs, a chat that sends one of its agents a new rule is reminded to add the rule to its section of the ledger and pass it to its other running agents. Say "turn off the rule broadcast" to stop that | on | "turn off the coordinator" |
@@ -212,7 +213,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 
-own_repos is planned. Its row shows how it will start and what it will do, but you cannot turn it on yet.
+own_repos and state_files are planned. Their rows show how they will start and what they will do, but you cannot turn them on yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 
