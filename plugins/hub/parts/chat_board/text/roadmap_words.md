@@ -1,0 +1,17 @@
+you=YOU
+count_free={count} free
+count_wait={count} wait
+count_you={count} for you now
+count_look={count} to check
+legend={free} free   {wait} waits for the lines above it
+after=after {step}
+waits_for=waits for {wait}
+also_waits_for=also waits for {wait}
+said=you said "{words}"
+said_early=you said "{words}" before its turn
+recorded_yes={chat} recorded the yes
+links_lost=links lost
+chat_ended=chat ended
+step_dropped=a step before it was dropped
+step_gone=a step before it is gone
+more_steps=+ {count} more steps
