@@ -39,7 +39,12 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.exit-move  two lines, a source and a target path. On /exit the chat moves
                             the source over the target just before it exits. The change is in
                             place once its process is gone, and no program in its tab made it
-    events.jsonl            start, resume, stop, sent, upgrade, in the order they happened
+    status/<name>.exit-lag  seconds the chat still runs after /exit
+    status/<name>.rm-refuses  what `claude rm` prints when it refuses to remove that chat's entry
+    status/<name>.rm-keeps  `claude rm` says it removed that chat's entry, but the row stays
+    status/<name>.rm-wakes  an entry id and a pid. When `claude rm` removes another entry of that chat, this one
+                            gets that process, as when the background service starts it again
+    events.jsonl            start, resume, stop, rm, sent, upgrade, in the order they happened
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
     update-hangs            when present, `claude update` waits until it is gone
@@ -61,12 +66,16 @@ way Claude Code runs it, and logs a turn-end event.
 `claude --bg ...` starts a background chat with a short id (the last 8
 characters of its session, so test sessions differ), which
 `claude stop <id>` ends. `claude agents --json` lists the rows whose
-process still runs.
+process still runs. `claude rm <id>` takes a background row out of the list,
+as Claude Code 2.1.346 does, and takes the chat's name in place of the id. It ends a process the session still has, and it
+deletes jobs/<id> in Claude Code's config folder and the chat's folder inside
+.claude/worktrees, with everything in them. The transcript stays.
 """
 import json
 import os
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -266,6 +275,7 @@ def interactive(words):
                 if character in "\r\n":
                     if text == "/exit":
                         event("stop", name=name, session=session, pid=os.getpid())
+                        time.sleep(float(read(name + ".exit-lag") or 0))
                         drop_row(session)
                         move_on_exit(name)
                         return
@@ -328,6 +338,42 @@ def background(words):
         time.sleep(0.2)
 
 
+def remove_entry(words):
+    """`claude rm <id>`: the background row, its process, its job folder and its worktree go."""
+    event("rm", args=words)
+    row = next((row for row in rows() if row["kind"] == "background" and words[0] in (row.get("id"), row["name"])), None)
+    if row is None:
+        print(f"No session matching '{words[0]}'", file=sys.stderr)
+        return 1
+    refusal = read(row["name"] + ".rm-refuses")
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    if os.path.exists(os.path.join(FOLDER, "status", row["name"] + ".rm-keeps")):
+        print(f"removed {row['id']}")
+        return 0
+    for other in rows():
+        if other["sessionId"] == row["sessionId"] and other.get("pid"):
+            os.kill(other["pid"], signal.SIGTERM)
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    job = os.path.join(config, "jobs", row["id"])
+    os.unlink(job) if os.path.islink(job) else shutil.rmtree(job, ignore_errors=True)
+    if "/.claude/worktrees/" in row["cwd"]:
+        shutil.rmtree(row["cwd"], ignore_errors=True)
+    woken = read(row["name"] + ".rm-wakes").split()
+    for name in os.listdir(ROWS):
+        path = os.path.join(ROWS, name)
+        with open(path) as handle:
+            other = json.load(handle)
+        if other.get("id") == row["id"]:
+            os.unlink(path)
+        elif woken and other.get("id") == woken[0]:
+            with open(path, "w") as handle:
+                json.dump({**other, "pid": int(woken[1]), "status": "busy"}, handle)
+    print(f"removed {row['id']}")
+    return 0
+
+
 def main(words):
     if words == ["agents", "--json"]:
         if os.path.exists(os.path.join(FOLDER, "listing-fails")):
@@ -353,6 +399,8 @@ def main(words):
                 if row.get("pid"):
                     os.kill(row["pid"], signal.SIGTERM)
                 drop_row(row["sessionId"])
+    elif words[:1] == ["rm"]:
+        return remove_entry(words[1:])
     elif words[:1] == ["logs"]:
         print(f"recent output of {words[1]}")
     elif "--bg" in words:

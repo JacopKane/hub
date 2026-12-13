@@ -65,7 +65,11 @@ for up to HUB_RESTART_CLOSE_WAIT seconds. When the closed tab was in view,
 the view goes back to the one coordinator chat (coordinator.return_focus).
 A held chat, one that exited by
 hand, one still running after /exit and a background chat keep their tabs,
-and a restart never closes one.
+and a restart never closes one. A chat that began in the background can
+leave a dead background row in the chat listing. When the chat exited on the
+run's own stop, the shutdown takes that row out with `claude rm`. That also
+deletes the chat's job folder and worktree, so the row stays when either
+could hold work, and the report says why.
 
 The calling chat is checked each time one of its turns ends. While the run
 waits for it, restart/pending/<session>.json in the state folder asks hub's
@@ -134,6 +138,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -142,7 +147,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import closed_chats, files, resolve, restart_answers, sessions  # noqa: E402
+from hub import closed_chats, files, links, resolve, restart_answers, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -248,6 +253,9 @@ BAND_BUSY = "●"
 # "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running".
 TURN_DONE = re.compile(r"[·✢✳✶✻✽*] \S+ for .+ · done .+ still running$")
 FOOTER_END = "↓ to manage"  # comes after the place of "esc to interrupt" in the footer of a chat with work of its own
+JOB_FILES = {"state.json", "timeline.jsonl"}  # Claude Code's own files in a background chat's job folder
+WORKTREES = "/.claude/worktrees/"
+ENTRY_ID = re.compile(r"[0-9a-f]{8}")  # never a name, which claude rm takes too
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 POPUP = re.compile(r"Heads up|side agent|You should know", re.I)  # pop-up and side-note lines kept before a stop
 PROGRESS_TITLE = "Claude restart"  # a progress file holding a record with another title is never written over
@@ -899,6 +907,35 @@ def runs(pid):
     return not (code == 0 and output.strip().startswith("Z"))
 
 
+def holds_files(folder):
+    """Whether a job folder holds anything but Claude Code's own status files and empty folders. A missing folder
+    holds nothing. Raises OSError when the folder, or one inside it, can not be read or is no plain folder."""
+    try:
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            raise NotADirectoryError(folder)
+    except FileNotFoundError:
+        return False
+
+    def unreadable(error):
+        raise error
+
+    for path, folders, names in os.walk(folder, onerror=unreadable):
+        own = JOB_FILES if path == folder else set()
+        modes = [os.lstat(os.path.join(path, name)).st_mode for name in folders + names]
+        if set(names) - own or not all(stat.S_ISDIR(mode) or stat.S_ISREG(mode) for mode in modes):
+            return True  # a link or a special file counts too
+    return False
+
+
+def names_worktree(value):
+    """Whether a value from state.json has a worktree field that is set, or a folder inside .claude/worktrees."""
+    if isinstance(value, dict):
+        return any(("worktree" in key.lower() and field) or names_worktree(field) for key, field in value.items())
+    if isinstance(value, list):
+        return any(map(names_worktree, value))
+    return isinstance(value, str) and WORKTREES in value + "/"
+
+
 class Run:
     def __init__(self, options, folder, values=None):
         self.options = options
@@ -1195,6 +1232,8 @@ class Run:
     def stop_now(self, row):
         """Stop a chat that was just found safe. None when it exited, else why it was held."""
         log(f"{row['name']}: stopping")
+        # Its record is gone once it exits, and remove_entry needs the folder its shell was last in.
+        row["last_folder"] = (sessions.record(row["session"]) or {}).get("cwd")
         self.stopped[row["session"]] = row
         self.journal()
         if row["kind"] == "background":
@@ -1332,6 +1371,84 @@ class Run:
             note = "its tab was left open, because it changed or did not answer the close"
         log(f"{row['name']}: {note}")
         return "; " + note
+
+    def close_down(self, row):
+        """Shutdown only: close the tab of a chat this run stopped and remove its dead entry. Returns the note."""
+        return self.close_tab(row) + self.remove_entry(row)
+
+    def remove_entry(self, row):
+        """Shutdown only: take the dead background row of a chat this run stopped out of Claude Code's list.
+
+        Returns the report's note, which is empty when no such row is left. It never raises, so a failed
+        removal never ends the run.
+        """
+        if not row.get("sent"):
+            return ""
+        try:
+            why = self.entry_kept(row)
+            if not why:
+                return ""
+            note = f"its entry stayed in the chat list, because {why}"
+        except Exception as error:  # noqa: BLE001  the other chats must still be stopped
+            note = f"hub could not check whether its entry is still in the chat list ({error})"
+        log(f"{row['name']}: {note}")
+        return "; " + note
+
+    def entry_kept(self, row):
+        """Remove the chat's dead background rows. None when none is left, else why one stayed.
+
+        The listing is read again before every removal, because the background service can start a dead chat
+        again at any time. A row that is still listed after `claude rm` was not removed, whatever it printed.
+        """
+        refusals = {}  # entry id: why Claude Code kept it, when it said so
+        while True:
+            listed = self.rows_listed(row)
+            entries = [entry for entry in listed if entry.get("kind") == "background"]
+            if not entries:
+                if refusals:
+                    log(f"{row['name']}: its dead entry was taken out of the chat list")
+                return None
+            if any(entry.get("pid") for entry in listed):
+                return "a process of this chat still runs"  # claude rm would end it
+            for entry in entries:
+                if entry.get("id") in refusals:
+                    return "Claude Code did not remove it" + refusals[entry["id"]]
+            why = self.entry_not_safe(row, entries[0])
+            if why:
+                return why
+            code, output = call(["claude", "rm", entries[0]["id"]])
+            # Only the first line. The lines after it name flags that force the removal.
+            said = next(iter(output.strip().splitlines()), "") if code != 0 else ""
+            refusals[entries[0]["id"]] = f' ("{said[:200]}")' if said and "--" not in said else ""
+
+    @staticmethod
+    def rows_listed(row):
+        """Every row of the chat's session in a fresh listing. Raises when the listing fails."""
+        rows = sessions.listing(max_age=0)
+        if rows is None:
+            raise RuntimeError("the chat listing failed")
+        return [other for other in rows if isinstance(other, dict) and other.get("sessionId") == row["session"]]
+
+    @staticmethod
+    def entry_not_safe(row, entry):
+        """None when `claude rm` can delete nothing of worth with this entry, else why it stays.
+
+        `claude rm` deletes jobs/<id> in Claude Code's config folder with everything in it, and the chat's
+        worktree. Anything that can not be checked keeps the entry.
+        """
+        if not isinstance(entry.get("id"), str) or not ENTRY_ID.fullmatch(entry["id"]):
+            return "the list gives no usable id for it"
+        folder = os.path.join(links.claude_dir(), "jobs", entry["id"])
+        try:
+            if holds_files(folder):
+                return f"its folder {folder} still holds files"
+            state = files.read_text(os.path.join(folder, "state.json"))
+            state = json.loads(state) if state is not None else None
+        except (OSError, ValueError, RecursionError):
+            return f"its folder {folder} could not be checked for files"
+        if names_worktree([row.get("cwd"), row.get("last_folder"), entry.get("cwd"), state]):
+            return "it worked in a git worktree, which the removal could delete"
+        return None
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
@@ -1589,9 +1706,11 @@ class Run:
         A chat that still runs is not marked HELD, so stop_late does not close its tab outside the error's reach.
         """
         for row in [row for row in self.stopped.values() if not row["caller"] and row["name"] not in self.results]:
-            self.results[row["name"]] = "stopped, not resumed, and its tab was left open" if not runs(row["pid"]) \
-                else ("it got the stop, but the run hit an error before it exited, so it may still run; "
-                      "its tab was left open")
+            if runs(row["pid"]):
+                self.results[row["name"]] = ("it got the stop, but the run hit an error before it exited, so it may "
+                                             "still run; its tab was left open")
+            else:
+                self.results[row["name"]] = "stopped, not resumed, and its tab was left open" + self.remove_entry(row)
             log(f"{row['name']}: {self.results[row['name']]}")
 
     def stop_late(self):
@@ -1605,7 +1724,7 @@ class Run:
             if runs(row["pid"]):
                 self.problems.append(row["name"])  # it got /exit and still runs, so the caller stays up
             else:
-                self.results[row["name"]] = "stopped (it exited late), not resumed" + self.close_tab(row)
+                self.results[row["name"]] = "stopped (it exited late), not resumed" + self.close_down(row)
 
     def report(self, rows):
         lines = [f"# {'Shutdown' if self.shutdown else 'Restart'} {os.path.basename(self.folder)}", ""]
@@ -1654,7 +1773,7 @@ class Run:
                     log(f"{row['name']}: held, {why}")
                 elif self.shutdown:
                     log(f"{row['name']}: stopped, not resumed")
-                    self.results[row["name"]] = "stopped, not resumed" + self.close_tab(row)
+                    self.results[row["name"]] = "stopped, not resumed" + self.close_down(row)
                 elif not self.options.upgrade:
                     self.results[row["name"]] = self.resume(row, note)
             if self.options.upgrade:
@@ -1744,7 +1863,7 @@ class Run:
         name = row["name"]
         if row["session"] in self.stopped:
             log(f"{name}: stopped last, not resumed")
-            self.results[name] = "stopped last (the calling chat), not resumed" + self.close_tab(row)
+            self.results[name] = "stopped last (the calling chat), not resumed" + self.close_down(row)
             return
         now = self.row_now(row)
         if now and now.get("pid") != row["pid"]:
