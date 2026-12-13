@@ -14,7 +14,7 @@ import copy
 import json
 import os
 
-from . import apply, files, history, links, protect, resolve, self_update, settings, tree as tree_module
+from . import apply, bug_reminder, files, history, links, protect, resolve, self_update, settings, tree as tree_module
 
 
 class ChangeError(ValueError):
@@ -207,7 +207,7 @@ def check_change(tree, node, value, by, scope, path, place, resolved_tools):
 
 
 def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cwd=None, reason="", undoes=None,
-             repo=None, notes=None, expected=ANY, ordered=False):
+             repo=None, notes=None, expected=ANY, ordered=False, bug=""):
     """Write one value and apply. Returns the history line, or None when nothing changed.
 
     A project or local value needs a git repo: the one given, or else the one
@@ -215,6 +215,7 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
     When expected is given, the scope must still hold that value under the
     lock. Otherwise nothing is written. ordered is whether the user has just
     named this flag and value, which an undo or a pin does not.
+    bug is what went wrong, when that is why the user switches the flag off (see bug_reminder.py).
     self_update has one value for all projects. So an off for one project is
     an off for all, and an on for one project is refused.
     """
@@ -227,6 +228,7 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         by = "model"
     cwd = cwd or os.getcwd()
     ordered = ordered and resolve.is_on(node, value)
+    bug = bug_reminder.cleaned(bug) if bug else ""
     all_projects = flag_id == self_update.PART and scope != "user"
     if all_projects:
         if resolve.is_on(node, value):
@@ -262,7 +264,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         else:
             settings.put(data, flag_id, value, by)
         settings.write(path, data)
-        line = history.add(flag_id, scope, old, value, by, door, reason, undoes, repo)
+        line = history.add(flag_id, scope, old, value, by, door, bug or reason, undoes, repo,
+                           bug_version=(bug_reminder.own_version() or "unknown") if bug else None)
         acted_on(flag_id)
         lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None)
     if notes is not None:

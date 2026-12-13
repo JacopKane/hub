@@ -3,9 +3,10 @@
 Each line of ~/.local/state/claude-hub/history.jsonl holds an id, the UTC time,
 the flag, the scope, the repo for the project and local scopes, the old and
 the new value, who set it, the door and a reason. The reason stays empty
-until the tuner fills it in. A change that is not a flag value, such as
-taking an offer to switch, has an action instead of a flag. Undo writes to the recorded repo, wherever it
-is run from.
+until the tuner fills it in, or the user switches a flag off because of a bug.
+Such a line also holds the hub version with the bug (bug_reminder.py). A change
+that is not a flag value, such as taking an offer to switch, has an action
+instead of a flag. Undo writes to the recorded repo, wherever it is run from.
 """
 import os
 
@@ -22,11 +23,13 @@ def path():
     return files.state_path(NAME)
 
 
-def add(flag, scope, old, new, by, door, reason="", undoes=None, repo=None):
+def add(flag, scope, old, new, by, door, reason="", undoes=None, repo=None, bug_version=None):
     line = {"id": os.urandom(6).hex(), "time": files_time(), "flag": flag, "scope": scope,
             "old": old, "new": new, "by": by, "door": door, "reason": reason}
     if repo:
         line["repo"] = repo
+    if bug_version:
+        line["bug_version"] = bug_version
     if undoes:
         line["undoes"] = undoes
     files.append_line(path(), line)
@@ -82,7 +85,8 @@ def row_text(line):
     from .screen import change_text
     what = (f"{line['flag']} {value_text(line['old'])} -> {value_text(line['new'])}  by {line['by']}"
             if "flag" in line else change_text(line))
-    return f"{line['id']}  {line['time']}  {what}" + ("  (undone)" if line["undone"] else "")
+    because = f"  because \"{files.one_line(line['reason'])}\"" if line.get("bug_version") else ""
+    return f"{line['id']}  {line['time']}  {what}{because}" + ("  (undone)" if line["undone"] else "")
 
 
 def undoable(line_id):
