@@ -46,7 +46,6 @@ if LIB not in sys.path:
 from hub import board, files, needs_you, resolve, sessions  # noqa: E402
 
 PART = "chat_board"
-LOOK = "coordinator.roadmap.look"  # which look board roadmap draws
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
 VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
@@ -459,10 +458,8 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.view == "roadmap":
         try:
-            from hub import roadmap_looks
-            flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
-            drawn = roadmap_looks.drawing(board.task_ledgers(), board.now(), flags.get(LOOK, {}).get("value"),
-                                          os.environ.get("CLAUDE_CODE_SESSION_ID"), every=args.all)
+            from hub import roadmap
+            drawn = roadmap.drawing(board.task_ledgers(), board.now(), every=args.all)
         except Exception as error:  # noqa: BLE001  the caller gets one line and exit code 1
             print(DRAW_FAILED.format(error=type(error).__name__), file=sys.stderr)
             return 1

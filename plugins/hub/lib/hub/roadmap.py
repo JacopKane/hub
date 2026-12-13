@@ -13,8 +13,12 @@ read works out a mark, `waits`, for every row that has one (marked):
     left   the rows it still waits for
 
 A running row keeps its waits, but they do not count while it runs. drawing() turns marked ledgers into the text
-that the coordinator copies, at most COLUMNS wide. free_steps() lists the steps whose turn it is. Both start no
+that the coordinator copies, at most 40 cells wide. free_steps() lists the steps whose turn it is. Both start no
 process but `ps`, and read no chat listing.
+
+In the drawing an arrow means one thing: the step below it waits for the step right above it. A step with more waits
+names each one, and a step that does not wait for the line above it stands apart from it. A mark stands only on a step
+that can move now or needs a person or a check.
 """
 import functools
 import os
@@ -22,8 +26,9 @@ import os
 from . import board, files, needs_you
 
 WORDS = os.path.join(files.PARTS_DIR, "chat_board", "text", "roadmap_words.md")
-FREE, WAITS, YOURS, LOOK = "●", "↓", "!", "?"
-COLUMNS = 40
+COLUMNS = 39  # of a step's text, which stands one cell in, so a line is at most 40 cells wide
+ARROW_LINE = " " * 5 + "↓"  # two cells into a step's name, which starts after a space, the mark and a space
+LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 NAME_CELLS = 12  # a chat's name is cut to this many cells, unless two would then look the same
 STEP_LINES = 30  # the steps take at most this many lines
 SAID_CHARS = 60  # of the user's words under a step
@@ -218,15 +223,15 @@ def safe_text(text, chars=board.TEXT_CHARS):
     return board.clean(text, chars).replace("`", "'")
 
 
-def wrapped(text, indent="", columns=COLUMNS):
-    """The text as lines of at most that many cells. Every line after the first starts with four spaces."""
+def wrapped(text, indent=""):
+    """The text as lines of at most COLUMNS cells. Every line after the first starts with four spaces."""
     lines, line = [], indent
     for word in text.split():
         joined = line + word if not line.strip() else f"{line} {word}"
-        if board.cells(joined) > columns and line.strip():
+        if board.cells(joined) > COLUMNS and line.strip():
             lines, joined = [*lines, line], "    " + word
-        while board.cells(joined) > columns:
-            size = next(size for size in range(len(joined), 0, -1) if board.cells(joined[:size]) <= columns)
+        while board.cells(joined) > COLUMNS:
+            size = next(size for size in range(len(joined), 0, -1) if board.cells(joined[:size]) <= COLUMNS)
             lines, joined = [*lines, joined[:size]], "    " + joined[size:]
         line = joined
     return [*lines, line]
@@ -289,13 +294,16 @@ def chat_labels(names):
                                            for other in names) else short[session] for session in names}
 
 
-def mark_char(task, ended, at):
+def mark_word(task, ended, at):
+    """The legend's word for a step's mark, or None for a step that has no mark because it waits."""
     mark = task.get("waits", {})
     if mark.get("why") and mark["state"] != "free":
-        return LOOK
+        return "check"
     if task["state"] == "needs_you":
-        return WAITS if needs_you.put_off(task, at) else YOURS
-    return LOOK if ended else WAITS if mark.get("state") == "waits" else FREE
+        return None if needs_you.put_off(task, at) else "your_turn"
+    if ended:
+        return "check"
+    return None if mark.get("state") == "waits" else "running" if task["state"] == "working" else "can_start"
 
 
 def reason_line(reason, value):
@@ -320,24 +328,18 @@ def early_line(task):
                          else ("unsure_who", "")))
 
 
-def lines_above_count(key, group, steps, before):
-    """Whether the step waits for every line above it in its group, so that its mark alone says so."""
-    nears, above = steps[key][1], set(group[:group.index(key)])
-    return bool(nears) and above <= before[key] and set(nears) <= above
-
-
-def after_lines(nears, steps, labels, columns=COLUMNS):
+def after_lines(nears, steps, labels):
     """One line for each step the row waits for, with its chat only where the name alone would fit two steps."""
     def short(text):
-        return board.cut_cells("  " + words()["after"].format(step=safe_text(text)), columns)
+        return board.cut_cells("  " + words()["after"].format(step=safe_text(text)), COLUMNS)
 
     def line(key):
         alike = sum(1 for _, text in steps if short(text) == short(key[1]))
-        return [short(key[1])] if alike == 1 else wrapped(words()["after"].format(step=labels[key]), "  ", columns)
+        return [short(key[1])] if alike == 1 else wrapped(words()["after"].format(step=labels[key]), "  ")
     return [text for near in nears for text in line(near)]
 
 
-def detail_lines(key, steps, labels, ended, at, named, also, columns=COLUMNS):
+def detail_lines(key, steps, labels, ended, at, named, also):
     """The lines under a step's name: why it needs a look, the steps in named that it waits for, and its other waits.
     also says that the drawing already shows a wait for it."""
     task = steps[key][0]
@@ -350,17 +352,22 @@ def detail_lines(key, steps, labels, ended, at, named, also, columns=COLUMNS):
         wait=safe_text(outside["text"]) + (f", {board.since(age)}" if age >= DAY else ""))] if outside else []
     put_off = [words()["waits_for"].format(wait=board.time.strftime("%Y-%m-%d %H:%M", board.time.localtime(task["until"])))] \
         if needs_you.is_time(task.get("until")) and task["until"] > at else []
-    return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ", columns)],
+    return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ")],
             *(["  " + words()["chat_ended"]] if key[0] in ended else []),
-            *after_lines(named, steps, labels, columns),
-            *[line for text in wait + put_off for line in wrapped(text, "  ", columns)]]
+            *after_lines(named, steps, labels),
+            *[line for text in wait + put_off for line in wrapped(text, "  ")]]
 
 
-def step_lines(key, group, steps, before, labels, ended, at):
-    """The lines of one step: its mark and name, why it needs a look, and what it waits for."""
-    covers_above = lines_above_count(key, group, steps, before)
-    return [*wrapped(f"{mark_char(steps[key][0], key[0] in ended, at)} {labels[key]}"),
-            *detail_lines(key, steps, labels, ended, at, [] if covers_above else steps[key][1], covers_above)]
+def linked_groups(groups, steps):
+    """The groups as runs of steps, where each step after the first waits for the one right above it."""
+    runs = []
+    for group in groups:
+        for place, key in enumerate(group):
+            if place and group[place - 1] in steps[key][1]:
+                runs[-1].append(key)
+            else:
+                runs.append([key])
+    return runs
 
 
 def within(groups, limit):
@@ -376,50 +383,32 @@ def within(groups, limit):
     return kept, 0
 
 
-def count_lines(marks):
-    """How many steps have each mark, as lines of at most COLUMNS cells."""
-    lines = []
-    for name, wanted in (("count_free", FREE), ("count_wait", WAITS), ("count_you", YOURS), ("count_look", LOOK)):
-        count = sum(1 for mark in marks if mark == wanted)
-        part = words()[name].format(count=count)
-        if count and lines and board.cells(f"{lines[-1]}, {part},") <= COLUMNS:
-            lines[-1] += f", {part}"
-        elif count:
-            lines.append(part)
-    return ",\n".join(lines)
-
-
-def planned(ledgers, at):
-    """What a drawing is made of, or None when no step waits: the steps, the steps before each one, the groups, and
-    each step's label and mark, with the chats that ended."""
+def drawing(ledgers, at, every=False):
+    """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
+    else at most STEP_LINES lines of them."""
     steps = steps_to_draw(ledgers)
     if not steps:
-        return None
+        return ""
     sessions = {session for session, _ in steps}
     ended = board.chats_ended(sessions)
     names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
     labels = {key: f"{words()['you'] if task['state'] == 'needs_you' else names[key[0]]}: {safe_text(key[1])}"
               for key, (task, _) in steps.items()}
-    marks = {key: mark_char(task, key[0] in ended, at) for key, (task, _) in steps.items()}
-    before = all_before(steps)
-    groups = groups_of(steps, before, {key for key, mark in marks.items() if mark in (YOURS, LOOK)})
-    return steps, before, groups, labels, marks, ended
+    marks = {key: mark_word(task, key[0] in ended, at) for key, (task, _) in steps.items()}
+    alerts = {key for key, mark in marks.items() if mark in ("your_turn", "check")}
+    runs = linked_groups(groups_of(steps, all_before(steps), alerts), steps)
 
+    def lines_of(key, above):
+        nears, sign = steps[key][1], words()[marks[key]][0] if marks[key] else " "
+        name = wrapped(labels[key], "  ")
+        body = [sign + name[0][1:], *name[1:],
+                *detail_lines(key, steps, labels, ended, at, [] if nears == [above] else nears, above is not None)]
+        return [ARROW_LINE] * (above is not None) + [" " + line for line in body]
 
-def drawing(ledgers, at, every=False):
-    """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
-    else at most STEP_LINES lines of them."""
-    plan = planned(ledgers, at)
-    return drawn(plan, at, every) if plan else ""
-
-
-def drawn(plan, at, every):
-    """The text of one plan."""
-    steps, before, groups, labels, marks, ended = plan
-    blocks, _ = within([[step_lines(key, group, steps, before, labels, ended, at) for key in group]
-                        for group in groups], None if every else STEP_LINES)
-    legend = [words()["legend"].format(free=FREE, wait=WAITS)]
-    if any(marks[key] == WAITS and not lines_above_count(key, group, steps, before)
-           for group in groups for key in group):
-        legend.append("  " + words()["legend_named"])
-    return "\n\n".join([count_lines(marks.values()), *("\n".join(lines) for lines in blocks), "\n".join(legend)])
+    blocks, left = within([[lines_of(key, above) for above, key in zip([None, *run], run)] for run in runs],
+                          None if every else STEP_LINES)
+    drawn = [(place, key) for run in runs for place, key in enumerate(run)]
+    drawn = drawn[:len(drawn) - left]
+    shown = {marks[key] for _, key in drawn} | ({"then"} if any(place for place, _ in drawn) else set())
+    legend = ["  ".join(words()[name] for name in names if name in shown) for names in LEGEND_LINES]
+    return "\n\n".join("\n".join(lines) for lines in [*blocks, [line for line in legend if line]] if lines)

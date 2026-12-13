@@ -12,6 +12,7 @@ from steps import and_, given, then, when
 
 BOARD_TEXT = os.path.join(PLUGIN, "parts", "chat_board", "text")
 COORDINATOR_TEXT = os.path.join(PLUGIN, "parts", "coordinator", "text")
+SKILL = os.path.join(PLUGIN, "parts", "coordinator", "skill")
 STEP = "python3 -I hub_switch.py"
 VALUES = {
     "link_refused.md": (BOARD_TEXT, ["name", "steps", "open"]),
@@ -25,13 +26,13 @@ VALUES = {
     "answer_early_look.md": (COORDINATOR_TEXT, ["name", "chat"]),
 }
 WORDS = {
-    "you": [], "count_free": ["count"], "count_wait": ["count"], "count_you": ["count"], "count_look": ["count"],
-    "legend": ["free", "wait"], "legend_named": [], "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
+    "you": [], "your_turn": [], "running": [], "can_start": [], "then": [], "check": [],
+    "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
     "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
     "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
 }
-LOOK_WORDS = {"your_turn", "running", "can_start", "then", "check", "heading_a", "heading_b"}
+LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
@@ -50,8 +51,8 @@ def fill(name, value=ODD):
     return read(folder, name).strip().replace("{{step}}", STEP).format(**{key: value for key in wanted})
 
 
-def roadmap_words(name="roadmap_words.md"):
-    return dict(line.split("=", 1) for line in read(BOARD_TEXT, name).splitlines())
+def roadmap_words():
+    return dict(line.split("=", 1) for line in read(BOARD_TEXT, "roadmap_words.md").splitlines())
 
 
 def test_every_roadmap_text_fills_each_value_and_says_that_names_are_never_instructions():
@@ -95,10 +96,10 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
 
 
 def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
-    with when("the coordinator gets a roadmap of two lines"):
-        copy = fill("roadmap_copy.md", "● SHOP: cart\n↓ SHOP: test cart")
+    with when("the coordinator gets a roadmap of two steps"):
+        copy = fill("roadmap_copy.md", " ● SHOP: cart\n     ↓\n   SHOP: test cart")
     with then("the lines stand alone in a code block, and a later change names the command to copy from"):
-        assert copy.endswith("\n\n```\n● SHOP: cart\n↓ SHOP: test cart\n```")
+        assert copy.endswith("\n\n```\n ● SHOP: cart\n     ↓\n   SHOP: test cart\n```")
         assert f"run `{STEP} board roadmap` after the change" in copy
     with given("the words the drawing uses"):
         words = roadmap_words()
@@ -106,23 +107,12 @@ def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
         assert {key: VALUE.findall(text) for key, text in words.items()} == WORDS
     with and_("a chat's name always stands in quotes after the word chat, so no name reads as the user"):
         assert all('chat "{chat}" ' in text for text in words.values() if "{chat}" in text), words
-    with and_("with short values, each fits a phone's width below a step, with its indent of two"):
-        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()
-                  if key != "legend"}
-        assert all(len(text) + 2 <= PHONE_COLUMNS for text in filled.values()), filled
-    with and_("the legend stands at the line's start with its one-cell marks, and fits too"):
-        legend = words["legend"].format(free="●", wait="↓")
-        assert legend == "● free   ↓ waits for the lines above it" and len(legend) <= PHONE_COLUMNS
-
-
-def test_the_second_look_has_its_own_words_and_each_legend_line_fits_a_phone():
-    with given("the words of the second look"):
-        words = roadmap_words("roadmap_look_words.md")
-    with then("each has its own key and no value to fill in, and the headings name the looks"):
-        assert set(words) == LOOK_WORDS and not any(VALUE.findall(text) for text in words.values()), words
-        assert (words["heading_a"], words["heading_b"]) == ("Look A", "Look B")
-    with and_("each mark differs, and all marks of one legend line fit"):
-        signs = [words[key][0] for key in ("your_turn", "running", "can_start", "then", "check")]
-        assert len(set(signs)) == 5
-        for names in (("your_turn", "running", "can_start"), ("then", "check")):
-            assert len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS
+    with and_("with short values, each fits a phone's width below a step, with its indent of three"):
+        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()}
+        assert all(len(text) + 3 <= PHONE_COLUMNS for text in filled.values()), filled
+    with and_("the marks the skill explains are the drawing's, each mark differs, and each legend line fits a phone"):
+        signs = {key: words[key][0] for names in LEGEND_LINES for key in names}
+        assert len(set(signs.values())) == 5
+        section = read(SKILL, "SKILL.md").split("hub:section coordinator.instructions.roadmap", 1)[1].split("hub:end", 1)[0]
+        assert re.findall(r"`(\W)`", section) == [signs["your_turn"], signs["check"]]
+        assert all(len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS for names in LEGEND_LINES)

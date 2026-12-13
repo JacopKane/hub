@@ -1,10 +1,9 @@
 you=YOU
-count_free={count} free
-count_wait={count} wait
-count_you={count} for you now
-count_look={count} to check
-legend={free} free   {wait} waits for the lines above it
-legend_named=or for what its own line names
+your_turn=▶ your turn
+running=● running
+can_start=○ can start
+then=↓ then
+check=? needs a check
 after=after {step}
 waits_for=waits for {wait}
 also_waits_for=also waits for {wait}
