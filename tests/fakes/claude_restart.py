@@ -70,6 +70,10 @@ process still runs. `claude rm <id>` takes a background row out of the list,
 as Claude Code 2.1.346 does, and takes the chat's name in place of the id. It ends a process the session still has, and it
 deletes jobs/<id> in Claude Code's config folder and the chat's folder inside
 .claude/worktrees, with everything in them. The transcript stays.
+
+`claude attach <chat>` and `claude agents` stand for a window that has a background chat open. As Claude Code
+2.1.346 does, each keeps a file in daemon/attach-journal while it runs. SIGTERM closes the window and takes the
+file away, and SIGKILL leaves it.
 """
 import json
 import os
@@ -374,12 +378,33 @@ def remove_entry(words):
     return 0
 
 
+def window(surface):
+    """Runs until it is closed, with the file Claude Code keeps while a window shows a background chat."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    folder = os.path.join(config, "daemon", "attach-journal")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{os.getpid()}.json")
+
+    def close(_signal, _frame):
+        os.unlink(path)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, close)
+    with open(path + ".tmp", "w") as handle:
+        json.dump({"surface": surface, "startedAtEpochMs": int(time.time() * 1000), "pid": os.getpid()}, handle)
+    os.replace(path + ".tmp", path)
+    while True:
+        time.sleep(1)
+
+
 def main(words):
     if words == ["agents", "--json"]:
         if os.path.exists(os.path.join(FOLDER, "listing-fails")):
             print("claude agents: failed", file=sys.stderr)
             return 1
         print(json.dumps(rows()))
+    elif words == ["agents"] or words[:1] == ["attach"]:
+        window("fleet" if words == ["agents"] else "bg_cli")
     elif words == ["--version"]:
         print(f"{read('../version', '2.1.319')} (Claude Code)")
     elif words == ["update"]:

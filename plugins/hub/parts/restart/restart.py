@@ -25,7 +25,9 @@ chats it picks. A ready counts only for the kind it names with
 The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. A chat is stopped only when it is idle with nothing to
 lose: no open question or dialog, no text in its input box, no background
-work it did not release, and the same process and tab the plan saw. /exit
+work it did not release, and the same process and tab the plan saw. hub can
+not read the input box of a background chat, so one that somebody has open in
+a window is held too (held_open). The calling chat is not. /exit
 is typed without Return first, and Return comes only when the box holds
 exactly /exit; anything else is taken back. The listing says busy for a chat
 whose own shell still runs, also after its turn. Such a chat in a terminal is
@@ -216,10 +218,13 @@ NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be r
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 TAB_GONE = "nothing was typed because its tab is gone"
+CHAT_OPEN = "somebody has it open, and a stop would lose text typed there but not sent"
+MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one, and a stop would lose text " \
+             "typed there but not sent"
 # Reasons that end a wait at once, because waiting longer can not make them go.
 FINAL = ("its process changed", "its tab changed", NOT_SHELL)
 # Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING)
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN)
 
 VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--add-dir", "--settings", "--mcp-config",
                "--autocompact"}
@@ -907,6 +912,58 @@ def background_why(now, jobs_may_stop):
     return f"the chat listing shows the state {state}, which a restart does not know"
 
 
+def windows_on_background_chats():
+    """The chat each open window was started for with `claude attach`, or "" for a window that can show any chat.
+
+    Claude Code 2.1.346 keeps a file in daemon/attach-journal, in its config folder, while a window shows a
+    background chat. It names the window's process and when the chat was opened, but not the chat. The folder is
+    not documented, so when it is missing or its files look different, no window is found. A window that was
+    killed leaves its file behind, and another program may get its pid, so a program that is not Claude Code, or
+    that started over a minute after the chat was opened, does not count. The minute allows for a corrected clock.
+    """
+    folder = os.path.join(links.claude_dir(), "daemon", "attach-journal")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        try:
+            opened = files.read_json(os.path.join(folder, name))
+            process, opened_at = sessions.process_info(opened["pid"]), opened["startedAtEpochMs"] / 1000
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        words = process["args"] if process else []
+        started = sessions.start_epoch(process["start"]) if process else None
+        if runs_claude(words) and started is not None and started <= opened_at + 60:
+            words = words[1:] if os.path.basename(words[0]) == "claude" else words[2:]
+            attached = opened.get("surface") == "bg_cli" and words[:1] == ["attach"]
+            found.append(" ".join(word for word in words[1:] if not word.startswith("-")) if attached else "")
+    return found
+
+
+def held_open(row, listed):
+    """CHAT_OPEN or MAYBE_OPEN when somebody has this background chat open in a window, or may have, else None.
+
+    `claude attach` takes a chat's id, its session, or a part of its name. Every other window, such as the list of
+    `claude agents`, can show any chat, so it holds each background chat. So does an attach that fits no chat,
+    since a chat can get another name while it is open.
+    """
+    def fits(chat):
+        ids = (str(chat.get("id") or ""), str(chat.get("sessionId") or ""))
+        return any(known.startswith(target) for known in ids) or \
+            target.casefold() in str(chat.get("name") or "").casefold()
+
+    maybe = False
+    for target in windows_on_background_chats():
+        chats = [chat.get("sessionId") for chat in listed
+                 if isinstance(chat, dict) and chat.get("kind") == "background" and fits(chat)] if target else []
+        if row["session"] in chats:
+            return CHAT_OPEN
+        maybe = maybe or not chats
+    return MAYBE_OPEN if maybe else None
+
+
 def runs(pid):
     """Whether pid still runs. A zombie has exited, though no parent has reaped it yet."""
     if not sessions.pid_runs(pid):
@@ -1012,7 +1069,8 @@ class Run:
         if status == "busy" and not self.only_released_work(row):
             return "busy"
         if row["kind"] == "background":
-            return background_why(now, row["jobs_may_stop"])
+            return background_why(now, row["jobs_may_stop"]) or \
+                (None if row["caller"] else held_open(row, sessions.listing(max_age=0) or []))
         if self.needs_its_shell(row):
             return NOT_SHELL
         if self.where_now(row) != row["location"]:

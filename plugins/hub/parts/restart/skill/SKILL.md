@@ -5,7 +5,7 @@ description: Restart the running Claude Code chats, with a Claude Code upgrade i
 
 # Restart the chats
 
-The script is `<part>/restart.py`, where `<part>` is the folder above this skill's own folder. Run it with `python3`. It never stops a chat that has something to lose. A chat with an open question, a dialog, typed text in its box, background work it did not release, or a changed tab is held, left as it was, and named in the report with its reason.
+The script is `<part>/restart.py`, where `<part>` is the folder above this skill's own folder. Run it with `python3`. It never stops a chat that has something to lose. A chat with an open question, a dialog, typed text in its box, background work it did not release, or a changed tab is held, left as it was, and named in the report with its reason. So is a background chat that somebody has open in a window, unless it is the calling chat, because text typed there but not sent would be lost.
 
 ## When you run the restart
 
