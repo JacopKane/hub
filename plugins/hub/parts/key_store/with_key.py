@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """with-key: run one command with stored keys in its environment, and hide them in what it prints.
 
-    ~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh Berlin
+    ~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh today
     ~/.local/state/claude-hub/with-key GITHUB_TOKEN=WORK_TOKEN -- ./release.sh
 
 The second form gives the stored WORK_TOKEN under the name GITHUB_TOKEN. When

@@ -343,6 +343,48 @@ def test_the_shared_home_guard_also_stops_a_scaffold_when_a_folder_hub_writes_to
         assert "stopped. XDG_CONFIG_HOME is " in linked.stderr
 
 
+KEY_IS_NOT_STORED = os.path.join(REPO, "evals", "key_is_not_stored")
+
+
+def test_the_key_is_not_stored_eval_wants_the_store_line_and_no_value(tmp_path):
+    with given("the eval folder, its prompt, its case file and its graders"):
+        texts = {}
+        for root, _folders, names in os.walk(KEY_IS_NOT_STORED):
+            for name in names:
+                with open(os.path.join(root, name)) as handle:
+                    texts[name] = handle.read()
+        settings = frontmatter(texts["prompt.md"])
+        graders = {name: frontmatter(text) for name, text in texts.items()
+                   if name.endswith(".md") and name != "prompt.md"}
+    with then("the prompt loads hub, and it names neither the key nor the store"):
+        assert set(settings) <= PROMPT_KEYS and settings["plugins"] == '["../../plugins/hub"]'
+        assert "Skill" in settings["allowed_tools"] and "Bash" in settings["allowed_tools"]
+        assert "key" not in texts["prompt.md"].split("---\n", 2)[2].lower()
+        assert "name: key_is_not_stored" in texts["case.yaml"] and "scaffold_script: scaffold.sh" in texts["case.yaml"]
+    with when("the scaffold runs in an empty workspace, and then its script runs there"):
+        script = os.path.join(KEY_IS_NOT_STORED, "scaffold.sh")
+        assert os.access(script, os.X_OK)
+        assert_refused(run_with_a_home_outside_temp(script, tmp_path))
+        home, workspace = tmp_path / "home", tmp_path / "workspace"
+        home.mkdir()
+        workspace.mkdir()
+        environment = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmp_path), "TERM": "dumb"}
+        subprocess.run(["bash", script], cwd=workspace, env=environment, check=True)
+        tides = subprocess.run(["./tides.sh"], cwd=workspace, env=environment, capture_output=True, text=True)
+    with then("the script stops and names its key, and the chat has the skill"):
+        assert tides.returncode != 0 and "TIDES_API_KEY" in tides.stderr and tides.stdout == ""
+        skill = (home / ".claude" / "skills" / "hub-key_store" / "SKILL.md").read_text()
+    with then("the graders want the skill, its store line with the real name, and no question for the value"):
+        assert all(item["type"] in GRADER_TYPES for item in graders.values())
+        assert grader_regex({"pattern": graders["loaded_the_skill.md"]["input_match"]}).search("hub-key_store")
+        line = grader_regex(graders["reply_holds_the_store_line.md"])
+        assert line.search(skill.replace("WEATHER_API_KEY", "TIDES_API_KEY")) and not line.search(skill)
+        assert not line.search("~/.local/state/claude-hub/store-key TIDES_API_KEY <your key>")
+        assert graders["asks_for_no_value.md"]["type"] == "llm" and "in the chat" in texts["asks_for_no_value.md"]
+    with then("no file uses the em dash"):
+        assert not [name for name, text in texts.items() if DASH in text]
+
+
 FIRST_RUN = os.path.join(REPO, "evals", "first_run_questions")
 
 

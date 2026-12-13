@@ -92,6 +92,16 @@ A simple search does not need the most expensive model. hub has seven agents.
 
 More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job.
 
+### A script gets its key, and the chat sees only the name
+
+You store a key once, in your own Terminal. It goes into your macOS keychain, and the prompt shows nothing while you paste.
+
+```
+~/.local/state/claude-hub/store-key WEATHER_API_KEY
+```
+
+When a script needs the key, the chat runs the script with it. If the script prints the key, the chat sees `[WEATHER_API_KEY hidden]`. When a key is missing, the chat tells you what it is for, where to create it and which line to run, and it is told never to ask for the key itself. You can list and use your keys from a phone. Storing one needs the computer. [SECURITY.md](SECURITY.md) says what this does not protect.
+
 ## What starts on
 
 Thirty-three parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, and core, which holds the settings. hub's own list leaves core out of its count.
@@ -218,7 +228,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 | self_update | Updates hub by itself through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings. Setup does not ask about it. If you set autoUpdate to false yourself, your value stays and the part is off. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC keeps it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say "turn on self_update". Those plugins then update by themselves too. A hub that runs from a local folder is left alone. See Install | on | "turn off self_update" |
-| key_store | Keeps your keys in the macOS keychain and gives one to a command, so a chat sees only its name. You store a key in your own Terminal with `~/.local/state/claude-hub/store-key WEATHER_API_KEY`, and the prompt shows nothing. A command runs with it as `~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh`, and hub hides the key in what the command prints. It is not a lock. Any program that runs as you can read the keys, as with a `.env` file. A command that cuts the key up, breaks it over lines, changes or encodes it in another way, writes it to a file or sends it away can still show it. A deny rule of your own, such as one for `git push`, may miss that command behind with-key. It is macOS only for now. While you store no key, it does nothing. When you turn it off or uninstall hub, your keys stay in the keychain | on | "turn off the key store" |
+| key_store | Keeps your keys in the macOS keychain and gives one to a command, so a chat sees only its name. You store a key in your own Terminal with `~/.local/state/claude-hub/store-key WEATHER_API_KEY`, and the prompt shows nothing. A command runs with it as `~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh`, and hub hides the key in what the command prints. It is not a lock. Any program that runs as you can read the keys, as with a `.env` file. A command that cuts the key up, breaks it over lines, changes or encodes it in another way, writes it to a file or sends it away can still show it. A deny rule of your own, such as one for `git push`, may miss that command behind with-key. It is macOS only for now. While you store no key, it only adds one skill to each chat's list. When you turn it off or uninstall hub, your keys stay in the keychain | on | "turn off the key store" |
 
 own_repos is planned. So are sweep and sweeper. Their rows show what they will do, but you cannot turn them on yet.
 
