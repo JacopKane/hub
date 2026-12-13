@@ -106,18 +106,60 @@ def read(name):
     return value
 
 
+def replace(name, value):
+    """Put a new value in the item in one step, so the old one stays when the keychain refuses, and read it back."""
+    command = " ".join(["add-generic-password", "-U", *place(name), "-w", encoded(value)]) + "\n"
+    again = f"{shown_command('store-key')} {name}"
+    try:
+        run_security(["-i"], typed=command.encode("ascii"))
+        came_back = read(name) == value
+    except KeyStoreError as error:
+        try:
+            gone = not is_stored(name)
+        except KeyStoreError:
+            gone = False
+        if gone:
+            raise KeyStoreError(f"The keychain holds no {name} any more, neither the old value nor the new one. "
+                                f"Store it with {again}") from None
+        raise KeyStoreError(f"hub could not check which value {name} has now, the old one or the new one. {error} "
+                            f"To be sure, run {again} --replace") from None
+    if not came_back:
+        raise KeyStoreError(f"The keychain did not take the new value, so {name} keeps its old one. Run {again} "
+                            "--replace to try again.")
+
+
+def remove(name):
+    """Delete the key from the keychain, and then its name from the list. False when the keychain did not hold it."""
+    held = is_stored(name)
+    if held:
+        code, _printed = run_security(["delete-generic-password", *place(name)])
+        if is_stored(name):
+            raise KeyStoreError(f"The keychain did not delete {name} (code {code}), so it is still stored. Delete it in "
+                                f"your own Terminal with `{delete_line(name)}`")
+    elif name not in stored_names():
+        raise KeyStoreError(f"No key is stored as {name}, so nothing was removed.")
+    forget_name(name)
+    return held
+
+
+def missing_names(names):
+    """The listed names that the keychain does not hold. It asks for no value, so macOS shows no window."""
+    return [name for name in names if not is_stored(name)]
+
+
 def write(name, value):
     """Store a value under a name the keychain does not hold yet, and read it back."""
     command = " ".join(["add-generic-password", *place(name), "-w", encoded(value)]) + "\n"
+    replace_line = f"{shown_command('store-key')} {name} --replace"
     try:
         run_security(["-i"], typed=command.encode("ascii"))
         came_back = read(name) == value
     except KeyStoreError as error:
         raise KeyStoreError(f"hub could not check that {name} was stored. {error} If hub then says that {name} is "
-                            f"already stored, delete it first with `{delete_line(name)}`") from None
+                            f"already stored, run {replace_line}") from None
     if not came_back:
-        raise KeyStoreError(f"The keychain holds another value for {name}, so hub did not store yours. Delete that one "
-                            f"with `{delete_line(name)}` and store it again.")
+        raise KeyStoreError(f"The keychain holds another value for {name}, so hub did not store yours. To put yours in "
+                            f"its place, run {replace_line}")
 
 
 def load_files():
@@ -159,6 +201,18 @@ def note_name(name):
     except (OSError, KeyStoreError):
         raise KeyStoreError(f"{name} is in the keychain, but hub could not add its name to "
                             f"{files.state_path(NAMES_FILE)}. `{delete_line(name)}` deletes it.") from None
+
+
+def forget_name(name):
+    """Take a name off the list."""
+    files = load_files()
+    try:
+        with files.locked("key-names.lock", wait=10):
+            listed = {known: {"stored": stored} for known, stored in stored_names().items() if known != name}
+            files.write_json(files.state_path(NAMES_FILE), {"keys": listed})
+    except (OSError, KeyStoreError):
+        raise KeyStoreError(f"{name} is not in the keychain any more, but hub could not take its name off "
+                            f"{files.state_path(NAMES_FILE)}. Run this again.") from None
 
 
 def delete_lines():

@@ -2,6 +2,11 @@
 """store-key: the user puts a key into the keychain, in their own Terminal.
 
     ~/.local/state/claude-hub/store-key WEATHER_API_KEY
+    ~/.local/state/claude-hub/store-key WEATHER_API_KEY --replace
+
+The second form puts a new value in the place of the stored one. The old value
+is then gone, and hub keeps no copy. Until the keychain takes the new one, the
+old one stays.
 
 The prompt shows nothing while the key is pasted or typed. It reads key by key
 with echo off, because a normal Terminal line stops at 1,024 bytes. Enter ends
@@ -16,6 +21,7 @@ for everything else.
 """
 import os
 import select
+import signal
 import sys
 import termios
 
@@ -28,6 +34,7 @@ REST_OF_PASTE_SECONDS = 0.3  # a paste arrives at once, so a longer quiet time m
 ENTER = (b"\r", b"\n")
 ERASE = (b"\x7f", b"\x08")
 CLEAR = b"\x15"  # Control U
+REPLACE = "--replace"
 STOP = (b"\x03", b"\x04", b"")  # Control C, Control D, and a terminal that closed
 TYPED_VALUE = ("If you typed the key itself, it may now be in your shell's history or in a chat, "
                "so make a new key to be safe.")
@@ -111,23 +118,38 @@ def checked_text(value):
 
 
 def store(words):
-    name = wanted_name(words)
-    own_line = f"Run this in your own Terminal: {key_items.shown_command('store-key')} {name}"
+    replacing = REPLACE in words
+    name = wanted_name([word for word in words if word != REPLACE])
+    store_line = f"{key_items.shown_command('store-key')} {name}"
+    own_line = f"Run this in your own Terminal: {store_line}{' ' + REPLACE if replacing else ''}"
+    old_stays = f" {name} keeps its old value." if replacing else ""
     if key_items.load_files().in_tool_call():
         raise KeyStoreError(f"A chat can not store a key, because the key would stay in the chat. {own_line}")
     if not sys.stdin.isatty():
         raise KeyStoreError(f"store-key reads the key from a terminal only, and there is none here. {own_line}")
-    if key_items.is_stored(name):
-        raise KeyStoreError(f"{name} is already stored, and its value stays as it is. To store a new one, first delete "
-                            f"the old one with `{key_items.delete_line(name)}`")
-    pasted = read_hidden(f"Paste {name} and press Enter. Nothing shows while you paste: ")
-    text = checked_text(pasted)
+    stored = key_items.is_stored(name)
+    if stored and not replacing:
+        raise KeyStoreError(f"{name} is already stored, and its value stays as it is. To put a new value in its place, "
+                            f"run {store_line} {REPLACE}")
+    if replacing and not stored:
+        raise KeyStoreError(f"The keychain holds no {name}, so there is nothing to replace. To store it, run "
+                            f"{store_line}")
+    try:
+        pasted = read_hidden(f"Paste {'the new ' if replacing else ''}{name} and press Enter. "
+                             "Nothing shows while you paste: ")
+        text = checked_text(pasted)
+    except KeyStoreError as error:
+        raise KeyStoreError(f"{error}{old_stays}") from None
+    except Stopped:
+        raise Stopped(old_stays) from None
     value = text.encode("utf-8")
-    key_items.write(name, value)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # so Control C can not cut a write that has begun
+    (key_items.replace if replacing else key_items.write)(name, value)
     key_items.note_name(name)
     if value != pasted:
         print("The space around the key was left out.")
-    print(f"Stored {name} ({len(text):,} characters). Chats see only its name.")
+    print(f"{'Replaced' if replacing else 'Stored'} {name} ({len(text):,} characters). "
+          f"{'The old value is gone. ' if replacing else ''}Chats see only its name.")
 
 
 def main():
@@ -136,8 +158,8 @@ def main():
     except KeyStoreError as error:
         print(f"store-key: {error}", file=sys.stderr)
         return 1
-    except (Stopped, KeyboardInterrupt):
-        print("store-key: Stopped. Nothing was stored.", file=sys.stderr)
+    except (Stopped, KeyboardInterrupt) as stopped:
+        print(f"store-key: Stopped. Nothing was stored.{stopped}", file=sys.stderr)
         return 130
     return 0
 
