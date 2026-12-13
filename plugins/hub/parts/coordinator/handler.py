@@ -43,14 +43,20 @@
   turns on only the reminders below. A prompt the user typed names those
   that the listing shows idle with no open task and no open wait. Any other
   prompt, such as a chat's message or idle notice, names only the chats whose
-  own message or notice it carries, and only when the coordinator sent them a
-  step since they were last named (lib/hub/prompts.py tells the two apart).
-  If a chat the rule covers got no next step, dialog or dispose in this
-  prompt, the turn end is held once: after a typed prompt for every idle
-  chat, else only for the chats that prompt named. A send to one without the
-  idle notice is refused once per chat in a prompt. A wait opens with a send that has the idle
-  notice and ends with the chat's message or notice, when the chat is seen
-  working, or five minutes later at the next check. Nothing runs on a timer.
+  own message or notice it carries and those idle for 30 minutes, and only
+  when the coordinator sent them a step since they were last named
+  (lib/hub/prompts.py tells the two apart). If a chat the rule covers got no
+  next step, dialog or dispose in this prompt, the turn end is held once:
+  after a typed prompt for every idle chat, else only for the chats that
+  prompt named. A chat that stays open for a reason, after chats keep or its
+  own hold answer, is left out of both until it works again, gets a step or
+  is closed, and for 12 hours at most. A chat that is missing from the
+  listing, as during its restart, stays the coordinator's for an hour. The
+  coordinator decides by itself whether to close an idle chat. A send to one
+  without the idle notice is refused once per chat in a prompt. A wait opens
+  with a send that has the idle notice and ends with the chat's message or
+  notice, when the chat is seen working, or five minutes later at the next
+  check. Nothing runs on a timer.
   The rules are in lib/hub/idle_chats.py.
 - roadmap: while a board row waits for others or for something outside the
   board, each coordinator prompt ends with the roadmap, which the reply
@@ -105,7 +111,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import (board, claims, clock, closed_chats, files, idle_chats, mail, needs_you, prompts,  # noqa: E402
-                 schedule, sessions, step_calls)
+                 restart_answers, schedule, sessions, step_calls)
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -789,8 +795,14 @@ def busy_chats(flags):
     return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
 
 
+def staying_chats(state, now):
+    """The sessions that stay open for a reason, which the reminders leave out."""
+    return idle_chats.staying_open(state, restart_answers.hold_times(), now)
+
+
 def close_clause(flags):
-    return " " + part_text("idle_close.md") if flags.runs("restart") else ""
+    """The safe close, or, while restart is off and nothing can close a chat safely, what to do instead."""
+    return " " + part_text("idle_close.md" if flags.runs("restart") else "idle_no_close.md")
 
 
 def idle_prompt(hook_input, flags, answer, remind):
@@ -799,11 +811,14 @@ def idle_prompt(hook_input, flags, answer, remind):
     now = clock.epoch()
     prompt = hook_input.get("prompt")
 
+    busy = busy_chats(flags) if remind and rows is not None else set()
+
     def change(state):
-        new_state = idle_chats.begin_prompt(state, prompt, rows, now, typed=prompts.typed(prompt))
+        new_state = idle_chats.begin_prompt(state, prompt, rows, now, typed=prompts.typed(prompt), busy=busy)
         if rows is None or not remind:
             return new_state, []
-        return idle_chats.due_at_prompt(new_state, rows, busy_chats(flags))
+        staying = staying_chats(new_state, now)
+        return idle_chats.due_at_prompt(idle_chats.unraised(new_state, staying), rows, busy | staying, now)
 
     due = changed_idle_state(change)
     if due:
@@ -842,7 +857,8 @@ def send_change(tool_input, rows):
     def change(state):
         if not flagged and row["sessionId"] not in state["chats"]:
             return state, None
-        return idle_chats.acted(state, row["sessionId"], row["name"], "step", wait=now if flagged else None), None
+        return idle_chats.acted(state, row["sessionId"], row["name"], "step", now,
+                                wait=now if flagged else None), None
 
     return change
 
@@ -861,7 +877,8 @@ def bash_change(tool_input, flags):
     name = idle_chats.launched_name(closed_chats.fresh_launch(command))
     if resumed:
         return lambda state: (functools.reduce(
-            lambda done, session: idle_chats.with_chat(done, session, name=resumed[session]), resumed, state), None)
+            lambda done, session: idle_chats.with_chat(done, session, name=resumed[session], raised=False),
+            resumed, state), None)
     if name and not sessions.same_name(name, coordinator_name(flags)):
         now = clock.epoch()
         return lambda state: (idle_chats.launch_allowed(state, name, now), None)
@@ -869,10 +886,12 @@ def bash_change(tool_input, flags):
 
 
 def dialog_change(tool_input):
+    now = clock.epoch()
+
     def change(state):
         named = idle_chats.named_in_dialog(tool_input, state)
         return functools.reduce(lambda done, session: idle_chats.acted(
-            done, session, done["chats"][session]["name"], "dialog"), sorted(named), state), None
+            done, session, done["chats"][session]["name"], "dialog", now), sorted(named), state), None
 
     return change
 
@@ -909,12 +928,13 @@ def idle_turn_end(hook_input, flags, answer):
     if rows is None:
         return
     now = clock.epoch()
+    busy = busy_chats(flags)
 
     def change(state):
-        new_state = idle_chats.refreshed(state, rows, now)
+        new_state = idle_chats.refreshed(state, rows, now, busy)
         if new_state["held"]:
             return new_state, []
-        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy_chats(flags))
+        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy | staying_chats(new_state, now))
         return (dict(new_state, held=True) if due else new_state), due
 
     due = changed_idle_state(change)

@@ -1,0 +1,1 @@
+The restart part is off, so hub can not close a chat safely. Never stop one another way. When closing a chat could lose something, such as an unsent form in a browser tab, record why it stays open with `{{step}} chats keep <session> "<why>"`. Leave any other chat with no next step as it is.

@@ -3,6 +3,7 @@
     chats find [words] [--json]
     chats resume <session>
     chats dispose <session or name> [<session or name> ...]
+    chats keep <session or name> "<why>"
 
 `chats find` lists the named chats that do not run now and were active in the
 last days (coordinator.resume_first.days), at most ten. A chat whose name the
@@ -39,6 +40,14 @@ names only the chats it closes, so it uses up only their answers, and a hold
 or ready from any other chat still counts. The idle sweep switch turns off
 only the reminders, so dispose works with it on or off.
 
+`chats keep` records why an idle chat stays open, for when closing it could
+lose something, such as an unsent form in a browser tab. It is never for a chat
+that has nothing left to do. While the reason stands, the idle sweep leaves the
+chat alone. It ends when the chat works again, gets a step or is closed, and
+after 12 hours at the latest (lib/hub/idle_chats.py). Only the coordinator may
+run it, only for one of its own live chats, and an empty reason is refused. It
+works with restart off too, and while another restart runs.
+
 Only names, ids, times, folders, sizes, modes and models are read out of a
 transcript. Nothing here prints its messages.
 """
@@ -54,7 +63,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import clock, closed_chats, files, idle_chats, resolve, sessions  # noqa: E402
+from hub import board, clock, closed_chats, files, idle_chats, resolve, sessions, tasks  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 SWITCH = "coordinator.resume_first"
@@ -303,7 +312,7 @@ def shut_down(ready, restart_path):
     with files.locked(idle_chats.LOCK):
         current = idle_chats.cleaned(files.read_json(path))
         for session, name in ready:
-            current = idle_chats.acted(current, session, name, "dispose")
+            current = idle_chats.acted(current, session, name, "dispose", clock.epoch())
         files.write_json(path, current)
     caller = next((data["session"] for data in sessions.live_coordinators()), None)
     command = [sys.executable, "-I", restart_path, "shutdown", "--only", ",".join(name for _, name in ready),
@@ -314,14 +323,14 @@ def shut_down(ready, restart_path):
     return result.returncode
 
 
-def named_session(chat, rows):
+def named_session(chat, rows, verb="dispose"):
     """(session, refusal): a session id as it is, else the one live chat's session that has this name."""
     if rows is None or any(isinstance(row, dict) and row.get("sessionId") == chat for row in rows):
         return chat, None
     found = sorted({row["sessionId"] for row in rows if isinstance(row, dict)
                     and isinstance(row.get("sessionId"), str) and sessions.same_name(row.get("name"), chat)})
     if len(found) > 1:
-        return None, (f"More than one live chat is named {chat}, so dispose can not tell which one is meant. "
+        return None, (f"More than one live chat is named {chat}, so {verb} can not tell which one is meant. "
                       "Name it by its session id.")
     return (found[0] if found else chat), None
 
@@ -359,6 +368,43 @@ def dispose(chats):
     return 1 if len(passed) < len(session_ids) or unclear else 0
 
 
+def busy_chats():
+    """The sessions with an open task, none while the task list is off."""
+    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    if not (flags.get("task_list") or {}).get("runs"):
+        return set()
+    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
+
+
+def keep(chat, words):
+    """Record why this chat stays open, so the idle sweep leaves it alone while the reason stands."""
+    _, own_name = flag_values()
+    why = " ".join(" ".join(words).split())
+    if not why:
+        return refused("Say why the chat stays open, such as chats keep WEB \"an unsent form is open in its tab\".")
+    if not (sessions.record(board.own_session()) or {}).get("coordinator"):
+        return refused("Only the coordinator chat can say that a chat stays open, so nothing was recorded.")
+    rows = sessions.listing(max_age=0)
+    if rows is None:
+        return refused("The chat listing (claude agents --json) failed, so nothing was recorded.")
+    session, unclear = named_session(chat, rows, verb="keep")
+    if unclear:
+        return refused(unclear)
+    coordinators = {data["session"] for data in sessions.records() if data.get("coordinator")}
+    chats = idle_chats.candidates(rows, own_name, coordinators)
+    row = sessions.row_for(chats, session)
+    path, now, busy = files.state_path(idle_chats.STATE), clock.epoch(), busy_chats()
+    with files.locked(idle_chats.LOCK):
+        state = idle_chats.refreshed(idle_chats.cleaned(files.read_json(path)), chats, now, busy)
+        if row is None or session not in state["chats"]:
+            return refused(f"{chat} is not a live chat that the coordinator started, brought back or gave work to, "
+                           "so there is nothing to keep open.")
+        files.write_json(path, idle_chats.kept_open(state, session, why, now))
+    print(f"{row['name']} stays open. The idle sweep leaves it alone until it works again, gets a step or is closed, "
+          f"for at most {idle_chats.KEEP_SECONDS // 3600} hours.")
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="chats")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -369,11 +415,16 @@ def main(argv):
     command.add_argument("session")
     command = verbs.add_parser("dispose")
     command.add_argument("sessions", nargs="+")
+    command = verbs.add_parser("keep")
+    command.add_argument("chat")
+    command.add_argument("why", nargs="*")
     args = parser.parse_args(argv)
     if args.verb == "find":
         return find(args.words, args.json)
     if args.verb == "dispose":
         return dispose(args.sessions)
+    if args.verb == "keep":
+        return keep(args.chat, args.why)
     return resume(args.session)
 
 
