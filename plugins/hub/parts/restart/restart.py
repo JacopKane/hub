@@ -142,7 +142,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import closed_chats, files, resolve, sessions  # noqa: E402
+from hub import closed_chats, files, resolve, restart_answers, sessions  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -174,7 +174,7 @@ def load_release_watch():
     return module
 
 
-ANSWERS = os.path.join(FOLDER, "answers")
+ANSWERS = restart_answers.FOLDER
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
 
 
@@ -287,11 +287,6 @@ def flag_values(cwd=None):
     return found
 
 
-def answer_path(session):
-    session = sessions.SAFE_ID.sub("", str(session or ""))
-    return files.state_path(os.path.join(ANSWERS, session + ".json")) if session else None
-
-
 def counts_for(data, kind):
     """Whether an answer counts for a run of this kind. ready counts only for the kind it was given for,
     a restart when it names none, and hold counts for both, as it only ever keeps a chat up."""
@@ -301,14 +296,8 @@ def counts_for(data, kind):
 def answers(kind="restart"):
     """{session: answer} of the answers given in this round for this kind of run. An older one belongs to a
     round that never ran."""
-    folder = files.state_path(ANSWERS)
-    found = {}
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        data = files.read_json(os.path.join(folder, name)) if name.endswith(".json") else None
-        if isinstance(data, dict) and data.get("answer") in ("ready", "hold") and fresh(data.get("time")) \
-                and counts_for(data, kind):
-            found[name[:-5]] = data
-    return found
+    return {session: data for session, data in restart_answers.stored().items()
+            if fresh(data.get("time")) and counts_for(data, kind)}
 
 
 def fresh(answered_at):
@@ -2066,7 +2055,7 @@ def last_run_lines(rows):
 
 def answer(options):
     session = options.session or own_session()
-    path = answer_path(session)
+    path = restart_answers.path_for(session)
     if path is None:
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
         return 1

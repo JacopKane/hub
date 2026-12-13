@@ -16,7 +16,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import alarms, clock, closed_chats, files, mail, resolve, schedule, sessions  # noqa: E402
+from hub import alarms, clock, closed_chats, files, mail, resolve, restart_answers, schedule, sessions  # noqa: E402
 
 PART = "schedule"
 FLAG = "coordinator.schedule"
@@ -314,8 +314,7 @@ def start(fire_id):
 
 def ready_to_close(session):
     """Tell restart's shutdown that this chat, reopened for its job, may close now."""
-    restart, _ = restart_module()
-    path = restart.answer_path(session)
+    path = restart_answers.path_for(session)
     if path:
         files.write_json(path, {"answer": "ready", "for": "shutdown", "jobs_may_stop": False, "time": time.time()})
 

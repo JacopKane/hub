@@ -4,10 +4,12 @@ HUB coordinates. Its chats are the chats it started with a `claude -n`
 launch, brought back with chats resume, or sent work with the idle notice
 (notify_when_idle), and HUB itself is left out. The chat listing is the fake
 `claude agents --json`, so no real chat is touched. Each user prompt names
-HUB's idle chats that have no open wait, a turn end is held once while one is
-idle and HUB has not acted on it in that prompt, a send to one without the
-idle notice is refused once, and chats dispose closes one safely through
-restart's shutdown after it said it is ready. There is no timer: a wait ends
+HUB's idle chats that have no open wait, and any prompt names one that has been
+idle for 30 minutes. A turn end is held once while one is idle and HUB has not
+acted on it in that prompt, a send to one without the idle notice is refused
+once, and chats dispose closes one safely through restart's shutdown after it
+said it is ready. A chat that stays open for a reason, from chats keep or its
+own hold, is left alone for up to 12 hours. There is no timer: a wait ends
 with the chat's message or idle notice, when the chat is seen working, or
 five minutes after the send at the next check.
 """
@@ -102,8 +104,8 @@ def step(home):
     return "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
 
 
-def close(home):
-    return " " + text(home, "idle_close.md")
+def close(home, restart=True):
+    return " " + text(home, "idle_close.md" if restart else "idle_no_close.md")
 
 
 def named(*names):
@@ -112,7 +114,7 @@ def named(*names):
 
 
 def sweep_line(home, *names, restart=True):
-    return text(home, "idle_sweep.md", name="HUB", chats=named(*names), close=close(home) if restart else "")
+    return text(home, "idle_sweep.md", name="HUB", chats=named(*names), close=close(home, restart))
 
 
 def stop_line(home, *names):
@@ -275,6 +277,268 @@ def test_a_chats_own_message_raises_only_that_chat_once_per_step_other_prompts_r
         assert sweep_line(home, "API", "DOCS", "WEB") in twice.context
         assert two_tabs.returncode == 1 and "WEB is open in 2 tabs" in two_tabs.stderr
         assert "More than one live chat" not in two_tabs.stderr
+        assert home.errors() == ""
+
+
+TASK_NOTICE = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"
+
+
+def prompt_at(home, chats, minutes, words, *rows):
+    """A prompt at this minute, while the listing shows these rows."""
+    home.env["HUB_TEST_NOW"] = at(minutes)
+    listing(chats, *rows)
+    return prompt(chats, words)
+
+
+def names_none(result):
+    return "idle with no next step" not in result.context
+
+
+def test_a_chat_that_is_down_for_its_restart_stays_the_coordinators_for_an_hour(home, chats):
+    with given("HUB coordinates and gave WEB and API work with the idle notice"):
+        hub_coordinates(home, chats)
+        web, api = idle(chats, "WEB"), idle(chats, "API")
+        prompt_at(home, chats, 0, "start", web, api)
+        for name in ("WEB", "API"):
+            send(chats, name)
+    with when("API is down for its restart, so the listing misses it, and WEB's message comes in that moment"):
+        down = prompt_at(home, chats, 6, message_from("WEB"), web)
+        stop = turn_end(chats)
+    with then("only WEB is named and holds the turn end"):
+        assert sweep_line(home, "WEB") in down.context
+        assert held(stop) and stop.output["reason"] == stop_line(home, "WEB")
+    with when("API is back and idle, and the user types"):
+        back = prompt_at(home, chats, 7, "what is next?", web, api)
+    with then("API is still HUB's chat, so it is named with WEB"):
+        assert sweep_line(home, "API", "WEB") in back.context
+    with when("API is gone, a check misses it at minute 10, and prompts come until minute 69"):
+        gone = [prompt_at(home, chats, minute, words, web)
+                for minute, words in ((10, TASK_NOTICE), (40, "and now?"), (69, TASK_NOTICE))]
+        remembered = SESSIONS["API"] in state(home)["chats"]
+    with then("no prompt names API, and it is still remembered"):
+        assert remembered and not any("API (session" in result.context for result in gone)
+    with when("API has been missing for an hour, and then comes back"):
+        prompt_at(home, chats, 70, TASK_NOTICE, web)
+        forgotten = SESSIONS["API"] not in state(home)["chats"]
+        late = prompt_at(home, chats, 71, "what is next?", web, api)
+    with then("it was dropped, so only WEB is named"):
+        assert forgotten and sweep_line(home, "WEB") in late.context
+        assert home.errors() == ""
+
+
+def test_a_chat_idle_for_30_minutes_is_named_once_with_no_typed_prompt_since_its_last_step(home, chats):
+    def web_and_api(web="idle", api="idle"):
+        return idle(chats, "WEB", status=web), idle(chats, "API", status=api)
+
+    with given("HUB coordinates, gave WEB and API work, and no message from either ever reaches HUB"):
+        hub_coordinates(home, chats)
+        prompt_at(home, chats, 0, "start", *web_and_api())
+        for name in ("WEB", "API"):
+            send(chats, name)
+    with when("only task notices come in: both work at minute 1, and WEB is seen idle from minute 10 to 39"):
+        early = [prompt_at(home, chats, minute, TASK_NOTICE, *web_and_api(web=web, api="busy"))
+                 for minute, web in ((1, "busy"), (10, "idle"), (39, "idle"))]
+    with then("WEB is not named yet"):
+        assert all(names_none(result) for result in early)
+    with when("the next notice comes 30 minutes after the first check that saw WEB idle"):
+        due = prompt_at(home, chats, 40, TASK_NOTICE, *web_and_api(api="busy"))
+        stop = turn_end(chats)
+    with then("WEB is named, and holds that turn end once"):
+        assert sweep_line(home, "WEB") in due.context
+        assert held(stop) and stop.output["reason"] == stop_line(home, "WEB")
+        assert not held(turn_end(chats, again=True)) and not held(turn_end(chats))
+    with when("twelve more prompts that nobody typed come, WEB's own notice among them, over two hours"):
+        later = []
+        for count in range(12):
+            words = idle_notice("WEB") if count % 4 == 3 else TASK_NOTICE
+            result = prompt_at(home, chats, 45 + count * 10, words, *web_and_api(api="busy"))
+            later.append(names_none(result) and not held(turn_end(chats)))
+    with then("none names WEB again or holds the turn end"):
+        assert later == [True] * 12
+    with when("API is seen idle at minute 160, gets a step at 185, and is seen idle again at 191"):
+        prompt_at(home, chats, 160, TASK_NOTICE, *web_and_api())
+        prompt_at(home, chats, 185, TASK_NOTICE, *web_and_api())
+        send(chats, "API")
+        restarted = [prompt_at(home, chats, minute, TASK_NOTICE, *web_and_api()) for minute in (191, 220)]
+        named_again = prompt_at(home, chats, 221, TASK_NOTICE, *web_and_api())
+    with then("the step started its idle time again, so it is named at minute 221 and not before"):
+        assert all(names_none(result) for result in restarted)
+        assert sweep_line(home, "API") in named_again.context
+        assert home.errors() == ""
+
+
+def hub_with_commands(home, chats, restart=True):
+    """HUB as a live process, so that `chats keep` runs as HUB's own child."""
+    home.install()
+    home.step("on" if restart else "off", "restart")
+    home.env.update(HUB_TEST_NOW=NOW, TZ="UTC")
+    return chats.start("HUB", title="HUB", live=True, commands=True)
+
+
+def keep(home, chat, *words):
+    """`chats keep` run by this chat. Returns (exit code, stdout, stderr)."""
+    return chat.run(["env", "HUB_TEST_NOW=" + home.env["HUB_TEST_NOW"], *step(home).split(), "chats", "keep", *words])
+
+
+def answers_hold(home, name, minutes):
+    """The chat's own hold answer, as restart stores it."""
+    os.makedirs(os.path.dirname(answer_file(home, name)), exist_ok=True)
+    with open(answer_file(home, name), "w") as handle:
+        json.dump({"answer": "hold", "why": "an unsent form", "time": NOW_EPOCH + minutes * 60}, handle)
+
+
+@pytest.mark.parametrize("by", ["chats keep", "its own hold"])
+def test_a_chat_that_stays_open_for_a_reason_is_left_alone_until_that_reason_ends(home, chats, by):
+    hub = hub_with_commands(home, chats)
+
+    def web(status="idle"):
+        return idle(chats, "WEB", status=status)
+
+    def gives_reason(minutes):
+        home.env["HUB_TEST_NOW"] = at(minutes)
+        if by == "its own hold":
+            answers_hold(home, "WEB", minutes)
+        else:
+            code, _, error = keep(home, hub, "WEB", "an unsent form is open")
+            assert (code, error) == (0, "")
+
+    def left_alone(minutes, words="what is next?"):
+        return names_none(prompt_at(home, chats, minutes, words, web())) and not held(turn_end(chats))
+
+    def named_at(minutes, words="what is next?"):
+        return sweep_line(home, "WEB") in prompt_at(home, chats, minutes, words, web()).context
+
+    with given("HUB asked the idle WEB with the idle notice whether it may close"):
+        prompt_at(home, chats, 0, "start", web())
+        send(chats, "WEB", message="May I close this chat?")
+        assert not held(turn_end(chats))
+    with when("WEB's message says no, since it holds an unsent form, and the reason is given while WEB still works"):
+        answer = prompt_at(home, chats, 1, message_from("WEB", "not ready, a form is not sent"), web("busy"))
+        gives_reason(1)
+    with then("that turn ends, and WEB's late idle notice names nothing and holds nothing"):
+        assert names_none(answer) and not held(turn_end(chats))
+        assert left_alone(2, idle_notice("WEB"))
+    with and_("no typed prompt names it, and neither does half an hour of idle time"):
+        assert left_alone(3) and left_alone(40, TASK_NOTICE)
+    with when("WEB works again, and is idle after that"):
+        prompt_at(home, chats, 41, TASK_NOTICE, web("busy"))
+    with then("the reason has ended, so it is named"):
+        assert named_at(42)
+    with when("a new reason is given, and HUB then sends WEB a step"):
+        gives_reason(43)
+        stands = left_alone(44)
+        home.env["HUB_TEST_NOW"] = at(45)
+        send(chats, "WEB")
+    with then("the reason stood until the step, and WEB is named once the step's wait is over"):
+        assert stands and named_at(51)
+    with when("a new reason is given, and WEB is closed and comes back within the hour"):
+        gives_reason(52)
+        stands = left_alone(53)
+        prompt_at(home, chats, 54, TASK_NOTICE)
+    with then("the reason stood until the close, and WEB is named again"):
+        assert stands and named_at(55)
+    with when("a new reason is given at minute 60 and nothing else happens"):
+        gives_reason(60)
+    with then("it stands for just under 12 hours, and the next prompt of any kind after that names WEB"):
+        assert left_alone(60 + 12 * 60 - 1)
+        assert named_at(60 + 12 * 60, TASK_NOTICE)
+        assert home.errors() == ""
+
+
+@pytest.mark.parametrize("by", ["chats keep", "its own hold"])
+def test_a_chat_named_before_its_reason_is_named_once_more_after_12_hours_with_no_typed_prompt(home, chats, by):
+    hub = hub_with_commands(home, chats)
+    web = idle(chats, "WEB")
+
+    def untyped(minutes):
+        result = prompt_at(home, chats, minutes, TASK_NOTICE, web)
+        turn_end(chats)
+        return sweep_line(home, "WEB") in result.context
+
+    with given("HUB gave WEB work, and a task notice then named WEB as idle"):
+        prompt_at(home, chats, 0, "start", web)
+        send(chats, "WEB")
+        assert [untyped(minutes) for minutes in (6, 36, 37)] == [False, True, False]
+    with and_("another chat's answer file is broken"):
+        os.makedirs(os.path.dirname(answer_file(home, "API")), exist_ok=True)
+        with open(answer_file(home, "API"), "w") as handle:
+            handle.write("{")
+    with when("WEB gets a reason to stay open at minute 40, and only task notices come for three days"):
+        home.env["HUB_TEST_NOW"] = at(40)
+        if by == "its own hold":
+            answers_hold(home, "WEB", 40)
+        else:
+            assert keep(home, hub, "WEB", "an unsent form is open")[0] == 0
+        hours = [hour for hour in (1, 6, 11, 12, 13, 24, 72) if untyped(40 + hour * 60)]
+    with then("WEB is named once, when the 12 hours are over"):
+        assert hours == [12]
+        assert home.errors() == ""
+
+
+def test_a_reason_stands_while_the_chat_has_an_open_task_and_ends_with_a_dispose(home, chats):
+    def keeps_web(minutes):
+        home.env["HUB_TEST_NOW"] = at(minutes)
+        assert keep(home, hub, "WEB", "an unsent form is open")[0] == 0
+
+    with given("task_list is on, and WEB is HUB's idle chat with an open task"):
+        hub = hub_with_commands(home, chats)
+        home.step("on", "task_list")
+        web = idle(chats, "WEB")
+        prompt_at(home, chats, 0, "start", web)
+        send(chats, "WEB")
+        task = os.path.join(home.state, "task_list", "tasks", "t1.json")
+        os.makedirs(os.path.dirname(task), exist_ok=True)
+        with open(task, "w") as handle:
+            json.dump({"id": "t1", "kind": "agent", "state": "running", "owner": {"session": SESSIONS["WEB"]}}, handle)
+        prompt_at(home, chats, 6, TASK_NOTICE, web)
+    with when("HUB gives a reason, the user types, and the task ends"):
+        keeps_web(7)
+        during = prompt_at(home, chats, 8, "what is next?", web)
+        os.unlink(task)
+        after = prompt_at(home, chats, 9, "what is next?", web)
+    with then("the reason stands in both prompts"):
+        assert names_none(during) and names_none(after)
+    with when("WEB says it is ready, HUB disposes it, and WEB is still there, since the shutdown could not stop it"):
+        answer = {"answer": "ready", "for": "shutdown", "time": time.time()}
+        os.makedirs(os.path.dirname(answer_file(home, "WEB")), exist_ok=True)
+        with open(answer_file(home, "WEB"), "w") as handle:
+            json.dump(answer, handle)
+        home.env["HUB_TEST_NOW"] = at(10)
+        dispose(home, SESSIONS["WEB"])
+    with then("the dispose ended the reason, so the next typed prompt names WEB"):
+        assert state(home)["chats"][SESSIONS["WEB"]]["kind"] == "dispose"
+        assert sweep_line(home, "WEB") in prompt_at(home, chats, 11, "what is next?", web).context
+
+
+def test_only_the_coordinator_keeps_one_of_its_own_live_chats_open_and_only_with_a_reason(home, chats):
+    with given("restart is off, HUB gave WEB work, and OWN is the user's chat"):
+        hub = hub_with_commands(home, chats, restart=False)
+        rows = idle(chats, "WEB"), idle(chats, "OWN", session=OWN)
+        prompt_at(home, chats, 0, "start", *rows)
+        send(chats, "WEB")
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+    with when("the user types once WEB's wait is over"):
+        swept = prompt_at(home, chats, 6, "what is next?", *rows)
+    with then("the line says that nothing closes a chat safely now, and names chats keep"):
+        assert sweep_line(home, "WEB", restart=False) in swept.context
+        assert "chats keep" in swept.context and "chats dispose" not in swept.context
+    with when("HUB gives no reason or an empty one, names OWN, itself or nobody, and WEB runs keep itself"):
+        refusals = [keep(home, hub, "WEB"), keep(home, hub, "WEB", " "), keep(home, hub, "OWN", "a form"),
+                    keep(home, hub, "HUB", "a form"), keep(home, hub, "NOBODY", "a form"),
+                    keep(home, web, "WEB", "a form")]
+    with then("each is refused with one line, nothing is recorded, and WEB holds the turn end"):
+        assert [(code, output, len(error.strip().splitlines())) for code, output, error in refusals] == [(1, "", 1)] * 6
+        assert "Say why" in refusals[0][2] and "Say why" in refusals[1][2]
+        assert "Only the coordinator" in refusals[5][2]
+        assert all(chat["kept"] is None for chat in state(home)["chats"].values())
+        assert held(turn_end(chats))
+    with when("HUB keeps WEB open by its session id, with a reason"):
+        prompt_at(home, chats, 7, "what is next?", *rows)
+        code, output, error = keep(home, hub, SESSIONS["WEB"], "an unsent", "form")
+    with then("it says so, the reason is in the state file, and the turn ends"):
+        assert (code, error) == (0, "") and output.startswith("WEB stays open.") and "12 hours" in output
+        assert state(home)["chats"][SESSIONS["WEB"]]["kept"]["why"] == "an unsent form"
+        assert not held(turn_end(chats))
         assert home.errors() == ""
 
 
@@ -895,6 +1159,11 @@ def test_a_chat_hub_brought_back_through_a_shell_variable_can_be_disposed(home, 
             for name, session in sessions_by_name.items()}
     with and_("HELD, which only an agent and a wrong variable named, is refused"):
         assert refused.returncode == 1 and "started, brought back or gave work to" in refused.stderr
+    with when("ONE was named, and HUB brings it back again"):
+        was_raised = state(home)["chats"][ONE]["raised"]
+        chats.tool("HUB", "Bash", {"command": f'python3 -I "{script}" chats resume {ONE}'})
+    with then("ONE may be named again without a typed prompt"):
+        assert was_raised and not state(home)["chats"][ONE]["raised"]
         assert home.errors() == ""
 
 

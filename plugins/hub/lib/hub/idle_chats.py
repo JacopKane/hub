@@ -6,7 +6,7 @@ coordinator itself is never one of them. The state lives in one file:
 
     {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
      "held": bool, "launching": {name: time}, "names": {name: {"prompt", "time"}},
-     "chats": {session: {"name", "wait", "acted", "kind", "raised"}}}
+     "chats": {session: {"name", "wait", "acted", "kind", "raised", "idle", "missing", "worked", "kept"}}}
 
 prompt counts the coordinator's prompts. typed says whether the user typed
 the last one, heard holds the chats whose own message or idle notice it
@@ -20,9 +20,35 @@ with the same name never does. wait is when a send with the idle notice went out
 acted is the prompt in which the coordinator last gave the chat a step, asked
 the user about it, or closed it, and kind says which. raised says the chat was
 named, at a prompt or a turn end, since the user last typed or the
-coordinator last sent it a step. A raised chat is named only on a typed
-prompt, so one step brings a chat up once and other chats' messages bring up
-nothing.
+coordinator last sent it a step.
+
+A typed prompt names every idle chat. Any other prompt names a chat that is
+not raised, when the prompt carries that chat's own message or notice, or when
+the chat has been idle for IDLE_SECONDS. So one step brings a chat up once,
+and a chat that nobody heard from is still brought up once. idle is the time
+of the first check that saw the chat idle with no open wait. A step clears it,
+and so does a check that sees the chat working or with an open task.
+
+missing is the time of the first check that did not find the chat in the
+listing, or None. A chat is missing while it is down for a restart, so it stays
+the coordinator's for MISSING_SECONDS and is never named meanwhile. After that
+it is dropped, so the file does not grow. A chat that dispose closed is missing
+too, and counts again when it comes back in that time.
+
+A chat stays open for a reason after the coordinator ran chats keep, which puts
+{"why", "time"} in kept, or after the chat itself answered hold to a restart or
+shutdown ask, which restart stores (lib/hub/restart_answers.py). Both follow one
+rule. While the reason stands, no prompt names the chat and it does not hold the
+turn end. A reason also clears raised, so the chat is named once more after it.
+The reason ends when the chat works again, gets a step or is closed.
+After KEEP_SECONDS it ends in any case, so it can not hide a forgotten chat for
+days. worked is the time of the last work, step or close. Working again
+means that a check saw the chat idle and a later one saw it working, so the rest
+of the turn that gave the reason, its message and its idle notice are no new
+work.
+
+The coordinator decides by itself whether to close an idle chat and never asks
+the user for that. No chat is closed without its ready answer.
 
 A wait ends when the chat's message or idle notice reaches a prompt, when the
 chat is seen working, or WAIT_SECONDS after the send at the next check. There
@@ -38,6 +64,9 @@ from hub import sessions
 STATE = "coordinator_idle.json"
 LOCK = "coordinator_idle.lock"
 WAIT_SECONDS = 300  # a chat that took the work turns busy within seconds, so an open wait this old was missed
+IDLE_SECONDS = 30 * 60  # a chat idle this long is named at the next prompt of any kind
+MISSING_SECONDS = 60 * 60  # a chat that is not in the listing stays the coordinator's this long
+KEEP_SECONDS = 12 * 60 * 60  # a reason to stay open stands at most this long
 NAME_PROMPTS = 10  # prompts a launched name may take to show in the listing
 BUSY_STATES = ("running", "held", "waiting_on_chat")  # a chat's own open task on the task list
 MESSAGE_FROM = re.compile(r'<cross-session-message\b[^>]*\bfrom-name="([^"]+)"')
@@ -48,12 +77,19 @@ def number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def clean_kept(kept):
+    good = isinstance(kept, dict) and isinstance(kept.get("why"), str) and number(kept.get("time")) is not None
+    return {"why": kept["why"], "time": kept["time"]} if good else None
+
+
 def clean_chat(chat):
     chat = chat if isinstance(chat, dict) else {}
     name = chat.get("name")
     return {"name": name if isinstance(name, str) else None, "wait": number(chat.get("wait")),
             "acted": number(chat.get("acted")), "kind": chat.get("kind") if isinstance(chat.get("kind"), str) else None,
-            "raised": chat.get("raised") is True}
+            "raised": chat.get("raised") is True, "idle": number(chat.get("idle")),
+            "missing": number(chat.get("missing")), "worked": number(chat.get("worked")),
+            "kept": clean_kept(chat.get("kept"))}
 
 
 def session_list(value):
@@ -111,12 +147,23 @@ def busy_sessions(tasks):
             if isinstance(task, dict) and isinstance(task.get("owner"), dict) and task.get("state") in BUSY_STATES}
 
 
-def idle_managed(state, rows, busy):
-    """HUB's chats the listing shows idle with no open task, one row per session, sorted by name.
+def staying_open(state, holds, now):
+    """The sessions that stay open for a reason that still stands: a keep, or a hold from holds, {session: time}."""
+    def stands(chat, given):
+        return number(given) is not None and given >= (chat["worked"] or 0) and now - given < KEEP_SECONDS
+
+    return {session for session, chat in state["chats"].items()
+            if stands(chat, holds.get(session)) or stands(chat, (chat["kept"] or {}).get("time"))}
+
+
+def idle_managed(state, rows, skipped):
+    """HUB's chats the listing shows idle, one row per session, sorted by name.
+
+    skipped holds the sessions with an open task or with a reason to stay open.
 
     A chat open in two terminals is listed twice with one session, and is named once."""
     found = [row for row in rows if row["sessionId"] in state["chats"] and row.get("status") == "idle"
-             and row["sessionId"] not in busy]
+             and row["sessionId"] not in skipped]
     first = {row["sessionId"]: row for row in reversed(found)}
     return sorted(first.values(), key=lambda row: (row["name"].lower(), row["sessionId"]))
 
@@ -153,19 +200,28 @@ def adopted(state, rows):
     return dict(state, chats=chats, names={key: at for key, at in state["names"].items() if key not in moved})
 
 
-def seen(state, rows, now):
-    """End the waits of chats seen working, and of waits older than WAIT_SECONDS."""
+def seen(state, rows, now, busy=frozenset()):
+    """Each chat as this listing shows it. busy holds the sessions with an open task.
+
+    It ends the waits of chats seen working, and of waits older than WAIT_SECONDS."""
+    live = {row["sessionId"] for row in rows}
     working = {row["sessionId"] for row in rows if row.get("status") != "idle"}
 
-    def wait_left(session, chat):
+    def looked_at(session, chat):
+        if session not in live:
+            return chat if chat["missing"] is not None else dict(chat, missing=now, worked=now)
         over = session in working or (chat["wait"] is not None and now - chat["wait"] >= WAIT_SECONDS)
-        return dict(chat, wait=None) if over else chat
+        found = dict(chat, missing=None, wait=None if over else chat["wait"])
+        if session in working or session in busy:
+            return dict(found, idle=None, worked=chat["worked"] if chat["idle"] is None else now)
+        started = chat["idle"] if chat["idle"] is not None else now
+        return dict(found, idle=started if found["wait"] is None else None)
 
-    return dict(state, chats={session: wait_left(session, chat) for session, chat in state["chats"].items()})
+    return dict(state, chats={session: looked_at(session, chat) for session, chat in state["chats"].items()})
 
 
-def refreshed(state, rows, now):
-    return seen(adopted(state, rows), rows, now)
+def refreshed(state, rows, now, busy=frozenset()):
+    return seen(adopted(state, rows), rows, now, busy)
 
 
 def heard_from(prompt_text, chats):
@@ -183,8 +239,8 @@ def heard_from(prompt_text, chats):
     return {session for session, chat in chats.items() if heard(chat)}
 
 
-def begin_prompt(state, prompt_text, rows, now, typed=True):
-    """A new prompt: count it, end the waits of chats it heard from, and, with a listing, drop gone chats.
+def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset()):
+    """A new prompt: count it, end the waits of chats it heard from, and, with a listing, drop chats long gone.
 
     A typed prompt clears every raised mark, so it names every idle chat again."""
     heard = heard_from(prompt_text, state["chats"])
@@ -199,9 +255,9 @@ def begin_prompt(state, prompt_text, rows, now, typed=True):
                  launching={}, chats=chats, names=names)
     if rows is None:
         return fresh
-    live = {row["sessionId"] for row in rows}
-    kept = refreshed(fresh, rows, now)
-    return dict(kept, chats={session: chat for session, chat in kept["chats"].items() if session in live})
+    current = refreshed(fresh, rows, now, busy)
+    return dict(current, chats={session: chat for session, chat in current["chats"].items()
+                                if chat["missing"] is None or now - chat["missing"] < MISSING_SECONDS})
 
 
 def raised(state, rows):
@@ -209,32 +265,48 @@ def raised(state, rows):
     return functools.reduce(lambda done, row: with_chat(done, row["sessionId"], raised=True), rows, state)
 
 
-def due_at_prompt(state, rows, busy):
+def unraised(state, staying):
+    """The state with no raised mark on the chats that stay open for a reason, so each is named again after it."""
+    return dict(state, chats={session: dict(chat, raised=False) if session in staying else chat
+                              for session, chat in state["chats"].items()})
+
+
+def due_at_prompt(state, rows, skipped, now):
     """(new state, rows to name): the idle chats with no open wait that this prompt may raise, now marked.
 
-    A typed prompt may raise every one. Any other prompt only the chats whose own message or notice it carries."""
+    A typed prompt may raise every one. Any other prompt only the chats whose own message or notice it carries,
+    and the chats idle for IDLE_SECONDS."""
     def may_raise(chat, session):
-        return chat["wait"] is None and not chat["raised"] and (state["typed"] or session in state["heard"])
+        return chat["wait"] is None and not chat["raised"] and (
+            state["typed"] or session in state["heard"]
+            or (chat["idle"] is not None and now - chat["idle"] >= IDLE_SECONDS))
 
-    due = [row for row in idle_managed(state, rows, busy)
+    due = [row for row in idle_managed(state, rows, skipped)
            if may_raise(state["chats"][row["sessionId"]], row["sessionId"])]
     return dict(raised(state, due), named=[row["sessionId"] for row in due]), due
 
 
-def due_at_turn_end(state, rows, busy):
+def due_at_turn_end(state, rows, skipped):
     """(new state, rows that hold the turn end): those not acted on in this prompt, now marked.
 
     After a typed prompt every idle chat counts, else only the chats this prompt named."""
-    due = [row for row in idle_managed(state, rows, busy)
+    due = [row for row in idle_managed(state, rows, skipped)
            if state["chats"][row["sessionId"]]["acted"] != state["prompt"]
            and (state["typed"] or row["sessionId"] in state["named"])]
     return raised(state, due), due
 
 
-def acted(state, session, name, kind, wait=None):
-    """The coordinator acted on a chat. Only a step clears its raised mark, so its next message names it again."""
-    values = dict(name=name, acted=state["prompt"], kind=kind, wait=wait)
-    return with_chat(state, session, **(dict(values, raised=False) if kind == "step" else values))
+def acted(state, session, name, kind, now, wait=None):
+    """The coordinator acted on a chat. Only a step clears its raised mark, so its next message names it again.
+
+    A step and a dispose end its reason to stay open."""
+    more = {"step": {"raised": False, "idle": None, "worked": now}, "dispose": {"worked": now}}.get(kind, {})
+    return with_chat(state, session, name=name, acted=state["prompt"], kind=kind, wait=wait, **more)
+
+
+def kept_open(state, session, why, now):
+    """The coordinator said why this chat stays open. The raised mark goes, so it is named again when the reason ends."""
+    return with_chat(state, session, raised=False, kept={"why": why, "time": now})
 
 
 def launch_allowed(state, name, now):
