@@ -1,4 +1,4 @@
-"""One real add, read and delete in a macOS keychain, with a made-up key. Only the macos CI job runs it.
+"""One real add, read, replace and delete in a macOS keychain, with a made-up key. Only the macos CI job runs it.
 
     HUB_REAL_KEYCHAIN_SMOKE=1 python3 tests/keychain_smoke.py /usr/bin/python3
 
@@ -23,31 +23,36 @@ SECONDS = 60
 
 def read_piece(terminal, deadline):
     """What the terminal shows next, or nothing when the program closed it. macOS repeats that nothing forever."""
-    assert select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0], "store-key took too long"
+    assert select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0], "the program took too long"
     try:
         return os.read(terminal, 4096)
     except OSError:
         return b""
 
 
-def store(value, environment):
-    """Type the value into store-key on a real pseudo-terminal, and return what the terminal showed."""
+def in_terminal(words, environment, value=None):
+    """Run a program of the key store on a real pseudo-terminal, and return what the terminal showed.
+
+    With a value, it waits for the prompt and types the value there."""
     ours, theirs = pty.openpty()
-    process = subprocess.Popen([sys.executable, os.path.join(PART, "store_key.py"), NAME], env=environment,
+    process = subprocess.Popen([sys.executable, os.path.join(PART, words[0]), *words[1:]], env=environment,
                                stdin=theirs, stdout=theirs, stderr=theirs)
     os.close(theirs)
     deadline = time.monotonic() + SECONDS
     shown = b""
     try:
-        while b"press Enter" not in shown:
+        while value is not None and b"press Enter" not in shown:
             piece = read_piece(ours, deadline)
-            assert piece, "store-key ended before it asked for the key"
+            assert piece, f"{words} ended before it asked for the key"
             shown += piece
-        os.write(ours, value.encode() + b"\n")
-        while piece:
+        if value is not None:
+            os.write(ours, value.encode() + b"\n")
+        while True:
             piece = read_piece(ours, deadline)
+            if not piece:
+                break
             shown += piece
-        assert process.wait(SECONDS) == 0, "store-key failed"
+        assert process.wait(SECONDS) == 0, f"{words} failed"
     finally:
         process.kill()
         os.close(ours)
@@ -61,22 +66,25 @@ def main():
     with tempfile.TemporaryDirectory() as state:
         environment = dict(os.environ, XDG_STATE_HOME=state)
         try:
-            shown = store(value, environment)
-            assert f"Stored {NAME}" in shown and value not in shown, "store-key showed the wrong text"
-            printed = subprocess.run(
-                [sys.argv[1], os.path.join(PART, "with_key.py"), NAME, "--", "/bin/sh", "-c",
-                 f'printf "%s" "${NAME}"; printf "%s" "${NAME}" | wc -c; exit 7'],
-                env=environment, capture_output=True, timeout=SECONDS)
-            size = str(len(value.encode()))
-            assert printed.returncode == 7, f"with-key gave {printed.returncode}"
-            assert printed.stdout.decode().split("]")[0] == f"[{NAME} hidden", "with-key did not hide the key"
-            assert printed.stdout.decode().split("]")[1].strip() == size, "the command got another value"
+            for typed, option, answer in ((value, [], "Stored"), (value + " and more", ["--replace"], "Replaced")):
+                shown = in_terminal(["store_key.py", NAME, *option], environment, typed)
+                assert f"{answer} {NAME}" in shown and value not in shown, "store-key showed the wrong text"
+                printed = subprocess.run(
+                    [sys.argv[1], os.path.join(PART, "with_key.py"), NAME, "--", "/bin/sh", "-c",
+                     f'printf "%s" "${NAME}"; printf "%s" "${NAME}" | wc -c; exit 7'],
+                    env=environment, capture_output=True, timeout=SECONDS)
+                size = str(len(typed.encode()))
+                assert printed.returncode == 7, f"with-key gave {printed.returncode}"
+                assert printed.stdout.decode().split("]")[0] == f"[{NAME} hidden", "with-key did not hide the key"
+                assert printed.stdout.decode().split("]")[1].strip() == size, "the command got another value"
+            shown = in_terminal(["key_cli.py", "remove", NAME], environment)
+            assert f"Removed {NAME}" in shown, "key remove showed the wrong text"
+            left = subprocess.run(["security", "find-generic-password", *ITEM], capture_output=True)
+            assert left.returncode == 44, "the key is still in the keychain"
         finally:
-            deleted = subprocess.run(["security", "delete-generic-password", *ITEM], capture_output=True)
-        assert deleted.returncode == 0, "the key was not in the keychain"
-        left = subprocess.run(["security", "find-generic-password", *ITEM], capture_output=True)
-        assert left.returncode == 44, "the key is still in the keychain"
-    print("A made-up key went into the keychain, reached a command, was hidden in its output and was deleted.")
+            subprocess.run(["security", "delete-generic-password", *ITEM], capture_output=True)
+    print("A made-up key went into the keychain, was replaced, reached a command, was hidden in its output and was "
+          "removed.")
 
 
 if __name__ == "__main__":

@@ -80,8 +80,8 @@ def program(home, name):
     return os.path.join(home.state, name)
 
 
-def store(home, value, name=NAME):
-    terminal = Terminal(home, [program(home, "store-key"), name])
+def store(home, value, name=NAME, *options):
+    terminal = Terminal(home, [program(home, "store-key"), name, *options])
     terminal.wait_for(PROMPT)
     terminal.type(value)
     terminal.type("\r")
@@ -599,8 +599,9 @@ def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
         os.unlink(os.path.join(home.state, "key-names.json"))
         taken = Terminal(home, [store_key, NAME])
         code = taken.end()
-    with then("the old key stays, and the line that deletes it is there"):
-        assert code == 1 and "already stored" in taken.shown and DELETE + NAME in taken.shown
+    with then("the old key stays, and the line that puts a new value in its place is there"):
+        assert code == 1 and "already stored" in taken.shown
+        assert f"run ~/.local/state/claude-hub/store-key {NAME} --replace" in taken.shown
         assert PROMPT not in taken.shown
 
     typed = "made-up-value-1"
@@ -625,10 +626,74 @@ def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
     with when("hub's step, which needs no permission, is asked to run or store something"):
         answers = [home.step("key", *words, check=False) for words in
                    (["run", NAME, "--", "touch", "ran"], ["store", NAME], [], ["list", "--", "touch", "ran"])]
-    with then("it has only the list"):
+    with then("it does neither, since it only lists and removes"):
         assert [answer.returncode for answer in answers] == [1] * 4
         assert not os.path.exists(os.path.join(home.work, "ran"))
         assert list(items(home)) == [f"claude-hub/{NAME}"]
+
+
+def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_the_new_one(home):
+    new = "a new made up key, with more letters"
+
+    def held():
+        return base64.b64decode(items(home)[f"claude-hub/{NAME}"][5:]).decode()
+
+    with given("a stored key"):
+        home.install()
+        store(home, KEY)
+        listed = home.state_file("key-names.json")
+    for mode, reason in (("locked", "could not check which value"), ("forgetful", "keeps its old one")):
+        with when(f"the user replaces it while the keychain is {mode}"):
+            keychain_is(home, mode)
+            code, shown = store(home, new, NAME, "--replace")
+            keychain_is(home, "")
+        with then("the old key stays, and one line says so with the way out"):
+            assert code == 1 and reason in shown and "--replace" in shown.split("store-key: ")[1]
+            assert held() == KEY and "Replaced" not in shown
+    with when("the user stops with Control C, presses Enter with nothing pasted, or closes the terminal"):
+        stopped = Terminal(home, [program(home, "store-key"), NAME, "--replace"])
+        stopped.wait_for("Paste the new " + NAME)
+        stopped.type("half of a key\x03")
+        empty = store(home, "", NAME, "--replace")
+        closed = Terminal(home, [program(home, "store-key"), NAME, "--replace"])
+        closed.wait_for(PROMPT)
+        os.close(closed.ours)
+        closed.process.wait(20)
+    with then("the old key stays, and the first two say so"):
+        assert stopped.end() == 130 and f"Nothing was stored. {NAME} keeps its old value." in stopped.shown
+        assert empty[0] == 1 and "The key is empty" in empty[1] and f"{NAME} keeps its old value." in empty[1]
+        assert held() == KEY and home.state_file("key-names.json") == listed
+
+    with when("the user replaces a key nobody stored, or a chat tries to replace one"):
+        unknown = Terminal(home, [program(home, "store-key"), "OTHER_KEY", "--replace"])
+        chat = Terminal(home, [program(home, "store-key"), NAME, "--replace"], AI_AGENT="claude-code_2-1-319_agent")
+    with then("each is refused before the prompt, with the line to run"):
+        assert unknown.end() == 1 and "nothing to replace" in unknown.shown and PROMPT not in unknown.shown
+        assert "~/.local/state/claude-hub/store-key OTHER_KEY" in unknown.shown
+        assert chat.end() == 1 and f"store-key {NAME} --replace" in chat.shown and PROMPT not in chat.shown
+
+    with when("the user pastes a new key, and presses Control C while the keychain takes it"):
+        keychain_is(home, "slow")
+        writes = len([call for call in calls(home) if call["args"] == ["-i"]])
+        replacing = Terminal(home, [program(home, "store-key"), "--replace", NAME])
+        replacing.wait_for(PROMPT)
+        replacing.type(new + "\r")
+        deadline = time.monotonic() + 20
+        while len([call for call in calls(home) if call["args"] == ["-i"]]) == writes:
+            assert time.monotonic() < deadline, "the write did not start"
+            time.sleep(0.01)
+        replacing.type("\x03")
+        code = replacing.end()
+        keychain_is(home, "")
+    with then("the write ends, and the terminal says that the old value is gone"):
+        assert code == 0 and f"Replaced {NAME} ({len(new)} characters). The old value is gone." in replacing.shown
+        assert held() == new and not holds(replacing.shown, new)
+    with and_("a command gets the new key, and neither key is in a file of the home or in a command line"):
+        result = with_key(home, [NAME], ["sh", "-c", f'printf %s "${NAME}" | wc -c; echo "${NAME}"'])
+        assert result.stdout.split() == [str(len(new)), f"[{NAME}", "hidden]"]
+        for value in (KEY, new):
+            assert files_with(home, value) == [] and not holds(json.dumps(calls(home)), value)
+            assert value == new or not holds(json.dumps(items(home)), value)
 
 
 def test_a_command_never_starts_when_its_key_can_not_be_read(home):
@@ -788,7 +853,7 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
     with when("a chat reads the skill that came with the part"):
         with open(os.path.join(skill_folder(home), "SKILL.md"), encoding="utf-8") as handle:
             text = handle.read()
-        key_list, store_line, run, run_renamed, run_curl = re.findall(r"```sh\n(.*)\n```", text)
+        key_list, store_line, run, run_renamed, run_curl, remove_line = re.findall(r"```sh\n(.*)\n```", text)
         mark = f"[{NAME} hidden]"
 
     def chat(command):
@@ -803,10 +868,10 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
         terminal.wait_for(PROMPT)
         terminal.type(KEY + "\r")
         assert terminal.end() == 0
-    with then("the list has the name, and a second run says how to delete the stored key first"):
+    with then("the list has the name, and a second run prints the line from the skill that replaces the key"):
         assert chat(key_list).stdout.startswith(f"{NAME}  stored ")
         again = Terminal(home, ["bash", "-c", store_line])
-        assert again.end() == 1 and DELETE + NAME in again.shown
+        assert again.end() == 1 and f"{store_line} --replace" in again.shown and f"`{store_line} --replace`" in text
     with and_("the script gets the key under its own name, or under the other one"):
         assert chat(run).stdout == f"today {mark} none\n" and chat(run_renamed).stdout == f"today none {mark}\n"
     with and_("curl gets it through the pipe as one header, and not in its words"):
@@ -822,9 +887,13 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
     with and_("the one rule it proposes is the whole command, and the open rule is there only as a warning"):
         assert re.findall(r"`Bash\((.*?)\)`", text) == [run]
         assert re.findall(r"(\w+ \w+) `[^`]*with-key \*", text) == ["Never propose"]
-    with and_("it names no other command of the step and no option, because there is none"):
-        assert set(re.findall(r"(?:`|hub_switch\.py )key (\w+)", text)) == {"list"}
-        assert re.findall(r"--\w+", text) == []
+    with and_("the removal it shows is one that hub knows, and hub refuses it here, where no user asked"):
+        assert set(re.findall(r"(?:`|hub_switch\.py )key (\w+)", text)) == {"list", "remove"}
+        assert set(re.findall(r"--\w+", text)) == {"--replace", "--words"}
+        refused = chat(remove_line)
+        assert f"key remove {NAME} --words " in remove_line and f'"Remove {NAME}"' in text
+        assert refused.returncode == 1 and "Only the chat that speaks for the user" in refused.stderr
+        assert list(items(home)) == [f"claude-hub/{NAME}"]
 
 
 def load_with_key():

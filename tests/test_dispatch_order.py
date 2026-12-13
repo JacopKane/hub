@@ -461,14 +461,14 @@ def test_without_a_done_mark_the_other_groups_start_the_dispatcher_too(home, eve
 
 
 def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(home):
-    with given("hub is installed without the parts that answer every call, where the coordinator and state_files name Bash, and no chat is HUB"):
+    with given("hub is installed without the parts that answer every call, where the coordinator, key_store and state_files name Bash, and no chat is HUB"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
         listing = home.hook_input("claude_code", "PreToolUse", "ls")
         listing.update(cwd=home.work)
-    with then("apply marks Bash for both, and a command starts only the shell and cat, since the "
-              "coordinator's hooks sleep and state_files has nothing to check in it"):
-        assert tool_marker(home, "Bash") == ["coordinator", "state_files"]
+    with then("apply marks Bash for all three, and a command starts only the shell and cat, since the "
+              "coordinator's hooks sleep and the other two have nothing to check in it"):
+        assert tool_marker(home, "Bash") == ["coordinator", "key_store", "state_files"]
         result, _seconds = group.send(listing)
         assert result.output == {} and group.python_starts() == 0 and not any(group.errors)
     with when("a chat named HUB starts, which wakes the coordinator's hooks"):
@@ -480,8 +480,9 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
         group.send(listing)
     with then("the command starts the dispatcher"):
         assert group.python_starts() == 1
-    with when("the user switches both parts off in /hub"):
+    with when("the user switches all three parts off in /hub"):
         home.step_from_mod("off", "coordinator")
+        home.step_from_mod("off", "key_store")
         home.step_from_mod("off", "state_files")
         group.send(listing)
     with then("no marker is left, and Python does not start"):
@@ -508,7 +509,7 @@ def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_fill
         assert home.show("--all")["flags"]["demo_needs"]["runs"]
         handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
         assert "demo_needs" not in [entry["part"] for entry in handlers.get("PreToolUse", [])]
-        assert tool_marker(home, "Bash") == ["coordinator", "state_files"]
+        assert tool_marker(home, "Bash") == ["coordinator", "key_store", "state_files"]
     with when("the user fills in the option"):
         home.step("set", "demo_needs.target", "example/hub")
     with then("the handler loads, and the Bash marker names the part"):

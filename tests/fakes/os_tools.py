@@ -303,6 +303,8 @@ if TOOL in ("security", "secret-tool"):
         """What the tool does when it needs the value of an item and the keychain does not open."""
         if mode == "silent":
             time.sleep(60)
+        if mode == "slow":
+            time.sleep(1)
         if mode == "locked":
             fail("SecKeychainItemCopyContent: User interaction is not allowed.", 36)
         if mode == "cancelled":
@@ -332,6 +334,8 @@ if TOOL == "security":
         sys.exit(0)
     if verb in ("find-generic-password", "delete-generic-password"):
         kept = items()
+        if mode == "unavailable" or (mode == "undeletable" and verb == "delete-generic-password"):
+            fail("SecKeychainSearchCopyNext: User interaction is not allowed.", 36)
         if place not in kept:
             fail("SecKeychainSearchCopyNext: The specified item could not be found in the keychain.", 44)
         if verb == "delete-generic-password":

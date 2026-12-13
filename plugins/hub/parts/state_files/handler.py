@@ -39,7 +39,6 @@ Like every hub check, this is a hint, not a boundary: a chat could still
 write hub's settings file itself. A brief on the command line that starts an
 interactive chat also looks like words the user typed there.
 """
-import importlib.util
 import os
 import re
 import shlex
@@ -49,14 +48,13 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import closed_chats, files, prompts  # noqa: E402
+from hub import files  # noqa: E402
+from hub.user_words import coordinator, loaded, speaks_for_user, user_texts  # noqa: E402
 
 PART = "state_files"
 CHECK = f"{PART}.check"
 ALLOWED = f"{PART}.allowed"
 ALLOW_COMMAND = "allow-file"
-TRANSCRIPT_TAIL = 8 * 1024 * 1024  # the user's words are looked for this far back in the transcript
-DIALOG = "AskUserQuestion"
 STATE_WORDS = frozenset(["notes", "state", "findings", "ledger", "roadmap", "progress", "log", "map", "todo",
                          "status", "facts", "rules"])
 PASSING_FOLDERS = frozenset(["memory", "subagents", "tool-results", "workflows"])
@@ -96,27 +94,6 @@ def handle(event, hook_input, flags, answer):
                           .replace("{coordinator}", coordinator().coordinator_name(flags)))
             answer.signal(CHECK, "refused")
             return
-
-
-LOADED = {}
-
-
-def loaded(name, path):
-    """A module loaded by path once per call, so the logic of another part or command keeps one copy."""
-    if name not in LOADED:
-        spec = importlib.util.spec_from_file_location(f"hub_part_state_files_{name}", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        LOADED[name] = module
-    return LOADED[name]
-
-
-def part_module(name):
-    return loaded(name, os.path.join(files.PARTS_DIR, name, "handler.py"))
-
-
-def coordinator():
-    return part_module("coordinator")
 
 
 def allow_command():
@@ -203,27 +180,6 @@ def undo_lowers(line_id):
     return old == "off" and new != "off"
 
 
-def speaks_for_user(hook_input, flags):
-    """Whether this is the coordinator chat, or an interactive main chat while no coordinator chat runs.
-
-    An agent never is. Nobody types in a background chat or a claude -p run, so neither counts. The chat
-    listing must show the chat as interactive. A chat it leaves out, or a listing that fails, does not count."""
-    if hook_input.get("agent_id"):
-        return False
-    has_coordinator = flags.runs("coordinator")
-    if has_coordinator and coordinator().is_coordinator(hook_input, flags):
-        return True
-    from hub import sessions  # only a change to the guard needs it, not every call this hook checks
-    rows = [row for row in sessions.listing(max_age=0) or [] if isinstance(row, dict)]
-    if has_coordinator and any(sessions.same_name(row.get("name"), coordinator().coordinator_name(flags))
-                               and sessions.live_chat(row) for row in rows):
-        return False  # a coordinator in the background counts too, which mail's own check leaves out
-    session = hook_input.get("session_id")
-    if sessions.is_print_run((sessions.record(session) or {}).get("args")):
-        return False
-    return any(row.get("sessionId") == session and row.get("kind") == "interactive" for row in rows)
-
-
 def lower_refusal(hook_input, flags):
     """The chat that speaks for the user lowers the guard when the user's newest message there names it."""
     if not speaks_for_user(hook_input, flags):
@@ -271,41 +227,6 @@ def user_wrote(hook_input, quoted):
         return False
     wanted = " ".join(quoted.split())
     return any(wanted in " ".join(text.split()) for text in texts)
-
-
-def user_texts(transcript):
-    """The user's own text in the transcript's last part: typed prompts and the answers picked in a dialog.
-
-    A record Claude Code marks as meta or as a compaction summary, a prompt with a chat's or hub's mark,
-    and a dialog's questions, which the assistant wrote, are left out."""
-    asked, texts = set(), []
-    for record in closed_chats.tail_records(transcript, [b'"user"', DIALOG.encode()], TRANSCRIPT_TAIL):
-        content = (record.get("message") or {}).get("content")
-        if record.get("type") == "assistant" and isinstance(content, list):
-            asked.update(item.get("id") for item in content
-                         if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == DIALOG)
-            continue
-        if record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary") \
-                or record.get("isSidechain"):
-            continue
-        if isinstance(content, str):
-            if prompts.typed(content):
-                texts.append(content)
-            continue
-        if not isinstance(content, list):
-            continue
-        results = [item for item in content if isinstance(item, dict) and item.get("type") == "tool_result"]
-        if results:
-            picked = record.get("toolUseResult")
-            if any(item.get("tool_use_id") in asked for item in results) and isinstance(picked, dict) \
-                    and isinstance(picked.get("answers"), dict):
-                texts.extend(answer for answer in picked["answers"].values() if isinstance(answer, str))
-            continue
-        typed = "".join(item.get("text", "") for item in content if isinstance(item, dict)
-                        and item.get("type") == "text" and isinstance(item.get("text"), str))
-        if typed and prompts.typed(typed):
-            texts.append(typed)
-    return texts
 
 
 def project_folder(hook_input):

@@ -38,7 +38,7 @@
 # The coordinator may skip it while no chat with its name may run, but never
 # a Bash call with pick in it, since it checks every chat for the schedule's
 # pick step. The setup guard may skip a Bash call whose input has no git or
-# gh in it. Any other part, or an
+# gh in it, and the key store one that names no key remove. Any other part, or an
 # empty marker, starts the dispatcher.
 # After a call, the permission relay only removes records of answered prompts.
 # So a PostToolUse or PostToolUseFailure marker that names only the relay starts
@@ -178,6 +178,8 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
         case $input in *git*|*gh*) return 1 ;; esac ;;
       state_files)  # it acts only on a .md path, its own flags, the allow-file command or hub's undo
         case $input in *.[mM][dD]*|*state_files*|*allow-file*|*undo*) return 1 ;; esac ;;
+      key_store)  # it acts only on hub's key remove
+        case $input in *key*remove*) return 1 ;; esac ;;
       *) return 1 ;;
     esac
   done < "$1"
