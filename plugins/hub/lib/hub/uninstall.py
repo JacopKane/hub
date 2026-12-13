@@ -20,8 +20,9 @@ Then it removes hub's plugins with `claude plugin uninstall`, or prints that
 command when the claude program is missing or fails. The last lines name each
 kept folder with the command that deletes it, then the plugin removal.
 
-Keys the user stored stay in the keychain. uninstall prints the line that
-deletes each one without hub, also when the key store is off.
+Keys the user stored stay in the keychain, or in the keyring on Linux.
+uninstall prints the line that deletes each one without hub, also when the key
+store is off.
 
 Before it removes anything it writes a mark, uninstalled.json, that names
 this copy of hub. While the mark names the copy in place, every hook does

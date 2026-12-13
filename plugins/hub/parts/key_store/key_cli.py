@@ -27,7 +27,7 @@ from key_items import KeyStoreError  # noqa: E402
 USAGE = 'use key list, or key remove WEATHER_API_KEY --words "<the user\'s words>"'
 # The whole sentence, with a few small words around the key. A question is no request.
 REQUEST = re.compile(r"(?:(?:please|now) )*(?:remove|delete) (?:(?:the|my) )*([\w -]+?)(?: key)?"
-                     r"(?: from (?:(?:the|my) )?(?:key store|keychain))?(?: (?:please|now))*[.!]*", re.IGNORECASE)
+                     r"(?: from (?:(?:the|my) )?(?:key store|keychain|keyring))?(?: (?:please|now))*[.!]*", re.IGNORECASE)
 # Two letters stand before the stop, so "1." and "e.g." end no sentence. A line break alone ends none either.
 SENTENCE_END = re.compile(r"(?<=[^\W\d_]{2}[.!?])\s+")
 # The first sign of quoted or pasted text: code, quotes, > or an indented line. Nothing after it counts.
@@ -48,10 +48,11 @@ def list_keys():
     try:
         missing = key_items.missing_names(names)
     except KeyStoreError as error:
-        problem = f"hub could not check that the keychain still holds them. {error}"
+        problem = f"hub could not check that the {key_items.STORE.called} still holds them. {error}"
     width = max(map(len, names))
     for name, stored in names.items():
-        print(f"{name.ljust(width)}  stored {stored[:10]}{', but not in the keychain any more' if name in missing else ''}")
+        gone = f", but not in the {key_items.STORE.called} any more" if name in missing else ""
+        print(f"{name.ljust(width)}  stored {stored[:10]}{gone}")
     held = [name for name in names if name not in missing]
     if held:
         print(f"To run a command with a key: {key_items.shown_command('with-key')} {held[0]} -- <command>")
@@ -105,10 +106,10 @@ def remove_key(name, quoted):
     if key_items.load_files().in_tool_call() or not sys.stdin.isatty():
         check_words(name, quoted)
     if key_items.remove(name):
-        print(f"Removed {name} from the keychain and from hub's list. hub has no copy of it. The key still works at the "
-              "service it is for until someone deletes it there.")
+        print(f"Removed {name} from the {key_items.STORE.called} and from hub's list. hub has no copy of it. The key still works "
+              "at the service it is for until someone deletes it there.")
     else:
-        print(f"{name} was already gone from the keychain, so hub took its name off the list.")
+        print(f"{name} was already gone from the {key_items.STORE.called}, so hub took its name off the list.")
 
 
 def main(words):

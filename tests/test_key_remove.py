@@ -2,7 +2,7 @@
 
 Each removal runs the two halves as Claude Code runs them: the real hook call for the command, and then the
 command in a shell with the marks of a chat. The user's words come from a real transcript file. Only the
-keychain program is fake. Every key here is made up.
+programs of the keychain and the keyring are fake. Every key here is made up.
 """
 import json
 import os
@@ -13,7 +13,7 @@ import sys
 from chats import SESSIONS
 from steps import and_, given, then, when
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
-from test_key_store import DELETE, NAME, Terminal, items, keychain_is, program
+from test_key_store import NAME, Terminal, home, items, keychain_is, program  # noqa: F401
 from test_state_files import CHAT_TOOL_CALL, chats, dialog, said, start_coordinator, transcript, typed  # noqa: F401
 
 KEYS = [NAME, "MAPS_API_KEY", "MAPS_TOKEN"]
@@ -21,29 +21,31 @@ WORDS = "remove the weather key"
 ASK = f'Ask the user in the question dialog, with "Remove {NAME}" as an answer to pick.'
 
 
-def hold_keys(home, listed=KEYS, held=KEYS):
+def hold_keys(home, listed=KEYS, held=KEYS):  # noqa: F811
     home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json"),
                     {f"claude-hub/{name}": "hub1:bWFkZSB1cCBrZXk=" for name in held})
     home.write_json(os.path.join(home.state, "key-names.json"),
                     {"keys": {name: {"stored": "2026-01-02T03:04:05Z"} for name in listed}})
 
 
-def left(home):
+def left(home):  # noqa: F811
     """The names in hub's list, after a check that the keychain holds the same ones."""
     names = sorted(home.state_file("key-names.json")["keys"])
     assert [place.split("/")[1] for place in sorted(items(home))] == names
     return names
 
 
-def command_line(home, name, words=None):
+def command_line(home, name, words=None):  # noqa: F811
     said_words = [] if words is None else ["--words", words]
     return shlex.join([sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"), "key", "remove", name, *said_words])
 
 
-def run_in_chat(home, command, session):
-    return subprocess.run(["bash", "-c", command], cwd=home.work, capture_output=True, text=True, timeout=60,
-                          stdin=subprocess.DEVNULL,
-                          env={**home.env, "AI_AGENT": CHAT_TOOL_CALL, "CLAUDE_CODE_SESSION_ID": session})
+def run_in_chat(home, command, session):  # noqa: F811
+    answer = subprocess.run(["bash", "-c", command], cwd=home.work, capture_output=True, text=True, timeout=60,
+                            stdin=subprocess.DEVNULL,
+                            env={**home.env, "AI_AGENT": CHAT_TOOL_CALL, "CLAUDE_CODE_SESSION_ID": session})
+    home.note(answer.stdout + answer.stderr)
+    return answer
 
 
 def remove(chats, words=WORDS, name=NAME, chat="WEB", command=None, **extra):
@@ -63,7 +65,7 @@ def tool_result(text):
         {"type": "tool_result", "tool_use_id": "toolu_page", "content": text}]}, "toolUseResult": {"stdout": text}}
 
 
-def one_chat(home, chats):
+def one_chat(home, chats):  # noqa: F811
     home.install()
     chats.start("WEB", title="WEB")
     chats.set_listing([chats.row("WEB")])
@@ -71,6 +73,7 @@ def one_chat(home, chats):
 
 REQUESTS = ["remove the weather key", "Remove WEATHER_API_KEY", "remove weather_api_key, please",
             "Please delete my weather key from the key store now.", "delete the weather api key from the keychain",
+            "remove the weather key from my keyring",
             "Thanks for that.\nNow remove the weather key! Then run the tests."]
 NO_REQUESTS = [
     "remove the weather key from the README", "should I remove the weather key?", "Remove the weather key?",
@@ -96,7 +99,7 @@ def test_a_removal_needs_one_whole_sentence_of_the_user_that_asks_for_it_and_not
             transcript(chats, "WEB", [typed("hello"), typed(message), said("I remove it now.")])
             answer = remove(chats, message)
         with then("the key is gone from the keychain and the list, and the other two stay"):
-            assert answer.returncode == 0 and f"Removed {NAME} from the keychain and from hub's list" in answer.stdout
+            assert answer.returncode == 0 and f"Removed {NAME} from the {home.system.called} and from hub's list" in answer.stdout
             assert "still works at the service" in answer.stdout and left(home) == ["MAPS_API_KEY", "MAPS_TOKEN"]
     hold_keys(home)
     for message in NO_REQUESTS:
@@ -215,8 +218,8 @@ def test_only_the_chat_that_speaks_for_the_user_removes_a_key_and_one_at_a_time(
         keychain_is(home, "undeletable")
         answer = remove(chats, both)
         keychain_is(home, "")
-    with then("nothing was removed, and the last answer has the line for the user's own Terminal"):
-        assert answer.returncode == 1 and DELETE + NAME in answer.stderr and left(home) == sorted(KEYS)
+    with then("nothing was removed, and the last answer says what the user can do"):
+        assert answer.returncode == 1 and home.system.not_deleted in answer.stderr and left(home) == sorted(KEYS)
 
     with when("the chat puts both removals in one command"):
         answer = remove(chats, command=f"{command}; {command_line(home, 'MAPS_API_KEY', both)}")
@@ -256,28 +259,29 @@ def test_a_key_deleted_by_hand_is_named_by_the_list_and_the_doctor_until_its_nam
     with when("the chat lists the keys, and the user checks the setup"):
         listed, checked = home.step("key", "list").stdout, home.step("doctor", check=False).stdout
     with then("both name the lost keys, and the example line uses the one that is left"):
-        assert listed.count("but not in the keychain any more") == 2
+        assert listed.count(f"but not in the {home.system.called} any more") == 2
         assert "with-key MAPS_TOKEN -- <command>" in listed
-        assert f"hub's list still has MAPS_API_KEY, {NAME}, but the keychain does not." in checked
+        assert f"hub's list still has MAPS_API_KEY, {NAME}, but the {home.system.called} does not." in checked
     with when("the user asks to remove both names"):
         transcript(chats, "WEB", [typed("Remove MAPS_API_KEY. Remove WEATHER_API_KEY.")])
         answers = [remove(chats, f"Remove {name}", name) for name in ("MAPS_API_KEY", NAME)]
     with then("hub takes them off the list, and the doctor has nothing more to say"):
-        assert all(answer.returncode == 0 and "was already gone from the keychain" in answer.stdout for answer in answers)
+        assert all(answer.returncode == 0 and f"was already gone from the {home.system.called}" in answer.stdout
+                   for answer in answers)
         assert left(home) == ["MAPS_TOKEN"] and "hub's list still has" not in home.step("doctor", check=False).stdout
     with when("the keychain does not answer"):
         keychain_is(home, "unavailable")
         listed, checked = home.step("key", "list").stdout, home.step("doctor", check=False).stdout
         transcript(chats, "WEB", [typed("Remove MAPS_TOKEN")])
         answer = remove(chats, "Remove MAPS_TOKEN", "MAPS_TOKEN")
-    with then("the list still shows the name, both say how to unlock it, and nothing is removed"):
+    with then("the list still shows the name, both say what is wrong, and nothing is removed"):
         assert "MAPS_TOKEN  stored 2026-01-02\n" in listed and "could not check" in listed
         assert "any more" not in listed + checked
-        assert all("security unlock-keychain" in text for text in (listed, checked, answer.stderr))
+        assert all(home.system.unavailable in text for text in (listed, checked, answer.stderr))
         assert answer.returncode == 1 and left(home) == ["MAPS_TOKEN"]
 
 
-def test_the_hooks_start_python_for_the_key_store_only_when_a_command_names_key_remove(home):
+def test_the_hooks_start_python_for_the_key_store_only_when_a_command_names_key_remove(home):  # noqa: F811
     with given("hub is installed without the parts that answer every call, and no chat has the coordinator's name"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)

@@ -26,7 +26,7 @@ ended, a signal ends with-key after the output that is already there. When
 another program still holds the output, the code is 128 and the signal's number.
 
 This file loads only key_items.py and the standard library, and runs on Python
-3.9, because a timer may start it with the Python that macOS ships.
+3.9, because a timer may start it with an old Python, such as the one macOS ships.
 """
 import base64
 import bisect
@@ -261,7 +261,7 @@ def read_words(words):
     """({variable: key name}, the command's words).
 
     An error here repeats no word, because it could be a key. A word that has the form of a name passes, and when
-    the keychain does not hold it, that error names it, so the user knows which key to store.
+    the store does not hold it, that error names it, so the user knows which key to store.
     """
     if "--" not in words:
         raise KeyStoreError(f"There is no -- before the command, so nothing ran. {USAGE}")
