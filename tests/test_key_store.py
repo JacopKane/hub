@@ -4,9 +4,9 @@ The keychain is the fake `security` in tests/fakes/os_tools.py. Its items sit be
 each scenario can search every file of the home for a key. Every key here is made up.
 """
 import base64
+import codecs
 import contextlib
 import copy
-import fcntl
 import hashlib
 import importlib.util
 import itertools
@@ -18,7 +18,7 @@ import select
 import signal
 import subprocess
 import sys
-import termios
+import threading
 import time
 import urllib.parse
 
@@ -35,44 +35,64 @@ DELETE = "security delete-generic-password -s claude-hub -a "
 PROMPT = "Nothing shows while you paste: "
 
 
+# Makes the pseudo-terminal on stdin the program's own, then becomes the program.
+ON_ITS_OWN_TERMINAL = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+                       "os.execvp(sys.argv[1], sys.argv[1:])")
+
+
 class Terminal:
-    """A program on a real pseudo-terminal of its own, as in the user's Terminal window."""
+    """A program on a real pseudo-terminal of its own, as in the user's Terminal window.
+
+    A thread reads all the time, as that window does. When nobody reads, macOS waits about half a second
+    after a program ends and then drops the last lines it wrote."""
 
     def __init__(self, home, words, **environment):
         self.ours, theirs = pty.openpty()
-        self.shown = ""
+        self.shown, self.closing = "", False
         self.process = subprocess.Popen(
-            words, cwd=home.work, env={**home.env, **environment}, stdin=theirs, stdout=theirs, stderr=theirs,
-            start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+            [sys.executable, "-I", "-c", ON_ITS_OWN_TERMINAL, *words], cwd=home.work,
+            env={**home.env, **environment}, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
         os.close(theirs)
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a letter can arrive in two pieces
+        with contextlib.suppress(OSError):  # Linux says EIO when the program closed the terminal
+            while not self.closing:
+                if select.select([self.ours], [], [], 0.05)[0]:
+                    piece = os.read(self.ours, 4096)
+                    if not piece:  # macOS gives nothing, again and again, once the program is gone
+                        break
+                    self.shown += decoder.decode(piece)
 
     def wait_for(self, text, seconds=20):
         deadline = time.monotonic() + seconds
         while text not in self.shown:
-            assert select.select([self.ours], [], [], max(0, deadline - time.monotonic()))[0], \
-                f"{text!r} did not show in {self.shown!r}"
-            piece = os.read(self.ours, 4096)  # macOS gives nothing, again and again, once the program is gone
-            assert piece, f"the program ended before {text!r}, after {self.shown!r}"
-            self.shown += piece.decode("utf-8", "replace")
+            self.reader.join(0.01)
+            assert self.reader.is_alive() or text in self.shown, \
+                f"the program ended before {text!r}, after {self.shown!r}"
+            assert time.monotonic() < deadline, f"{text!r} did not show in {self.shown!r}"
 
     def type(self, text):
         data = text if isinstance(text, bytes) else text.encode()
         while data:
             data = data[os.write(self.ours, data[:512]):]
 
+    def close(self):
+        """Close the window, whether the program still runs or not."""
+        self.closing = True
+        self.reader.join()
+        os.close(self.ours)
+
     def end(self, seconds=20):
         """The exit code, after everything the program showed was read. A program that still waits is ended."""
-        deadline = time.monotonic() + seconds
-        with contextlib.suppress(OSError):  # Linux says EIO when the program closed the terminal
-            while True:
-                if not select.select([self.ours], [], [], max(0, deadline - time.monotonic()))[0]:
-                    self.process.kill()
-                    raise AssertionError(f"the program did not end after {self.shown!r}")
-                piece = os.read(self.ours, 4096)
-                if not piece:
-                    break
-                self.shown += piece.decode("utf-8", "replace")
-        os.close(self.ours)
+        self.reader.join(seconds)
+        waits = self.reader.is_alive()
+        if waits:
+            self.process.kill()
+        self.close()
+        assert not waits, f"the program did not end after {self.shown!r}"
         return self.process.wait(20)
 
 
@@ -654,10 +674,11 @@ def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_th
         stopped = Terminal(home, [program(home, "store-key"), NAME, "--replace"])
         stopped.wait_for("Paste the new " + NAME)
         stopped.type("half of a key\x03")
+        stopped.process.wait(20)
         empty = store(home, "", NAME, "--replace")
         closed = Terminal(home, [program(home, "store-key"), NAME, "--replace"])
         closed.wait_for(PROMPT)
-        os.close(closed.ours)
+        closed.close()
         closed.process.wait(20)
     with then("the old key stays, and the first two say so"):
         assert stopped.end() == 130 and f"Nothing was stored. {NAME} keeps its old value." in stopped.shown
