@@ -724,6 +724,7 @@ def test_the_programs_follow_the_switch_and_the_keys_stay_the_users(home, part_i
         store(home, KEY)
         store(home, "another made up key", "OTHER_KEY")
         programs = [program(home, "store-key"), program(home, "with-key")]
+        assert os.path.isfile(os.path.join(skill_folder(home), "SKILL.md"))
         assert [os.path.realpath(path).startswith(os.path.realpath(home.plugin)) for path in programs] == [True, True]
 
     with when("someone deletes a program's link, and hub applies its settings again"):
@@ -734,8 +735,8 @@ def test_the_programs_follow_the_switch_and_the_keys_stay_the_users(home, part_i
 
     with when("the user turns the key store off"):
         home.step("off", "key_store")
-    with then("both programs and the list are gone, and the keys stay"):
-        assert not any(os.path.lexists(path) for path in programs)
+    with then("both programs, the skill and the list are gone, and the keys stay"):
+        assert not any(os.path.lexists(path) for path in (*programs, skill_folder(home)))
         assert "key_store is off" in home.step("key", "list", check=False).stderr
         assert len(items(home)) == 2
 
@@ -745,17 +746,85 @@ def test_the_programs_follow_the_switch_and_the_keys_stay_the_users(home, part_i
         with then("the same key works again, with nothing stored a second time"):
             assert with_key(home, [NAME], ["true"]).returncode == 0
             assert all(map(os.path.lexists, programs))
+        with and_("a chat has the skill again"):
+            assert os.path.isfile(os.path.join(skill_folder(home), "SKILL.md"))
 
     with when("the user uninstalls hub"):
         printed = home.step("uninstall").stdout
     with then("the programs go, the keys stay, and each key has its line that deletes it without hub"):
-        assert not any(os.path.lexists(path) for path in programs) and len(items(home)) == 2
+        assert not any(os.path.lexists(path) for path in (*programs, skill_folder(home))) and len(items(home)) == 2
         assert f"  {DELETE}{NAME}\n" in printed and f"  {DELETE}OTHER_KEY\n" in printed
         assert sorted(home.state_file("key-names.json")["keys"]) == ["OTHER_KEY", NAME]
         assert files_with(home, KEY) == [] and not holds(printed, KEY)
     with and_("those lines work"):
         home.run((DELETE + NAME).split())
         assert list(items(home)) == ["claude-hub/OTHER_KEY"]
+
+
+def skill_folder(home):
+    return os.path.join(home.root, ".claude", "skills", "hub-key_store")
+
+
+CURL = """#!/bin/sh
+printf '%s\\n' "$@" > curl-words
+cat | tee curl-input
+"""
+WEATHER = """#!/bin/sh
+echo "$1 ${WEATHER_API_KEY:-none} ${API_TOKEN:-none}"
+"""
+
+
+def test_every_command_in_the_skill_works_as_the_skill_says(home):
+    with given("hub is installed, the project has weather.sh, and curl shows what it is given"):
+        home.install()
+        for path, text in ((os.path.join(home.work, "weather.sh"), WEATHER),
+                           (os.path.join(home.root, "tools", "curl"), CURL)):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as handle:
+                handle.write(text)
+            os.chmod(path, 0o755)
+        home.env["PATH"] = os.path.join(home.root, "tools") + os.pathsep + home.env["PATH"]
+
+    with when("a chat reads the skill that came with the part"):
+        with open(os.path.join(skill_folder(home), "SKILL.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        key_list, store_line, run, run_renamed, run_curl = re.findall(r"```sh\n(.*)\n```", text)
+        mark = f"[{NAME} hidden]"
+
+    def chat(command):
+        return home.run(["bash", "-c", command], check=False)
+
+    with then("its list shows no key, and the command stops with the same store line as the skill"):
+        assert "No key is stored" in chat(key_list).stdout and store_line in chat(key_list).stdout
+        missing = chat(run)
+        assert missing.returncode == 125 and missing.stderr.endswith(f"in your own Terminal with {store_line}\n")
+    with when("the user runs the store line in their own Terminal and pastes the key"):
+        terminal = Terminal(home, ["bash", "-c", store_line])
+        terminal.wait_for(PROMPT)
+        terminal.type(KEY + "\r")
+        assert terminal.end() == 0
+    with then("the list has the name, and a second run says how to delete the stored key first"):
+        assert chat(key_list).stdout.startswith(f"{NAME}  stored ")
+        again = Terminal(home, ["bash", "-c", store_line])
+        assert again.end() == 1 and DELETE + NAME in again.shown
+    with and_("the script gets the key under its own name, or under the other one"):
+        assert chat(run).stdout == f"today {mark} none\n" and chat(run_renamed).stdout == f"today none {mark}\n"
+    with and_("curl gets it through the pipe as one header, and not in its words"):
+        assert chat(run_curl).stdout == f"Authorization: Bearer {mark}\n"
+        with open(os.path.join(home.work, "curl-input")) as handle:
+            assert handle.read() == f"Authorization: Bearer {KEY}\n"
+        with open(os.path.join(home.work, "curl-words")) as handle:
+            assert handle.read().split() == ["-sS", "-H", "@-", "https://api.example.com/today"]
+    with and_("the variable is empty when the chat's own shell fills it in, as the skill warns"):
+        bare = f'"${NAME}"'
+        assert f"Never write a bare `{bare}` after the `--`" in text
+        assert chat(run.replace("today", bare)).stdout == f" {mark} none\n"
+    with and_("the one rule it proposes is the whole command, and the open rule is there only as a warning"):
+        assert re.findall(r"`Bash\((.*?)\)`", text) == [run]
+        assert re.findall(r"(\w+ \w+) `[^`]*with-key \*", text) == ["Never propose"]
+    with and_("it names no other command of the step and no option, because there is none"):
+        assert set(re.findall(r"(?:`|hub_switch\.py )key (\w+)", text)) == {"list"}
+        assert re.findall(r"--\w+", text) == []
 
 
 def load_with_key():
