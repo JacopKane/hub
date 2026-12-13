@@ -23,6 +23,13 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             the box, as Claude Code 2.1 draws it. "above" puts it in a spinner line above
                             the box, as older versions drew it. "none" draws no busy line at all, as when a
                             narrow terminal cuts that line short, while the listing still says busy
+    status/<name>.own-work  work the chat started itself, such as "3 shells". While the file is there, the listing
+                            says busy even after the turn has ended, and the screen looks as Claude Code 2.1.346
+                            draws it: a line above the box says whether the turn runs or is done, the footer
+                            counts the work, and the /exit menu takes the footer's place
+    status/<name>.footer-cut  the number of characters of that footer a narrow terminal shows
+    status/<name>.wakes     with own-work, /exit in the box starts a new turn, as a shell that ends just then does.
+                            Its text is the line that turn draws, such as a reply that streams with no spinner
     status/<name>.esc-lag   seconds the chat stays busy after an Esc that ends its turn
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
@@ -166,7 +173,23 @@ def draw(name, text):
     else:
         lines += [read(name + ".note"), ""] if read(name + ".note") else []
         lines += ["✻ Working… (esc to interrupt)", ""] if busy_line == "above" else []
+        own_work = read(name + ".own-work")
+        if own_work:
+            lines += ["✻ Cooked for 2m 5s · done 19:54 · " + own_work + " still running", ""]
+            turn = [read(name + ".wakes")] if read(name + ".wakes") else [
+                "⏺ Background command completed", "✢ Stewing… (12s · ↓ 1.2k tokens)"]
+            lines += turn if status == "busy" else []
+            lines += ["1 hub ── ● " + name + " 1/3 ──", "● CI wait · " + name]  # hub's band, right above the box
         lines += [RULE, f"{PROMPT} {text}", RULE]
+        if own_work:
+            footer = (f"  ⏵⏵ auto mode on · {own_work}{' · esc to interrupt' if status == 'busy' else ''}"
+                      " · ← 2 agents · ↓ to manage")
+            width = int(read(name + ".footer-cut") or len(footer))
+            footer = footer if len(footer) <= width else footer[:width - 1] + "…"
+            lines += ["  ❯ /exit      Exit the CLI", "    /export    Export the chat"] if text == "/exit" else [footer]
+            sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
+            sys.stdout.flush()
+            return status
         footer = "✻ Working (esc to interrupt)" if busy_line == "below" else "? for shortcuts"
         if read(name + ".footer"):
             footer += f" · {read(name + '.footer')}"
@@ -208,6 +231,7 @@ def interactive(words):
     descriptor = sys.stdin.fileno()
     saved = termios.tcgetattr(descriptor)
     tty.setraw(descriptor)
+    turn = "idle"  # the listing's status can stay busy after the turn, so the turn is kept on its own
     idle_at = None  # when an Esc that ended a busy turn lets the chat go idle
     try:
         while True:
@@ -215,10 +239,10 @@ def interactive(words):
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("idle")
                 idle_at = None
-            was = row["status"]
-            row["status"] = draw(name, text)
+            was, turn = turn, draw(name, text)
+            row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
-            if was == "busy" and row["status"] != "busy":
+            if was == "busy" and turn != "busy":
                 turn_end(session, name)
             ready, _, _ = select.select([descriptor], [], [], 0.2)
             if not ready:
@@ -244,6 +268,9 @@ def interactive(words):
                         event("interrupted", name=name, session=session)
                 elif character >= " ":
                     text += character
+                    if text == "/exit" and os.path.exists(os.path.join(FOLDER, "status", name + ".wakes")):
+                        with open(os.path.join(FOLDER, "status", name), "w") as handle:
+                            handle.write("busy")
     finally:
         termios.tcsetattr(descriptor, termios.TCSADRAIN, saved)
 

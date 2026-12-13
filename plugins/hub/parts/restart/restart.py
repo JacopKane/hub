@@ -27,7 +27,10 @@ answered ready. A chat is stopped only when it is idle with nothing to
 lose: no open question or dialog, no text in its input box, no background
 work it did not release, and the same process and tab the plan saw. /exit
 is typed without Return first, and Return comes only when the box holds
-exactly /exit; anything else is taken back. Each stopped chat comes back in
+exactly /exit; anything else is taken back. The listing says busy for a chat
+whose own shell still runs, also after its turn. Such a chat in a terminal is
+stopped only when it released that work and its screen shows that the turn is
+over (turn_over). Each stopped chat comes back in
 its own pane or tab, or in the background, under its own name and flags.
 A chat that comes back under another name gets /rename, but only at an
 idle prompt, since Return in a dialog would pick its default. Every other chat is held untouched, and the report names it with its
@@ -232,7 +235,18 @@ DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ 
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
 # A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
-JOBS = re.compile(r"(?<!← )\b\d+ (shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
+JOBS = re.compile(r"(?<!← )\b\d+ (background )?(shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
+# The marks that open a message, a reply, a tool call or the line about the turn. A quote of one in a reply is indented.
+# Claude Code opens replies and tool calls with ⏺ on macOS and with ● elsewhere.
+MARK = re.compile(r"[❯›∷⏺●·✢✳✶✻✽*]\s")
+# The title row of hub's band, which sits right above the input box, such as "1 hub ── ● WEB 1/3".
+# The rows under it list the board, and a busy task there starts with ● too.
+BAND_TITLE = re.compile(r"\d+ hub ──")
+BAND_BUSY = "●"
+# Claude Code's line once a turn is over while its own work goes on, such as
+# "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running".
+TURN_DONE = re.compile(r"[·✢✳✶✻✽*] \S+ for .+ · done .+ still running$")
+FOOTER_END = "↓ to manage"  # comes after the place of "esc to interrupt" in the footer of a chat with work of its own
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 POPUP = re.compile(r"Heads up|side agent|You should know", re.I)  # pop-up and side-note lines kept before a stop
 PROGRESS_TITLE = "Claude restart"  # a progress file holding a record with another title is never written over
@@ -392,6 +406,31 @@ def screen_state(screen):
     if JOBS.search(footer):
         return "jobs"
     return "idle"
+
+
+def turn_over(screen):
+    """Whether the screen proves that the turn is over and only the chat's own work goes on.
+
+    Two signs must agree. The last mark above the input box is the done line,
+    which Claude Code draws after the Stop hooks and which names the work. The
+    footer counts the work and shows FOOTER_END, so a narrow terminal did not
+    cut "esc to interrupt" off it. Once /exit is typed its menu covers the
+    footer, so the done line decides alone.
+    """
+    lines = tail(screen, 200)
+    start = box_start(lines)
+    if start is None:
+        return False
+    above = lines[:start]
+    band = max((index for index, line in enumerate(above) if BAND_TITLE.match(line)), default=start)
+    marks = [line for index, line in enumerate(above)
+             if MARK.match(line) and not (index > band and line.startswith(BAND_BUSY))]
+    if not marks or not TURN_DONE.match(marks[-1]):
+        return False
+    if input_text(screen) == "/exit":
+        return True
+    footer = "\n".join(lines[-3:])
+    return bool(JOBS.search(footer)) and FOOTER_END in footer and "esc to interrupt" not in footer
 
 
 def jobs_named(screen):
@@ -921,7 +960,7 @@ class Run:
         status = now.get("status")
         if status == "waiting":
             return DIALOG_OPEN
-        if status == "busy":
+        if status == "busy" and not self.only_released_work(row):
             return "busy"
         if row["kind"] == "background":
             return background_why(now, row["jobs_may_stop"])
@@ -955,6 +994,13 @@ class Run:
         if state == "jobs" and not row["jobs_may_stop"]:
             return JOBS_RUN
         return None
+
+    @staticmethod
+    def only_released_work(row):
+        """Whether a chat listed busy is so only for work it said may stop. A background chat has no screen that
+        could prove it."""
+        return row["kind"] == "interactive" and row["jobs_may_stop"] and \
+            turn_over(terminal.screen(row["location"]))
 
     def wait_safe(self, row, end):
         """None when a chat other than the caller may be stopped now, else why not, once waiting can not help."""

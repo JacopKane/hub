@@ -1016,6 +1016,60 @@ def test_typed_text_does_not_hide_background_work_from_the_calling_chat(world):
         assert "/exit" not in world.screen("HUB")
 
 
+def test_a_chat_listed_busy_for_work_it_released_is_stopped_only_once_its_turn_is_over(world):
+    chats = ("WEB", "API", "DOCS", "LOBBY", "MAIL", "HUB")
+    with given("six chats whose own work still runs, so the listing says busy for each, also after its turn"):
+        for name in chats:
+            world.status(name, "4 background tasks" if name == "WEB" else "3 shells", ".own-work")
+            world.start(name, "tmux")
+            wait_for(lambda name=name: (world.row(name) or {}).get("status") == "busy", f"{name} to be listed busy")
+        before = {name: world.record(name)["pid"] for name in chats}
+    with and_("WEB's turn is over, API is in the middle of one, DOCS did not release its shells, LOBBY's terminal "
+              "cuts the footer before the place of esc to interrupt, and MAIL and HUB wake up while /exit is typed, "
+              "one by a message and one with a reply that streams with no spinner"):
+        world.status("API", "busy")
+        world.status("LOBBY", "32", ".footer-cut")
+        world.status("MAIL", "› Message from WEB", ".wakes")
+        world.status("HUB", "● The build is done.", ".wakes")
+        wait_for(lambda: "esc to interrupt" in world.screen("API"), "API's turn on its screen")
+        wait_for(lambda: "3 shells · …" in world.screen("LOBBY"), "LOBBY's cut footer")
+    with when("each answers ready, all but DOCS with --jobs-may-stop, and the restart runs"):
+        for name in chats:
+            world.answer(name, "ready", *(() if name == "DOCS" else ("--jobs-may-stop",)))
+        started, report, results = world.run_to_end("--wait", "0.05")
+    with then("WEB is restarted"):
+        assert results["WEB"] == "back"
+        assert touched(world, "WEB") == ["stop", "resume"]
+    with and_("API, DOCS and LOBBY are held, and no key reached them"):
+        for name in ("API", "DOCS", "LOBBY"):
+            assert results[name] == "HELD, not restarted: busy", name
+            assert world.record(name)["pid"] == before[name] and world.box(name) == ["❯"], name
+    with and_("MAIL and HUB got no Return, and /exit was taken back from each box"):
+        for name in ("MAIL", "HUB"):
+            assert results[name].startswith("HELD") and "(busy); /exit was taken back" in results[name], name
+            assert touched(world, name) == [] and world.record(name)["pid"] == before[name], name
+            assert world.box(name) == ["❯"], name
+
+    with given("API and HUB are each in the middle of a turn, and release their shells for a shutdown"):
+        os.unlink(os.path.join(world.chats, "status", "HUB.wakes"))
+        wait_for(lambda: "esc to interrupt" in world.screen("HUB"), "HUB's turn on its screen")
+        for name in ("API", "HUB"):
+            world.answer(name, "ready", "--for", "shutdown", "--jobs-may-stop")
+    with when("HUB starts the shutdown, which waits for API until its turn ends and then for HUB"):
+        begun = world.begin("--only", "API,HUB", "--caller", SESSIONS["HUB"], "--wait", "1", verb="shutdown")
+        wait_for(lambda: "API: waiting, busy" in run_log(begun), "the run to look at API")
+        assert touched(world, "API") == []
+        end_turn(world, "API")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
+        assert touched(world, "HUB") == []
+        end_turn(world, "HUB")
+        started, report, results = world.finish(begun)
+    with then("both were stopped after their turns, although the listing said busy to the end"):
+        assert results["API"].startswith("stopped, not resumed"), results
+        assert results["HUB"].startswith("stopped last (the calling chat), not resumed"), results
+        assert touched(world, "API") == ["stop"] and touched(world, "HUB") == ["stop"]
+
+
 def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
     with given("DOCS runs in an iTerm tab, HUB in tmux calls the restart, and WEB is busy"):
         for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):
