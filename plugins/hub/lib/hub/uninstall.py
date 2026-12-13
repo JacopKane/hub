@@ -20,6 +20,9 @@ Then it removes hub's plugins with `claude plugin uninstall`, or prints that
 command when the claude program is missing or fails. The last lines name each
 kept folder with the command that deletes it, then the plugin removal.
 
+Keys the user stored stay in the keychain. uninstall prints the line that
+deletes each one without hub, also when the key store is off.
+
 Before it removes anything it writes a mark, uninstalled.json, that names
 this copy of hub. While the mark names the copy in place, every hook does
 nothing and apply changes nothing, so a session start or a tool call can not
@@ -104,6 +107,18 @@ def restore_keys(lines):
     self_update.restore(lines)
 
 
+def key_lines():
+    """How to delete each stored key without hub. It loads the key store only when a key was ever stored."""
+    script = os.path.join(files.PARTS_DIR, "key_store", "key_items.py")
+    if not os.path.exists(files.state_path("key-names.json")) or not os.path.exists(script):
+        return []
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hub_part_key_store_key_items", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.delete_lines()
+
+
 def kept_names():
     from . import tree as tree_module
     names = {HELD, MARK}
@@ -138,6 +153,7 @@ def run():
         for part in parts:
             if part.id in running and part.data.get("when_switched"):
                 lines += switched.run(part, "off")
+        stored_keys = key_lines()
         keep = kept_names()
         state = files.state_dir()
         for name in sorted(os.listdir(state)):
@@ -166,5 +182,6 @@ def run():
         if os.path.exists(old_held):
             lines.append(f"  to delete the files an earlier hub held for you: rm -rf {shlex.quote(old_held)}")
         lines.append(f"  to delete the state folder of an earlier hub: rm -rf {shlex.quote(old_state)}")
+    lines += stored_keys
     remove_plugins(lines)
     return lines

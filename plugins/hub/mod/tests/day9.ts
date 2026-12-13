@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 31,
-    "parts_total": 33,
+    "parts_on": 32,
+    "parts_total": 34,
     "start_text": 11802
   },
   "strip": [
@@ -684,8 +684,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 3,
-      "parts_total": 3,
+      "parts_on": 4,
+      "parts_total": 4,
       "parts": [
         {
           "id": "brew_update",
@@ -701,6 +701,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "key_store",
+          "name": "key_store",
+          "depth": 0,
+          "does": "Keeps the user's keys in the macOS keychain and gives one to a command, so a chat sees only its name.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": true,
           "stage": null,
           "children": []
         },

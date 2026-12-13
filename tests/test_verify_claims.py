@@ -123,11 +123,22 @@ def test_a_check_older_than_a_restart_a_push_or_the_coordinators_own_start_is_st
     with then("the fresh check passes, and the push makes it stale"):
         assert shown(fresh) == ""
         assert shown(pushed) == notice(home, DELETE_CLAIM, "API ran a push at 14:20")
+    for minute, start, command, kind in (("22", "~/.local", "git push origin fix", "push"),
+                                         ("24", '"$HOME"/.local', "gh pr merge 12", "merge")):
+        with when(f"LOBBY checks again, then API runs {command} with a stored key"):
+            at(home, f"14:{int(minute) - 1}")
+            chats.tool("LOBBY", "Bash", {"command": "gh pr view 12"})
+            at(home, f"14:{minute}")
+            chats.tool("API", "Bash", {"command": f"{start}/state/claude-hub/with-key GITHUB_TOKEN=WORK -- {command}"})
+            changed = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: gh pr view 12"))
+        with then("it makes the check stale like the bare command"):
+            assert shown(changed) == notice(home, DELETE_CLAIM, f"API ran a {kind} at 14:{minute}")
     with when("LOBBY asks API by message at 14:25, and API then runs commands that only mention a push"):
         at(home, "14:25")
         chats.tool("LOBBY", "SendMessage", {"to": "API", "message": "Is the worktree still needed?"})
         at(home, "14:30")
-        for command in ("git merge-base main fix", 'echo "git push"', "cat <<EOF > notes.md\ngit push\nEOF"):
+        for command in ("git merge-base main fix", 'echo "git push"', "with-key WORK -- echo git push", "with-key WORK",
+                        "cat <<EOF > notes.md\ngit push\nEOF"):
             chats.tool("API", "Bash", {"command": command})
         messaged = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: API"))
     with then("the message to API counts as the check, since API has not started, merged or pushed since"):

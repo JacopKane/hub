@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "key_store",
+  "family": "tools",
+  "kind": "skill",
+  "default": "on",
+  "runs_in": ["claude_code"],
+  "keeps_on_uninstall": ["key-names.json"],
+  "commands": {
+    "key": {"script": "key_cli.py", "does": "the names of the stored keys, with key list"}
+  },
+  "does": "Keeps the user's keys in the macOS keychain and gives one to a command, so a chat sees only its name."
+}

@@ -35,6 +35,7 @@ CHECKS_KEPT = 50
 SEPARATORS = frozenset([";", ";;", "&", "&&", "|", "||", "|&", "(", ")"])
 GIT_OPTIONS_WITH_VALUE = frozenset(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+WITH_KEY = frozenset(["with-key", "with_key.py"])  # the key store's program, which runs the command after its --
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 
@@ -182,7 +183,7 @@ def git_subcommand(words):
 
 
 def change_kind(command):
-    """"merge" or "push" when the command runs git merge, git push or gh pr merge, else None.
+    """"merge" or "push" when the command runs git merge, git push or gh pr merge, also behind with-key, else None.
 
     git merge-base, an echo of the words and a heredoc body do not count. A command that does not parse
     counts as nothing, since the shell would refuse it too.
@@ -194,6 +195,8 @@ def change_kind(command):
     for words in commands:
         while words and ASSIGNMENT.match(words[0]):
             words = words[1:]
+        if words and os.path.basename(words[0]) in WITH_KEY:
+            words = words[words.index("--") + 1:] if "--" in words else []
         if not words:
             continue
         program = os.path.basename(words[0])

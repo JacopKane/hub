@@ -26,7 +26,7 @@ import re
 import subprocess
 import traceback
 
-from hub import files, links
+from hub import claims, files, links
 
 PART = "setup_guard"
 CHECK = f"{PART}.check"
@@ -268,7 +268,7 @@ def heredoc_of_cat(segments):
 # The walk over the segments: cd moves the folder, and each git add, commit, push or gh pr create becomes a step.
 
 def command_words(words):
-    """The words from the real command on, after assignments and words such as env, command or {."""
+    """The words from the real command on, after assignments, words such as env, command or {, and with-key ... --."""
     index = 0
     while index < len(words):
         word = words[index]
@@ -280,6 +280,9 @@ def command_words(words):
             while index < len(words) and (words[index].value or "").startswith("-"):
                 index += 1
             continue
+        elif os.path.basename(word.value or word.raw.strip("\"'")) in claims.WITH_KEY:
+            while index < len(words) and words[index].value != "--":
+                index += 1
         elif word.value not in PREFIX_WORDS:
             return words[index:]
         index += 1
