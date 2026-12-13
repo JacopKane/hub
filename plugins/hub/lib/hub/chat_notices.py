@@ -8,6 +8,8 @@ still arrives. The files are <state>/chat_notices/<session id>.jsonl.
 
 A notice left with a mark may also go out when the chat's reply ends: the
 dispatcher takes the marked ones at Stop (take_marked) and leaves the rest.
+Reminders of what is off because of a bug become one when the chat takes them,
+with what is still off then (bug_reminder.py).
 """
 import json
 import os
@@ -19,6 +21,7 @@ from . import files
 FOLDER = "chat_notices"
 EVENTS = ("SessionStart", "UserPromptSubmit")
 AT_STOP = "at_stop"  # the mark of a notice that may also go out when the chat's reply ends
+BUG_REMINDER = "bug_reminder"
 SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -78,7 +81,17 @@ def joined(entries):
 
 def take(session):
     """Every notice kept for the chat, oldest first, joined; and none of them is handed over twice."""
-    return joined(take_entries(session))
+    entries = take_entries(session)
+    reminders = [entry["text"] for entry, _ in entries if entry.get("mark") == BUG_REMINDER]
+    if not reminders:
+        return joined(entries)
+    from . import bug_reminder
+    try:
+        reminder = bug_reminder.line_at_delivery()
+    except Exception:  # noqa: BLE001  the entries are taken already, so an older line is better than none
+        reminder = reminders[-1]
+    others = joined([(entry, line) for entry, line in entries if entry.get("mark") != BUG_REMINDER])
+    return "\n\n".join(text for text in (others, reminder) if text)
 
 
 def take_marked(session, mark):

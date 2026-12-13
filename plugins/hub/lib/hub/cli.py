@@ -64,6 +64,9 @@ def parser(extra):
     for name in ("on", "off"):
         command = commands.add_parser(name, help=f"switch a flag {name}")
         command.add_argument("flag")
+        if name == "off":
+            command.add_argument("--because-of-bug", metavar="WHAT_WENT_WRONG", default="",
+                                 help="the bug that made the user switch it off, so hub reminds them after an update")
         add_scope(command)
         command.add_argument("--json", action="store_true")
     command = commands.add_parser("set", help="set a flag to a value, or a list flag to its values")
@@ -280,7 +283,8 @@ def main(argv=None):
             else:
                 value = "off" if args.command == "off" else changes.on_value(node)
             notes = []
-            line = changes.set_flag(args.flag, value, scope=args.scope, notes=notes, ordered=True)
+            line = changes.set_flag(args.flag, value, scope=args.scope, notes=notes, ordered=True,
+                                    bug=getattr(args, "because_of_bug", ""))
             if node.stage == tree_module.BETA and resolve.is_on(node, value):
                 notes.insert(0, tree_module.BETA_NOTE.format(part=node.part.id))
             changed(args, line, notes, args.flag)

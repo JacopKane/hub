@@ -146,12 +146,17 @@ def change_refusal(hook_input, flags, command):
 # lowering the guard: only the user's own step, or the chat that speaks for the user with their newest words
 
 SWITCH_PROGRAM = "hub_switch.py"
-SWITCH_OPTIONS_WITH_VALUE = frozenset(["--scope"])
+SWITCH_OPTIONS_WITH_VALUE = ("--scope", "--because-of-bug")
 NAMES_GUARD = re.compile(r"state[\s_-]*files?(?![a-z])", re.IGNORECASE)
 
 
 def guard_flag(flag_id):
     return isinstance(flag_id, str) and (flag_id == PART or flag_id.startswith(PART + "."))
+
+
+def takes_value(argument):
+    """Whether the next word is this option's value. The step takes a shortened option too, such as --because."""
+    return len(argument) > 2 and any(option.startswith(argument) for option in SWITCH_OPTIONS_WITH_VALUE)
 
 
 def switch_words(words):
@@ -160,7 +165,7 @@ def switch_words(words):
         if os.path.basename(word) == SWITCH_PROGRAM:
             plain, rest = [], iter(words[index + 1:])
             for argument in rest:
-                if argument in SWITCH_OPTIONS_WITH_VALUE:
+                if takes_value(argument):
                     next(rest, None)
                 elif not argument.startswith("-"):
                     plain.append(argument)

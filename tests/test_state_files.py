@@ -350,6 +350,8 @@ def test_no_topic_chat_no_agent_and_no_coordinator_without_the_users_words_turns
     lowering = {
         "off": switch("off", "state_files"),
         "off a child, with options": switch("off", "--scope", "user", "state_files.check", "--json"),
+        "off with a bug first": {"command": f'{STEP} off --because-of-bug "it blocks" state_files'},
+        "off with a shortened option": {"command": f'{STEP} off --because "it blocks" state_files'},
         "set to off": switch("set", "state_files", "off"),
         "set a child to off, chained": {"command": f"cd ~ && {STEP} set state_files.check off --local"},
         "undo by id": switch("undo", guard_on),

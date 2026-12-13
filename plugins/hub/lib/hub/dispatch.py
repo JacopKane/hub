@@ -20,7 +20,8 @@ when two copies of the plugin load, waits for the first, returns its stored
 answer and logs nothing. When the first still holds the call's lock after
 CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
 SessionStart it also does its own work, see session_start, and tells the user
-once that hub updates itself, see with_update_line. An error goes to
+once that hub updates itself, and after an update which flags are still off
+because of a bug, see with_update_lines. An error goes to
 errors.log in the state folder. When hub can not store an answer, that answer still counts. After any other
 error the hook gives no answer, so every call runs and a broken hub never stops work.
 """
@@ -252,14 +253,19 @@ def with_notices(result, notices):
     return result
 
 
-def with_update_line(result):
-    """The answer with the line that says hub updates itself, after the parts' lines for the user (self_update.py)."""
-    from hub import self_update  # apply loads it anyway; this only keeps dispatch itself light
-    line = self_update.take_line()
-    if not line:
+def with_update_lines(result, hook_input):
+    """The answer with hub's own lines for the user after the parts' lines: that hub updates itself (self_update.py),
+    and what is still off because of a bug after an update (bug_reminder.py)."""
+    from hub import bug_reminder, self_update  # only a chat start needs them, so dispatch itself stays light
+    lines = [self_update.take_line()]
+    try:
+        lines.append(bug_reminder.take_line(hook_input.get("session_id"), hook_input.get("cwd")))
+    except Exception:  # noqa: BLE001  a reminder never costs the chat the answers of the parts
+        log_error()
+    if not any(lines):
         return result
     result = dict(result or {})
-    result["notice"] = "\n".join(part for part in (result.get("notice"), line) if part)
+    result["notice"] = "\n".join(part for part in (result.get("notice"), *lines) if part)
     return result
 
 
@@ -292,7 +298,7 @@ def run(event, hook_input, tool="claude_code"):
     try:
         result = answer_for(event, hook_input, tool)
         if event == "SessionStart" and tool == "claude_code" and not hook_input.get("agent_id"):
-            result = with_update_line(result)
+            result = with_update_lines(result, hook_input)
         return with_handover(with_notices(result, notices), marked)
     except Exception:
         if notices:  # the error answer has no room for them, so they wait for the next hook
