@@ -30,6 +30,9 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.footer-cut  the number of characters of that footer a narrow terminal shows
     status/<name>.wakes     with own-work, /exit in the box starts a new turn, as a shell that ends just then does.
                             Its text is the line that turn draws, such as a reply that streams with no spinner
+    status/<name>.next-turn  seconds after which the chat starts a new turn by itself once its Stop hook ran, as
+                            when another Stop hook wakes it. It works once
+    status/<name>.hook-lag  seconds between the moment the chat is idle in the listing and its Stop hook
     status/<name>.esc-lag   seconds the chat stays busy after an Esc that ends its turn
     status/<name>.resume-fails  a `--resume` of that chat prints "No conversation found"
                             and exits 1 at once, so it never comes back
@@ -233,17 +236,29 @@ def interactive(words):
     tty.setraw(descriptor)
     turn = "idle"  # the listing's status can stay busy after the turn, so the turn is kept on its own
     idle_at = None  # when an Esc that ended a busy turn lets the chat go idle
+    hook_at = None  # when the Stop hook of a turn that ended runs
+    wake_at = None  # when a new turn starts by itself after one that ended
     try:
         while True:
             if idle_at is not None and time.time() >= idle_at:
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("idle")
                 idle_at = None
+            if wake_at is not None and time.time() >= wake_at:
+                with open(os.path.join(FOLDER, "status", name), "w") as handle:
+                    handle.write("busy")
+                wake_at = None
             was, turn = turn, draw(name, text)
             row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
             if was == "busy" and turn != "busy":
+                hook_at = time.time() + float(read(name + ".hook-lag") or 0)
+            if hook_at is not None and time.time() >= hook_at:
+                hook_at = None
                 turn_end(session, name)
+                if read(name + ".next-turn"):
+                    wake_at = time.time() + float(read(name + ".next-turn"))
+                    os.unlink(os.path.join(FOLDER, "status", name + ".next-turn"))
             ready, _, _ = select.select([descriptor], [], [], 0.2)
             if not ready:
                 continue

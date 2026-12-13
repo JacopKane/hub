@@ -836,6 +836,15 @@ def end_turn(world, name):
     return time.time()
 
 
+def end_turn_and_wake(world, name):
+    """Let the chat's turn end, and let a new one start by itself a second later, well inside the settle window.
+
+    The chat wakes itself. Setting it busy from here would come too late on a slow machine."""
+    world.status(name, "1", ".next-turn")
+    end_turn(world, name)
+    wait_for(lambda: (world.row(name) or {}).get("status") == "busy", f"{name} to wake")
+
+
 def touched(world, name):
     """The stop, sent and resume events of a chat."""
     return [line["event"] for line in world.events() if line["event"] in ("stop", "sent", "resume")
@@ -844,6 +853,7 @@ def touched(world, name):
 
 def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(world):
     pending = os.path.join(world.home.state, "restart", "pending")
+    world.home.env["HUB_RESTART_SETTLE"] = "6"
     with given("HUB runs busy in tmux, and an earlier run that died left a turn-end mark and a waiting file"):
         world.start("HUB", "tmux")
         set_busy(world, "HUB")
@@ -857,7 +867,7 @@ def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(w
         os.utime(stale, (time.time() - 600, time.time() - 600))
         hub_pid = world.record("HUB")["pid"]
     with when("HUB starts a restart of itself"):
-        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1.9")
         wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
     with then("the old marks are gone, the run waits for HUB's turn, and nothing reached HUB"):
         assert sorted(os.listdir(pending)) == [SESSIONS["HUB"] + ".json"]
@@ -866,9 +876,8 @@ def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(w
         assert touched(world, "HUB") == []
 
     with when("HUB's turn ends, and another hook wakes it within the settle window"):
-        end_turn(world, "HUB")
-        set_busy(world, "HUB")
-        time.sleep(3)
+        end_turn_and_wake(world, "HUB")
+        time.sleep(7)
     with then("the turn end was marked, but HUB woke up, so no key reached it"):
         assert os.path.exists(stale)
         assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid

@@ -73,10 +73,11 @@ Stop hook check to write restart/pending/<session>.turn_end. After a turn
 end, the chat must stay safe to stop for HUB_RESTART_SETTLE seconds, since a
 hook can wake it at once. Busy, a dialog or typed text means not now, and it
 is tried again at its next turn end. Background work of its own holds it at
-once. Until its first turn end it is checked the old way, every poll, and
-after that also when no turn has ended for HUB_RESTART_RECHECK seconds. When
-any step failed, the calling chat is held, so it stays up to deal with the
-failure; if it exited by hand, it is resumed in its tab all the same.
+once. Until its first turn end it is checked every poll, with the same
+seconds of quiet before a stop, and after that also when no turn has ended
+for HUB_RESTART_RECHECK seconds. When any step failed, the calling chat is
+held, so it stays up to deal with the failure; if it exited by hand, it is
+resumed in its tab all the same.
 
 So a caller that can not go quiet is not deferred forever, the wait escalates.
 Up to restart.force_after_minutes it waits the full settle hold. After that it
@@ -1804,6 +1805,9 @@ class Run:
                 handled, checked = (mark if turn else handled), time.time()
                 forcing = time.time() >= force_at
                 why = self.caller_why(row) if polling else self.settle(row, forcing)
+                if polling and why is None:
+                    # It may be idle only because its first turn end is not marked yet, and a hook can still wake it.
+                    why = self.settle(row, forcing)
                 if why is None:
                     why = self.save_and_check(row)
                     why = KEPT if why is None and self.kept(row) else why

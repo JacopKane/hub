@@ -25,7 +25,7 @@ import pytest
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_restart import World, end_turn, run_log, set_busy, touched, wait_for  # noqa: F401
+from test_restart import World, end_turn, end_turn_and_wake, run_log, set_busy, touched, wait_for  # noqa: F401
 from test_restart_resume import a_row, make_run
 
 
@@ -52,16 +52,18 @@ def interrupts(world, started):
 # rung 1: with force off, a caller rewoken inside the settle hold is held, and the user is told
 
 def test_without_force_a_caller_rewoken_in_its_settle_window_is_held(world):
+    world.home.env["HUB_RESTART_SETTLE"] = "6"
     with given("HUB runs busy in tmux, with the force and hard-interrupt rungs turned off"):
         world.start("HUB", "tmux")
         set_busy(world, "HUB")
         hub_pid = world.record("HUB")["pid"]
+    with and_("the listing shows HUB idle a second before its Stop hook marks the turn end"):
+        world.status("HUB", "1", ".hook-lag")
     with when("HUB restarts itself, its turn ends, and another hook wakes it within the settle window"):
         begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.1",
                             "--force-after", "999", "--hard-interrupt-after", "999")
         wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at busy HUB")
-        end_turn(world, "HUB")
-        set_busy(world, "HUB")
+        end_turn_and_wake(world, "HUB")
         started, report, results = world.finish(begun)
     with then("the boundary was missed inside the hold, so HUB stays up and is held, and nothing reached it"):
         assert results["HUB"].startswith("HELD")
