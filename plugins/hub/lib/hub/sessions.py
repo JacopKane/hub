@@ -35,6 +35,7 @@ LISTING_SECONDS = 3  # how long one listing answers every hook
 LISTING_TIMEOUT = 1.5
 DOCTOR_LOG = "doctor.log"
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
+PRINT_FLAG = re.compile(r"--print|-c*p[cdnrw]*")  # -p also joined with claude's other short flags, such as -pc
 SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -140,6 +141,14 @@ def chat_process():
             continue
         return pid, info
     return None, None
+
+
+def is_print_run(arguments):
+    """Whether a process's arguments, program first, are those of a claude -p run, where nobody types or reads.
+
+    On macOS, ps gives the arguments as one text, so a prompt with -p as a word of its own counts too."""
+    program, *rest = arguments or [""]
+    return os.path.basename(program) == "claude" and any(PRINT_FLAG.fullmatch(word) for word in rest)
 
 
 # records

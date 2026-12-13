@@ -12,8 +12,9 @@ keys.py). Setup's own apply turns remote_control on over a false the user
 set earlier, and keeps that false to put back. An opt-out variable still
 turns it off there. So does a false the user set after they switched the
 part by hand in hub. It resolves
-every flag, makes and removes the links and built copies, sets outputStyle
-while hub_style runs, and while remote_control runs sets remoteControlAtStartup
+every flag, makes and removes the links and built copies, turns on Claude Code's
+auto-update for hub's marketplace while self_update runs (see self_update.py),
+sets outputStyle while hub_style runs, and while remote_control runs sets remoteControlAtStartup
 to true and attribution.sessionUrl to false, so commits and pull requests
 carry no claude.ai session link (see keys.py). It writes the slot
 files and cost.json, marks the parts of the hook groups that start Python
@@ -36,6 +37,7 @@ A copy that an update replaced never builds either. Claude Code writes
 .orphaned_at into the old copy's folder, while chats started before the
 update keep running its hooks. Its run returns one line and marks
 resolved.json stale. Its hooks get the flags resolved in memory, as above.
+In both kinds of old copy an on or off of self_update still counts at once.
 When no current copy has built yet, the files stay as they are.
 
 After the step's uninstall, apply changes nothing until a new copy of hub is
@@ -54,7 +56,7 @@ import os
 import re
 import shutil
 
-from . import files, keys, links, newest, resolve, settings, slots, tree as tree_module, uninstall
+from . import files, keys, links, newest, resolve, self_update, settings, slots, tree as tree_module, uninstall
 
 APPLIES = "applies.jsonl"
 COST = "cost.json"
@@ -111,16 +113,23 @@ def setup_run():
         in_setup = False
 
 
-def run(tree=None):
+def run(tree=None, ordered=None, answered=False):
+    """Returns the lines for the user.
+
+    ordered is the flag the user has just said to turn on or set, if any. answered is whether they read the lines
+    in the answer to a change they asked for.
+    """
     if uninstall.is_out():
         return [uninstall.OUT]
-    if replaced():
+    was_replaced = replaced()
+    newer = None if was_replaced else newest.newer_build()
+    if was_replaced or newer:
         mark_stale()
-        return [REPLACED_LINE]
-    newer = newest.newer_build()
-    if newer:
-        mark_stale()
-        return [newest.left_alone_line(newer)]
+        lines = [REPLACED_LINE if was_replaced else newest.left_alone_line(newer)]
+        if ordered == self_update.PART:
+            self_update.turn_on(lines, in_setup, ordered=True, answered=answered)
+        self_update.obey_off(lines)
+        return lines
     uninstall.clear_old_mark()
     from . import old_jobs, switched  # only an apply needs them, not every hook that loads this module
     lines = []
@@ -131,12 +140,15 @@ def run(tree=None):
         held.add(REMOTE_KEY)
     if keys.stand_down(BREW_KEY, "1", BREW_PART, lines, BREW_OPT_OUT):
         held.add(BREW_KEY)
+    updates_ordered = ordered == self_update.PART
+    own_updates = self_update.stand_down(lines, updates_ordered)
     tree = tree or tree_module.load(files.PARTS_DIR)
     data = resolve.apply(tree, write=False)
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
     set_brew_update(data, lines, held)
+    self_update.follow(data, lines, own_updates, self_update.PART in ran_before, in_setup, updates_ordered, answered)
     slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:

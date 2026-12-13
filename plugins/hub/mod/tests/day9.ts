@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 30,
-    "parts_total": 32,
+    "parts_on": 31,
+    "parts_total": 33,
     "start_text": 11802
   },
   "strip": [
@@ -684,8 +684,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 2,
-      "parts_total": 2,
+      "parts_on": 3,
+      "parts_total": 3,
       "parts": [
         {
           "id": "brew_update",
@@ -709,6 +709,23 @@ export const DAY9: HubScreen = /* json */ {
           "name": "remote_control",
           "depth": 0,
           "does": "Starts every new Claude Code chat with Remote Control on, so you can follow and steer it from claude.ai or the Claude app. It sets remoteControlAtStartup to true in your Claude Code settings, and attribution.sessionUrl to false, so your commits and pull requests get no claude.ai chat link. Setup turns it on, and you can pick Off there. It stays off while DO_NOT_TRACK or DISABLE_TELEMETRY is set. After setup, an update keeps a false you set yourself. Turning the part off puts back what both keys held before.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "self_update",
+          "name": "self_update",
+          "depth": 0,
+          "does": "Keeps hub up to date through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings, and Claude Code then updates hub in the background while you work. A new version reaches you before you read what changed, and chats you start later use it. If you set autoUpdate to false yourself, the part turns off and your value stays. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say \"turn on self_update\". Those plugins then update by themselves too. Turning the part off sets autoUpdate to false, unless you had turned it on yourself. A hub that runs from a local folder is left alone.",
           "value": "on",
           "effective": "on",
           "runs": true,
