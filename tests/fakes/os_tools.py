@@ -40,9 +40,18 @@ security and secret-tool keep their items in $HUB_FAKE_KEYCHAIN/items.json,
 a folder outside the test home, so a test can search the whole home for a
 key. Their stdin is recorded without the value. A word in
 $HUB_FAKE_KEYCHAIN/mode makes them fail the way the real tools do: locked,
-cancelled, silent (no answer) or forgetful (an add that stores nothing).
+cancelled (the user closed the window), silent (no answer), slow, forgetful
+(an add that stores nothing), undeletable or unavailable.
 `security -i` exits 0 also when its command failed, reads lines of at most
 4,096 bytes, and `-w` prints a value with unusual characters as hex.
+
+secret-tool follows libsecret 0.21 with GNOME Keyring 48. Almost every failure
+is exit 1, and lookup and clear say nothing then, whether the item is missing
+or locked. search prints the value on stdout and the attributes on stderr, and
+shows a locked item without its value. In the mode locked, nobody unlocked the
+keyring since the login, and then search shows a hash for each attribute. store
+needs a label and takes at most 8,192 bytes. unavailable means that no keyring
+runs, and no-bus that there is no D-Bus session.
 """
 import json
 import os
@@ -352,18 +361,41 @@ if TOOL == "security":
 
 if TOOL == "secret-tool":
     verb, words = (ARGS[0], [word for word in ARGS[1:] if not word.startswith("--")]) if ARGS else ("", [])
-    place = "/".join(words[1::2])  # secret-tool takes attribute and value pairs, such as service and account
-    answer_for_a_value()
-    kept = items()
-    if verb == "store":
-        save_items(kept if mode == "forgetful" else dict(kept, **{place: stdin}))
-    elif verb == "lookup":
-        if place not in kept:
-            sys.exit(1)  # the real tool says nothing
-        print(kept[place], end="")
-    elif verb == "clear":
-        kept.pop(place, None)
+    place = f"{option(words, 'service')}/{option(words, 'account')}"
+    if verb not in ("search", "lookup", "store", "clear"):
+        fail(f"{verb}: not a command the fake knows", 2)
+    if verb == "store" and not any(word.startswith("--label=") for word in ARGS):
+        fail("must specify a label for the new item", 2)
+    if mode == "unavailable":
+        fail("The name org.freedesktop.secrets was not provided by any .service files", 1)
+    if mode == "no-bus":
+        fail("Cannot autolaunch D-Bus without X11 $DISPLAY", 1)
+    kept, opens = items(), mode not in ("locked", "cancelled")
+    if verb == "search":
+        print("secret-tool-WARNING: a made up warning that names no item", file=sys.stderr)
+        if place in kept:
+            print("[/1]\nlabel = made up\n" + (f"secret = {kept[place]}" if opens else ""))
+            if not opens:
+                print("secret-tool: Cannot get secret of a locked object", file=sys.stderr)
+            for name, value in zip(words[::2], words[1::2]):
+                print(f"attribute.gkr:compat:hashed:{name} = 0b8e8d3c" if mode == "locked" else
+                      f"attribute.{name} = {value}", file=sys.stderr)
+        sys.exit(0)
+    if verb == "clear":
+        if not opens or mode == "undeletable" or place not in kept:
+            sys.exit(1)
+        del kept[place]
         save_items(kept)
+        sys.exit(0)
+    time.sleep({"silent": 60, "slow": 1}.get(mode, 0))
+    if verb == "store":
+        if not opens:
+            fail("Cannot create an item in a locked collection", 1)
+        save_items(kept if mode == "forgetful" else dict(kept, **{place: stdin[:8192]}))
+    elif not opens or place not in kept:
+        sys.exit(1)
+    else:
+        print(kept[place], end="")
     sys.exit(0)
 
 if TOOL == "tmux":

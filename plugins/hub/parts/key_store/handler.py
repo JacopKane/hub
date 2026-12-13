@@ -34,13 +34,13 @@ def handle(event, hook_input, flags, answer):
 
 
 def doctor(flags):
-    """One line when the keychain lost keys of the list. With no stored key it asks the keychain nothing."""
+    """One line when the store lost keys of the list. With no stored key it asks the store nothing."""
     try:
         missing = key_items.missing_names(key_items.stored_names())
     except key_items.KeyStoreError as error:
         return [("warning", str(error))]
     if not missing:
         return []
-    return [("warning", f"hub's list still has {', '.join(missing)}, but the keychain does not. A command that needs "
-             f"such a key does not start. Store it again with {key_items.shown_command('store-key')} {missing[0]}, or "
+    return [("warning", f"hub's list still has {', '.join(missing)}, but the {key_items.STORE.called} does not. A command "
+             f"that needs such a key does not start. Store it again with {key_items.shown_command('store-key')} {missing[0]}, or "
              f"say \"remove {missing[0]}\" to take the name off the list.")]

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""store-key: the user puts a key into the keychain, in their own Terminal.
+"""store-key: the user puts a key into the keychain of macOS or the keyring of Linux.
 
     ~/.local/state/claude-hub/store-key WEATHER_API_KEY
     ~/.local/state/claude-hub/store-key WEATHER_API_KEY --replace
 
 The second form puts a new value in the place of the stored one. The old value
-is then gone, and hub keeps no copy. Until the keychain takes the new one, the
-old one stays.
+is then gone, and hub keeps no copy. Until the store takes the new one, the old
+one stays.
 
 The prompt shows nothing while the key is pasted or typed. It reads key by key
 with echo off, because a normal Terminal line stops at 1,024 bytes. Enter ends
@@ -132,7 +132,7 @@ def store(words):
         raise KeyStoreError(f"{name} is already stored, and its value stays as it is. To put a new value in its place, "
                             f"run {store_line} {REPLACE}")
     if replacing and not stored:
-        raise KeyStoreError(f"The keychain holds no {name}, so there is nothing to replace. To store it, run "
+        raise KeyStoreError(f"The {key_items.STORE.called} holds no {name}, so there is nothing to replace. To store it, run "
                             f"{store_line}")
     try:
         pasted = read_hidden(f"Paste {'the new ' if replacing else ''}{name} and press Enter. "

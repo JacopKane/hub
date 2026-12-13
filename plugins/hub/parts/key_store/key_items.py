@@ -1,13 +1,16 @@
-"""The keys the user stored: their values in the macOS keychain, their names in hub's state folder.
+"""The keys the user stored: their values in the system's own store, their names in hub's state folder.
 
-A value lives only in the login keychain, as an item of the service
-claude-hub with the key's name as its account. hub reaches it through macOS's
-`security` command, found on PATH. The item holds `hub1:` and the base64 of
-the value, because `security` prints a value with unusual characters as hex
-and does not say so.
+A value lives only in the login keychain of macOS, or in the keyring of a Linux
+desktop, such as GNOME Keyring. It is an item of the service claude-hub with the
+key's name as its account. hub reaches the keychain through the `security`
+command and the keyring through `secret-tool`, each found on PATH. Keychain and
+Keyring below hold all that differs, and the line that sets STORE picks one.
 
-A write goes to `security -i` on stdin, so the value is in no command line.
-That mode answers 0 also when its command failed, so each write is read back.
+An item holds `hub1:` and the base64 of the value, because `security` prints a
+value with unusual characters as hex and does not say so.
+
+A write goes to the command on stdin, so the value is in no command line. Each
+write is read back, because `security` answers 0 also when its write failed.
 key-names.json holds each name with the time it was stored, and no value.
 
 Every failure is a KeyStoreError. Its text never holds a value, and it holds a
@@ -42,39 +45,131 @@ def is_key_name(text):
     return bool(KEY_NAME.fullmatch(text))
 
 
-def run_security(arguments, typed=None):
-    """The exit code and the bytes `security` printed. Its own error text stays out of hub's messages."""
+def run_tool(arguments, typed=None, errors=False):
+    """The exit code of the store's command and the bytes it printed, or with errors the bytes of its error text."""
     given = {"stdin": subprocess.DEVNULL} if typed is None else {"input": typed}
+    kept, dropped = ("stderr", "stdout") if errors else ("stdout", "stderr")
     try:
-        answer = subprocess.run(["security", *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=ANSWER_SECONDS, **given)
+        answer = subprocess.run([STORE.tool, *arguments], timeout=ANSWER_SECONDS,
+                                **{kept: subprocess.PIPE, dropped: subprocess.DEVNULL}, **given)
     except FileNotFoundError:
-        raise KeyStoreError("hub keeps keys in the macOS keychain, and this computer has no `security` command "
-                            "on its PATH. Nothing was stored or read.") from None
+        raise KeyStoreError(f"{STORE.no_tool} Nothing was stored or read.") from None
     except subprocess.TimeoutExpired:
-        raise KeyStoreError(f"The keychain gave no answer in {ANSWER_SECONDS} seconds. If macOS shows a window, "
-                            "answer it on that Mac and run this again.") from None
+        raise KeyStoreError(f"The {STORE.called} gave no answer in {ANSWER_SECONDS} seconds. {STORE.window}") from None
     except OSError:
-        raise KeyStoreError("The `security` command did not start, so nothing was stored or read.") from None
-    return answer.returncode, answer.stdout
+        raise KeyStoreError(f"The `{STORE.tool}` command did not start, so nothing was stored or read.") from None
+    return answer.returncode, getattr(answer, kept)
 
 
-def place(name):
-    return ["-s", SERVICE, "-a", name]
+class Keychain:
+    """The login keychain of macOS."""
+    called, tool = "keychain", "security"
+    no_tool = "hub keeps keys in the macOS keychain, and this computer has no `security` command on its PATH."
+    window = "If macOS shows a window, answer it on that Mac and run this again."
+    unlock = "Unlock it in your own Terminal with `security unlock-keychain`, then run this again."
+    to_delete = "To delete one, run its line:"
+
+    def place(self, name):
+        return ["-s", SERVICE, "-a", name]
+
+    def holds(self, name):
+        code, _printed = run_tool(["find-generic-password", *self.place(name)])
+        if code not in (0, ITEM_MISSING):
+            raise KeyStoreError(f"The keychain did not answer (code {code}). {self.unlock}")
+        return code == 0
+
+    def item(self, name):
+        """What the item holds, or None when there is none."""
+        code, printed = run_tool(["find-generic-password", *self.place(name), "-w"])
+        if code == ITEM_MISSING:
+            return None
+        if code in (ASKING_NOT_ALLOWED, WRONG_PASSWORD):
+            raise KeyStoreError(f"The keychain is locked. {self.unlock}")
+        if code == WINDOW_CLOSED:
+            raise KeyStoreError("The keychain's window was closed without a yes. Run this again and allow it.")
+        if code != 0:
+            raise KeyStoreError(f"The keychain did not give {name} (code {code}). {self.unlock}")
+        return printed
+
+    def put(self, name, item, replacing):
+        """Write the item. `security -i` does not say whether that worked."""
+        words = ["add-generic-password", *(["-U"] if replacing else []), *self.place(name), "-w", item]
+        run_tool(["-i"], typed=f"{' '.join(words)}\n".encode("ascii"))
+
+    def delete(self, name):
+        """Delete the item. Returns what to say when it is still there after that."""
+        code, _printed = run_tool(["delete-generic-password", *self.place(name)])
+        return (f"The keychain did not delete {name} (code {code}), so it is still stored. Delete it in your own "
+                f"Terminal with `{self.delete_line(name)}`")
+
+    def delete_line(self, name):
+        return " ".join([self.tool, "delete-generic-password", *self.place(name)])
 
 
-def delete_line(name):
-    """The shell line that deletes a key without hub."""
-    return " ".join(["security", "delete-generic-password", *place(name)])
+class Keyring:
+    """The keyring of a Linux desktop. secret-tool exits 1 for each failure, so only its search tells them apart."""
+    called, tool = "keyring", "secret-tool"
+    no_tool = ("hub keeps keys in this computer's keyring, and there is no `secret-tool` command on its PATH. Install it "
+               "with your package manager, as libsecret-tools on Debian and Ubuntu or libsecret on Fedora and Arch.")
+    window = "If your desktop shows a window, answer it and run this again."
+    unlock = "Unlock it on this computer's own screen, such as in its app for passwords, then run this again."
+    to_delete = "To delete one, unlock the keyring if it is locked, and run its line:"
+
+    def place(self, name):
+        return ["service", SERVICE, "account", name]
+
+    def holds(self, name):
+        """search prints the value on stdout, which hub throws away. Its error text has a line for each attribute.
+
+        In a keyring that is locked since the login, the attributes are hashes, so the name itself is not there.
+        """
+        code, text = run_tool(["search", *self.place(name)], errors=True)
+        if code != 0:
+            reason = ("This computer runs no keyring, such as GNOME Keyring or KWallet, so hub has no safe place for a key."
+                      if b"org.freedesktop.secrets" in text else
+                      "secret-tool could not reach a keyring. Most often there is no D-Bus session, as on a server or in "
+                      "a container.")
+            raise KeyStoreError(f"{reason} Nothing was stored or read. hub never writes a key to a plain file.")
+        return any(line.startswith(b"attribute.") for line in text.splitlines())
+
+    def item(self, name):
+        """What the item holds, or None when there is none."""
+        code, printed = run_tool(["lookup", *self.place(name)])
+        if code == 0:
+            return printed
+        if not self.holds(name):
+            return None
+        raise KeyStoreError(f"The keyring did not give {name}. It is locked, or its window was closed. {self.unlock}")
+
+    def put(self, name, item, replacing):
+        """Write the item. secret-tool always replaces one with the same name, in one step.
+
+        So a new name is looked up once more here, since another terminal may have stored it while this one waited for
+        the paste. Then nothing is written, and hub finds the other value when it reads the item back.
+        """
+        if not replacing and self.holds(name):
+            return
+        code, _printed = run_tool(["store", f"--label={SERVICE} {name}", *self.place(name)], typed=item.encode("ascii"))
+        if code != 0:
+            raise KeyStoreError(f"The keyring did not take {name}. It is locked or not set up yet, or its window was "
+                                f"closed. {self.unlock}")
+
+    def delete(self, name):
+        """Delete the item. Returns what to say when it is still there after that. No window opens for a locked one."""
+        run_tool(["clear", *self.place(name)])
+        return f"The keyring did not delete {name}, so it is still stored. It may be locked. {self.unlock}"
+
+    def delete_line(self, name):
+        return " ".join([self.tool, "clear", *self.place(name)])
+
+
+STORE = Keychain() if sys.platform == "darwin" else Keyring()
 
 
 def is_stored(name):
-    """Whether the keychain holds the key. It asks for no value, so macOS shows no window."""
-    code, _printed = run_security(["find-generic-password", *place(name)])
-    if code not in (0, ITEM_MISSING):
-        raise KeyStoreError(f"The keychain did not answer (code {code}). Unlock it in your own Terminal with "
-                            "`security unlock-keychain`, then run this again.")
-    return code == 0
+    """Whether the store holds the key. Neither the keychain nor GNOME Keyring shows a window for that, and hub
+    never takes the value."""
+    return STORE.holds(name)
 
 
 def encoded(value):
@@ -83,35 +178,26 @@ def encoded(value):
 
 def read(name):
     """The value as bytes."""
-    code, printed = run_security(["find-generic-password", *place(name), "-w"])
-    if code == ITEM_MISSING:
-        raise KeyStoreError(f"{name} is not in the keychain. Store it in your own Terminal with "
+    printed = STORE.item(name)
+    if printed is None:
+        raise KeyStoreError(f"{name} is not in the {STORE.called}. Store it in your own Terminal with "
                             f"{shown_command('store-key')} {name}")
-    if code in (ASKING_NOT_ALLOWED, WRONG_PASSWORD):
-        raise KeyStoreError("The keychain is locked. Unlock it in your own Terminal with "
-                            "`security unlock-keychain`, then run this again.")
-    if code == WINDOW_CLOSED:
-        raise KeyStoreError("The keychain's window was closed without a yes. Run this again and allow it.")
-    if code != 0:
-        raise KeyStoreError(f"The keychain did not give {name} (code {code}). Unlock it in your own Terminal with "
-                            "`security unlock-keychain`, then run this again.")
     mark, stored = printed[:len(ENCODING_MARK)], printed[len(ENCODING_MARK):].rstrip(b"\n")
     try:
         value = base64.b64decode(stored, validate=True) if mark == ENCODING_MARK.encode("ascii") else b""
     except binascii.Error:
         value = b""
     if not value.decode("utf-8", "replace").strip():
-        raise KeyStoreError(f"{name} in the keychain was changed outside hub, so hub can not read it. Delete it with "
-                            f"`{delete_line(name)}` and store it again.")
+        raise KeyStoreError(f"{name} in the {STORE.called} was changed outside hub, so hub can not read it. Delete it "
+                            f"with `{STORE.delete_line(name)}` and store it again.")
     return value
 
 
 def replace(name, value):
-    """Put a new value in the item in one step, so the old one stays when the keychain refuses, and read it back."""
-    command = " ".join(["add-generic-password", "-U", *place(name), "-w", encoded(value)]) + "\n"
+    """Put a new value in the item in one step, so the old one stays when the store refuses, and read it back."""
     again = f"{shown_command('store-key')} {name}"
     try:
-        run_security(["-i"], typed=command.encode("ascii"))
+        STORE.put(name, encoded(value), replacing=True)
         came_back = read(name) == value
     except KeyStoreError as error:
         try:
@@ -119,23 +205,22 @@ def replace(name, value):
         except KeyStoreError:
             gone = False
         if gone:
-            raise KeyStoreError(f"The keychain holds no {name} any more, neither the old value nor the new one. "
+            raise KeyStoreError(f"The {STORE.called} holds no {name} any more, neither the old value nor the new one. "
                                 f"Store it with {again}") from None
         raise KeyStoreError(f"hub could not check which value {name} has now, the old one or the new one. {error} "
                             f"To be sure, run {again} --replace") from None
     if not came_back:
-        raise KeyStoreError(f"The keychain did not take the new value, so {name} keeps its old one. Run {again} "
+        raise KeyStoreError(f"The {STORE.called} did not take the new value, so {name} keeps its old one. Run {again} "
                             "--replace to try again.")
 
 
 def remove(name):
-    """Delete the key from the keychain, and then its name from the list. False when the keychain did not hold it."""
+    """Delete the key from the store, and then its name from the list. False when the store did not hold it."""
     held = is_stored(name)
     if held:
-        code, _printed = run_security(["delete-generic-password", *place(name)])
+        still_there = STORE.delete(name)
         if is_stored(name):
-            raise KeyStoreError(f"The keychain did not delete {name} (code {code}), so it is still stored. Delete it in "
-                                f"your own Terminal with `{delete_line(name)}`")
+            raise KeyStoreError(still_there)
     elif name not in stored_names():
         raise KeyStoreError(f"No key is stored as {name}, so nothing was removed.")
     forget_name(name)
@@ -143,22 +228,21 @@ def remove(name):
 
 
 def missing_names(names):
-    """The listed names that the keychain does not hold. It asks for no value, so macOS shows no window."""
+    """The listed names that the store does not hold. Neither the keychain nor GNOME Keyring shows a window for that."""
     return [name for name in names if not is_stored(name)]
 
 
 def write(name, value):
-    """Store a value under a name the keychain does not hold yet, and read it back."""
-    command = " ".join(["add-generic-password", *place(name), "-w", encoded(value)]) + "\n"
+    """Store a value under a name the store does not hold yet, and read it back."""
     replace_line = f"{shown_command('store-key')} {name} --replace"
     try:
-        run_security(["-i"], typed=command.encode("ascii"))
+        STORE.put(name, encoded(value), replacing=False)
         came_back = read(name) == value
     except KeyStoreError as error:
         raise KeyStoreError(f"hub could not check that {name} was stored. {error} If hub then says that {name} is "
                             f"already stored, run {replace_line}") from None
     if not came_back:
-        raise KeyStoreError(f"The keychain holds another value for {name}, so hub did not store yours. To put yours in "
+        raise KeyStoreError(f"The {STORE.called} holds another value for {name}, so hub did not store yours. To put yours in "
                             f"its place, run {replace_line}")
 
 
@@ -186,7 +270,7 @@ def stored_names():
         return {name: str(entry["stored"]) for name, entry in sorted(listed.items()) if is_key_name(name)}
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         raise KeyStoreError(f"hub could not read {files.state_path(NAMES_FILE)}, which lists the names of your keys. "
-                            f"The keys are in the keychain under {SERVICE}.") from None
+                            f"The keys are in the {STORE.called} under {SERVICE}.") from None
 
 
 def note_name(name):
@@ -199,8 +283,8 @@ def note_name(name):
             listed[name] = {"stored": now}
             files.write_json(files.state_path(NAMES_FILE), {"keys": listed})
     except (OSError, KeyStoreError):
-        raise KeyStoreError(f"{name} is in the keychain, but hub could not add its name to "
-                            f"{files.state_path(NAMES_FILE)}. `{delete_line(name)}` deletes it.") from None
+        raise KeyStoreError(f"{name} is in the {STORE.called}, but hub could not add its name to "
+                            f"{files.state_path(NAMES_FILE)}. `{STORE.delete_line(name)}` deletes it.") from None
 
 
 def forget_name(name):
@@ -211,7 +295,7 @@ def forget_name(name):
             listed = {known: {"stored": stored} for known, stored in stored_names().items() if known != name}
             files.write_json(files.state_path(NAMES_FILE), {"keys": listed})
     except (OSError, KeyStoreError):
-        raise KeyStoreError(f"{name} is not in the keychain any more, but hub could not take its name off "
+        raise KeyStoreError(f"{name} is not in the {STORE.called} any more, but hub could not take its name off "
                             f"{files.state_path(NAMES_FILE)}. Run this again.") from None
 
 
@@ -223,5 +307,5 @@ def delete_lines():
         return [str(error)]
     if not names:
         return []
-    return ["Your keys stay in the keychain, because they are yours. To delete one, run its line:",
-            *(f"  {delete_line(name)}" for name in names)]
+    return [f"Your keys stay in the {STORE.called}, because they are yours. {STORE.to_delete}",
+            *(f"  {STORE.delete_line(name)}" for name in names)]

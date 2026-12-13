@@ -10,5 +10,5 @@
   "commands": {
     "key": {"script": "key_cli.py", "does": "key list shows the names of the stored keys. key remove <name> --words \"<the user's words>\" removes one. From a chat it works only when a whole sentence of the user's newest message there asks for that and nothing else."}
   },
-  "does": "Keeps the user's keys in the macOS keychain and gives one to a command, so a chat sees only its name."
+  "does": "Keeps the user's keys in the keychain on macOS or the keyring on Linux, and gives one to a command, so a chat sees only its name."
 }

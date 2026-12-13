@@ -19,6 +19,26 @@ jobs:
         run: docker run --rm -v "$PWD:/src" -w /src hub-test python3 -m pytest -q
       - name: Run the shape scan
         run: docker run --rm -v "$PWD:/src" -w /src hub-test python3 -I tests/scrub_scan.py .
+      # One made-up key in a real keyring of this throwaway machine. Every scenario above uses a fake one.
+      - name: Install a keyring
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus
+      - name: Store, use and delete a key in the real keyring
+        env:
+          HUB_REAL_KEYCHAIN_SMOKE: "1"
+        timeout-minutes: 5
+        run: |
+          dbus-run-session -- sh -ec '
+            printf made-up | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            # The daemon answers a moment later. This question only looks, so it starts no second one.
+            for attempt in $(seq 100); do
+              dbus-send --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner \
+                string:org.freedesktop.secrets | grep -q true && break
+              sleep 0.1
+            done
+            python3 tests/keychain_smoke.py python3'
 
   privacy:
     runs-on: ubuntu-latest

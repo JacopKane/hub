@@ -708,7 +708,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "key_store",
           "name": "key_store",
           "depth": 0,
-          "does": "Keeps the user's keys in the macOS keychain and gives one to a command, so a chat sees only its name.",
+          "does": "Keeps the user's keys in the keychain on macOS or the keyring on Linux, and gives one to a command, so a chat sees only its name.",
           "value": "on",
           "effective": "on",
           "runs": true,

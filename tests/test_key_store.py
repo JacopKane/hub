@@ -1,7 +1,9 @@
 """Behavior scenarios for the key store: the user stores a key in a terminal, a command gets it, a chat sees its name.
 
-The keychain is the fake `security` in tests/fakes/os_tools.py. Its items sit beside the test home, so
-each scenario can search every file of the home for a key. Every key here is made up.
+Each scenario runs twice, once with the keychain of macOS and once with a Linux keyring. Both are fakes, the
+`security` and `secret-tool` in tests/fakes/os_tools.py. Their items sit beside the test home, so each scenario
+can search every file of the home for a key. In the steps, the keychain is the store of either system. Every key
+here is made up.
 """
 import base64
 import codecs
@@ -20,19 +22,76 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.parse
 
 import pytest
 
-from conftest import PLUGIN, load_fixture
+from conftest import PLUGIN, Home, load_fixture
 from steps import and_, given, then, when
 from test_setup_guard import SetupRepos
 
 NAME = "WEATHER_API_KEY"
 KEY = 'made up "key" $HOME \\ with+odd/signs é'
 PART = os.path.join(PLUGIN, "parts", "key_store")
-DELETE = "security delete-generic-password -s claude-hub -a "
 PROMPT = "Nothing shows while you paste: "
+PICKS_THE_STORE = 'STORE = Keychain() if sys.platform == "darwin" else Keyring()\n'
+SYSTEMS = {
+    "macOS": types.SimpleNamespace(
+        name="macOS", store="Keychain()", tool="security", called="keychain",
+        delete="security delete-generic-password -s claude-hub -a ", to_delete="To delete one, run its line:",
+        write=["-i"], locked="security unlock-keychain", cancelled="closed without a yes",
+        unavailable="security unlock-keychain", not_deleted=f"`security delete-generic-password -s claude-hub -a {NAME}`",
+        words_of_the_other="keyring|secret-tool|screen"),
+    "Linux": types.SimpleNamespace(
+        name="Linux", store="Keyring()", tool="secret-tool", called="keyring",
+        delete="secret-tool clear service claude-hub account ",
+        to_delete="To delete one, unlock the keyring if it is locked, and run its line:",
+        write=["store", f"--label=claude-hub {NAME}", "service", "claude-hub", "account", NAME],
+        locked="Unlock it on this computer's own screen", cancelled="its window was closed",
+        unavailable="This computer runs no keyring", not_deleted="Unlock it on this computer's own screen",
+        words_of_the_other=r"keychain|security|macOS|\bMac\b"),
+}
+
+
+class KeyHome(Home):
+    """A test home whose hub uses the store of one system, on whatever system the tests run.
+
+    It notes what the key store's programs say, so each scenario can end with a look at all of it."""
+
+    def __init__(self, root, system):
+        super().__init__(root)
+        self.system, self.texts = SYSTEMS[system], []
+
+    def install(self, **options):
+        super().install(**options)
+        self.change_code(PICKS_THE_STORE, f"STORE = {self.system.store}\n")
+
+    def change_code(self, line, changed):
+        path = os.path.join(self.plugin, "parts", "key_store", "key_items.py")
+        with open(path) as handle:
+            text = handle.read()
+        assert text.count(line) == 1
+        with open(path, "w") as handle:
+            handle.write(text.replace(line, changed))
+
+    def note(self, text):
+        self.texts.append(text.replace(self.root, "~"))
+
+    def step(self, *args, **options):
+        answer = super().step(*args, **options)
+        lines = (answer.stdout + answer.stderr).splitlines(keepends=True)  # other parts may speak of macOS
+        self.note("".join(line for line in lines if args[0] == "key" or re.search("keychain|keyring|key-store", line)))
+        return answer
+
+
+@pytest.fixture(params=SYSTEMS)
+def home(tmp_path, request):
+    home = KeyHome(tmp_path / "home", request.param)
+    yield home
+    said, other = "\n".join(home.texts), {"macOS": "secret-tool", "Linux": "security"}[home.system.name]
+    assert re.findall(f"(?i:{home.system.words_of_the_other})", said) == []
+    assert "hub1:" not in said and calls(home, other) == []
 
 
 # Makes the pseudo-terminal on stdin the program's own, then becomes the program.
@@ -48,7 +107,7 @@ class Terminal:
 
     def __init__(self, home, words, **environment):
         self.ours, theirs = pty.openpty()
-        self.shown, self.closing = "", False
+        self.home, self.shown, self.closing = home, "", False
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-c", ON_ITS_OWN_TERMINAL, *words], cwd=home.work,
             env={**home.env, **environment}, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
@@ -92,6 +151,7 @@ class Terminal:
         if waits:
             self.process.kill()
         self.close()
+        self.home.note(self.shown)
         assert not waits, f"the program did not end after {self.shown!r}"
         return self.process.wait(20)
 
@@ -109,16 +169,22 @@ def store(home, value, name=NAME, *options):
 
 
 def with_key(home, words, command, **options):
-    return subprocess.run([program(home, "with-key"), *words, "--", *command], cwd=home.work, env=home.env,
-                          capture_output=True, text=True, timeout=60, **options)
+    result = subprocess.run([program(home, "with-key"), *words, "--", *command], cwd=home.work, env=home.env,
+                            capture_output=True, text=True, timeout=60, **options)
+    home.note("\n".join(re.findall("^with-key: .*", result.stderr, re.MULTILINE)))
+    return result
 
 
-def calls(home):
+def calls(home, tool=None):
     path = os.path.join(home.env["HUB_FAKE_TOOLS"], "calls.jsonl")
     if not os.path.exists(path):
         return []
     with open(path) as handle:
-        return [entry for entry in map(json.loads, handle) if entry["tool"] == "security"]
+        return [entry for entry in map(json.loads, handle) if entry["tool"] == (tool or home.system.tool)]
+
+
+def writes(home):
+    return [call for call in calls(home) if call["args"] == home.system.write]
 
 
 def items(home):
@@ -240,7 +306,7 @@ def test_a_user_stores_a_key_and_a_chat_runs_a_script_with_it_and_sees_only_its_
     with then("the key is in no file of the home, hub's whole state folder included, and in no command line"):
         assert files_with(home, KEY) == []
         assert calls(home) and not holds(json.dumps(calls(home)), KEY)
-        assert [call["args"] for call in calls(home) if call["stdin"]] == [["-i"]]
+        assert [call["args"] for call in calls(home) if call["stdin"]] == [home.system.write]
 
 
 def test_a_running_command_keeps_its_stdin_its_signals_and_a_streaming_log(home):
@@ -651,6 +717,18 @@ def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
         assert not os.path.exists(os.path.join(home.work, "ran"))
         assert list(items(home)) == [f"claude-hub/{NAME}"]
 
+    with when("a second terminal stores a name while the first one still waits for its paste"):
+        first, second = (Terminal(home, [store_key, "SHARED_KEY"]) for _ in range(2))
+        first.wait_for(PROMPT)
+        second.wait_for(PROMPT)
+        second.type("made-up-second\n")
+        stored = second.end()
+        first.type("made-up-first\n")
+        code = first.end()
+    with then("the stored key stays, and the first terminal says so"):
+        assert stored == 0 and code == 1 and "holds another value for SHARED_KEY" in first.shown
+        assert base64.b64decode(items(home)["claude-hub/SHARED_KEY"][5:]) == b"made-up-second"
+
 
 def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_the_new_one(home):
     new = "a new made up key, with more letters"
@@ -695,12 +773,12 @@ def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_th
 
     with when("the user pastes a new key, and presses Control C while the keychain takes it"):
         keychain_is(home, "slow")
-        writes = len([call for call in calls(home) if call["args"] == ["-i"]])
+        before = len(writes(home))
         replacing = Terminal(home, [program(home, "store-key"), "--replace", NAME])
         replacing.wait_for(PROMPT)
         replacing.type(new + "\r")
         deadline = time.monotonic() + 20
-        while len([call for call in calls(home) if call["args"] == ["-i"]]) == writes:
+        while len(writes(home)) == before:
             assert time.monotonic() < deadline, "the write did not start"
             time.sleep(0.01)
         replacing.type("\x03")
@@ -721,12 +799,7 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
     with given("a stored key, and a hub that waits 1 second for the keychain, not 30"):
         home.install()
         store(home, KEY)
-        path = os.path.join(home.plugin, "parts", "key_store", "key_items.py")
-        with open(path) as handle:
-            text = handle.read()
-        assert text.count("ANSWER_SECONDS = 30\n") == 1
-        with open(path, "w") as handle:
-            handle.write(text.replace("ANSWER_SECONDS = 30\n", "ANSWER_SECONDS = 1\n"))
+        home.change_code("ANSWER_SECONDS = 30\n", "ANSWER_SECONDS = 1\n")
         ran = os.path.join(home.work, "ran")
 
     def refused(words, reason):
@@ -735,7 +808,7 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
         assert result.stderr.count("\n") == 1 and not holds(result.stderr, KEY)
         assert not os.path.exists(ran)
 
-    for mode, reason in (("locked", "security unlock-keychain"), ("cancelled", "closed without a yes"),
+    for mode, reason in (("locked", home.system.locked), ("cancelled", home.system.cancelled),
                          ("silent", "no answer in 1 seconds")):
         with when(f"the keychain is {mode}"):
             keychain_is(home, mode)
@@ -744,9 +817,12 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
         with and_("store-key does not claim that it stored a key"):
             code, shown = store(home, "another made up key", "OTHER_KEY")
             assert code == 1 and "could not check" in shown
+            assert reason in shown or home.system.name == "macOS"  # there the key is only missing after the write
             assert "Stored OTHER_KEY" not in shown and "OTHER_KEY" not in home.state_file("key-names.json")["keys"]
-        with open(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "mode"), "w"):
-            pass
+        with and_("it still sees that the first key is there, so it does not ask for a new one to put over it"):
+            again = Terminal(home, [program(home, "store-key"), NAME])
+            assert again.end() == 1 and "already stored" in again.shown and PROMPT not in again.shown
+        keychain_is(home, "")
 
     with when("the keychain says yes to a new key and keeps nothing"):
         keychain_is(home, "forgetful")
@@ -767,9 +843,9 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
         with when("someone edits the item by hand"):
             home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json"), {f"claude-hub/{NAME}": changed})
         with then("hub says how to delete it, and does not show what it holds"):
-            refused([NAME], DELETE + NAME)
+            refused([NAME], home.system.delete + NAME)
 
-    with when("the computer has no security command"):
+    with when(f"the computer has no {home.system.tool} command"):
         alone = os.path.join(home.root, "python-only")
         os.makedirs(alone)
         os.symlink(sys.executable, os.path.join(alone, "python3"))
@@ -777,9 +853,44 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
     with then("with-key and store-key say so, and nothing runs"):
         result = subprocess.run([program(home, "with-key"), NAME, "--", "/usr/bin/touch", "ran"], cwd=home.work,
                                 env=home.env, capture_output=True, text=True, timeout=60)
-        assert result.returncode == 125 and "no `security` command" in result.stderr and not os.path.exists(ran)
+        assert result.returncode == 125 and f"no `{home.system.tool}` command" in result.stderr and not os.path.exists(ran)
         terminal = Terminal(home, [program(home, "store-key"), NAME])
-        assert terminal.end() == 1 and "no `security` command" in terminal.shown
+        assert terminal.end() == 1 and f"no `{home.system.tool}` command" in terminal.shown
+
+
+@pytest.mark.parametrize("home", ["Linux"], indirect=True)
+def test_a_linux_computer_without_a_keyring_stores_nothing_and_hub_says_what_is_missing(home):
+    def one_line(text):
+        assert text.count("\n") == 1 and "Nothing was stored or read. hub never writes a key to a plain file." in text
+        return text
+
+    with given("a stored key"):
+        home.install()
+        store(home, KEY)
+        listed = home.state_file("key-names.json")
+    for mode, reason in (("unavailable", "This computer runs no keyring, such as GNOME Keyring or KWallet"),
+                         ("no-bus", "there is no D-Bus session, as on a server or in a container")):
+        with when(f"the keyring is {mode}, and the user stores a key, a command wants one and a chat asks for the list"):
+            keychain_is(home, mode)
+            terminals = [Terminal(home, [program(home, "store-key"), *words])
+                         for words in (["OTHER_KEY"], [NAME, "--replace"])]
+            codes = [terminal.end() for terminal in terminals]
+            result = with_key(home, [NAME], ["touch", "ran"])
+            key_list, checked = home.step("key", "list").stdout, home.step("doctor", check=False).stdout
+        with then("each says what is missing, store-key before it asks for the key, and the command does not start"):
+            assert codes == [1, 1] and result.returncode == 125 and not os.path.exists(os.path.join(home.work, "ran"))
+            for text in (*(terminal.shown for terminal in terminals), result.stderr):
+                assert reason in one_line(text) and PROMPT not in text
+            assert reason in checked and "could not check that the keyring still holds them. " in key_list
+            assert f"{NAME}  stored " in key_list and "any more" not in key_list
+    with then("nothing changed, and no file of the home holds the key"):
+        assert list(items(home)) == [f"claude-hub/{NAME}"] and home.state_file("key-names.json") == listed
+        assert files_with(home, KEY) == []
+    with when("the keyring is back"):
+        keychain_is(home, "")
+    with then("the key works again"):
+        assert with_key(home, [NAME], ["sh", "-c", f'printf %s "${NAME}" | wc -c']).stdout.split() == [
+            str(len(KEY.encode()))]
 
 
 def test_a_user_who_stores_no_key_pays_nothing(home):
@@ -839,11 +950,12 @@ def test_the_programs_follow_the_switch_and_the_keys_stay_the_users(home, part_i
         printed = home.step("uninstall").stdout
     with then("the programs go, the keys stay, and each key has its line that deletes it without hub"):
         assert not any(os.path.lexists(path) for path in (*programs, skill_folder(home))) and len(items(home)) == 2
-        assert f"  {DELETE}{NAME}\n" in printed and f"  {DELETE}OTHER_KEY\n" in printed
+        assert f"Your keys stay in the {home.system.called}, because they are yours. {home.system.to_delete}\n" in printed
+        assert f"  {home.system.delete}{NAME}\n" in printed and f"  {home.system.delete}OTHER_KEY\n" in printed
         assert sorted(home.state_file("key-names.json")["keys"]) == ["OTHER_KEY", NAME]
         assert files_with(home, KEY) == [] and not holds(printed, KEY)
     with and_("those lines work"):
-        home.run((DELETE + NAME).split())
+        home.run((home.system.delete + NAME).split())
         assert list(items(home)) == ["claude-hub/OTHER_KEY"]
 
 
