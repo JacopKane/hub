@@ -3,7 +3,8 @@
 HUB coordinates. Its chats are the chats it started with a `claude -n`
 launch, brought back with chats resume, or sent work with the idle notice
 (notify_when_idle), and HUB itself is left out. The chat listing is the fake
-`claude agents --json`, so no real chat is touched. Each user prompt names
+`claude agents --json`, so no real chat is touched. A background chat counts
+while its process lives. Each user prompt names
 HUB's idle chats that have no open wait, and any prompt names one that has been
 idle for 30 minutes. A turn end is held once while one is idle and HUB has not
 acted on it in that prompt, a send to one without the idle notice is refused
@@ -574,8 +575,8 @@ def test_a_send_to_an_idle_chat_without_the_idle_notice_is_refused_once_per_chat
                 idle(chats, "BG", session=BACKGROUND, kind="background"))
         send(chats, "HUB")
         send(chats, BACKGROUND)
-    with then("neither becomes HUB's chat"):
-        assert set(state(home)["chats"]) == {SESSIONS["WEB"], SESSIONS["API"]}
+    with then("the background chat becomes HUB's chat, and HUB itself does not"):
+        assert set(state(home)["chats"]) == {SESSIONS["WEB"], SESSIONS["API"], BACKGROUND}
     with when("HUB launches DOCS with claude -n, once in a call another part refuses and once for real"):
         refused_launch = chats.tool("HUB", "Bash", {"command": f"cd {home.work} && claude -n DOCS # REFUSE_ME"})
         names_after_refusal = dict(state(home).get("names") or {})
@@ -690,8 +691,7 @@ def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listin
         return chats.row("API", kind="background")
 
     def not_live():
-        return (f"Session {SESSIONS['API']} is not a live named chat in its own terminal, "
-                "so there is nothing to close.")
+        return f"Session {SESSIONS['API']} is not a running chat with a name, so there is nothing to close."
 
     with given("HUB coordinates with restart on, and gave API work with the idle notice six minutes ago"):
         hub_coordinates(home, chats)
@@ -726,9 +726,150 @@ def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listin
     with when("the terminal is closed and only the background row is left"):
         listing(chats, background_row())
         alone = dispose(home, SESSIONS["API"])
-    with then("dispose is refused with the same line as before, since no chat runs in a terminal"):
+    with then("dispose is refused and says so, since no process of API runs"):
         assert (alone.returncode, alone.stderr.strip()) == (1, not_live())
         assert home.errors() == ""
+
+
+def background(chats, name, session=None, status="idle", state="done"):
+    """A row of a live background chat, as `claude agents --json` prints it."""
+    return dict(idle(chats, name, session=session, status=status, kind="background"), id="77d78789", state=state)
+
+
+def test_a_background_chat_of_the_coordinator_is_named_while_its_process_lives_and_its_terminal_row_wins(home, chats):
+    with given("HUB coordinates with restart on, starts DOCS with claude --bg -n, and gives API work; OWN is the "
+               "user's own background chat"):
+        hub_coordinates(home, chats)
+        own = background(chats, "OWN", session=OWN)
+        listing(chats, background(chats, "API"), own)
+        prompt(chats)
+        launch = {"command": f"cd {home.work} && claude --bg -n DOCS 'Write the guide'"}
+        chats.tool("HUB", "Bash", launch)
+        chats.send("HUB", "PostToolUse", "Bash", launch, tool_response={"stdout": "", "stderr": ""})
+        send(chats, "API")
+    with when("both finished their turn in the background, and the user types six minutes later"):
+        both = prompt_at(home, chats, 6, "what is next?", background(chats, "API"), background(chats, "DOCS"), own)
+        stop = turn_end(chats)
+    with then("the prompt names both and the turn end is held for both, and OWN is never named"):
+        assert sweep_line(home, "API", "DOCS") in both.context and "OWN" not in both.context
+        assert held(stop) and stop.output["reason"] == stop_line(home, "API", "DOCS")
+    with when("HUB gives API a step, API goes quiet at minute 12, and a task notice comes 29 and 30 minutes later"):
+        send(chats, "API")
+        rows = background(chats, "API"), background(chats, "DOCS"), own
+        early = [prompt_at(home, chats, minute, TASK_NOTICE, *rows) for minute in (12, 41)]
+        late = prompt_at(home, chats, 42, TASK_NOTICE, *rows)
+    with then("API is named once it has been idle for 30 minutes, as a chat in a terminal is"):
+        assert all(names_none(result) for result in early) and sweep_line(home, "API") in late.context
+    with when("API waits on a dialog, and DOCS is between two rounds of a loop, which the list calls working"):
+        working = prompt_at(home, chats, 43, "and now?", background(chats, "API", status="waiting", state="blocked"),
+                            background(chats, "DOCS", state="working"), own)
+    with then("neither is named"):
+        assert names_none(working) and not held(turn_end(chats))
+    with when("the processes of API and DOCS have ended, and the list still shows their rows without a pid"):
+        dead = [dict(chats.row(name, kind="background"), id="77d78789", state="blocked") for name in ("API", "DOCS")]
+        ended = prompt_at(home, chats, 44, "and now?", *dead, own)
+        closed = dispose(home, SESSIONS["API"])
+    with then("neither is named, and dispose asks and closes nothing"):
+        assert names_none(ended) and not held(turn_end(chats))
+        assert (closed.returncode, closed.stdout) == (1, "") and "is not a running chat with a name" in closed.stderr
+    with when("API is also open in a terminal where a dialog waits, and its live background row says idle"):
+        twins = background(chats, "API"), idle(chats, "API", status="waiting")
+        waiting = prompt_at(home, chats, 45, "and now?", *twins)
+    with then("the terminal row counts, so API is not named"):
+        assert names_none(waiting)
+    with when("the terminal row is idle, and the background row says busy and has an older name"):
+        listing(chats, background(chats, "OLD", session=SESSIONS["API"], status="busy"), idle(chats, "API"))
+        swept, ask = prompt(chats), dispose(home, SESSIONS["API"])
+    with then("the prompt names API by its terminal row, and dispose asks that chat"):
+        assert sweep_line(home, "API") in swept.context
+        assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.startswith("Nothing was stopped for API,")
+    with when("HUB asks to dispose the user's OWN"):
+        listing(chats, own)
+        users = dispose(home, OWN)
+    with then("dispose leaves it alone"):
+        assert (users.returncode, users.stdout) == (1, "") and "started, brought back or gave work to" in users.stderr
+        assert home.errors() == ""
+
+
+def test_a_background_chat_of_the_user_with_the_same_name_is_never_taken_for_the_coordinators(home, chats):
+    with given("HUB coordinates, and the user's own background chats are named API and DOCS too"):
+        hub_coordinates(home, chats)
+        users_api = background(chats, "API", session=OWN)
+        users_docs = dict(background(chats, "DOCS", session=BACKGROUND), startedAt=(NOW_EPOCH - 3600) * 1000)
+        listing(chats, users_api, users_docs, idle(chats, "API"))
+        prompt(chats)
+    with when("HUB sends work to the name API, which two live chats have"):
+        send(chats, "API")
+    with then("no chat becomes HUB's by a name that is not clear"):
+        assert state(home)["chats"] == {}
+    with when("HUB sends it to the session of its own API, and starts a new DOCS with claude -n"):
+        send(chats, SESSIONS["API"])
+        launch = {"command": f"cd {home.work} && claude -n DOCS"}
+        chats.tool("HUB", "Bash", launch)
+        chats.send("HUB", "PostToolUse", "Bash", launch, tool_response={"stdout": "", "stderr": ""})
+        both = prompt_at(home, chats, 6, "what is next?", users_api, users_docs, idle(chats, "API"),
+                         idle(chats, "DOCS"))
+    with then("only HUB's own API and the DOCS it started become HUB's, and the prompt names those two"):
+        assert set(state(home)["chats"]) == {SESSIONS["API"], SESSIONS["DOCS"]}
+        assert sweep_line(home, "API", "DOCS") in both.context
+        assert OWN not in both.context and BACKGROUND not in both.context
+        assert home.errors() == ""
+
+
+def test_dispose_asks_a_background_chat_and_stops_it_with_claude_stop_once_it_is_ready_and_waits_on_nobody(
+        home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    def shown(field, value):
+        wait_for(lambda: world.row("API").get(field) == value, f"API's row to show {value}")
+
+    def disposed():
+        world.answer("API", "ready", "--for", "shutdown")
+        done = dispose(home, SESSIONS["API"])
+        assert done.returncode == 0, done.stderr
+        result = os.path.join(os.path.dirname(done.stdout.split("Report: ", 1)[1].split()[0]), "result.json")
+        wait_for(lambda: os.path.exists(result), "the shutdown to finish", seconds=60)
+        with open(result) as handle:
+            return json.load(handle)["results"]["API"]
+
+    world = World(home, tmp_path)
+    try:
+        with given("HUB runs in a tmux pane, API and the user's LOBBY run in the background, and HUB gave API work"):
+            start_idle(world, "HUB")
+            for name in ("API", "LOBBY"):
+                world.start(name, "background")
+            hub_sends(home, "API")
+            seed_transcript(home, SESSIONS["API"], "API")
+        with when("API's message reaches HUB, and HUB asks to dispose API"):
+            swept = hub_hook(home, "UserPromptSubmit", prompt=message_from("API"))
+            ask = dispose(home, SESSIONS["API"])
+        with then("the prompt names API alone, and dispose prints the ask and stops nothing"):
+            assert sweep_line(home, "API") in swept.context
+            assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.startswith("Nothing was stopped for API,")
+            assert world.row("API")
+        with when("API answered ready, but a dialog opened in it before dispose runs again"):
+            world.status("API", "waiting")
+            shown("status", "waiting")
+            started = time.time()
+            at_dialog = disposed()
+        with then("the shutdown holds it, and API keeps running"):
+            assert at_dialog.startswith("HELD") and steps_of(world.events(started), {"API", "LOBBY", "HUB"}) == []
+            assert world.row("API")
+        with when("the dialog is gone, API waits for nothing, and dispose runs again after a new ready"):
+            world.status("API", "idle")
+            shown("status", "idle")
+            started = time.time()
+            result = disposed()
+        with then("claude stop ends API alone, and LOBBY and HUB keep running"):
+            assert result.startswith("stopped")
+            assert steps_of(world.events(started), {"API", "LOBBY", "HUB"}) == [("stop", "API")]
+            assert not world.row("API") and world.row("LOBBY") and world.row("HUB")
+        with and_("chats find lists API, so chats resume can bring it back"):
+            found = home.step("chats", "find", "--json")
+            assert SESSIONS["API"] in [row["session"] for row in json.loads(found.stdout)]
+            assert home.errors() == ""
+    finally:
+        world.close()
 
 
 def test_chats_with_something_to_lose_or_no_coordinator_are_never_named(home, chats):
@@ -1010,8 +1151,8 @@ def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others
         prompt(chats)
         for name in ("API", "WEB", "DOCS"):
             send(chats, name)
-    with and_("WEB and DOCS answered ready for a shutdown, but WEB is open in two tabs and DOCS left its terminal "
-              "and runs only in the background"):
+    with and_("WEB and DOCS answered ready for a shutdown, but WEB is open in two tabs and DOCS left its terminal, "
+              "so only its background row with no process is left"):
         ready_for_shutdown("WEB", "DOCS")
         listing(chats, idle(chats, "API"), idle(chats, "WEB"), idle(chats, "WEB"),
                 chats.row("DOCS", kind="background"))
@@ -1019,7 +1160,7 @@ def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others
         together = home.step("chats", "dispose", SESSIONS["API"], SESSIONS["WEB"], SESSIONS["DOCS"], check=False)
     with then("WEB and DOCS are refused each with their own reason, and no line asks HUB to name them again"):
         assert "WEB is open in 2 tabs" in together.stderr
-        assert f"Session {SESSIONS['DOCS']} is not a live named chat in its own terminal" in together.stderr
+        assert f"Session {SESSIONS['DOCS']} is not a running chat with a name" in together.stderr
         assert "Name them in the same dispose call" not in together.stderr
         assert len(together.stderr.strip().splitlines()) == 2
     with and_("API is not blocked by their answers and gets the ask, and the call ends with exit 1"):

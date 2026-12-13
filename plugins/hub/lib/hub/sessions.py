@@ -282,6 +282,23 @@ def listing(max_age=LISTING_SECONDS):
     return rows
 
 
+def in_terminal(row):
+    return isinstance(row, dict) and row.get("kind") != "background"
+
+
+def one_row_per_chat(rows):
+    """One row per chat from the listing.
+
+    A background chat resumed in a terminal is listed twice, as a background
+    row and as its terminal row. The terminal row is the chat, so a background
+    row is left out whenever its session also has a terminal row. That way no
+    stop by the background id reaches the chat in the terminal. Every terminal
+    row stays, so one session open in two terminals counts as two chats."""
+    session_rows = [row for row in rows if isinstance(row, dict) and row.get("sessionId")]
+    sessions_in_terminal = {row["sessionId"] for row in session_rows if in_terminal(row)}
+    return [row for row in session_rows if in_terminal(row) or row["sessionId"] not in sessions_in_terminal]
+
+
 def row_for(rows, session, prefer=None):
     """The first row of this session, or None.
 

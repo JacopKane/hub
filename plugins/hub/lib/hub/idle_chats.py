@@ -2,7 +2,10 @@
 
 The coordinator's chats are the chats it started with a `claude -n` launch,
 brought back with chats resume, or sent work with the idle notice. The
-coordinator itself is never one of them. The state lives in one file:
+coordinator itself is never one of them. A background chat (`claude --bg`)
+counts like any other while its process lives. A listing row with no pid is a
+chat whose process has ended, and it is never named. The state lives in one
+file:
 
     {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
      "held": bool, "launching": {name: time}, "names": {name: {"prompt", "time"}},
@@ -118,9 +121,15 @@ def cleaned(data):
 # the listing
 
 def usable(row):
-    """A row the check may name: an interactive chat with a name, a pid and a session."""
-    return isinstance(row, dict) and row.get("kind", "interactive") == "interactive" and bool(row.get("pid")) and \
-        isinstance(row.get("name"), str) and bool(row["name"].strip()) and isinstance(row.get("sessionId"), str)
+    """A row the check may name: a chat with a name, a pid and a session, in a terminal or in the background."""
+    return isinstance(row, dict) and bool(row.get("pid")) and isinstance(row.get("name"), str) and \
+        bool(row["name"].strip()) and isinstance(row.get("sessionId"), str)
+
+
+def is_idle(row):
+    """Whether the chat waits for its next step. A background chat with the state working still has work of its own
+    between turns, such as a loop or a wait on CI."""
+    return row.get("status") == "idle" and row.get("state") != "working"
 
 
 def is_coordinator_row(row, coordinator_name, coordinator_sessions):
@@ -128,17 +137,20 @@ def is_coordinator_row(row, coordinator_name, coordinator_sessions):
 
 
 def candidates(rows, coordinator_name, coordinator_sessions):
-    return [row for row in rows or [] if usable(row)
+    return [row for row in sessions.one_row_per_chat(rows or []) if usable(row)
             and not is_coordinator_row(row, coordinator_name, coordinator_sessions)]
 
 
 def target_row(target, rows, title_at):
-    """The row a SendMessage `to` reaches: a "uds:" address through its chat's title, a session id or a name."""
+    """The row a SendMessage `to` reaches: a "uds:" address through its chat's title, a session id or a name.
+
+    A name that more than one live chat has gives None, so no chat of the user's is taken for the coordinator's."""
     if not isinstance(target, str) or not target.strip():
         return None
     name = title_at(target) if target.startswith("uds:") else target
-    return next((row for row in rows if row.get("sessionId") == target or sessions.same_name(row.get("name"), name)),
-                None)
+    found = [row for row in rows if row.get("sessionId") == target] or \
+        [row for row in rows if sessions.same_name(row.get("name"), name)]
+    return found[0] if len({row["sessionId"] for row in found}) == 1 else None
 
 
 def busy_sessions(tasks):
@@ -162,7 +174,7 @@ def idle_managed(state, rows, skipped):
     skipped holds the sessions with an open task or with a reason to stay open.
 
     A chat open in two terminals is listed twice with one session, and is named once."""
-    found = [row for row in rows if row["sessionId"] in state["chats"] and row.get("status") == "idle"
+    found = [row for row in rows if row["sessionId"] in state["chats"] and is_idle(row)
              and row["sessionId"] not in skipped]
     first = {row["sessionId"]: row for row in reversed(found)}
     return sorted(first.values(), key=lambda row: (row["name"].lower(), row["sessionId"]))
@@ -187,8 +199,8 @@ def started_after(row, moment):
 
 def launched_row(key, mark, rows):
     """The one live row with the launched name that started after the launch, or None."""
-    same = [row for row in rows if sessions.normalized(row["name"]) == key]
-    return same[0] if len(same) == 1 and started_after(same[0], mark["time"]) else None
+    same = [row for row in rows if sessions.normalized(row["name"]) == key and started_after(row, mark["time"])]
+    return same[0] if len(same) == 1 else None
 
 
 def adopted(state, rows):
@@ -205,7 +217,7 @@ def seen(state, rows, now, busy=frozenset()):
 
     It ends the waits of chats seen working, and of waits older than WAIT_SECONDS."""
     live = {row["sessionId"] for row in rows}
-    working = {row["sessionId"] for row in rows if row.get("status") != "idle"}
+    working = {row["sessionId"] for row in rows if not is_idle(row)}
 
     def looked_at(session, chat):
         if session not in live:

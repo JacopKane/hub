@@ -258,7 +258,7 @@ def same_name_rows(name, rows):
 
 def dispose_row(rows, session):
     """The row the idle sweep names for this session, its chat in a terminal when there is one, else its first row."""
-    return sessions.row_for(rows, session, prefer=idle_chats.usable)
+    return sessions.row_for(sessions.one_row_per_chat(rows), session, prefer=idle_chats.usable)
 
 
 def chat_refusal(session, state, rows, own_name, restart):
@@ -273,7 +273,7 @@ def chat_refusal(session, state, rows, own_name, restart):
         return (f"Session {session} is not a chat the coordinator started, brought back or gave work to, "
                 "so dispose leaves it alone.")
     if row is None or not idle_chats.usable(row):
-        return f"Session {session} is not a live named chat in its own terminal, so there is nothing to close."
+        return f"Session {session} is not a running chat with a name, so there is nothing to close."
     if "," in row["name"]:
         return (f"{row['name']} has a comma in its name. Restart's stop by name splits names at commas, "
                 "so dispose can not close it.")
