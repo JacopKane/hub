@@ -430,12 +430,23 @@ def test_a_key_with_space_around_it_is_stored_without_it_and_hidden_also_when_a_
         assert not os.path.exists(os.path.join(home.work, "ran"))
 
 
+def test_a_key_with_written_escapes_is_hidden_when_echo_turns_them_into_line_breaks(home):
+    with given("hub is installed"):
+        home.install()
+    private_key = r"-----BEGIN MADE-UP-----\nabcdef+/\n-----END MADE-UP-----\n"
+    for value in (SERVICE_ACCOUNT, private_key, r"made-up\top12abcdef"):
+        the_key_is_hidden(home, value, [["sh", "-c", script] for script in (
+            f'echo "${NAME}"', f'copy=$(echo "${NAME}"); echo "$copy"; echo $copy',
+            f'echo "${NAME}" | (dd bs=1 count=12 2>/dev/null; sleep 0.3; cat)')])
+
+
 def test_a_key_is_hidden_in_the_quotes_that_bash_and_sh_print(home):
     with given("hub is installed"):
         home.install()
     commands = [[shell, *words] for shell in ("bash", "sh")
                 for words in (["-xc", f': "${NAME}"'], ["-c", "set"], ["-c", "export -p"])]
     commands.append(["bash", "-c", f'printf "%q" "${NAME}"'])
+    commands.append(["sh", "-c", f'GIT_TRACE=1 git rev-parse --sq-quote "${NAME}"'])
     the_key_is_hidden(home, "'made'up''$x\"\\abcdef!", commands)
     the_key_is_hidden(home, "made'up\\abcdef é", commands)
     tests = [["bash", "-xc", f'{test}; case "${NAME}" in x) ;; esac; case x in "${NAME}") ;; esac']
@@ -444,6 +455,7 @@ def test_a_key_is_hidden_in_the_quotes_that_bash_and_sh_print(home):
         the_key_is_hidden(home, value, tests)
 
 
+SERVICE_ACCOUNT = r'{"id": "made-up", "key": "-----BEGIN MADE-UP-----\nabcdef+/\u003d\n-----END MADE-UP-----\n"}'
 SPELLINGS = {  # each one is written by hand, as the program named beside it prints the key
     "xyz8Q~abcdef.ij-kl_mn01": [
         "xyz8Q~abcdef.ij-kl_mn01",  # encodeURIComponent, Python's quote, Node's URL.password, Go
@@ -475,6 +487,19 @@ SPELLINGS = {  # each one is written by hand, as the program named beside it pri
     r"C:\u0041&abcdef": [  # and so is \u0041 in this one
         r"C:\u0041&abcdef", "C%3A%5Cu0041%26abcdef", r"C:\\u0041\u0026abcdef", r"C:\\\\u0041\\u0026abcdef"],
     r"\abcdef+": [r"\abcdef+", r"\\abcdef\u002B", "%5Cabcdef%2B", "%5cabcdef%2b", r"\u005cabcdef+"],
+    SERVICE_ACCOUNT: [
+        SERVICE_ACCOUNT,
+        # The echo of dash and macOS sh, then the same in base64 and from URLSearchParams.
+        '{"id": "made-up", "key": "-----BEGIN MADE-UP-----\nabcdef+/\\u003d\n-----END MADE-UP-----\n"}',
+        "eyJpZCI6ICJtYWRlLXVwIiwgImtleSI6ICItLS0tLUJFR0lOIE1BREUtVVAtLS0tLQphYmNkZWYrL1x1MDAzZAotLS0tLUVORCBNQURFLVVQ"
+        "LS0tLS0KIn0=",
+        "%7B%22id%22%3A+%22made-up%22%2C+%22key%22%3A+%22-----BEGIN+MADE-UP-----%0Aabcdef%2B%2F%5Cu003d%0A"
+        "-----END+MADE-UP-----%0A%22%7D"],
+    r"made-up\top12 \\new\0041\0303\0251\0abcdef": [
+        r"made-up\top12 \\new\0041\0303\0251\0abcdef", "made-up\top12 \\new!\u00e9\0abcdef"],  # echo reads \\ first
+    "a line\nabcdef!1'2": [
+        "a line\nabcdef!1'2", r"a+line%5Cnabcdef%211%272", r"a+line\nabcdef!1'2",  # JSON in URLSearchParams
+        "a line\nabcdef'\\!'1'\\''2"],  # git
     "~first\nabcdef\\": [
         "~first\nabcdef\\", "%7Efirst%0Aabcdef%5C", "%7efirst%0aabcdef%5c", r"~first\nabcdef\\",
         r"\u007efirst\nabcdef\u005c"],
@@ -818,6 +843,10 @@ def test_the_mask_leaves_the_escapes_of_other_text_as_they_are_and_does_not_wait
                                  (b"0041~abcdef", rb"C:\u0041~abcdef", rb"C:\u[K hidden]"),
                                  (b"~abcdef%", b"k=~abcdef%41", b"k=[K hidden]41")):
             assert module.Mask({"K": key}).passed(text, at_end=True) == shown
+    with and_("what echo makes of a short key hides no other text"):
+        for key in (rb"\n\n\nabc", rb"\tthe\n\nkey\n", rb"\0141\0142\0143", rb"a\n\n\n\n\n\n\nb"):
+            text = b"abc the key\nthe\n\nkey a b\na\n\n\n\n\n\n\nb\tabc\n"
+            assert module.Mask({"K": key}).passed(text, at_end=True) == text
     with and_("a text full of escapes comes out byte for byte, in pieces of any size"):
         text = (rb"%41%zz%%7%7E %e2%82%ac 100%% \u0041\\u00e9\u00zz \ud83d\ude00\ud83d \ude00\udcff\uDBFF\u0041 "
                 rb"\U0001f600 C:\users\\new %5C%5c\u005C\\\\ ~xyz8Q%7 xyz8Q%7Eab "

@@ -14,7 +14,8 @@ a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key. The mask also
 finds a key whose special characters are written as in a URL or in JSON, such as
 %7E or \\u007e for ~. It finds the key in shell quotes, with backslashes between
 its characters, without the space around it, and in base64, also inside a longer
-encoded text. A key that the command cuts up, quotes twice, URL-encodes twice,
+encoded text. It still finds a key when the echo of sh has turned each \\n in it
+into a line break. A key that the command cuts up, quotes twice, URL-encodes twice,
 changes or encodes in another way, writes to a file or sends away is not hidden.
 
 with-key ends when everything that holds the command's output has ended, so a
@@ -59,6 +60,8 @@ LONGEST_HALF = 18  # \ud83d, eight backslashes and the start of ude00
 BACKSLASHES = re.compile(rb"(\\+)")
 ESCAPE_OR_BACKSLASHES = re.compile(rb"(" + ESCAPE.pattern + rb"|\\+(?!u)|\\)", re.IGNORECASE)
 ENCODED_BACKSLASHES = re.compile(rb"(?:%5c|\\u005c|\\)*", re.IGNORECASE)
+ECHO_ESCAPE = re.compile(rb"\\(?:([abfnrtv\\])|0([0-7]{0,3}))")
+ECHO_LETTERS = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v", b"\\": b"\\"}
 
 
 def forms_of(value):
@@ -66,12 +69,16 @@ def forms_of(value):
 
     A shell or a script often drops the space around a value, and an unquoted $KEY also makes one space of several.
     A value can itself hold the characters %7E, so each form is there twice, as it is and decoded.
+    What echo makes of a value is left out when it is too short to hide, such as abc for \\n\\n\\nabc.
     """
-    text = value.decode("utf-8", "surrogateescape")
-    stripped = text.strip()
-    forms = set()
-    for spaced in {text, stripped, " ".join(stripped.split())}:
-        forms.update(encoded_forms(spaced.encode("utf-8", "surrogateescape")))
+    printed, forms = {value}, set()
+    echoed = echo_form(value).strip()
+    if len(b" ".join(echoed.split())) >= key_items.SHORTEST_VALUE:
+        printed.add(echoed)
+    for text in (one.decode("utf-8", "surrogateescape") for one in printed):
+        stripped = text.strip()
+        for spaced in {text, stripped, " ".join(stripped.split())}:
+            forms.update(encoded_forms(spaced.encode("utf-8", "surrogateescape")))
     return {Reading(form, decode).bare for form in forms for decode in (False, True)} - {b""}
 
 
@@ -109,23 +116,31 @@ def meaning(escape):
     return bytes.fromhex(digits).decode("utf-16-be", "surrogatepass").encode("utf-8", "surrogateescape")
 
 
+def echo_form(value):
+    """The value as the echo of dash and of macOS sh prints it, with a line break for each \\n in it."""
+    return ECHO_ESCAPE.sub(
+        lambda found: ECHO_LETTERS[found[1]] if found[1] else bytes([int(found[2] or b"0", 8) % 256]), value)
+
+
 def encoded_forms(value):
     """The value, and the forms that the mask can not get by decoding a %XX or a \\uXXXX."""
     text = value.decode("utf-8", "surrogateescape")
     yield from (value, value.replace(b" ", b"+"), *shell_forms(value))
-    yield json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8", "surrogateescape")  # a line break is \n
+    in_json = json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8", "surrogateescape")  # a line break is \n
+    yield from (in_json, in_json.replace(b" ", b"+"))
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
         yield encode(value)
         yield from unchanging_base64(value, encode)
 
 
 def shell_forms(value):
-    """The value with the quotes that bash, dash and zsh add for a quote in it, and with bash's octal letters.
+    """The value with the quotes that bash, dash, zsh and git add for a quote in it, and with bash's octal letters.
 
     The quotes at both ends are left out, because they differ and give nothing of the key away. The mask ignores
     the backslashes that a shell adds. A value that is quoted twice has no form here.
     """
     yield value.replace(b"'", rb"'\''").strip(b"'")  # bash
+    yield re.sub(rb"['!]", rb"'\\\g<0>'", value).strip(b"'")  # git, as in GIT_TRACE
     yield re.sub(rb"'+", rb"""'"\g<0>"'""", value).strip(b"'")  # dash, which is sh on Debian and Ubuntu
     yield re.sub(rb"'+", lambda found: b"'" + rb"\'" * len(found.group()) + b"'", value).strip(b"'")  # zsh
     yield re.sub(rb"[\x80-\xff]", lambda found: b"\\%03o" % found.group()[0], value)  # \u00e9 in a plain locale
