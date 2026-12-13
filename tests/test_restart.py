@@ -1577,6 +1577,123 @@ def test_a_chat_stopped_before_a_shutdown_error_is_reported_as_stopped_with_its_
         assert world.record("WEB")["pid"] == web_pid and world.tab_open("WEB")
 
 
+def open_window(world, *words):
+    """A window that has a background chat open, as (its process, the file Claude Code keeps while it is open)."""
+    process = subprocess.Popen(["claude", *words], env=world.home.env, stdin=subprocess.DEVNULL)
+    path = os.path.join(world.home.root, ".claude", "daemon", "attach-journal", f"{process.pid}.json")
+    wait_for(lambda: os.path.exists(path), f"the window of claude {' '.join(words)}")
+    return process, path
+
+
+def close_window(window, kill=False):
+    process, _path = window
+    process.kill() if kill else process.terminate()
+    process.wait(timeout=10)
+
+
+def stop_in_background(world, *names):
+    """A shutdown of the background chats, after each answered ready. Returns the results."""
+    for name in names:
+        world.answer(name, "ready", "--for", "shutdown")
+    started, _report, results = world.run_to_end("--only", ",".join(names), "--wait", "0.1", verb="shutdown")
+    assert steps_of(world.events(started), set(names)) == [
+        ("stop", name) for name in names if results[name].startswith("stopped")]
+    return results
+
+
+def test_a_background_chat_that_somebody_has_open_is_held_and_every_other_one_is_stopped(world):
+    with given("API, DOCS and LOBBY are idle in the background, and the user opened API by its name"):
+        for name in ("API", "DOCS", "LOBBY"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window = open_window(world, "attach", "api")
+    with when("API and DOCS are ready and get closed"):
+        results = stop_in_background(world, "API", "DOCS")
+    with then("API is held with the reason, and DOCS, which nobody has open, is stopped"):
+        assert results["API"].startswith("HELD") and "somebody has it open" in results["API"]
+        assert "text typed there but not sent" in results["API"]
+        assert results["DOCS"].startswith("stopped") and world.row("API") and not world.row("DOCS")
+    with when("the user closes that window and opens a chat from the list of claude agents, which names no chat"):
+        close_window(window)
+        window = open_window(world, "agents")
+        results = stop_in_background(world, "API", "LOBBY")
+    with then("both are held, and the reason says that hub can not tell which chat is open"):
+        assert all(results[name].startswith("HELD") and "can not tell which one" in results[name]
+                   for name in ("API", "LOBBY"))
+    with when("the user opens a chat that no longer has the name it was opened by"):
+        close_window(window)
+        window = open_window(world, "attach", "its-old-name")
+        results = stop_in_background(world, "API")
+    with then("API is held, since it may be that chat"):
+        assert results["API"].startswith("HELD") and "can not tell which one" in results["API"]
+    with when("a window that was opened for LOBBY goes to the list and opens a chat from there"):
+        close_window(window)
+        window = open_window(world, "attach", "LOBBY")
+        with open(window[1]) as handle:
+            opened = json.load(handle)
+        with open(window[1], "w") as handle:
+            json.dump(dict(opened, surface="fleet"), handle)
+        results = stop_in_background(world, "API")
+    with then("API is held, since the window may show it now"):
+        assert results["API"].startswith("HELD") and "can not tell which one" in results["API"]
+    with when("the window is closed and API is closed again"):
+        close_window(window)
+        results = stop_in_background(world, "API")
+    with then("API is stopped, and LOBBY keeps running"):
+        assert results["API"].startswith("stopped") and not world.row("API") and world.row("LOBBY")
+
+
+def test_files_that_closed_windows_left_behind_hold_no_background_chat(world):
+    with given("API, DOCS and LOBBY are idle in the background, and a window on API was killed, so its file stayed"):
+        for name in ("API", "DOCS", "LOBBY"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window = open_window(world, "attach", "API")
+        close_window(window, kill=True)
+        folder = os.path.dirname(window[1])
+        assert os.path.exists(window[1])
+    with and_("files that hold something else lie beside it"):
+        for name, content in (("empty.json", ""), ("list.json", "[]"), ("odd.json", '{"pid": "x"}'),
+                              ("no-time.json", json.dumps({"pid": world.row("API")["pid"]}))):
+            with open(os.path.join(folder, name), "w") as handle:
+                handle.write(content)
+    with when("API is closed"):
+        results = stop_in_background(world, "API")
+    with then("it is stopped"):
+        assert results["API"].startswith("stopped")
+    with when("a later claude got the pid of a window that was opened an hour ago, and DOCS is closed"):
+        _process, path = open_window(world, "agents")
+        with open(path) as handle:
+            opened = json.load(handle)
+        with open(path, "w") as handle:
+            json.dump(dict(opened, startedAtEpochMs=opened["startedAtEpochMs"] - 3600 * 1000), handle)
+        results = stop_in_background(world, "DOCS")
+    with then("DOCS is stopped"):
+        assert results["DOCS"].startswith("stopped")
+    with when("a program that is not Claude Code got the pid, and LOBBY is closed"):
+        with open(path, "w") as handle:
+            json.dump(dict(opened, pid=os.getpid(), startedAtEpochMs=int(time.time() * 1000)), handle)
+        results = stop_in_background(world, "LOBBY")
+    with then("LOBBY is stopped, and hub logged no error"):
+        assert results["LOBBY"].startswith("stopped") and world.home.errors() == ""
+
+
+def test_a_restart_holds_an_open_background_chat_but_still_restarts_the_one_it_was_called_from(world):
+    with given("HUB and API are idle in the background, and the user has both open"):
+        for name in ("HUB", "API"):
+            world.status(name, "idle")
+            world.start(name, "background")
+            open_window(world, "attach", name)
+        world.answer("API", "ready")
+        api_pid = world.row("API")["pid"]
+    with when("the user asks HUB to restart every chat"):
+        started, _report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--no-upgrade", "--wait", "0.1")
+    with then("API is held with the reason, and HUB comes back, since the user asked for it there"):
+        assert results["API"].startswith("HELD") and "somebody has it open" in results["API"]
+        assert world.row("API")["pid"] == api_pid and results["HUB"].endswith(": back")
+        assert steps_of(world.events(started), {"HUB", "API"}) == [("stop", "HUB"), ("resume", "HUB")]
+
+
 def test_auto_brings_every_chat_back_in_auto_mode_and_a_restart_never_closes_a_tab(world):
     with given("WEB runs in plan mode, DOCS in iTerm skips permissions, and LOBBY runs in the background"):
         world.start("WEB", "tmux", flags=("--model", "opus", "--permission-mode", "plan"))
