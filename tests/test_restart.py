@@ -143,11 +143,13 @@ class World:
             handle.write(value)
 
     def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None, leftovers=False,
-              before="", after=""):
+              before="", after="", launcher=""):
         """leftovers: a program named login and a sleep run in the background of the tab first, as in iTerm.
 
         before: shell words typed before the chat's command, such as a job its shell starts in the background.
-        after: shell words typed after the chat's command, which run in front in its tab once the chat exits.
+        after: shell words typed right after the chat's command. They run in its tab once the chat exits.
+        launcher: words in front of the chat's command. With "exec" the chat takes the place of its shell and is
+        the tab's own command, as after `tmux new-window 'claude'`.
         """
         session = SESSIONS[name]
         if where == "background":
@@ -157,7 +159,7 @@ class World:
             words = ["claude", "--session-id", session, "-n", name, *flags]
             left = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
                            for program in (self.login, "sleep")) if leftovers else ""
-            self.type(name, left + before + f"cd {cwd or self.home.work} && " + " ".join(words) + after)
+            self.type(name, left + before + f"cd {cwd or self.home.work} && {launcher} " + " ".join(words) + after)
         wait_for(lambda: self.row(name) and (where == "background" or self.record(name)), f"{name} to run")
         return session
 
@@ -1411,6 +1413,47 @@ def test_a_caller_exited_by_hand_keeps_its_tab_in_a_shutdown(world):
         assert world.tab_open("HUB") and "HUB: stopping" not in run_log(begun)
         assert "sent" not in touched(world, "HUB") and "resume" not in touched(world, "HUB")
         assert "claude --resume" not in world.screen("HUB")
+
+
+def test_a_chat_that_is_its_tabs_own_command_is_held_by_a_restart_but_stopped_by_a_shutdown(world, tmp_path):
+    starter = tmp_path / "starter.py"
+    starter.write_text("import subprocess, sys, time\nsubprocess.run(sys.argv[1:])\ntime.sleep(60)\n")
+    chats = ("WEB", "API", "DOCS", "HUB")
+    with given("HUB is the own command of its tmux pane, the only shell around WEB ends together with it, a program "
+               "that goes on afterwards started API, and the shell around DOCS starts a new one when DOCS exits"):
+        world.start("DOCS", "tmux", launcher="exec sh -c '", after="; exec sh'")
+        world.start("HUB", "tmux", launcher="exec")
+        world.start("WEB", "tmux", launcher="exec sh -c '", after="; true'")  # true keeps that shell as WEB's parent
+        world.start("API", "tmux", launcher=f"exec {sys.executable} {starter}")
+        pids = {name: world.record(name)["pid"] for name in chats}
+        for name in ("WEB", "API", "DOCS"):
+            world.answer(name, "ready")
+    with when("a restart runs for WEB, API and DOCS"):
+        started, report, results = world.run_to_end("--only", "WEB,API,DOCS", "--no-upgrade", "--wait", "0.1")
+    with then("DOCS comes back in its pane"):
+        assert results["DOCS"].startswith("back") and world.record("DOCS")["pid"] != pids["DOCS"], results["DOCS"]
+    with and_("WEB and API are held with the reason and keep running, as their tab would be gone before the resume"):
+        for name in ("WEB", "API"):
+            assert results[name] == "HELD, not restarted: it was not started from a shell, so /exit would close its tab"
+            assert world.record(name)["pid"] == pids[name] and "/exit" not in world.screen(name)
+    with when("HUB shuts every chat down"):
+        for name in ("WEB", "API", "DOCS"):
+            world.answer(name, "ready", "--for", "shutdown")
+        started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1", verb="shutdown")
+    with then("all four are stopped, HUB last, and none comes back"):
+        assert steps_of(world.events(started), set(chats)) == [
+            ("stop", "API"), ("stop", "DOCS"), ("stop", "WEB"), ("stop", "HUB")]
+        assert not any(world.row(name) for name in chats)
+    with and_("the panes of WEB and HUB went with them, and the report says so"):
+        assert results["WEB"] == "stopped, not resumed; its tab closed with it, or could not be found again"
+        assert results["HUB"] == "stopped last (the calling chat), not resumed; its tab closed with it, or could not be found again"
+        assert not world.tab_open("WEB") and not world.tab_open("HUB")
+    with and_("API's pane stays open, as the program that started it still runs there"):
+        assert re.fullmatch(r"stopped, not resumed; its tab was left open, because python[\d.]* runs in front in it",
+                            results["API"], re.IGNORECASE), results["API"]
+        assert world.tab_open("API")
+    with and_("DOCS's pane is closed by hub, as before"):
+        assert results["DOCS"] == "stopped, not resumed; its tab was closed" and not world.tab_open("DOCS")
 
 
 def leftover_pids(world, count):
