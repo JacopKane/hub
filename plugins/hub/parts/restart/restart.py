@@ -133,6 +133,7 @@ HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT.
 """
 import argparse
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -225,6 +226,10 @@ VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--add-dir
 BOOL_FLAGS = {"--chrome", "--no-chrome", "--dangerously-skip-permissions",
               "--allow-dangerously-skip-permissions", "--brief"}
 SHELLS = sessions.SHELLS | {"tcsh", "csh"}
+COMMAND_OPTION = re.compile(r"-[a-z]{0,2}c")  # -c, also joined with one or two other options, as in -lc
+# A command that ends by starting a shell, such as `claude; exec zsh` or `claude; "$SHELL" -l`
+ENDS_IN_SHELL = re.compile(r"(?:;|&&)\s*(?:exec\s+)?(?:\"?\$\{?SHELL\}?\"?|(?:[^\s;&|]*/)?(?:"
+                           + "|".join(sorted(SHELLS)) + r"))(?:\s+-\S+)*\s*;?\s*$")
 AUTO = ["--permission-mode", "auto"]
 # The flags --auto replaces. It never gives a chat bypassPermissions, dontAsk or a skip-permissions flag.
 MODE_FLAGS = {"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
@@ -578,10 +583,32 @@ def switch_line(switch):
     return line
 
 
+def is_shell(info):
+    return os.path.basename(info["name"]).lstrip("-") in SHELLS
+
+
+def runs_one_command(info):
+    """Whether a shell was started with -c for one command that leaves no shell behind when it ends."""
+    options = itertools.takewhile(lambda word: word.startswith("-"), info["args"][1:])
+    return any(map(COMMAND_OPTION.fullmatch, options)) and not ENDS_IN_SHELL.search(" ".join(info["args"]))
+
+
 def started_from_shell(pid):
+    """Whether a shell started the chat and a shell is left in its tab once the chat exits.
+
+    A shell that runs one command is gone by then, unless that command ends by starting a shell. tmux starts a
+    new window's command through such a shell, and some shells, such as dash, stay as the chat's parent until it
+    exits. A wrapper script still counts as a shell that stays.
+    """
     info = sessions.process_info(pid)
-    parent = sessions.process_info(info["ppid"]) if info else None
-    return bool(parent) and os.path.basename(parent["name"]).lstrip("-") in SHELLS
+    above = sessions.process_info(info["ppid"]) if info else None
+    if not above or not is_shell(above):
+        return False
+    while above and above["tty"] == info["tty"]:
+        if is_shell(above) and not runs_one_command(above):
+            return True
+        above = sessions.process_info(above["ppid"])
+    return False
 
 
 def kinds_for(choice):
@@ -977,6 +1004,14 @@ class Run:
         """The chat's location found again by its tty, so a closed or reused tab shows."""
         return terminal.locate({"tty": row.get("tty")}, self.server, (row["location"]["kind"],))
 
+    def needs_its_shell(self, row):
+        """True when a restart has to hold the chat, because it has no shell around it to come back in.
+
+        A restart types the resume line into the shell that /exit leaves behind. A shutdown types nothing after
+        /exit, so the tab may go with the chat.
+        """
+        return not self.shutdown and not row.get("shell")
+
     def why_not_safe(self, row):
         """None when the chat may be stopped now, else the reason."""
         now = self.row_now(row)
@@ -991,7 +1026,7 @@ class Run:
             return "busy"
         if row["kind"] == "background":
             return background_why(now, row["jobs_may_stop"])
-        if not row.get("shell"):
+        if self.needs_its_shell(row):
             return NOT_SHELL
         if self.where_now(row) != row["location"]:
             return "its tab changed since the plan, or it could not be found again"
@@ -1284,7 +1319,7 @@ class Run:
         row["by_hand"] = True
         self.stopped[row["session"]] = row
         self.journal()
-        self.results[row["name"]] = (f"it exited by hand before its stop, so nothing was typed{self.kept_tab()}. "
+        self.results[row["name"]] = (f"it exited by hand before its stop, so nothing was typed{self.kept_tab(row)}. "
                                      f"Resume it with: {resume_command(row)}")
         log(f"{row['name']}: exited by hand. Resume it with: {resume_command(row)}")
         self.report(self.rows)
@@ -1318,8 +1353,11 @@ class Run:
         if changed:
             self.report(self.rows)
 
-    def kept_tab(self):
-        return ", not resumed, and its tab was left open" if self.shutdown else ""
+    def kept_tab(self, row):
+        """Shutdown only: the note for a chat whose tab hub leaves alone. With no shell around it, its tab went too."""
+        if not self.shutdown:
+            return ""
+        return ", not resumed, and its tab was left open" if row.get("shell") else ", not resumed"
 
     def close_and_return(self, row):
         """Close the chat's tab while it still holds its tty. Returns whether it closed.
@@ -1349,7 +1387,9 @@ class Run:
         """Shutdown only: close the tab of a chat that exited on the run's own /exit. Returns the report's note.
 
         The tab is closed only while it is still the one the plan saw, and only
-        once a shell alone is in front in it. Anything else leaves it open.
+        once a shell alone is in front in it. Anything else leaves it open. A
+        chat with no shell around it takes its tab with it, and that can happen
+        in the middle of these checks.
         """
         if row["kind"] != "interactive":
             return ""
@@ -1358,15 +1398,20 @@ class Run:
         while busy and time.time() < end:
             time.sleep(min(0.5, POLL))
             busy = program_in_front(row)
+        closed_itself = "its tab closed with it, or could not be found again"  # no answer looks like a closed tab
         if busy:
             note = f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
         elif job := shell_job_in_tab(row):
             note = ("its tab was left open, because a job started from its shell still runs there "
                     f"({os.path.basename(job[0])})")
-        elif self.where_now(row) != row["location"]:
+        elif not (found := self.where_now(row)) and not row.get("shell"):
+            note = closed_itself
+        elif found != row["location"]:
             note = "its tab was left open, because its tab changed since the plan, or it could not be found again"
         elif self.close_and_return(row):
             note = "its tab was closed"
+        elif not row.get("shell") and not self.where_now(row):
+            note = closed_itself
         else:
             note = "its tab was left open, because it changed or did not answer the close"
         log(f"{row['name']}: {note}")
@@ -1710,7 +1755,7 @@ class Run:
                 self.results[row["name"]] = ("it got the stop, but the run hit an error before it exited, so it may "
                                              "still run; its tab was left open")
             else:
-                self.results[row["name"]] = "stopped, not resumed, and its tab was left open" + self.remove_entry(row)
+                self.results[row["name"]] = f"stopped{self.kept_tab(row)}{self.remove_entry(row)}"
             log(f"{row['name']}: {self.results[row['name']]}")
 
     def stop_late(self):
@@ -1873,8 +1918,8 @@ class Run:
         # Someone exited it by hand and may be using that shell, so its tab stays.
         self.stopped[row["session"]] = row
         self.journal()
-        log(f"{name}: exited by hand, not resumed, its tab left open")
-        self.results[name] = ("stopped (the calling chat exited by hand), not resumed, and its tab was left open. "
+        log(f"{name}: exited by hand{self.kept_tab(row)}")
+        self.results[name] = (f"stopped (the calling chat exited by hand){self.kept_tab(row)}. "
                               f"To bring it back: {resume_command(row)}")
 
     def caller_turns(self, row):
@@ -1961,7 +2006,7 @@ class Run:
         now = self.row_now(row)
         if not now or now.get("pid") != row["pid"] or now.get("status") != "busy":
             return False
-        if row["kind"] == "background" or not row.get("shell"):
+        if row["kind"] == "background" or self.needs_its_shell(row):
             return False
         if self.where_now(row) != row["location"]:
             return False
