@@ -14,9 +14,11 @@ a Mask, which puts `[WEATHER_API_KEY hidden]` in place of the key. The mask also
 finds a key whose special characters are written as in a URL or in JSON, such as
 %7E or \\u007e for ~. It finds the key in shell quotes, with backslashes between
 its characters, without the space around it, and in base64, also inside a longer
-encoded text. It still finds a key when the echo of sh has turned each \\n in it
-into a line break. A key that the command cuts up, quotes twice, URL-encodes twice,
-changes or encodes in another way, writes to a file or sends away is not hidden.
+encoded text. It still finds a key after the echo of sh has turned each \\n in it
+into a line break. It misses such a key when fewer than 8 characters are left, or
+when the key also holds \\c, \\e, \\x or a backslash before a digit from 1 to 7.
+A key that the command cuts up, quotes twice, URL-encodes twice, changes or
+encodes in another way, writes to a file or sends away is not hidden.
 
 with-key ends when everything that holds the command's output has ended, so a
 server the command leaves behind stays masked too. Once the command itself has
