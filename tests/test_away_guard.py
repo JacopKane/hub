@@ -38,8 +38,9 @@ def test_as_a_hub_user_away_when_claude_asks_me_a_question_it_reaches_me_with_at
         note = prompt(home, "<task-notification>The tests finished.</task-notification>")
         peer = prompt(home, "Another Claude session sent a message: the build is green.")
         reminder = prompt(home, "<system-reminder>Context is low.</system-reminder>")
+        notice = prompt(home, "[Cross-session delivery notice] Your message to WEB was held.")
     with then("Alex still counts as away, no prompt asks the chat to judge, and questions still reach him"):
-        assert not (note.context or peer.context or reminder.context)
+        assert not (note.context or peer.context or reminder.context or notice.context)
         assert reaches_with_note(ask(home, [question()]))
         assert "away" in home.step("away", "status").stdout
 
