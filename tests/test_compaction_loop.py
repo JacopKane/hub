@@ -6,16 +6,21 @@ because Claude Code drops what a PreCompact hook shows the user. Each
 scenario sends the hook input Claude Code sends, with a fixed clock.
 """
 import calendar
+import fcntl
 import json
 import os
+import subprocess
+import sys
 import time
 
 from conftest import PLUGIN
 from steps import and_, given, then, when
+from test_alarm_widget import block
 from test_other_tiers import Transcript, main_transcript
 
 FLAG = "context_budget.compaction_loop"
 CHAT = "00000000-0000-4000-8000-000000000001"
+NO_NAME = "00000000-0000-4000-8000-000000000009"
 START = calendar.timegm(time.strptime("2026-12-01T10:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
 
 
@@ -77,6 +82,21 @@ def loop_signals(home):
 def warned(result, count):
     return (f"auto-compacted {count} times in the last 10 minutes" in result.context
             and f"({FLAG})" in result.context and f"auto-compacted {count} times" in shown(result))
+
+
+def looped(home, at, session=CHAT, count=3):
+    """Auto compactions ten seconds apart, the last one at at. Returns the last start's output."""
+    return [compacted(home, "auto", at - 10 * left, session) for left in reversed(range(count))][-1]
+
+
+def band(home, at):
+    """The alarm block any other chat's band draws at seconds after START."""
+    home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(START + at))
+    return block(home)
+
+
+def band_texts(home, at):
+    return [row["text"] for row in band(home, at)["rows"]]
 
 
 def budget_on(home):
@@ -154,6 +174,8 @@ def test_a_subagent_that_compacts_often_is_skipped(home):
         assert not os.path.isdir(folder) or not [name for name in os.listdir(folder) if name.endswith(".json")]
     with and_("the main chat of the same session has no count from it"):
         assert silent(compacted(home, "auto", 160))
+    with and_("no chat's band shows an alarm for it"):
+        assert band_texts(home, 170) == []
 
 
 def test_a_chat_that_starts_close_to_its_compaction_point_is_warned_at_the_second_compaction(home):
@@ -220,13 +242,119 @@ def test_a_broken_transcript_or_state_file_exits_0_quietly(home):
         assert not home.errors()
 
 
-def test_the_switch_off_gives_no_output(home):
-    with given("the budget is on and the user switched the compaction warning off"):
+def test_a_loop_in_one_chat_shows_one_alarm_in_every_other_band_until_the_loop_is_over(home):
+    with given("the budget is on, the chat WEB runs, and another chat's band shows no alarm"):
         budget_on(home)
+        hook(home, "SessionStart", 0, source="startup", session_title="WEB")
+        looped(home, 60, count=2)
+        assert band_texts(home, 66) == []
+    with when("WEB is auto-compacted a third time"):
+        assert warned(compacted(home, "auto", 120), 3)
+    with then("the other band shows one warning that names WEB, can be opened or dismissed, and sends no notice"):
+        shown_block = band(home, 130)
+        [row] = shown_block["rows"]
+        assert row["text"] == "⚠ WEB auto-compacted 3 times in 10 minutes, so it may be stuck."
+        assert [button["action"] for button in row["buttons"]] == ["open", "dismiss"]
+        assert shown_block["counts"] == {"blocked": 0, "error": 0, "warning": 1} and shown_block["new"] == []
+    with and_("the block says when the alarm ends, ten minutes after the last compaction, so an idle band rereads then"):
+        assert shown_block["ends"] == START + 125 + 600
+    with when("the loop goes on"):
+        compacted(home, "auto", 300)
+    with then("it is still one alarm, with the new count and a later end"):
+        shown_block = band(home, 310)
+        assert [row["text"] for row in shown_block["rows"]] == [
+            "⚠ WEB auto-compacted 4 times in 10 minutes, so it may be stuck."]
+        assert shown_block["ends"] == START + 305 + 600
+    with when("the user dismisses it and the same loop goes on"):
+        home.step_from_mod(*row["buttons"][1]["args"])
+        compacted(home, "auto", 400)
+    with then("it stays away"):
+        assert band_texts(home, 410) == [] and band(home, 410)["ends"] is None
+    with when("no compaction comes for a day, and then the same chat loops again"):
+        assert band_texts(home, 86400) == []
+        looped(home, 90000)
+    with then("the new loop shows, and goes away by itself ten minutes later with no hook in between"):
+        assert band_texts(home, 90010) == ["⚠ WEB auto-compacted 3 times in 10 minutes, so it may be stuck."]
+        assert len(band_texts(home, 90004 + 600)) == 1
+        assert band_texts(home, 90005 + 600) == []
+
+
+def test_two_looping_chats_show_two_alarms_and_each_leaves_when_its_own_loop_ends(home):
+    web, no_name = (f"⚠ {name} auto-compacted 3 times in 10 minutes, so it may be stuck." for name in ("WEB", "00000000"))
+    with given("the budget is on, and WEB and a chat with no name both loop"):
+        budget_on(home)
+        hook(home, "SessionStart", 0, source="startup", session_title="WEB")
+        hook(home, "SessionStart", 0, NO_NAME, source="startup")
+        looped(home, 60)
+        looped(home, 90, NO_NAME)
+    with then("another band shows both, and the one with no name goes by the start of its session id"):
+        assert band_texts(home, 100) == [no_name, web]
+    with when("a message from another chat reaches WEB, and then the user types there"):
+        typed(home, "Another Claude session sent a message: done", 101)
+        after_message = band_texts(home, 102)
+        typed(home, "try another way", 103)
+    with then("only the user's words end WEB's alarm"):
+        assert after_message == [no_name, web]
+        assert band_texts(home, 104) == [no_name]
+    with when("WEB loops again and the user compacts it by hand"):
+        looped(home, 200)
+        assert band_texts(home, 206) == [web, no_name]
+        compacted(home, "manual", 210)
+    with then("its alarm leaves again"):
+        assert band_texts(home, 216) == [no_name]
+    with when("the chat with no name ends"):
+        hook(home, "SessionEnd", 220, NO_NAME, reason="other")
+    with then("no alarm is left, in the file either"):
+        assert band_texts(home, 221) == []
+        assert home.state_file("alarms/alarms.json")["alarms"] == []
+    with when("WEB loops once more and its process dies with no end hook, so its old record stays"):
+        looped(home, 300)
+        assert band_texts(home, 306) == [web]
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        record_path = os.path.join(home.state, "sessions", CHAT + ".json")
+        home.write_json(record_path, dict(home.state_file(f"sessions/{CHAT}.json"), pid=ended.pid))
+    with then("its alarm leaves before its ten minutes are over"):
+        assert band_texts(home, 310) == []
+
+
+def test_a_held_alarm_file_costs_the_loop_warning_nothing_but_a_short_wait(home):
+    with given("the budget is on, the chat was auto-compacted twice, and another process holds the alarm file's lock"):
+        budget_on(home)
+        looped(home, 60, count=2)
+        with open(os.path.join(home.state, "alarms.lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with when("the third compaction comes"):
+                began = time.monotonic()
+                result = compacted(home, "auto", 120)
+                took = time.monotonic() - began
+    with then("the chat still gets its warning, well inside the hook's 15 seconds"):
+        assert warned(result, 3) and took < 10
+    with and_("the next compaction raises the alarm that was missed"):
+        compacted(home, "auto", 150)
+        assert len(band_texts(home, 160)) == 1
+    with when("the alarm file is broken and the loop goes on"):
+        with open(os.path.join(home.state, "alarms", "alarms.json"), "w") as broken:
+            broken.write("{")
+        result = compacted(home, "auto", 200)
+    with then("the chat still gets its warning, and the alarm shows again"):
+        assert warned(result, 5)
+        assert any("auto-compacted 5 times" in text for text in band_texts(home, 210))
+
+
+def test_the_switch_off_gives_no_output(home):
+    with given("a loop in another chat shows its alarm"):
+        budget_on(home)
+        looped(home, 60, NO_NAME)
+        assert len(band_texts(home, 66)) == 1
+    with when("the user switches the compaction warning off"):
         home.step("off", FLAG)
         transcript(home, ["b:107000", "u:105000", "u:110000"])
-    with when("the chat is auto-compacted three times in two minutes"):
+    with then("the alarm leaves every band at once"):
+        assert band_texts(home, 67) == []
+    with when("a chat is auto-compacted three times in two minutes"):
         results = [compacted(home, "auto", at) for at in (10, 60, 120)]
-    with then("nothing is said and no state is kept"):
+    with then("nothing is said, no count is kept and no alarm shows"):
         assert all(silent(result) for result in results)
-        assert not os.path.isdir(os.path.join(home.state, "context_budget", "compaction"))
+        assert not os.path.exists(os.path.join(home.state, "context_budget", "compaction", CHAT + ".json"))
+        assert band_texts(home, 130) == []

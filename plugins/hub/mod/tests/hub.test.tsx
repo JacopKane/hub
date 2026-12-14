@@ -2983,6 +2983,27 @@ test('every chat rereads the screen within 5 seconds of a change to the alarm fi
   expect(watch.written).toEqual([])
 })
 
+test('an alarm that ends leaves an idle chat within 5 seconds, with one read and no change to the alarm file', async ($, on) => {
+  const ends = Math.floor(DAY9_NOW / 1000) + 62
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ ends }))
+  watch.files[ALARM_FILE] = DAY9_NOW
+  await clock.advance(60000)
+  expect(screenReads(watch.calls)).toBe(1)
+
+  // The step leaves an ended alarm out, and names the end of the next one.
+  watch.screen = watchedAlarms({ ends: ends + 30 })
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(2)
+  await clock.advance(20000)
+  expect(screenReads(watch.calls)).toBe(2)
+
+  // No alarm is left, so nothing is read again.
+  watch.screen = DAY9
+  await clock.advance(60000)
+  expect(screenReads(watch.calls)).toBe(3)
+  expect(watch.modelCalls).toBe(0)
+})
+
 test('a chat that waits on the coordinator runs the coordinator check once per stale heartbeat and shows what it prints', async ($, on) => {
   const { watch, clock } = await startWatching($, on, watchedAlarms({ check_coordinator: true }))
   watch.files[HEARTBEAT] = DAY9_NOW - 60000

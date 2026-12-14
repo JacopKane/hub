@@ -35,6 +35,7 @@ In every command you write, put names, titles and words from a chat or the user 
 
 - When the user says "learn this", build the lesson into hub itself, as a skill, a part text, a hook or a rule in the plugin, so every hub user gets it. Send it to the chat that owns hub's code, or start a chat for it, and have it written with no personal detail. The lesson stays in the user's own setup only when it fits one machine, or holds a personal detail that cannot become general hub knowledge. That way there is one copy, and it does not drift the way private copies do.
 - Add the lesson to your own section of the ledger. It stays there as an open item until it is built in.
+- When the user corrects something hub itself did, add one line that starts with "Correction" to your own section of the ledger, and say there what hub did wrong. Keep that line until a fix for it is merged. A second correction about the same thing, even in other words, counts as "learn this". Tell the user which two corrections matched. This rule is the user's order for one draft pull request with the fix, written with no personal detail, and the user merges or closes it.
 <!-- hub:end -->
 <!-- hub:section coordinator.instructions.relay -->
 ## Relay questions and answers

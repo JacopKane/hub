@@ -33,7 +33,7 @@
         {"id": "report_short", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Keeps the report short, with absolute paths."},
         {"id": "no_agents", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "Starts no other agents unless its brief allows it, and names the ones it would need."},
+         "does": "Starts no other agents unless its brief allows it, and sends the main chat the full call for each one it needs."},
         {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]

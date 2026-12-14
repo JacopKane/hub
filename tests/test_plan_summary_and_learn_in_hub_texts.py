@@ -1,4 +1,4 @@
-"""Two coordinator rules: a short plan summary before a big question, and lessons built into hub.
+"""Coordinator rules: a short plan summary before a big question, and lessons and repeated corrections built into hub.
 
 A user, maybe on a phone, cannot answer a question about a plan without
 knowing the plan. So before a big question the coordinator first gives a
@@ -11,6 +11,11 @@ user's own setup only when it fits one machine or holds a personal detail.
 The rule has its own section, which needs setup_guard.hub_repo, so only a hub
 maintainer gets it. Other users would start chats to edit a plugin they do
 not own. The same section keeps the lesson as an open item until it is built in.
+
+A user should not have to say "learn this" for a correction they already gave.
+So the first correction of something hub did is one line in the coordinator's
+ledger section, and the second one about the same thing is a lesson for hub. It
+comes as a draft pull request, so a wrong match costs the user one close.
 """
 import os
 
@@ -26,6 +31,7 @@ TOPIC = "coordinator.instructions.topic_chat"
 TOPIC_LINE = "With a big question, send a summary the user can read in under one minute."
 SUMMARY_START = "Before a big question about a plan or a matter"
 LEARN_START = 'When the user says "learn this", build the lesson into hub itself'
+CORRECTION_START = "When the user corrects something hub itself did"
 NOTES_POINTER = "stays there as an open item until it is built in"
 NOTES_LINE = ("- A miss you learn from, and an order the user teaches you, such as a new priority, "
               "go to your own section at once.\n")
@@ -56,6 +62,7 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
         summary = line_with(section(shipped, SUMMARY), SUMMARY_START)
         learn_section = section(shipped, LEARN)
         learn = line_with(learn_section, LEARN_START)
+        correction = line_with(learn_section, CORRECTION_START)
     with then("the plan summary section asks for a summary the user reads in under one minute before a big question"):
         assert section(shipped, SUMMARY).startswith("## Summarize before a big question\n")
         assert summary, "the plan summary section has no plan summary rule"
@@ -88,23 +95,34 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
         assert NOTES_POINTER in learn_section
         assert NOTES_POINTER not in section(shipped, NOTES)
         assert NOTES_LINE in section(shipped, NOTES) + "\n"
+    with and_("the first correction of something hub did is one line in the coordinator's own ledger section, and it stays"):
+        assert correction, "the learn section has no rule for a correction"
+        first, second = correction.split("about the same thing")
+        for phrase in ("one line", "your own section of the ledger", 'starts with "Correction"', "what hub did wrong",
+                       "Keep that line until a fix for it is merged"):
+            assert phrase in first, phrase
+    with and_("the second one about the same thing counts as learn this, and the user merges or closes the draft"):
+        for phrase in ('as "learn this"', "Tell the user which two corrections matched", "one draft pull request",
+                       "no personal detail", "the user merges or closes"):
+            assert phrase in second and phrase not in first, phrase
     with and_("a topic chat is told to send the summary with a big question"):
         assert TOPIC_LINE in section(shipped, TOPIC)
     with and_("neither rule sits in the relay or forward section any more"):
         assert SUMMARY_START not in section(shipped, RELAY)
         assert "learn this" not in section(shipped, FORWARD)
     with and_("each rule is written once, with no em dash"):
-        assert shipped.count(SUMMARY_START) == 1 and shipped.count(LEARN_START) == 1
+        assert all(shipped.count(start) == 1 for start in (SUMMARY_START, LEARN_START, CORRECTION_START))
         assert DASH not in section(shipped, SUMMARY) and DASH not in learn_section
     with when("the coordinator's skill is read as installed, with no hub repo set"):
         copy = installed_skill(home)
-    with then("it holds the summary rule, and not the learn rule, so a user who does not maintain hub never gets it"):
+    with then("it holds the summary rule, and neither learn rule, so a user who does not maintain hub never gets them"):
         assert summary in copy
-        assert LEARN_START not in copy
+        assert LEARN_START not in copy and CORRECTION_START not in copy
     with when("a hub maintainer sets setup_guard.hub_repo"):
         home.step("set", "setup_guard.hub_repo", "acme/hub")
-    with then("the learn rule is installed too"):
-        assert learn in installed_skill(home)
+    with then("the learn rule and the correction rule are installed too"):
+        copy = installed_skill(home)
+        assert learn in copy and correction in copy
     with when(f"the user turns off {RELAY}"):
         home.step("off", RELAY)
     with then("the summary rule stays, because it has its own section"):
@@ -119,5 +137,6 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
         assert learn in installed_skill(home)
     with when(f"the user turns off {LEARN}"):
         home.step("off", LEARN)
-    with then("the learn rule is gone"):
-        assert LEARN_START not in installed_skill(home)
+    with then("the learn rule and the correction rule are gone"):
+        copy = installed_skill(home)
+        assert LEARN_START not in copy and CORRECTION_START not in copy
