@@ -36,6 +36,7 @@ import argparse
 import copy
 import json
 import os
+import shlex
 import sys
 import time
 
@@ -211,7 +212,8 @@ def ended_chat_lines(session, words):
               for link in (task.get("waits") or {}).get("left", [])}
     old = [other for other, text_of in waited if text_of == words and other != board.safe(session)
            and sessions.same_name(board.chat_name(other), board.chat_name(session))]
-    return [text(os.path.join(TEXT, "ended_chat_row.md"), chat=board.chat_name(other), name=words, session=other)
+    return [text(os.path.join(TEXT, "ended_chat_row.md"), chat=board.chat_name(other), name=words,
+                 name_in_shell=shlex.quote(words), session_in_shell=shlex.quote(other))
             for other in sorted(board.chats_ended(old))] if old else []
 
 

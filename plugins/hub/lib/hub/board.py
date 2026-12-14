@@ -21,6 +21,7 @@ The clock is HUB_NOW when it is set, so tests pass a fixed time.
 import functools
 import json
 import os
+import shlex
 import socket
 import time
 import unicodedata
@@ -673,18 +674,20 @@ def without_hidden(value):
 def answer_forward(session, task, at, words):
     """The line that says where to send an answered row's answer, with reopen as the undo. It carries the user's
     words whole, line breaks included, since the row keeps only a short copy. A yes that came before its turn gets
-    a line that says not to send it on, with the way out when its turn does not come by itself."""
+    a line that says not to send it on, with the way out when its turn does not come by itself. A chat picks its own
+    name, so the suggested commands quote both names for the shell."""
+    chat = chat_name(session)
+    in_shell = {"name_in_shell": shlex.quote(task["text"]), "chat_in_shell": shlex.quote(chat)}
     if (task.get("waits") or {}).get("state") in ("waits", "look") and needs_you.reads_as_approval(task):
         reason = look_reason(task, words_for_user=False)
-        chat = in_quotes(chat_name(session))
-        look = " " + files.fill_step(part_text(ANSWER_EARLY_LOOK)).format(name=task["text"], chat=chat) if reason else ""
+        look = " " + files.fill_step(part_text(ANSWER_EARLY_LOOK)).format(**in_shell) if reason else ""
         return part_text(ANSWER_EARLY).format(
             who="The user" if task.get("typed") else f'The chat "{in_quotes(task["by"])}"', name=task["text"],
-            chat=chat, waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
+            chat=in_quotes(chat), waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
-    return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
-                           words=without_hidden(words))
+    return template.format(name=task["text"], chat=in_quotes(chat), by=task["by"], time=mail.time_of(at),
+                           words=without_hidden(words), **in_shell)
 
 
 def waits_text(task):

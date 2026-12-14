@@ -8,6 +8,7 @@ the clock is HUB_NOW.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -73,15 +74,31 @@ def typed(chats, words, chat="LOBBY", **extra):
     return result.context
 
 
-def start(home, chats):
+def start(home, chats, web_name="WEB"):
     home.install()
     home.step("on", "coordinator")
     home.step("set", "coordinator.name", "LOBBY")
     home.step("on", "chat_board")
     at(home, T)
     lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
-    web = chats.start("WEB", title="WEB", live=True, commands=True)
+    web = chats.start("WEB", title=web_name, live=True, commands=True)
     return lobby, web
+
+
+def test_a_chat_name_with_shell_signs_never_runs_when_the_coordinator_copies_the_undo(home, chats):
+    odd_name = '-WEB"; touch owned; echo "$(touch owned)'
+    with given("a chat whose name holds quotes, a semicolon and a command substitution asks a row"):
+        lobby, web = start(home, chats, web_name=odd_name)
+        ask(home, web, "user's deck", "swap it", "keep it")
+    with when("the user answers it, and the coordinator runs the suggested undo in a shell as it stands"):
+        context = typed(chats, "user's deck: swap it")
+        assert states(home, "WEB")["user's deck"] == "answered"
+        undo = re.search(r"undo it with `(.+?)`\.", context).group(1)
+        code, out, err = lobby.run(["env", f"HUB_NOW={home.env['HUB_NOW']}", "bash", "-c", f"cd '{home.root}'; {undo}"])
+    with then("the undo reopens that row, and nothing in the name ran"):
+        assert code == 0, out + err
+        assert states(home, "WEB")["user's deck"] == "needs_you"
+        assert not os.path.exists(os.path.join(home.root, "owned"))
 
 
 def test_the_user_answers_two_rows_by_name_in_one_message_and_the_third_stays_open(home, chats):
@@ -101,8 +118,8 @@ def test_the_user_answers_two_rows_by_name_in_one_message_and_the_third_stays_op
         assert f'The waiting row "deck order" of WEB is answered, and {TYPED} recorded it.' in context
         assert f'"From the user ({local(T)}, needs you "deck order"): swap it."' in context
         assert 'needs you "retry limit"): five\nand tell them today"' in context
-        assert 'board task reopen "deck order" --chat "WEB"' in context
-        assert 'board task reopen "retry limit" --chat "WEB"' in context
+        assert 'board task reopen \'deck order\' --chat=WEB' in context
+        assert 'board task reopen \'retry limit\' --chat=WEB' in context
     with and_("the third row stays open, the still-open line names it, and no typed time follows an answer"):
         assert states(home, "WEB")["font choice"] == "needs_you"
         assert 'The rows still waiting on the user are "font choice" (WEB).' in context
