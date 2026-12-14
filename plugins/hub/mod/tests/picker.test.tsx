@@ -115,8 +115,9 @@ async function open($: Engine, on: On, fake = fakeStep(), bodyColumns = 100, bod
     return { value: { isPlaced: true } }
   })
   // The mod's own $.ui.focus and $.ui.scroll have no stand-in in the test kit, so the landing is
-  // checked through the pure functions and the state the mod stored.
-  on('ui.focus', (_, e) => {
+  // checked through the pure functions and the state the mod stored. The person's moves below name
+  // the hub plugin, and only a hook for every plugin answers such an event.
+  on('ui.focus', { plugin: '*' }, (_, e) => {
     landed.push(e.element ?? '')
     return {}
   })

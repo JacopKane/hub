@@ -119,7 +119,7 @@ Two parts keep a chat's context small. This helps because each step of a chat re
 
 ## Install
 
-You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319. On another version, its setup check shows a warning.
+You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319 and 2.1.346. On another version, its setup check shows a warning.
 
 1. Install the plugin.
 
