@@ -19,6 +19,7 @@ A run ends the private tmux servers it started when it finishes or gets
 SIGTERM or SIGINT. It starts by ending the servers that runs which have
 ended left behind (tests/tmux_servers.py).
 """
+import argparse
 import itertools
 import json
 import os
@@ -85,6 +86,33 @@ def hub_entries(home):
 
 def new_hub_entries(before, after):
     return sorted(after - before)
+
+
+def part_of_the_suite(text):
+    """(part, parts) from a text such as 2/5, the second of five parts."""
+    try:
+        part, parts = (int(number) for number in text.split("/"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("--part takes a part and the number of parts, such as 2/5") from None
+    if not 1 <= part <= parts:
+        raise argparse.ArgumentTypeError(f"--part {text} is outside 1 to {parts}")
+    return part, parts
+
+
+def pytest_addoption(parser):
+    parser.addoption("--part", type=part_of_the_suite, help="run one part of the scenarios, such as 2/5")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Keep every n-th scenario in the order of the names, so each scenario is in exactly one part, and the slow
+    scenarios of one file spread over the parts."""
+    if not config.getoption("part"):
+        return
+    part, parts = config.getoption("part")
+    chosen = {item.nodeid for item in sorted(items, key=lambda item: item.nodeid)[part - 1::parts]}
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in chosen])
+    items[:] = [item for item in items if item.nodeid in chosen]
 
 
 def pytest_configure(config):
