@@ -19,6 +19,7 @@
     command_clash  the names Claude Code refused the mod's command, or None (doctor.py)
     relay     whether permission_relay runs, so the mod asks it for waiting prompts
     phone_name  this chat's name and Remote Control connection, for the mod's /rename, or None (phone_names.py)
+    chat_color  the prompt bar color this chat should get, for the mod's /color, or None (chat_colors.py)
 
 Core has no family row and is left out of the counts. The header counts from
 the manifests, so its total follows each new part. A line leaves the strip
@@ -32,8 +33,8 @@ import os
 import socket
 import time
 
-from . import alarms, apply, board as board_module, changes as changes_module, doctor, files, history, mail, phone_names
-from . import resolve, self_update, sessions, slots, tree as tree_module, tuner
+from . import alarms, apply, board as board_module, changes as changes_module, chat_colors, doctor, files, history, mail
+from . import phone_names, resolve, self_update, sessions, slots, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
 STRIP_UPDATES = 3  # more than this many flags an update switched or added share one line
@@ -43,6 +44,7 @@ COLLAPSE_MINUTES = "status_band.collapse_minutes"
 COLLAPSE_MINUTES_DEFAULT = 3
 OFFER_KEEP_MINUTES = 24 * 60
 PHONE_NAMES = "remote_control.phone_names"
+CHAT_COLORS = "chat_colors"
 AGENT_KINDS = {"agent", "skill"}
 
 
@@ -368,6 +370,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "alarms": alarm_zone(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
         "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") else None,
+        "chat_color": chat_colors.own() if flags.get(CHAT_COLORS, {}).get("runs") else None,
         "families": families,
         "hidden": sum(1 for record in flags.values() if not record["relevant"]),
         "everything": everything,

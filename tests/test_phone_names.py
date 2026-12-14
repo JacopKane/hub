@@ -48,6 +48,9 @@ def title(text, session=SESSIONS["WEB"]):
     return {"type": "custom-title", "customTitle": text, "sessionId": session}
 
 
+COLOR_ROW = {"type": "agent-color", "agentColor": "blue", "sessionId": SESSIONS["WEB"]}
+
+
 def message(text):
     return {"type": "user", "sessionId": SESSIONS["WEB"], "message": {"role": "user", "content": text}}
 
@@ -62,11 +65,15 @@ def claude_keeps(home, session, *records, folder="demo"):
 
 
 def mod_reads(home, chat, through_shell=False):
-    """The screen as the mod of `chat` reads it."""
+    """The screen as the mod of `chat` reads it, without the chat's color, which follows the same files.
+
+    test_chat_colors.py checks the color."""
     step = [sys.executable, "-I", os.path.join(home.plugin, "lib", "hub_switch.py"), "screen", "--json", "--band"]
     code, out, err = chat.run(["sh", "-c", '"$@"; exit $?', "sh", *step] if through_shell else step)
     assert code == 0, out + err
-    return json.loads(out)
+    screen = json.loads(out)
+    del screen["chat_color"]
+    return screen
 
 
 def test_the_phone_gets_the_name_the_user_gave_the_chat(home, chats):
@@ -186,6 +193,10 @@ def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
             title("WEB"), {**message("done"), "toolUseResult": title("DOCS")}],
         "a longer message comes before it": [long_message, title("WEB")],
         "it is the first line of a transcript that hub reads whole": [title("WEB"), filling_message],
+        "a new chat holds only its color": [COLOR_ROW],
+        "a new chat holds its color and the rows that Claude Code adds": [
+            {"type": "mode", "mode": "normal", "sessionId": web_session}, {"type": "attachment", "attachment": {}},
+            COLOR_ROW, {"type": "system", "subtype": "local_command", "content": "/color"}],
         "Claude Code is still writing the last line": [title("WEB"), '{"type": "custom-title", "customTi'],
     }
     for reason, records in with_the_name.items():
@@ -197,6 +208,8 @@ def test_a_conversation_gets_only_the_name_it_holds_itself(home, chats):
     without_the_name = {
         "the conversation has no title": [message("hello")],
         "its transcript is empty": [],
+        "it has a color and a message, and no title": [COLOR_ROW, message("hello")],
+        "it has a color and another title": [COLOR_ROW, title("DOCS")],
         "it has another title": [title("WEB"), title("DOCS")],
         "its title was emptied": [title("WEB"), title(None)],
         "only a message quotes a title record": [message(json.dumps(title("WEB")))],

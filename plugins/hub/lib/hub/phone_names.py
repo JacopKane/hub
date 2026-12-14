@@ -6,7 +6,7 @@ connection. hub cannot see the title on claude.ai.
 
 Claude Code keeps sessions/<pid>.json for each running chat. No docs describe
 bridgeSessionId (the connection) and nameSource in it, so only this file reads
-them. Anything unexpected in the file answers None, and then nothing is sent.
+the folder, also for chat_colors.py. Anything unexpected in the file answers None, and then nothing is sent.
 
 After /resume to a conversation without a name, that file keeps the name of the
 conversation before it. So the name counts only when the conversation's own
@@ -46,6 +46,20 @@ def read_file(path):
     except (OSError, ValueError, RecursionError):
         return {}
     return found if isinstance(found, dict) else {}
+
+
+def open_chats():
+    """{session id: pid} of every running chat that is not in the background. Raises OSError when hub cannot look."""
+    folder = os.path.join(links.claude_dir(), "sessions")
+    found = {}
+    for name in sorted(os.listdir(folder)) if is_there(folder) else []:
+        stem, extension = os.path.splitext(name)
+        if extension != ".json" or not stem.isdecimal() or not sessions.pid_runs(int(stem)):
+            continue
+        chat = read_file(os.path.join(folder, name))
+        if chat.get("kind") == "interactive" and is_text(chat.get("sessionId")):
+            found[chat["sessionId"]] = int(stem)
+    return found
 
 
 def is_text(value):
@@ -102,10 +116,22 @@ def last_title(path, session):
     return next((record.get("customTitle") for record in titles), None)
 
 
+def is_new_with_a_color(path):
+    """Whether /color made the transcript of a chat that has no message yet, so there is no title to find in it.
+
+    Claude Code adds rows of its own, such as the mode. They say nothing about the conversation."""
+    if os.path.getsize(path) > closed_chats.TAIL_BYTES:
+        return False
+    with open(path, "rb") as handle:
+        records = [closed_chats.parsed_record(line) for line in handle.read().splitlines()]
+    kinds = {str(record.get("type")) if record else None for record in records}
+    return "agent-color" in kinds and not kinds & {None, "user", "assistant", "custom-title"}
+
+
 def holds_name(session, name):
-    """Whether the conversation has this name itself. A new chat has no transcript before its first prompt."""
+    """Whether the conversation has this name itself. A new chat has no transcript before its first prompt or /color."""
     try:
-        return all(last_title(path, session) == name for path in transcripts(session))
+        return all(last_title(path, session) == name or is_new_with_a_color(path) for path in transcripts(session))
     except (OSError, ValueError):  # ValueError is a session id that no file can have
         return False
 

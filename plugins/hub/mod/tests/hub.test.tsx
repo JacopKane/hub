@@ -1575,6 +1575,117 @@ test('a start without a terminal user adds no late reads', async ($, on) => {
   expect(screenReads(calls)).toBe(1)
 })
 
+// Chat colors: the mod runs /color once with the color the step claimed. The screen's chat_color is made up here,
+// and tests/test_chat_colors.py checks the real one.
+test('a chat gets its color once, never while the user types, and never after a /color of the user', async ($, on) => {
+  const chat = { session: 'web-session', draft: 'half a sentence', color: 'blue' }
+  const colors: string[] = []
+  on('session.id', () => ({ value: chat.session }))
+  on('prompt.read', () => ({ value: { text: chat.draft, cursor: chat.draft.length } }))
+  on('command.run', { command: 'color' }, (_, e) => {
+    colors.push(e.args)
+    return {}
+  })
+  const { clock } = await startWithTurns($, on, () =>
+    json({ ...DAY9, chat_color: { session: 'web-session', color: chat.color } }),
+  )
+  let turns = 0
+  const turn = async () => {
+    turns += 1
+    await $.turn.start({ text: 'go on', turnId: `c${turns}` })
+    await $.turn.complete({ ...TURN, turnId: `c${turns}` })
+    await clock.settle()
+  }
+  // The start, both late reads and a turn end all find text in the box.
+  await clock.advance(120000)
+  await turn()
+  expect(colors).toEqual([])
+
+  // Nothing goes out while a turn runs. With an empty box it goes out at the turn end, and only once.
+  chat.draft = ''
+  await $.turn.start({ text: 'go on', turnId: 'long' })
+  await clock.advance(120000)
+  expect(colors).toEqual([])
+  await $.turn.complete({ ...TURN, turnId: 'long' })
+  await clock.settle()
+  expect(colors).toEqual(['blue'])
+  await turn()
+  await turn()
+  expect(colors).toEqual(['blue'])
+
+  // A color claimed for another conversation stays unsent.
+  chat.session = 'docs-session'
+  await turn()
+  expect(colors).toEqual(['blue'])
+})
+
+test('a /color the user runs in a new chat wins over the one hub claimed', async ($, on) => {
+  const box = { draft: '/color red' }
+  const colors: string[] = []
+  on('session.id', () => ({ value: 'web-session' }))
+  on('prompt.read', () => ({ value: { text: box.draft, cursor: box.draft.length } }))
+  on('command.run', { command: 'color' }, (_, e) => {
+    colors.push(e.args)
+    return {}
+  })
+  const { clock } = await startWithTurns($, on, () =>
+    json({ ...DAY9, chat_color: { session: 'web-session', color: 'blue' } }),
+  )
+  box.draft = ''
+  await $.command.run({ command: 'color', args: 'red' })
+  await clock.advance(120000)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(colors).toEqual(['red'])
+})
+
+test('a /color the user sends while hub reads the prompt box wins', async ($, on) => {
+  const colors: string[] = []
+  let typed: Promise<unknown> | null = null
+  let release = () => {}
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  on('session.id', async () => {
+    // Claude Code answers the user's command late, after hub has read the box.
+    if (typed !== null) {
+      await held
+    }
+    return { value: 'web-session' }
+  })
+  on('prompt.read', () => {
+    typed ??= $.command.run({ command: 'color', args: 'red' })
+    return { value: { text: '', cursor: 0 } }
+  })
+  on('command.run', { command: 'color' }, (_, e) => {
+    colors.push(e.args)
+    return {}
+  })
+  const { clock } = await startWithTurns($, on, () =>
+    json({ ...DAY9, chat_color: { session: 'web-session', color: 'blue' } }),
+  )
+  expect(colors).toEqual([])
+  release()
+  await typed
+  await clock.advance(120000)
+  expect(colors).toEqual(['red'])
+})
+
+test('a chat that nobody types in gets no color', async ($, on) => {
+  const colors: string[] = []
+  on('session.id', () => ({ value: 'web-session' }))
+  on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+  on('command.run', { command: 'color' }, (_, e) => {
+    colors.push(e.args)
+    return {}
+  })
+  const screen = { ...DAY9, chat_color: { session: 'web-session', color: 'blue' } }
+  const { clock } = await startWithTurns($, on, () => json(screen), false)
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(colors).toEqual([])
+})
+
 // The permission relay: the coordinator shows other chats' waiting prompts. The hooks below
 // stand for `hub relay`, which keeps the prompts, the marks a pick leaves and the lock.
 const HUB_SESSION = 'hub-session-1'

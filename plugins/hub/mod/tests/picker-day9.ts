@@ -81,6 +81,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
   },
   "relay": false,
   "phone_name": null,
+  "chat_color": null,
   "families": [
     {
       "family": "setup",

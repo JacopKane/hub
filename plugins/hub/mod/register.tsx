@@ -874,6 +874,7 @@ async function startRead($: EngineInterface, got: HubCommand) {
   await update($, clashNew, isNew => isNew ?? true)
   await tellStep($, got, (await read($, band)).screen)
   await keepPhoneName($)
+  await keepChatColor($)
   await askRelay($)
 }
 
@@ -913,6 +914,37 @@ async function sendPhoneName($: EngineInterface) {
 // The connection that counts as named after a /rename on `failed` did not run.
 export function keptAfterFailure(named: string, failed: string, error: string) {
   return named === failed && STOP_ERRORS.some(text => error.includes(text)) ? '' : named
+}
+
+// Chat colors: /color with the color the step claimed for this chat, once per conversation. The step offers none
+// to a conversation whose history holds a color. A new conversation may have no history yet, so a /color the
+// user runs counts here at once. A chat that nobody types in gets none.
+let typedChat = false
+let coloredSession = ''
+// The /color calls whose conversation is not noted yet.
+let colorsStarting = 0
+
+async function keepChatColor($: EngineInterface) {
+  try {
+    await sendChatColor($)
+  } catch {
+    // The session id or the prompt box could not be read. The next main turn end tries again.
+  }
+}
+
+async function sendChatColor($: EngineInterface) {
+  const wanted = (await read($, band)).screen?.chat_color ?? null
+  if (wanted === null || !typedChat || (await $.session.id()) !== wanted.session || !(await idle($))) {
+    return
+  }
+  // Checked after the prompt box, since the user can press Enter on /color while it is read.
+  if (colorsStarting > 0 || wanted.session === coloredSession) {
+    return
+  }
+  coloredSession = wanted.session
+  void $.command.run({ command: 'color', args: wanted.color }).catch((error: unknown) => {
+    coloredSession = keptAfterFailure(coloredSession, wanted.session, String(error))
+  })
 }
 
 // The permission relay runs in the coordinator chat only. The step keeps the prompts that wait in
@@ -1332,6 +1364,7 @@ const answer: Hook<'command.run'> = async ($, e, next) => {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    typedChat = e.isInteractive
     const got = await registerCommand($)
     await update($, command, () => got)
     $.clock.after(0, () => {
@@ -1339,7 +1372,10 @@ export const register: Register = on => {
     })
     for (const wait of e.isInteractive ? LATE_READS : []) {
       $.clock.after(wait, () => {
-        void refresh($).then(() => keepPhoneName($))
+        void refresh($).then(async () => {
+          await keepPhoneName($)
+          await keepChatColor($)
+        })
       })
     }
     $.clock.every(TICK, () => {
@@ -1374,6 +1410,7 @@ export const register: Register = on => {
       void refresh($).then(async () => {
         if (main) {
           await keepPhoneName($)
+          await keepChatColor($)
           await askRelay($)
         }
       })
@@ -1415,6 +1452,19 @@ export const register: Register = on => {
     } finally {
       close()
     }
+  })
+
+  on('command.run', { command: 'color' }, async ($, e, next) => {
+    // Counted before the first wait, so a color that hub is about to send sees it.
+    colorsStarting += 1
+    try {
+      coloredSession = await $.session.id()
+    } catch {
+      // The command runs all the same. Once the history holds its row, the step offers no color.
+    } finally {
+      colorsStarting -= 1
+    }
+    return next(e)
   })
 
   registerPicker(on)
