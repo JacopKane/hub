@@ -3,8 +3,9 @@
 After a Read, Edit or Write, the file's path is matched against each
 behavior's globs, taken from the repo's top folder (or the working folder
 outside a repo). The text of each behavior that matches and runs is added to
-the chat once per session. The sessions that got a text are kept in
-~/.local/state/claude-hub/path_rules/<session>.json.
+the chat once per session, and once to each agent, since an agent does not
+share what it read with the chat. Who got a text is kept in
+~/.local/state/claude-hub/path_rules/<session>.json, or <session>-<agent>.json.
 
 A glob knows `**` (any folders), `*` and `?` (inside one name) and `{a,b}`
 (either word).
@@ -67,8 +68,9 @@ def relative(path, cwd):
     return found.replace(os.sep, "/")
 
 
-def record_path(session):
-    safe = "".join(character for character in str(session) if character.isalnum() or character in "-_") or "none"
+def record_path(session, agent=None):
+    reader = f"{session}-{agent}" if agent else str(session)
+    safe = "".join(character for character in reader if character.isalnum() or character in "-_") or "none"
     return files.state_path(os.path.join(FOLDER, safe + ".json"))
 
 
@@ -98,7 +100,7 @@ def handle(event, hook_input, flags, answer):
               and matches(found, flags.value(f"{PART}.{name}.paths"))]
     if not wanted:
         return
-    record = record_path(hook_input.get("session_id"))
+    record = record_path(hook_input.get("session_id"), hook_input.get("agent_id"))
     with files.locked(os.path.join(FOLDER, os.path.basename(record) + ".lock")):
         sent = (files.read_json(record, {}) or {}).get("sent", [])
         new = [name for name in wanted if name not in sent]

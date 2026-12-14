@@ -64,6 +64,7 @@ class Chats:
         self.home = home
         self.calls = 0
         self.processes = []
+        self.process_by_name = {}
         self.sockets = []
         self.folder = tempfile.mkdtemp(prefix="hubchats", dir="/tmp")  # short, so a socket path fits
         self.listing_file = os.path.join(home.root, "listing.json")
@@ -95,6 +96,12 @@ class Chats:
         return data
 
     def send(self, name, event, tool_name=None, tool_input=None, **extra):
+        """Send one hook event of the chat. A live chat's process ends with its SessionEnd. While the process runs,
+        hub reads a SessionEnd from the test's process as another window of the chat that closes."""
+        process = self.process_by_name.pop(name, None) if event == "SessionEnd" else None
+        if process is not None:
+            process.terminate()
+            process.wait(timeout=10)
         return self.home.send("claude_code", event, self.input(name, event, tool_name, tool_input, **extra))
 
     def tool(self, name, tool_name, tool_input, **extra):
@@ -132,6 +139,7 @@ class Chats:
         if line.strip() != "ready":
             raise AssertionError(f"the fake chat {name} did not start: {line}{process.stderr.read()}")
         self.processes.append(process)
+        self.process_by_name[name] = process
         return FakeChat(name, data["session_id"], process, address, input_path + ".answer.json")
 
     # the listing

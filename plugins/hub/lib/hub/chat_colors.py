@@ -2,15 +2,16 @@
 
 /color saves an agent-color row in the chat's history file, and the last row of
 the chat's own session is its color. "default" is a color too, since the user
-chose it. A chat that has any such row is left alone for good, so hub never has
-to know who set it.
+chose it. A chat that has any such row is left alone, with one exception below.
 
 A chat without a row claims the color that the fewest running chats have, and
-among those the one used longest ago. A resumed chat keeps its own color, so two
-chats can still match when its color went to another chat meanwhile. The claim
-stands in chat-colors.json until the row is there or the chat ends. Claims are
-made under one lock, so two chats that start together differ. The lock goes with
-the process that holds it.
+among those the one used longest ago. The claim stands in chat-colors.json until
+the row is there or the chat ends. Claims are made under one lock, so two chats
+that start together differ. The lock goes with the process that holds it.
+
+The exception is a resumed chat whose color went to another chat meanwhile. If
+hub gave it that color, it claims a free one. The record keeps which colors hub
+gave. Any other color may be the user's, so that chat keeps it.
 
 A history can be over 1 GB, and a row can lie anywhere in it. So the record also
 holds which bytes of each file hub has read. A look reads what is new, then goes
@@ -36,6 +37,7 @@ CHUNK_BYTES = 1024 * 1024
 LOOK_SECONDS = 0.5  # for all the histories one claim reads, so a slow disk never uses up the mod's 5 seconds
 OWN_BYTES = 256 * 1024 * 1024  # one look at the chat's own file
 OTHER_BYTES = 8 * 1024 * 1024  # the end of another chat's file
+GIVEN_CHATS = 500  # how many chats the record keeps hub's own colors for, closed ones too
 IN_A_TERMINAL = {"kind": "interactive", "entrypoint": "cli"}
 
 
@@ -109,16 +111,24 @@ def is_whole(entry):
         and entry.get("claim") in (None, KEPT_PLAIN, *NAMES) and type(entry.get("pid")) in (int, type(None))
 
 
+def is_given(pair):
+    return isinstance(pair, list) and len(pair) == 2 and phone_names.is_text(pair[0]) \
+        and isinstance(pair[1], list) and all(color in NAMES for color in pair[1])
+
+
 def read_record():
-    """({session: entry}, the colors by last use), without damaged parts. The histories tell hub again what is lost."""
+    """({session: entry}, the colors by last use, {session: the colors hub gave it}), without damaged parts.
+
+    The histories tell hub again what is lost, except the colors hub gave. Without those a chat keeps its color."""
     try:
         record = files.read_json(files.state_path(RECORD))
     except (OSError, ValueError, RecursionError):
         record = None
     record = record if isinstance(record, dict) else {}
-    chats, used = record.get("chats"), record.get("used")
+    chats, used, given = record.get("chats"), record.get("used"), record.get("given")
     return ({session: entry for session, entry in chats.items() if is_whole(entry)} if isinstance(chats, dict) else {},
-            used_last([], used if isinstance(used, list) else []))
+            used_last([], used if isinstance(used, list) else []),
+            {pair[0]: pair[1] for pair in given if is_given(pair)} if isinstance(given, list) else {})
 
 
 def used_last(used, colors):
@@ -152,7 +162,15 @@ def saved_color(entry):
 
 
 def color_of(entry):
-    return saved_color(entry) or entry["claim"]
+    """The color the chat wears or is about to get."""
+    return entry["claim"] or saved_color(entry)
+
+
+def without_old_claim(entry, given):
+    """The entry without its claim, once the history holds that color or one that hub did not give this chat."""
+    saved = saved_color(entry)
+    is_waiting = saved is None or saved != entry["claim"] and saved in given
+    return entry if is_waiting else dict(entry, claim=None)
 
 
 # the claim
@@ -163,7 +181,7 @@ def is_done(entry):
                                      for known in entry["files"].values())
 
 
-def look_at_others(sessions, chats, deadline):
+def look_at_others(sessions, chats, given, deadline):
     """The entries of other chats after a look, the unread ones first. After the deadline the rest stay as they were.
 
     A chat that hub cannot look at keeps what hub knew of it, and never holds up the others."""
@@ -172,17 +190,22 @@ def look_at_others(sessions, chats, deadline):
         if count and time.monotonic() >= deadline:
             break
         try:
-            found[session] = look(session, chats.get(session), deadline)
+            found[session] = without_old_claim(look(session, chats.get(session), deadline), given.get(session, []))
         except (OSError, ValueError):
             known = found.get(session) or {"files": {}, "claim": None, "pid": None}
             found[session] = known if is_done(known) else dict(known, files={})
     return found
 
 
-def tab_color(others, pid):
-    """The color of the conversation this process had before, as after /clear, so the tab keeps it. Else None."""
-    color = next((color_of(entry) for entry in others.values() if entry["pid"] == pid), None)
-    return color if color is None or color in NAMES else KEPT_PLAIN
+def tab_color(others, given, pid):
+    """(the color of the conversation this process had before or None, whether hub gave it).
+
+    So the tab keeps its color after /clear."""
+    for session, entry in others.items():
+        color = color_of(entry)
+        if entry["pid"] == pid and color is not None:
+            return (color if color in NAMES else KEPT_PLAIN), color in given.get(session, [])
+    return None, False
 
 
 def free_color(others, used):
@@ -198,35 +221,56 @@ def claim(session, pid):
 
     A look that runs out of time saves how far it got, and the next one goes on from there."""
     deadline = time.monotonic() + LOOK_SECONDS
-    chats, used_before = read_record()
-    mine = dict(look(session, chats.get(session), deadline, is_own=True), pid=pid)
-    is_settled = bool(saved_color(mine)) or mine["claim"] is not None
+    chats, used_before, given_before = read_record()
+    given = dict(given_before)
+    known = look(session, chats.get(session), deadline, is_own=True)
+    is_back = known["pid"] != pid
+    mine = without_old_claim(known, given.get(session, []))
+    saved = saved_color(mine)
+    is_settled = bool(saved) or mine["claim"] is not None
+    if saved and mine["claim"] is None:
+        given.pop(session, None)
+        if saved in given_before.get(session, []):
+            given[session] = [saved]
     running = phone_names.open_chats()
     # A running tab that changed its conversation keeps the old entry until the new conversation has its own color.
     others = {other: entry for other, entry in chats.items() if other != session and (
         other in running or entry["pid"] in running.values() and not (is_settled and entry["pid"] == pid))}
     ended = [color_of(entry) for other, entry in chats.items() if other != session and other not in others]
     used = used_last(used_before, ended)
-    if saved_color(mine):
-        mine["claim"] = None
-    elif not is_settled and is_read(mine):
+    may_match = is_back and saved and mine["claim"] is None and session in given
+    is_compared = is_settled and not may_match
+    if may_match or not is_settled and is_read(mine):
         wanted = {*running, *others} - {session}
-        others = look_at_others(wanted, chats, deadline)
-        if all(is_done(others.get(other)) for other in wanted):
-            mine["claim"] = tab_color(others, pid) or free_color(others.values(), used)
+        others = look_at_others(wanted, chats, given, deadline)
+        is_compared = all(is_done(others.get(other)) for other in wanted)
+        if is_compared and saved:
+            worn = {color_of(entry) for entry in others.values()}
+            if saved in worn and not worn.issuperset(NAMES):
+                mine["claim"] = free_color(others.values(), used)
+                given[session] = [saved, mine["claim"]]
+        elif is_compared:
+            mine["claim"], is_from_hub = tab_color(others, given, pid)
+            if mine["claim"] is None:
+                mine["claim"], is_from_hub = free_color(others.values(), used), True
+            if is_from_hub:
+                given[session] = [mine["claim"]]
             others = {other: entry for other, entry in others.items() if entry["pid"] != pid}
+    mine["pid"] = pid if is_compared else None  # without a pid, the next screen read compares again
     fresh = {**others, session: mine}
     used = used_last(used, [color_of(mine)])
-    if (fresh, used) != (chats, used_before):
-        files.write_json(files.state_path(RECORD), {"chats": fresh, "used": used})
-    return mine["claim"] if mine["claim"] in NAMES and is_read(mine) else None
+    given = dict(list(given.items())[-GIVEN_CHATS:])
+    if (fresh, used, given) != (chats, used_before, given_before):
+        files.write_json(files.state_path(RECORD), {"chats": fresh, "used": used, "given": list(given.items())})
+    return mine["claim"] if mine["claim"] in NAMES and (saved or is_read(mine)) else None
 
 
 def own():
     """{session, color} for this chat, or None when there is nothing to send.
 
     Every screen read calls this, and the coordinator's idle chat reads every 2 seconds. So a chat whose
-    color is known ends at the small record, without the lock.
+    color is known ends at the small record, without the lock. A resumed chat, or a tab with another
+    conversation, goes on once. hub then compares its color with the others and frees the tab's old one.
     """
     path = phone_names.session_file()
     found = phone_names.read_file(path) if path else {}
@@ -235,11 +279,12 @@ def own():
             or found.get("status") == "waiting":
         return None
     try:
+        pid = int(os.path.splitext(os.path.basename(path))[0])
         known = read_record()[0].get(session)
-        if known and saved_color(known):
+        if known and saved_color(known) and known["claim"] is None and known["pid"] == pid:
             return None
         with files.locked(LOCK, wait=LOCK_SECONDS):
-            color = claim(session, int(os.path.splitext(os.path.basename(path))[0]))
+            color = claim(session, pid)
     except (OSError, ValueError):  # a file hub cannot read or write, or a lock that stays held
         return None
     return {"session": session, "color": color} if color else None

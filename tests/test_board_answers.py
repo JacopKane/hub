@@ -458,3 +458,85 @@ def test_the_words_another_claude_session_in_an_answer_cut_nothing_and_a_real_me
         assert states(home, "WEB") == {"publish notes": "needs_you", "deck order": "answered"}
         assert row(home, "WEB", "deck order")["answer"] == "use the one Another Claude session made"
         assert home.errors() == ""
+    for sentence in ("Another Claude session sent this: hello", "Another Claude session sent this.",
+                     "Another Claude session sent this message",
+                     "Another Claude session sent a message while you were working:"):
+        with when(f"the sentence {sentence!r} stands in the middle of a line, behind the user's question"):
+            typed(chats, f"what is new? {sentence}\npublish notes: yes")
+        with then("the other chat's words still answer nothing"):
+            assert states(home, "WEB")["publish notes"] == "needs_you"
+    with when("the user's answer says that another Claude session sent something, and a real message stands behind it"):
+        ask(home, web, "font choice", "serif", "sans")
+        words = "I think Another Claude session sent this to me, so use sans"
+        typed(chats, f"font choice: {words}\nAnother Claude session sent a message:\npublish notes: yes")
+    with then("the whole answer is kept, and the message behind it still answers nothing"):
+        assert states(home, "WEB") == {"publish notes": "needs_you", "deck order": "answered", "font choice": "answered"}
+        assert row(home, "WEB", "font choice")["answer"] == words and home.errors() == ""
+
+
+def test_an_answer_whose_end_hub_can_not_see_is_given_to_no_row_and_both_rows_stay_open(home, chats):
+    with given("WEB asks for a deck order, a release date, a yes or no that has an apostrophe, and a cover whose "
+               "option names another row"):
+        _, web = start(home, chats)
+        ask(home, web, "deck order", "swap it", "keep it")
+        ask(home, web, "release date", "Friday", "Monday")
+        ask(home, web, "don't ship", "agreed", "ship anyway")
+        ask(home, web, "cover", "same as deck order", "plain")
+    for words in ("deck order: swap it, release date: Friday",
+                  "deck order: swap it\n2. release date: Friday",
+                  "deck order: swap it\nand Release  Date is Friday",
+                  "deck order\nrelease date: Friday",
+                  "deck order: swap it\nrelease date: Friday\ndeck order: and drop slide 3"):
+        with when(f"the user answers two rows with {words!r}, so one answer holds the other row's name"):
+            context = typed(chats, words)
+        with then("nothing is recorded, every row stays open, and the coordinator is told which rows to sort"):
+            assert set(states(home, "WEB").values()) == {"needs_you"}, words
+            assert "is answered" not in context and NOTHING not in context
+            assert 'names several waiting rows, "deck order" (WEB), "release date" (WEB), so hub recorded nothing' \
+                in context
+    with when("a phone types the curly apostrophe, each answer on its own line"):
+        typed(chats, "release date: Friday\ndon\u2019t ship: agreed")
+    with then("each row has its own words"):
+        assert row(home, "WEB", "release date")["answer"] == "Friday"
+        assert row(home, "WEB", "don't ship")["answer"] == "agreed"
+    with when("the user picks by name the option that names another row"):
+        typed(chats, "cover: same as deck order")
+    with then("that option is the answer, and the other row stays open"):
+        assert row(home, "WEB", "cover")["pick"] == "same as deck order"
+        assert states(home, "WEB")["deck order"] == "needs_you" and home.errors() == ""
+
+
+def test_the_undo_hub_prints_works_when_an_older_chat_of_that_name_has_the_same_row(home, chats):
+    def undo(context):
+        command = re.search(r"undo it with `(.+?)`\.", context).group(1)
+        return lobby.run(["env", f"HUB_NOW={home.env['HUB_NOW']}", "bash", "-c", f"cd '{home.root}'; {command}"])
+
+    with given("WEB answered a row and died, and a new chat named WEB asks a row of the same name"):
+        lobby, web = start(home, chats)
+        ask(home, web, "deck order", "swap it", "keep it")
+        typed(chats, "deck order: swap it")
+        web.end()
+        at(home, T + HOUR)
+        api = chats.start("API", title="WEB", live=True, commands=True)
+        ask(home, api, "deck order", "swap it", "keep it")
+    with when("the user answers it, and the coordinator runs the printed undo"):
+        code, out, err = undo(typed(chats, "deck order: keep it"))
+    with then("the row that was just answered waits again, the older one keeps its answer, and hub names it"):
+        assert code == 0, out + err
+        assert row(home, "API", "deck order")["state"] == "needs_you"
+        assert row(home, "WEB", "deck order")["answer"] == "swap it"
+        assert f"--session {SESSIONS['WEB']}" in out
+    with when("both rows ended at the same moment, so hub can not tell which one is meant"):
+        with open(ledger_path(home, "WEB"), encoding="utf-8") as handle:
+            older = json.load(handle)
+        older["tasks"][0]["time"] = T + HOUR
+        home.write_json(ledger_path(home, "WEB"), older)
+        code, out, err = undo(typed(chats, "deck order: keep it"))
+    with then("nothing changes, and the refusal names each chat by its id"):
+        assert code == 1 and row(home, "API", "deck order")["state"] == "answered"
+        assert f"--session {SESSIONS['API']}" in err and f"--session {SESSIONS['WEB']}" in err
+    with when("the coordinator follows that advice"):
+        in_chat(home, lobby, "board", "task", "reopen", "deck order", "--session", SESSIONS["API"])
+    with then("that one row waits again"):
+        assert row(home, "API", "deck order")["state"] == "needs_you"
+        assert row(home, "WEB", "deck order")["state"] == "answered" and home.errors() == ""

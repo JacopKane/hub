@@ -99,10 +99,12 @@ def reader_name(note, coordinator):
     return coordinator if note.get("to") in (USER, COORDINATOR) else note.get("to")
 
 
-def addressed_to(note, name, coordinator, is_coordinator_chat):
-    """Whether a chat with this name counts the note as its own. User notes are listed apart."""
+def addressed_to(note, name, coordinator, is_coordinator_chat, yields=False):
+    """Whether a chat with this name counts the note as its own. User notes are listed apart.
+
+    A background chat with the coordinator's name yields while a coordinator runs in a terminal."""
     to = note.get("to")
-    if to == USER:
+    if to == USER or (yields and sessions.same_name(name, coordinator)):
         return False
     if to == COORDINATOR:
         return is_coordinator_chat or sessions.same_name(name, coordinator)
@@ -191,12 +193,14 @@ def find(note_id):
 
 
 def create(note):
-    """Store a new note. Its id is fresh, so the exclusive create never meets another note."""
+    """Store a new note. Its id is fresh, so the exclusive create never meets another note. The bytes are made
+    before the file, so text that has no UTF-8 form leaves no empty note behind."""
+    content = (json.dumps(note, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
     os.makedirs(folder(), mode=0o700, exist_ok=True)
     path = path_for(note["id"])
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(note, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(content)
     return note
 
 
@@ -224,6 +228,30 @@ def running_chats(rows):
             and row["name"].strip() for chat in sessions.live_chats(row["name"], [row])]
 
 
+def reachable_chats(name, flags, rows):
+    """Every live chat with this name, in a terminal or in the background, once per session.
+
+    Both run the hooks that hand a notice over, so mail counts both. With the coordinator's name, a chat in a
+    terminal wins, so no background chat takes a note from it."""
+    live = {}
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("kind", "interactive") in ("interactive", "background") \
+                and sessions.same_name(row.get("name"), name):
+            chat = sessions.live_chat(row)
+            if chat:
+                live.setdefault(chat["session"], chat)
+    terminal = {chat["session"] for chat in sessions.live_chats(name, rows)}
+    if terminal and sessions.same_name(name, coordinator_name(flags)):
+        return [chat for session, chat in live.items() if session in terminal]
+    return list(live.values())
+
+
+def in_background(session, rows):
+    """Whether the listing shows this chat only in the background, where nobody may see what it shows."""
+    kinds = {row.get("kind") for row in rows or [] if isinstance(row, dict) and row.get("sessionId") == session}
+    return kinds == {"background"}
+
+
 def coordinator_running(flags, rows=None):
     """Whether the coordinator part runs and a live chat has the coordinator's name."""
     if not runs(flags, "coordinator"):
@@ -232,6 +260,7 @@ def coordinator_running(flags, rows=None):
 
 
 def coordinator_sessions(flags, rows):
+    """The sessions of the live coordinator chats in a terminal, where the user sees what they show."""
     if not runs(flags, "coordinator"):
         return set()
     return {chat["session"] for chat in sessions.live_chats(coordinator_name(flags), rows)}
@@ -250,7 +279,10 @@ def known_names(rows):
 
 
 def receivers(note, flags, rows):
-    """[(session, notice name)] of the running chats that get a notice of the note."""
+    """[(session, notice name)] of the running chats that get a notice of the note.
+
+    A note for the user goes to chats in a terminal only, since the chat that opens it marks it read, and nobody
+    may see what a background chat shows."""
     coordinator = coordinator_name(flags)
     if note["to"] == USER:
         chats = sessions.live_chats(coordinator, rows) if coordinator_running(flags, rows) else []
@@ -258,7 +290,7 @@ def receivers(note, flags, rows):
             return [(chat["session"], "notice_coordinator") for chat in chats]
         return [(chat["session"], "notice_no_coordinator") for chat in running_chats(rows)]
     name = coordinator if note["to"] == COORDINATOR else note["to"]
-    return [(chat["session"], "notice") for chat in sessions.live_chats(name, rows)]
+    return [(chat["session"], "notice") for chat in reachable_chats(name, flags, rows)]
 
 
 def notice_values(note):

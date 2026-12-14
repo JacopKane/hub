@@ -9,9 +9,9 @@ The answer is {profile: {this_machine, user_background?}, questions: [{id, text,
 Setup keeps only what the tree has: an unknown flag or a bad value is
 dropped, then an option with nothing left, then a question with no option,
 and questions past tuner.setup.questions. Setup also drops a flag change
-that would weaken a protected flag (see protect.py), and an option that had
-one says so. It drops one that turns on a beta flag, since only a direct
-switch does that. Every question gets
+that would weaken a protected flag (see protect.py) or turn on what the user
+turned off, also in a chat, and an option that had one says so. It drops one
+that turns on a beta flag, since only a direct switch does that. Every question gets
 Skip as its last option and an id of hub's own. The agent's id stays as the
 question's topic.
 
@@ -45,6 +45,7 @@ SKIP = {"label": "Skip", "does": "Changes nothing."}
 MACHINE_ANSWERS = {"use": {"work", "home", "both"}}
 MAX_TEXT = 300
 PROTECTED = "Setup does not change {flags}, because it never lowers a protection."
+KEPT_OFF = "Setup leaves {flags} off, as you chose."
 REMOTE_TOPIC = "remote_control"
 REMOTE_TEXT = ("Start every new Claude Code chat with Remote Control on? You can then follow and steer a chat "
                "from claude.ai or the Claude app, and hub keeps the claude.ai chat link out of your commits and "
@@ -78,8 +79,9 @@ def weakens_protected(node, value, flags):
 
 
 def valid_flags(tree, wanted, flags):
-    """(the flag changes setup keeps, the ids of the protected flags it leaves as they are)."""
-    kept, protected = {}, []
+    """(the flag changes setup keeps, the ids of the protected flags it leaves as they are, the ids it leaves off
+    because the user turned them off)."""
+    kept, protected, kept_off = {}, [], []
     for flag_id, value in (wanted or {}).items() if isinstance(wanted, dict) else ():
         node = tree.get(flag_id)
         if node is None:
@@ -92,9 +94,11 @@ def valid_flags(tree, wanted, flags):
             continue  # only a direct switch turns a beta flag on, so setup never offers it
         if weakens_protected(node, value, flags):
             protected.append(flag_id)
+        elif resolve.is_on(node, value) and changes.is_users_off(flags.get(flag_id)):
+            kept_off.append(flag_id)
         else:
             kept[flag_id] = value
-    return kept, protected
+    return kept, protected, kept_off
 
 
 def valid_machine(wanted):
@@ -110,9 +114,11 @@ def valid_option(tree, option, current, asks_background):
     if profile.USER_BACKGROUND in option:
         background = profile.one_line_background(option[profile.USER_BACKGROUND])
         return {**kept, profile.USER_BACKGROUND: background} if background and asks_background else None
-    (flags, protected), machine = valid_flags(tree, option.get("flags"), current), valid_machine(option.get("machine"))
-    if protected:
-        kept["does"] = f"{kept['does']} {PROTECTED.format(flags=', '.join(protected))}".strip()
+    flags, protected, kept_off = valid_flags(tree, option.get("flags"), current)
+    machine = valid_machine(option.get("machine"))
+    for left_alone, note in ((protected, PROTECTED), (kept_off, KEPT_OFF)):
+        if left_alone:
+            kept["does"] = f"{kept['does']} {note.format(flags=', '.join(left_alone))}".strip()
     if flags:
         kept["flags"] = flags
     if machine:
@@ -153,7 +159,8 @@ def check_answer(answer, flags):
     if flags["tuner.setup.compare_rules"]["runs"]:
         off = [flag_id for flag_id in answer.get("instructions_off") or []
                if isinstance(flag_id, str) and tree.get(flag_id) is not None
-               and tree.get(flag_id).kind == "instruction" and not weakens_protected(tree.get(flag_id), "off", flags)]
+               and tree.get(flag_id).kind == "instruction" and not weakens_protected(tree.get(flag_id), "off", flags)
+               and not changes.taken_back(flag_id, "off")]
     offers = [part_id for part_id in answer.get("offers") or []
               if isinstance(part_id, str) and tree.get(part_id) is not None and tree.get(part_id).parent is None
               and not flags[part_id]["runs"] and not resolve.starts_on(tree, part_id)]
@@ -249,16 +256,19 @@ def apply_replies(pending, replies, cwd):
             profile.put(data, profile.USER_BACKGROUND, option[profile.USER_BACKGROUND])
             profile.pin(data, profile.USER_BACKGROUND)
     profile.write(data)
-    changed = []
+    changed, notes = [], []  # notes are what the applies of the single changes say, such as a part that goes off
     for question, option in picks:
         for flag_id, value in option.get("flags", {}).items():
             line = changes.set_flag(flag_id, value, by="setup", door="setup", cwd=cwd,
-                                    reason=f"you picked {option['label']} for {question.get('topic', question['id'])}")
+                                    reason=f"you picked {option['label']} for {question.get('topic', question['id'])}",
+                                    notes=notes)
             if line:
                 changed.append(line)
     for flag_id in pending["instructions_off"]:
+        if changes.taken_back(flag_id, "off"):
+            continue
         line = changes.set_flag(flag_id, "off", by="setup", door="setup", cwd=cwd,
-                                reason="your own rules already say this")
+                                reason="your own rules already say this", notes=notes)
         if line:
             changed.append(line)
     with files.locked():
@@ -268,14 +278,14 @@ def apply_replies(pending, replies, cwd):
         add_offers(pending["offers"])
         lines = apply.run()
     os.unlink(files.state_path(PENDING))
-    return summary(cwd, changed, background if noted else None) + lines
+    return summary(cwd, changed, background if noted else None) + list(dict.fromkeys(notes + lines))
 
 
 def add_offers(part_ids):
     if not part_ids:
         return
     tree = tree_module.load(files.PARTS_DIR)
-    offers = files.read_json(files.state_path("offers.json"), {"offers": []})
+    offers = files.read_state("offers.json", {"offers": []})
     known = {offer["id"] for offer in offers["offers"]}
     for part_id in part_ids:
         if part_id not in known:

@@ -112,7 +112,7 @@
         "loosens",
         "none"
       ],
-      "description": "guard: a project file may raise it but never lower it, and a guarded list adds up over the scopes. loosens: on makes the checks weaker, so a project file may only set it off. A child of a guarded node is guarded unless it says otherwise."
+      "description": "guard: a project file may raise it but never lower it, and a guarded list adds up over the scopes. loosens: on makes the checks weaker, so a project file may only set it off, and it adds nothing to a list that loosens. A child of a guarded node is guarded unless it says otherwise."
     },
     "stage": {
       "enum": [
@@ -373,7 +373,7 @@
             "loosens",
             "none"
           ],
-          "description": "guard: a project file may raise it but never lower it, and a guarded list adds up over the scopes. loosens: on makes the checks weaker, so a project file may only set it off. A child of a guarded node is guarded unless it says otherwise."
+          "description": "guard: a project file may raise it but never lower it, and a guarded list adds up over the scopes. loosens: on makes the checks weaker, so a project file may only set it off, and it adds nothing to a list that loosens. A child of a guarded node is guarded unless it says otherwise."
         },
         "stage": {
           "enum": [

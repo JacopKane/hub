@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import time
 
 import pytest
 
@@ -188,6 +189,13 @@ def test_shell_forms_that_make_a_new_note_are_refused_while_ledger_appends_and_s
         "cp": f"cp {home.root}/draft.md {folder}/facts.md",
         "mv into the folder": f"mv {home.root}/progress-old.md {folder}/",
         "relative, inside the folder": f"cd {folder} && echo hi > roadmap.md",
+        "below a comment line": f"# it's for later\necho hi > {folder}/progress.md",
+        "after a comment on the cd line": f"cd {folder} # the project\ntouch notes.md",
+        "below a word with # in it": f"echo see#3 '# quoted'\ntouch {folder}/state.md",
+        "before a comment, with no space": f"touch {folder}/state.md#later",
+        "a target on the next line": f"echo hi > \\\n  {folder}/progress.md",
+        "a name cut over two lines": f"touch {folder}/pro\\\ngress.md",
+        "a here-document with an apostrophe": f"# save it\ncat > {folder}/notes.md <<'EOF'\n# Title\nit's done\nEOF",
     }
     with when("a chat runs each shell form that makes a new state file in the folder"):
         refused = {name: chats.tool("WEB", "Bash", {"command": command}).refused
@@ -198,8 +206,16 @@ def test_shell_forms_that_make_a_new_note_are_refused_while_ledger_appends_and_s
         ledger = chats.tool("WEB", "Bash", {"command": f"echo '- open' >> {folder}/ledger.md"})
         scratch = chats.tool("WEB", "Bash", {"command": f"echo hi > {home.root}/scratch/notes.md"})
         plain = chats.tool("WEB", "Bash", {"command": "git status --short"})
+        comment = chats.tool("WEB", "Bash", {"command": f"ls {folder} # > {folder}/notes.md"})
     with then("all pass"):
-        assert (ledger.ran, scratch.ran, plain.ran) == (True, True, True)
+        assert (ledger.ran, scratch.ran, plain.ran, comment.ran) == (True, True, True, True)
+    with when("a chat sends a quoted text of 300 KB that names a .md file, with a new state file after it"):
+        started = time.monotonic()
+        long_text = chats.tool("WEB", "Bash", {
+            "command": f"echo 'see README.md {'x' * 300_000}'\ntouch {folder}/state.md"})
+        took = time.monotonic() - started
+    with then("it is refused well inside the 15 s hook time"):
+        assert long_text.refused and took < 10, took
 
 
 def test_the_allowed_list_the_switch_a_custom_ledger_and_a_new_live_notes_file(home, chats):
@@ -249,10 +265,12 @@ def test_no_topic_chat_no_coordinator_agent_and_no_plain_set_changes_the_allowed
         plain = chats.tool("HUB", "Bash", {"command": f"{STEP} set state_files.allowed {mesmer}"})
         chained = chats.tool("WEB", "Bash", {"command": f"cd ~ && {STEP} set --scope user state_files.allowed "
                                                         f"{mesmer}"})
+        commented = [chats.tool("WEB", "Bash", {"command": f"# allow it\n{command}"}) for command in
+                     (f"{STEP} set state_files.allowed {mesmer}", allow_file(mesmer, words)["command"])]
     with then("each one is refused with the line that says who may change the guard, and how"):
         assert (topic.refused, agent.refused, plain.refused, chained.refused) == (True, True, True, True)
         assert NO_PATH in topic.reason
-        assert all(call.reason == topic.reason for call in (agent, plain, chained))
+        assert all(call.refused and call.reason == topic.reason for call in (agent, plain, chained, *commented))
     with and_("the file is still refused"):
         assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).refused
 
@@ -319,6 +337,18 @@ def test_the_coordinator_adds_a_path_only_with_the_words_the_user_typed_or_picke
         assert chats.tool("WEB", "Write", {"file_path": paths["assistant-notes"], "content": "a"}).refused
 
 
+def test_allow_file_commands_that_run_at_once_keep_every_path(home):
+    paths = [os.path.join(project(home), f"call-{number}-notes.md") for number in range(6)]
+    with given("state_files is on"):
+        guarded(home)
+    with when("six allow-file commands start at the same moment, each for its own path"):
+        runs = [home.step_process("allow-file", path, "--words", f"allow {path}") for path in paths]
+        answers = [run.communicate(timeout=120) for run in runs]
+    with then("each one says its file may be made, and the list holds all six"):
+        assert [run.returncode for run in runs] == [0] * 6, answers
+        assert sorted(home.settings()["flags"]["state_files.allowed"]["value"]) == paths
+
+
 def switch(*words):
     return {"command": f"{STEP} {' '.join(words)}"}
 
@@ -355,6 +385,8 @@ def test_no_topic_chat_no_agent_and_no_coordinator_without_the_users_words_turns
         "set to off": switch("set", "state_files", "off"),
         "set a child to off, chained": {"command": f"cd ~ && {STEP} set state_files.check off --local"},
         "undo by id": switch("undo", guard_on),
+        "off below a comment line": {"command": f"# it's in the way\n{STEP} off state_files"},
+        "off on a continued line": {"command": f"{STEP} \\\n  off state_files"},
     }
     with when("the topic chat, an agent of the coordinator and the coordinator each run every change that "
               "lowers the guard"):

@@ -6,7 +6,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On, PromptOrigin } from 'claude-code'
 
 import type { HubPicker, HubPickerRow, HubPickerScreen, HubStripLine } from '../types'
-import { KEYS, LEGEND } from '../picker-texts'
+import { KEYS, LEGEND, savedUnreadLine } from '../picker-texts'
 import { DAY9, DAY9_NOW } from './day9'
 import { PICKER_DAY9 } from './picker-day9'
 import { landingTop, markStep, placeFor, ringKeys, ringMoves, undoLanding, windowOf } from '../picker'
@@ -93,7 +93,9 @@ function fakeStep() {
     }
     return ok('')
   }
-  return { model, calls, answer }
+  // A test can hold a call here, as a slow step does.
+  const wait: (args: string[]) => Promise<void> = async () => {}
+  return { model, calls, answer, wait }
 }
 
 // Starts a session whose step is `fake`, opens the picker as the user would, and mounts its pane.
@@ -129,7 +131,11 @@ async function open($: Engine, on: On, fake = fakeStep(), bodyColumns = 100, bod
     toasts.push(e.text)
     return { value: undefined }
   })
-  on('process.run', (_, e) => ({ value: fake.answer(e.argv.slice(3), e.init?.stdin) }))
+  on('process.run', async (_, e) => {
+    const args = e.argv.slice(3)
+    await fake.wait(args)
+    return { value: fake.answer(args, e.init?.stdin) }
+  })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const result = await $.command.run({ command: 'hub', args: 'pick', origin: TYPED })
@@ -353,6 +359,74 @@ test('u takes back the changes this visit made, newest first, and shows only whi
   await ui.press({ key: 'undo' })
   expect(changes(fake)).toEqual(['on researcher', 'off scout', 'undo pick2', 'undo pick1'])
   expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('quick presses and quick undos run one after the other, so each change is taken back once', async ($, on) => {
+  const fake = fakeStep()
+  const { ui, toasts } = await open($, on, fake)
+  await ui.press({ key: 'row:builder' })
+
+  // The second press comes while the read after the first still runs.
+  let letReadsGo = () => {}
+  const held = new Promise<void>(resolve => {
+    letReadsGo = resolve
+  })
+  fake.wait = async args => {
+    if (args.includes('--all')) {
+      await held
+    }
+  }
+  const first = ui.press({ key: 'row:researcher' })
+  await Promise.resolve()
+  const second = ui.press({ key: 'row:scout' })
+  for (let turn = 0; turn < 50; turn += 1) {
+    await Promise.resolve()
+  }
+  letReadsGo()
+  await Promise.all([first, second])
+
+  await Promise.all([ui.press({ key: 'undo' }), ui.press({ key: 'undo' })])
+  await ui.press({ key: 'undo' })
+  expect(changes(fake)).toEqual(['off builder', 'on researcher', 'off scout', 'undo pick3', 'undo pick2', 'undo pick1'])
+  expect(toasts).toEqual([])
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a change taken back elsewhere leaves the undo of the pane, which then takes back the one before', async ($, on) => {
+  const fake = fakeStep()
+  const answer = fake.answer
+  fake.answer = (args, stdin) => {
+    const done = answer(args, stdin)
+    return args.join(' ') === 'undo pick2' ? { exitCode: 1, stdout: '', stderr: 'pick2 is undone already\n' } : done
+  }
+  const { ui, toasts } = await open($, on, fake)
+  await ui.press({ key: 'row:researcher' })
+  await ui.press({ key: 'row:scout' })
+  // The band's undo button took the second change back, and the pane has not read it yet.
+  Object.assign(rowsOf(fake.model).get('scout') ?? {}, { effective: 'on', runs: true })
+
+  await ui.press({ key: 'undo' })
+  expect(toasts).toEqual(['pick2 is undone already'])
+  expect((await ui.find({ type: 'Button', key: 'row:scout' }))?.props.label).toBe('[x] scout')
+  await ui.press({ key: 'undo' })
+  expect(changes(fake)).toEqual(['on researcher', 'off scout', 'undo pick2', 'undo pick1'])
+  expect(toasts).toHaveLength(1)
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('when the list can not be read after a change, a toast says the change is saved', async ($, on) => {
+  const fake = fakeStep()
+  const { ui, toasts } = await open($, on, fake)
+  const answer = fake.answer
+  fake.answer = (args, stdin) =>
+    args.includes('--all') ? { exitCode: 2, stdout: '', stderr: 'no state folder\n' } : answer(args, stdin)
+
+  await ui.press({ key: 'row:scout' })
+  expect(changes(fake)).toEqual(['off scout'])
+  expect(toasts).toEqual([savedUnreadLine('no state folder')])
   await ui.unmount()
 })
 

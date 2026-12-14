@@ -135,7 +135,7 @@ def run(tree=None, ordered=None, answered=False, turned_off=None):
     uninstall.clear_old_mark()
     from . import old_jobs, switched  # only an apply needs them, not every hook that loads this module
     lines = []
-    ran_before = switched.running_parts(files.read_json(files.state_path(resolve.RESOLVED)))
+    ran_before = switched.running_parts(files.read_state(resolve.RESOLVED))
     held_links = links.pin_deleted(lines)
     held = keys.pin_changed(lines, retake=(REMOTE_KEY,) if in_setup and not chosen_by_user(REMOTE_PART) else ())
     if keys.stand_down(REMOTE_KEY, True, REMOTE_PART, lines, REMOTE_OPT_OUT, users_value_counts=not in_setup):
@@ -191,7 +191,9 @@ def set_style(data, lines, held=()):
     if STYLE_KEY in held:
         return
     if data["tools"]["claude_code"]["flags"].get(STYLE_PART, {}).get("runs"):
-        keys.want(STYLE_KEY, STYLE_NAME, STYLE_PART, lines)
+        # Without hub's style file, such as in a folder hub may not write to, the key would leave the user no style.
+        if os.path.exists(links.style_path()):
+            keys.want(STYLE_KEY, STYLE_NAME, STYLE_PART, lines)
     else:
         keys.release(STYLE_KEY, lines)
 
@@ -241,7 +243,7 @@ def set_brew_update(data, lines, held=()):
         return
     lines.append(BREW_ON_LINE)
     summary_path = files.state_path("update-summary.json")
-    summary = files.read_json(summary_path, {"changes": []})
+    summary = files.read_state("update-summary.json", {"changes": []})
     if BREW_PART not in {change.get("id") for change in summary.get("changes", [])}:
         summary.setdefault("changes", []).append({"id": BREW_PART, "value": "on", "since": resolve.now()})
         files.write_json(summary_path, summary)
@@ -305,12 +307,16 @@ def remove(path):
 def is_fresh(data):
     if data is None or data.get("signature") != resolve.signature(data.get("watched", [])):
         return False
-    entries, set_up = links.read_record(), keys.setup_done()
+    (entries, damaged), set_up = links.load_record(), keys.setup_done()
+    if damaged:
+        return False  # an apply writes the record again
     roots = (files.state_dir(), files.PLUGIN_ROOT)
     # Before setup, a link the user deleted waits for setup's own apply (see links.pin_deleted).
     # A link whose root is another folder points into an earlier state folder, or a plugin copy that moved.
+    # One this copy tried to change and could not waits for the next apply, or every hook would apply again.
     return all((os.path.lexists(entry["path"]) or not set_up) and "state" not in entry
-               and (entry["type"] != "link" or entry.get("root") in roots) for entry in entries)
+               and (entry["type"] != "link" or entry.get("root") in roots
+                    or entry.get("not_written_by") == files.PLUGIN_ROOT) for entry in entries)
 
 
 def ensure_fresh(session=None):
@@ -324,21 +330,20 @@ def ensure_fresh(session=None):
     """
     if uninstall.is_out():
         raise uninstall.Uninstalled(uninstall.OUT)
-    path = files.state_path(resolve.RESOLVED)
-    data = files.read_json(path)
+    data = files.read_state(resolve.RESOLVED)
     if is_fresh(data):
         return data
     if replaced():
         return own_flags()
     with files.locked():
-        data = files.read_json(path)
+        data = files.read_state(resolve.RESOLVED)
         if is_fresh(data):
             return data
         if not newest.newer_build():
-            made_before = files.read_json(files.state_path(links.AGENTS_FOLDER_MADE))
+            made_before = files.read_state(links.AGENTS_FOLDER_MADE)
             run()
-            data = files.read_json(path)
-            note = files.read_json(files.state_path(links.AGENTS_FOLDER_MADE))
+            data = files.read_state(resolve.RESOLVED)
+            note = files.read_state(links.AGENTS_FOLDER_MADE)
             if session and note and not made_before:
                 files.write_json(files.state_path(links.AGENTS_FOLDER_MADE), dict(note, session=session))
             return data
@@ -369,4 +374,4 @@ def own_flags():
 
 
 def cost(tool):
-    return files.read_json(files.state_path(COST), {}).get(tool, {"parts": {}, "total": {"start_text": 0}})
+    return files.read_state(COST, {}).get(tool, {"parts": {}, "total": {"start_text": 0}})

@@ -279,6 +279,26 @@ test('a change the user types or clicks runs the step with nothing on stdin, and
   expect(written).toEqual([])
 })
 
+test('/hub doctor redraws the band, so a fixed problem leaves it at once', async ($, on) => {
+  let failed = 2
+  const calls = await start($, on, args => {
+    if (args[0] === 'doctor') {
+      failed = 0
+      return ok('No problems found.\n')
+    }
+    return json(withBoard(null, failed))
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await rowKeys(ui)).toContain('alarm:checks:failed')
+
+  const result = await $.command.run({ command: 'hub', args: 'doctor', origin: TYPED })
+
+  expect(result.text).toBe('No problems found.')
+  expect(stepArgs(calls)).toEqual(['screen --json --band', 'doctor', 'screen --json --band'])
+  expect(await rowKeys(ui)).not.toContain('alarm:checks:failed')
+  await ui.unmount()
+})
+
 test('/hub keeps quoted words together', async ($, on) => {
   const calls = await start($, on, () => json(DAY9))
 
@@ -1671,6 +1691,66 @@ test('a /color the user sends while hub reads the prompt box wins', async ($, on
   expect(colors).toEqual(['red'])
 })
 
+test('after /clear and /branch the tab gets its color again at once, unless the user types', async ($, on) => {
+  const ends = openSwaps(on)
+  const chat = { session: 'session-0', draft: '' }
+  const colors: string[] = []
+  on('session.id', () => ({ value: chat.session }))
+  on('prompt.read', () => ({ value: { text: chat.draft, cursor: chat.draft.length } }))
+  on('command.run', { command: 'color' }, (_, e) => {
+    colors.push(`${e.args} ${chat.session}`)
+    return {}
+  })
+  const { clock } = await startWithTurns($, on, () =>
+    json({ ...DAY9, chat_color: { session: chat.session, color: 'blue' } }),
+  )
+  expect(colors).toEqual(['blue session-0'])
+
+  const swap = async (command: string, session: string) => {
+    const running = $.command.run({ command, args: '' })
+    await clock.settle()
+    chat.session = session
+    ends[ends.length - 1]()
+    await running
+    await clock.settle()
+  }
+  await swap('clear', 'session-1')
+  await swap('branch', 'session-2')
+  expect(colors).toEqual(['blue session-0', 'blue session-1', 'blue session-2'])
+
+  // A started sentence stays alone. The color goes out at the first turn end with an empty box.
+  chat.draft = 'half a sentence'
+  await swap('clear', 'session-3')
+  expect(colors).toHaveLength(3)
+  chat.draft = ''
+  await $.turn.complete(TURN)
+  await clock.settle()
+  expect(colors[3]).toBe('blue session-3')
+})
+
+test('the screen is read again right after the /color of hub, and that read sends no second one', async ($, on) => {
+  const order: string[] = []
+  let finish = () => {}
+  on('session.id', () => ({ value: 'web-session' }))
+  on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+  on('command.run', { command: 'color' }, () => {
+    order.push('color')
+    return new Promise(resolve => {
+      finish = () => resolve({})
+    })
+  })
+  const { clock } = await startWithTurns($, on, args => {
+    if (args[0] === 'screen') {
+      order.push('read')
+    }
+    return json({ ...DAY9, chat_color: { session: 'web-session', color: 'blue' } })
+  })
+  expect(order).toEqual(['read', 'color'])
+  finish()
+  await clock.settle()
+  expect(order).toEqual(['read', 'color', 'read'])
+})
+
 test('a chat that nobody types in gets no color', async ($, on) => {
   const colors: string[] = []
   on('session.id', () => ({ value: 'web-session' }))
@@ -1913,6 +1993,13 @@ test('a prompt box that can not be read stops the phone name and not the relay',
   await clock.settle()
   expect(renames).toEqual(['WEB'])
   expect(relayCalls(calls)).toEqual([NEXT, NEXT, NEXT])
+})
+
+test("with the user's own /hub, /hub-flags relay names the command that is hub's", async ($, on) => {
+  await start($, on, () => json({ ...DAY9, relay: false }), { hub: USERS_HUB })
+
+  const result = await $.command.run({ command: 'hub-flags', args: 'relay', origin: TYPED })
+  expect(result.text).toBe('The permission relay is off. Switch it on with /hub-flags on permission_relay.')
 })
 
 test('/hub relay in a chat where the relay is off points to /hub on, not to a terminal command', async ($, on) => {
@@ -2769,10 +2856,16 @@ test('a chat without the coordinator mark runs no schedule timer, and the timer 
   fake.mark = true
   await $.turn.complete(TURN)
   await clock.settle()
+  // /clear ends the conversation but not the chat, so the due jobs go on without a turn.
+  await $.session.end({ reason: 'clear', sessionId: HUB_SESSION } as never)
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE, TAKE])
+
   await $.session.end({ reason: 'prompt_input_exit', sessionId: HUB_SESSION } as never)
   await clock.advance(3 * SCHEDULE_TICK)
   await clock.settle()
-  expect(scheduleCalls(calls)).toEqual([TAKE])
+  expect(scheduleCalls(calls)).toEqual([TAKE, TAKE])
 })
 
 // Alarm rows: the step's alarm block, worst first, drawn under the top row in every chat.
@@ -3019,6 +3112,7 @@ async function startWatching($: Engine, on: On, first: HubScreen) {
     screen: first,
     files: {} as Record<string, number>,
     checkPrints: '',
+    fails: false,
     calls: [] as string[][],
     stats: [] as string[],
     written: [] as [string, string][],
@@ -3050,6 +3144,9 @@ async function startWatching($: Engine, on: On, first: HubScreen) {
   on('process.run', (_, e) => {
     watch.calls.push([...e.argv])
     const args = e.argv.slice(3)
+    if (watch.fails) {
+      return { value: { exitCode: 1, stdout: '', stderr: 'hub: settings are not JSON\n' } }
+    }
     return { value: args[0] === 'alarm' ? ok(watch.checkPrints) : json(watch.screen) }
   })
   // Not interactive, so no late reads come after the start and every extra read is the watch's.
@@ -3115,7 +3212,53 @@ test('an alarm that ends leaves an idle chat within 5 seconds, with one read and
   expect(watch.modelCalls).toBe(0)
 })
 
-test('a chat that waits on the coordinator runs the coordinator check once per stale heartbeat and shows what it prints', async ($, on) => {
+test('after a failed screen read an idle chat reads again within a minute, shows its alarms and watches them again', async ($, on) => {
+  const working = withAlarms(ALARMS)
+  const { watch, clock } = await startWatching($, on, working)
+  watch.files[ALARM_FILE] = DAY9_NOW
+  await clock.advance(60000)
+  expect(screenReads(watch.calls)).toBe(1)
+
+  // The alarm file changes while hub's step fails, so the band has only the failure to show.
+  watch.fails = true
+  watch.files[ALARM_FILE] = DAY9_NOW + 61000
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(2)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /✗/ }))?.text).toBe('✗ hub did not answer: hub: settings are not JSON')
+
+  // One read a minute while it keeps failing, and no more.
+  await clock.advance(3 * MINUTE)
+  expect(screenReads(watch.calls)).toBe(5)
+
+  // hub works again: the next read brings the alarms back, and the minute reads stop.
+  watch.fails = false
+  await clock.advance(MINUTE)
+  expect(screenReads(watch.calls)).toBe(6)
+  expect(await rowKeys(ui)).toContain(`alarm:${BLOCKED_ROW.id}`)
+  await clock.advance(3 * MINUTE)
+  expect(screenReads(watch.calls)).toBe(6)
+
+  // The watch works again too: a new alarm is one read within 5 seconds.
+  watch.files[ALARM_FILE] = DAY9_NOW + 10 * MINUTE
+  await clock.advance(5000)
+  expect(screenReads(watch.calls)).toBe(7)
+  await ui.unmount()
+})
+
+test('the coordinator chat runs its own check again every 10 minutes, so one failed check never leaves a false alarm', { timeoutMs: 20000 }, async ($, on) => {
+  const { watch, clock } = await startWatching($, on, watchedAlarms({ coordinator: true }))
+  watch.fails = true
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  watch.fails = false
+  await clock.advance(10 * MINUTE - 5000)
+  expect(coordinatorChecks(watch.calls)).toBe(1)
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+})
+
+test('a chat that waits on the coordinator checks it once per stale heartbeat, then every 10 minutes while it stays old, and shows what the check prints', { timeoutMs: 20000 }, async ($, on) => {
   const { watch, clock } = await startWatching($, on, watchedAlarms({ check_coordinator: true }))
   watch.files[HEARTBEAT] = DAY9_NOW - 60000
   watch.checkPrints = `${COORDINATOR_DOWN}\n`
@@ -3124,7 +3267,7 @@ test('a chat that waits on the coordinator runs the coordinator check once per s
   await clock.advance(25000)
   expect(coordinatorChecks(watch.calls)).toBe(0)
 
-  // Over 90 seconds old: one check, and its line as a toast. Later ticks see the same heartbeat and skip it.
+  // Over 90 seconds old: one check, and its line as a toast. The next ticks see the same heartbeat and skip it.
   await clock.advance(10000)
   expect(coordinatorChecks(watch.calls)).toBe(1)
   expect(watch.toasts).toEqual([COORDINATOR_DOWN])
@@ -3140,10 +3283,21 @@ test('a chat that waits on the coordinator runs the coordinator check once per s
   expect(coordinatorChecks(watch.calls)).toBe(2)
   expect(watch.toasts).toEqual([COORDINATOR_DOWN])
 
+  // The heartbeat stays old: one more check every 10 minutes, so a check that failed gets another try.
+  await clock.advance(10 * MINUTE - 5000)
+  expect(coordinatorChecks(watch.calls)).toBe(2)
+  watch.checkPrints = `${COORDINATOR_DOWN}\n`
+  await clock.advance(5000)
+  expect(coordinatorChecks(watch.calls)).toBe(3)
+  expect(watch.toasts).toEqual([COORDINATOR_DOWN, COORDINATOR_DOWN])
+  watch.checkPrints = ''
+  await clock.advance(30 * MINUTE)
+  expect(coordinatorChecks(watch.calls)).toBe(6)
+
   // No heartbeat file at all: nothing to judge, so no check.
   delete watch.files[HEARTBEAT]
-  await clock.advance(200000)
-  expect(coordinatorChecks(watch.calls)).toBe(2)
+  await clock.advance(20 * MINUTE)
+  expect(coordinatorChecks(watch.calls)).toBe(6)
 
   // When the screen says this chat need not look, a stale heartbeat runs no check either.
   watch.screen = watchedAlarms({ check_coordinator: false })
@@ -3151,7 +3305,7 @@ test('a chat that waits on the coordinator runs the coordinator check once per s
   await clock.advance(5000)
   watch.files[HEARTBEAT] = DAY9_NOW + 1
   await clock.advance(60000)
-  expect(coordinatorChecks(watch.calls)).toBe(2)
+  expect(coordinatorChecks(watch.calls)).toBe(6)
   expect(watch.modelCalls).toBe(0)
 })
 
@@ -3170,6 +3324,54 @@ test('the coordinator chat clears a stale alarm once at its start and stamps the
   expect(watch.stats.filter(path => path === HEARTBEAT)).toEqual([])
   expect(watch.toasts).toEqual([])
 })
+
+// After /clear and /resume the process goes on, and no session.start comes.
+for (const reason of ['clear', 'resume'] as const) {
+  test(`after a ${reason} one alarm watch goes on with the next conversation's screen, until the chat ends`, async ($, on) => {
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    const { watch, clock } = await startWatching($, on, watchedAlarms({ coordinator: true }))
+    watch.files[ALARM_FILE] = DAY9_NOW
+    await clock.advance(10000)
+    expect(screenReads(watch.calls)).toBe(1)
+    expect(watch.written).toHaveLength(1)
+
+    // The next conversation is not the coordinator, so the first tick reads the screen and stamps nothing.
+    watch.screen = watchedAlarms({ check_coordinator: true })
+    await $.session.end({ reason, sessionId: HUB_SESSION } as never)
+    await clock.advance(5000)
+    expect(screenReads(watch.calls)).toBe(2)
+    await clock.advance(60000)
+    expect(screenReads(watch.calls)).toBe(2)
+    expect(watch.written).toHaveLength(1)
+
+    // Back in the coordinator's conversation: one stamp every 30 seconds and one clearing check.
+    watch.screen = watchedAlarms({ coordinator: true })
+    const checksBefore = coordinatorChecks(watch.calls)
+    await $.session.end({ reason, sessionId: HUB_SESSION } as never)
+    await clock.advance(65000)
+    expect(screenReads(watch.calls)).toBe(3)
+    expect(watch.written).toHaveLength(4)
+    expect(coordinatorChecks(watch.calls)).toBe(checksBefore + 1)
+
+    // A second start in the same process, as after a plugin reload, adds no second watch.
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+    await clock.settle()
+    const looks = watch.stats.length
+    await clock.advance(20000)
+    expect(watch.stats.length - looks).toBe(4)
+
+    // A new alarm still shows within 5 seconds.
+    const reads = screenReads(watch.calls)
+    watch.files[ALARM_FILE] = DAY9_NOW + 1000
+    await clock.advance(5000)
+    expect(screenReads(watch.calls)).toBe(reads + 1)
+
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: HUB_SESSION } as never)
+    const looksAtEnd = watch.stats.length
+    await clock.advance(60000)
+    expect(watch.stats).toHaveLength(looksAtEnd)
+  })
+}
 
 // Alarm dialog for the coordinator chat. While the chat is idle with no dialog open, the 5 second watch asks
 // about the first blocked alarm not put off since the last main turn ended. The fake step drops an alarm once

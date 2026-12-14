@@ -498,6 +498,8 @@ def test_a_settings_folder_hub_cannot_write_stops_this_part_alone(home):
         with then("the uninstall goes through, and says that the value stays"):
             assert f"hub could not write {claude.settings_path}, so {label} stays" in printed, printed
             assert "left auto-update off" not in printed and os.path.islink(claude.settings_path)
+        with and_("the record that the true is hub's stays, for the next install"):
+            assert [record["value"] for record in home.state_file("self_update.json")["marketplaces"]] == [True]
     finally:
         os.chmod(folder, 0o755)
 

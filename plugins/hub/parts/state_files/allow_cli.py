@@ -93,6 +93,12 @@ def main(words):
     if not names(quoted, full):
         print(f"the words do not name {full} in full, so the list stays as it is", file=sys.stderr)
         return 2
+    with files.locked("allow-file.lock"):  # so a second allow-file reads the list only after this one wrote it
+        return allow(full, " ".join(quoted.split()))
+
+
+def allow(full, reason):
+    """Add the path to the list, with the user's words as the reason."""
     from hub import changes, resolve  # noqa: E402
 
     flags = resolve.in_memory(os.getcwd())["claude_code"]["flags"]
@@ -102,7 +108,7 @@ def main(words):
         return 0
     try:
         changes.set_flag(ALLOWED, old + [full], by="model" if files.in_tool_call() else "user",
-                         reason=" ".join(quoted.split()))
+                         reason=reason)
     except changes.ChangeError as error:
         print(str(error), file=sys.stderr)
         return 2

@@ -10,6 +10,10 @@ A line the user types that equals a prompt still noted counts as scheduled too, 
 A one-time prompt that arrived is done, so the same words in a later prompt are the user's, even when the reply to
 the first was stopped and no Stop came.
 
+A transcript does not say which of its prompts came from the schedule, and it keeps them for long. So each prompt that
+arrived also gets an entry of its own with "came", one for the same words, and user_words.py does not read those words
+there as the user's. It goes OLD seconds after the prompt last arrived.
+
 The files are <state>/scheduled_prompts/<session id>.json. They hold a digest of each prompt, never its text.
 """
 import contextlib
@@ -91,11 +95,28 @@ def note(hook_input):
              if isinstance(cron, dict) and cron.get("id") and isinstance(cron.get("prompt"), str)}
     for key, entry in before.items():
         left = entry["left"] or now
-        if key not in noted and entry["arrived"] is None and now - left < KEEP:
+        if entry.get("came"):
+            if now - left < OLD:
+                noted.setdefault(key, entry)
+        elif entry["arrived"] is not None:
+            noted[f"came {entry['digest']} {entry['whole']}"] = dict(entry, came=True, left=now)
+        elif key not in noted and now - left < KEEP:
             noted[key] = dict(entry, left=left)
     if noted != before:
         save(path, noted)
         remove_old(os.path.dirname(path))
+
+
+def noted_for(session):
+    """The entries of a chat's note that are on its schedule, that arrived less than OLD seconds ago, or that left the
+    list without arriving less than KEEP seconds ago."""
+    path, now = path_for(session), clock.epoch()
+    return [entry for entry in (read(path) if path else {}).values()
+            if entry["left"] is None or now - entry["left"] < (KEEP if entry["arrived"] is None else OLD)]
+
+
+def is_any(noted, prompt):
+    return any(is_prompt(entry, prompt) for entry in noted)
 
 
 def arrives(hook_input):
@@ -105,7 +126,7 @@ def arrives(hook_input):
     if path is None or not isinstance(prompt, str):
         return False
     noted, now, prompt_id = read(path), clock.epoch(), str(hook_input.get("prompt_id") or "")
-    same = [entry for entry in noted.values() if is_prompt(entry, prompt)
+    same = [entry for entry in noted.values() if is_prompt(entry, prompt) and not entry.get("came")
             and (entry["left"] is None or now - entry["left"] < KEEP)]
     if any(entry["arrived"] == prompt_id for entry in same):
         return True

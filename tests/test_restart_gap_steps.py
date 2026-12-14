@@ -478,6 +478,30 @@ def test_a_step_for_every_restart_says_so_and_goes_quiet_once_it_ran_well_until_
         assert reminder_lines(world, "HUB") == []
 
 
+def test_a_step_armed_before_its_chat_was_renamed_is_refused_by_name_and_stops_its_reminder(world, tmp_path):
+    marker = tmp_path / "ran"
+    with given("a step was armed for the session that is HUB now, while the chat still had the name WEB"):
+        world.start("HUB", "tmux")
+        command = script(str(tmp_path), "before.sh", f"touch {marker}\n")
+        write_step(world, "before", [[command]], 5, chat="WEB", rule=False)
+        path = gap_folder(world, "steps", "before.json")
+        with open(path) as handle:
+            step = json.load(handle)
+        step["needs"]["session"] = SESSIONS["HUB"]
+        with open(path, "w") as handle:
+            json.dump(step, handle)
+        arm(world, {"before": gap_tool(world, "rule", "before").stdout.strip()})
+        assert len(reminder_lines(world, "HUB")) == 1
+    with when("HUB restarts"):
+        _started, report, results = world.finish(
+            world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3"))
+    with then("the step did not run, the report says whose it is, and HUB is back"):
+        assert not marker.exists() and results["HUB"] == "restarted last (the calling chat): back", results
+        assert "the step is for WEB, not HUB" in report, report
+    with and_("it waits no longer, so nothing reminds of it again"):
+        assert armed_ids(world) == [] and reminder_lines(world, "HUB") == []
+
+
 def test_after_a_hub_update_an_armed_step_is_named_as_one_to_arm_again_and_not_as_one_that_waits(world, tmp_path):
     with given("HUB runs in tmux, with backup and tidy armed for it"):
         world.start("HUB", "tmux")
@@ -720,7 +744,7 @@ def test_the_restart_and_the_prompt_survive_any_error_from_the_gap_steps(tmp_pat
         assert restart.armed_for("HUB") == []
         assert run.gap(row) == ([], [])
     with given("the steps list, but working out the wait fails before any step starts"):
-        monkeypatch.setattr(restart, "armed_for", lambda _name: [{"id": "backup", "limit_seconds": 5}])
+        monkeypatch.setattr(restart, "armed_for", lambda _name, _session: [{"id": "backup", "limit_seconds": 5}])
         monkeypatch.setattr(restart, "gap_wait", broken)
     with then("the gap does not raise: it keeps the chat down with the error in place of the groups"):
         assert run.gap(row) == ([], ["unknown, the gap failed (TypeError: a broken step)"])

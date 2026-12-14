@@ -7,14 +7,16 @@ model, and it is never a pin. A value from setup, the tuner or the model that
 equals the default is dropped, except an "off", which is always stored.
 
 Setup and the tuner leave a protected flag (see protect.py) and a value the
-user set by hand alone. The user and a command the model runs may change any
-flag, except that a file a clone brings can not lower a privacy flag.
+user set by hand alone, and never turn on what a chat turned off. The user
+and a command the model runs may change any flag, except that a file a clone
+brings can not lower a privacy flag.
 """
+import contextlib
 import copy
 import json
 import os
 
-from . import apply, bug_reminder, files, history, links, protect, resolve, self_update, settings, tree as tree_module
+from . import apply, bug_reminder, clock, files, history, links, protect, resolve, self_update, settings, tree as tree_module
 
 
 class ChangeError(ValueError):
@@ -23,6 +25,8 @@ class ChangeError(ValueError):
 
 # set_flag's expected value when any value may be overwritten.
 ANY = object()
+CHANGED_SINCE = "{change} can not be undone, because {flag} changed since. It is {value} now. Set it again by name."
+REPO_FILE_WINS = "In this repo {flag} is still {value}, because {path} sets it, and that file wins over {under}."
 
 def settings_path(scope, repo):
     return files.user_settings_path() if scope == "user" else settings.scope_path(scope, repo=repo)
@@ -64,6 +68,10 @@ def repo_for(scope, cwd, repo=None):
     return found
 
 
+# Options that hold quiet hours. A text hub can not read would leave them off without a word.
+HOURS_OPTIONS = ("quiet_hours",)
+
+
 def check_value(node, value):
     if node.type == "list":
         if not isinstance(value, list):
@@ -79,6 +87,8 @@ def check_value(node, value):
             raise ChangeError(f"{node.id} takes a number from {bounds[0]} to {bounds[1]}")
         return number
     if node.type == "text":
+        if node.name in HOURS_OPTIONS and str(value).strip() and clock.hours_window(str(value)) is None:
+            raise ChangeError(f"{node.id} takes hours in 24-hour time such as 22:00-07:00, or an empty text for none")
         return str(value)
     if value not in node.allowed_values():
         raise ChangeError(f"{node.id} takes one of {', '.join(node.allowed_values())}")
@@ -127,7 +137,7 @@ def planned(data, node, value, by):
 
 def resolved_files(tree, place):
     """What each tool runs with, read straight from the settings files. It takes no lock and applies nothing."""
-    offers = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})["offers"]}
+    offers = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})["offers"]}
     return resolve.resolve(tree, settings.layers(place), resolve.load_profile(), offers)
 
 
@@ -153,7 +163,7 @@ def weakened(tree, node, value, by, scope, path, place):
         after.append((scope, path, changed))
         after.sort(key=lambda layer: settings.SCOPES.index(layer[0]))
     profile = resolve.load_profile()
-    offers = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})["offers"]}
+    offers = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})["offers"]}
     old, new = resolve.resolve(tree, before, profile, offers), resolve.resolve(tree, after, profile, offers)
     if protected and any(protect.lowers(node, new[tool]["flags"][node.id]["set"], old[tool]["flags"][node.id]["set"])
                          for tool in old):
@@ -178,9 +188,37 @@ def pinned_elsewhere(flag_id, scope, place):
     return False
 
 
+def is_users_off(stored):
+    """Whether a stored entry, or a resolved record with its set value, is an off from the user or from a chat."""
+    return stored is not None and stored.get("set", stored.get("value")) == "off" \
+        and stored.get("by", "user") in ("user", "model")
+
+
 GO, SKIP = "go", "skip"
 # The setters that leave a protected flag and a value the user set by hand alone.
 AUTOMATIC = ("setup", "tuner")
+
+
+def taken_back(flag_id, value):
+    """Whether the newest change of the flag is the user's or a chat's, and set another value than this one.
+
+    An "on" a chat sets is not stored when it is the default, so only the history tells. Setup and the tuner ask
+    this before they propose a change that nobody picked, and again right before they make it, because the user can
+    change the flag while the answer is open.
+    """
+    every = [line for line in history.lines() if line.get("flag") == flag_id and line.get("scope", "user") == "user"]
+    return bool(every) and every[-1].get("by") not in AUTOMATIC and every[-1].get("new") != value
+
+
+def repo_file_note(tree, node, value, scope, place):
+    """The line that names the repo file which wins over the value just set in a lower scope, or None."""
+    record = resolved_files(tree, place)["claude_code"]["flags"][node.id]
+    if record["scope"] not in settings.SCOPES[settings.SCOPES.index(scope) + 1:] or record["set"] == value \
+            or (node.type == "list" and node.privacy != "none"):  # such a list adds up, so no file wins
+        return None
+    return REPO_FILE_WINS.format(flag=node.id, value=history.value_text(record["set"]),
+                                 path=settings.scope_path(record["scope"], place),
+                                 under="your own settings" if scope == "user" else "the project file")
 
 
 def check_change(tree, node, value, by, scope, path, place, resolved_tools):
@@ -202,6 +240,9 @@ def check_change(tree, node, value, by, scope, path, place, resolved_tools):
     if by not in AUTOMATIC:
         return GO
     if weakened(tree, node, value, by, scope, path, place) is not None or pinned_elsewhere(flag_id, scope, place):
+        return SKIP
+    if resolve.is_on(node, value) and any(is_users_off(settings.entry(data, flag_id))
+                                          for _scope, _path, data in settings.layers(place)):
         return SKIP
     return GO
 
@@ -247,14 +288,14 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
             return None
         data = settings.read(path) or settings.empty()
         stored = settings.entry(data, flag_id)
-        if stored is not None and stored.get("by", "user") == "user" and by in AUTOMATIC:
-            return None
+        if by in AUTOMATIC and stored is not None and (stored.get("by", "user") == "user" or is_users_off(stored)):
+            return None  # an off a chat set keeps its setter too, or a later setup could turn it on
         profile = resolve.load_profile()
         default = resolve.default_value(node, profile, resolve.facts_for("claude_code", profile))
         old = stored["value"] if stored is not None else default
         if expected is not ANY and old != expected:
-            raise ChangeError(f"{undoes or flag_id} can not be undone, because {flag_id} changed since. It is "
-                              f"{json.dumps(old, ensure_ascii=False)} now. Set it again by name.")
+            raise ChangeError(CHANGED_SINCE.format(change=undoes or flag_id, flag=flag_id,
+                                                   value=json.dumps(old, ensure_ascii=False)))
         if ordered and flag_id == self_update.PART:
             off_reason = self_update.off_before_order(stored is not None)
             if off_reason is not None:
@@ -268,20 +309,24 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         line = history.add(flag_id, scope, old, value, by, door, bug or reason, undoes, repo,
                            bug_version=(bug_reminder.own_version() or "unknown") if bug else None)
         acted_on(flag_id)
-        lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None,
+        # Setup reads the lines too, but its change of one flag is no answer about another part.
+        lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None and by != "setup",
                           turned_off=turned_off)
     if notes is not None:
         notes.extend([self_update.ALL_PROJECTS_LINE, *lines] if all_projects else lines)
+        with contextlib.suppress(settings.SettingsError):  # the change is made, so a broken repo file only costs the note
+            note = repo_file_note(tree, node, value, scope, place)
+            notes.extend([note] if note else [])
     return line
 
 
 def acted_on(flag_id):
     """A change to a flag answers its open offer and its update line, so both leave the strip."""
     offers_path, summary_path = files.state_path("offers.json"), files.state_path("update-summary.json")
-    offers = files.read_json(offers_path)
+    offers = files.read_state("offers.json")
     if offers and any(offer["id"] == flag_id for offer in offers.get("offers", [])):
         files.write_json(offers_path, {"offers": [offer for offer in offers["offers"] if offer["id"] != flag_id]})
-    summary = files.read_json(summary_path)
+    summary = files.read_state("update-summary.json")
     if summary and any(change["id"] == flag_id for change in summary.get("changes", [])):
         files.write_json(summary_path, {"changes": [change for change in summary["changes"] if change["id"] != flag_id]})
 
@@ -290,7 +335,7 @@ def decline_offer(part_id, door=history.STEP_DOOR):
     """Say no to an offered part. It stays off, and undo brings the offer back."""
     with files.locked():
         offers_path = files.state_path("offers.json")
-        offers = files.read_json(offers_path, {"offers": []})
+        offers = files.read_state("offers.json", {"offers": []})
         found = [offer for offer in offers["offers"] if offer["id"] == part_id]
         if not found:
             raise ChangeError(f"there is no open offer for {part_id!r}")
@@ -345,14 +390,19 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
         line = history.undoable(line_id)
     if line.get("action") == "decline_offer":
         with files.locked():
+            settings_path = files.user_settings_path()
+            data = settings.read(settings_path) or settings.empty()
+            stored = settings.entry(data, line["part"])
+            if line.get("pinned") and stored is not None and stored["value"] != "off":
+                # the user chose another value after their no, and the undo would drop it
+                raise ChangeError(CHANGED_SINCE.format(change=line["id"], flag=line["part"],
+                                                       value=json.dumps(stored["value"], ensure_ascii=False)))
             offers_path = files.state_path("offers.json")
-            offers = files.read_json(offers_path, {"offers": []})
+            offers = files.read_state("offers.json", {"offers": []})
             if not any(offer["id"] == line["part"] for offer in offers["offers"]):
                 offers["offers"].append(line["offer"])
                 files.write_json(offers_path, offers)
             if line.get("pinned"):
-                settings_path = files.user_settings_path()
-                data = settings.read(settings_path) or settings.empty()
                 settings.drop(data, line["part"])
                 settings.write(settings_path, data)
             history.add_action("undo_decline_offer", door, undoes=line["id"], part=line["part"])

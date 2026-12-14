@@ -458,8 +458,13 @@ def name_users_true(lines):
 
 
 def restore(lines):
+    """Returns whether a true of hub's is still there. Its record then stays, so a later hub knows the true is hub's."""
     turn_off(lines, lambda key, path: f"hub could not read {path}, so {key} stays as it is.")
     lines += [LEFT_OFF_LINE.format(path=record["file"]) for record in read_records() if record["value"] is False]
+    left = [record for record in read_records() if record["value"] is True]
+    if left:
+        write_records(left)  # a record of hub's false would make it hub's to change again after an install
+    return bool(left)
 
 
 # the line for the user, since the apply of a hook drops its lines
@@ -497,7 +502,7 @@ def take_line():
 def add_summary_entry(line):
     """Give the part's entry in the update summary, which the band shows, the whole line."""
     path = files.state_path("update-summary.json")
-    summary = files.read_json(path, {"changes": []})
+    summary = files.read_state("update-summary.json", {"changes": []})
     entry = {"id": PART, "value": "on", "since": resolve.now(), "text": line}
     summary["changes"] = [change for change in summary.get("changes", []) if change.get("id") != PART] + [entry]
     files.write_json(path, summary)

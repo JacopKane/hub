@@ -500,6 +500,63 @@ def test_a_chat_with_anything_to_lose_is_held_untouched(world):
         assert not [line for line in world.events() if line["event"] == "upgrade"]
 
 
+def test_a_run_that_can_not_know_its_chats_does_nothing_and_one_that_can_holds_those_that_could_not_come_back(
+        world, tmp_path):
+    world.home.env["HUB_RESTART_LISTING_WAIT"] = "0.3"
+    removed = tmp_path / "removed-project"
+    removed.mkdir()
+    restarts = os.path.join(world.home.state, "restart")
+    answers = os.path.join(restarts, "answers")
+
+    def refused(*words):
+        """The error of a command that has to fail before it uses up an answer, stops a chat or starts a run."""
+        result = world.restart(*words, check=False)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert sorted(os.listdir(answers)) == sorted(SESSIONS[name] + ".json" for name in ("WEB", "DOCS"))
+        assert [name for name in os.listdir(restarts) if os.path.isdir(os.path.join(restarts, name))] == ["answers"]
+        assert steps_of(world.events(), {"WEB", "DOCS", "API"}) == []
+        return result.stderr
+
+    with given("WEB works in its own folder, DOCS is safe, both answered ready, and API's background work has ended"):
+        world.start("WEB", "tmux", cwd=str(removed))
+        world.start("DOCS", "tmux")
+        background_twin(world, "API")
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+    with when("the chat listing fails each time it is asked"):
+        fails = os.path.join(world.chats, "listing-fails")
+        open(fails, "w").close()
+        errors = [refused(verb) for verb in ("plan", "run", "shutdown")]
+    with then("each command says so and fails, with no upgrade, no run and both answers kept"):
+        assert all("The chat listing (claude agents --json) kept failing" in error for error in errors), errors
+    with when("the listing works again, and --skip or --only has a name that no chat has"):
+        os.unlink(fails)
+        errors = [refused(verb, option, "WEB,DOCZ") for verb in ("plan", "run", "shutdown")
+                  for option in ("--skip", "--only")]
+    with then("each command names the wrong name and does nothing"):
+        assert all("No chat has the name DOCZ" in error for error in errors), errors
+    with and_("an --only with no name in it is refused too, since it would mean every chat"):
+        errors = [refused(verb, "--only", empty) for verb in ("plan", "run", "shutdown") for empty in ("", " , ")]
+        assert all("--only names no chat" in error for error in errors), errors
+    with when("WEB's folder is removed, and a restart runs that asks nobody first"):
+        removed.rmdir()
+        world.home.step("off", "restart.ask_first")
+        web_pid = world.record("WEB")["pid"]
+        shutdown_plan = {row["name"]: row for row in json.loads(world.restart("plan", "--json", "--shutdown")
+                                                                .stdout)}
+        begun = world.begin("--no-upgrade", "--wait", "0.3")
+        started, report, results = world.finish(begun)
+    with then("WEB was never stopped, the report says why, and DOCS came back"):
+        gone = f"its folder {removed} is gone, so it could not come back"
+        assert results == {"WEB": gone, "DOCS": "back", "API": "it has already ended"}, results
+        assert world.record("WEB")["pid"] == web_pid and gone in report, report
+    with and_("the ended background chat cost no wait"):
+        assert steps_of(world.events(started), {"WEB", "DOCS", "API"}) == [("stop", "DOCS"), ("resume", "DOCS")]
+        assert "API: waiting" not in run_log(begun)
+    with and_("a shutdown may still stop WEB, since it brings no chat back"):
+        assert shutdown_plan["WEB"]["action"] != "leave", shutdown_plan["WEB"]
+
+
 def test_every_restart_round_upgrades_while_the_upgrade_behavior_is_on(world):
     with given("WEB and DOCS run in tmux, answer ready, and restart.upgrade is on, as it is by default"):
         for name in ("WEB", "DOCS"):

@@ -258,6 +258,145 @@ def test_a_closed_chat_comes_back_to_a_color_that_is_still_its_own(tabs):
         assert tabs.color(tabs.asks()) in NAMES - {color}
 
 
+def test_a_resumed_chat_gives_up_a_color_of_hubs_that_another_chat_wears_now(tabs):
+    def closed_with(*rows):
+        """A chat that hub gave a color, with these rows after it, closed. Returns its session and color."""
+        chat = tabs.asks()
+        color = tabs.color(chat)
+        tabs.history(chat.session, message("hello"), color, *rows)
+        chat.end()
+        return chat.session, color
+
+    def resumed(session):
+        chat = tabs.asks()
+        tabs.claude_writes(chat.pid, session)
+        return chat
+
+    with given("three chats that hub gave a color and that closed, where the user then picked red in the second one"):
+        hubs, hubs_color = closed_with()
+        users, _ = closed_with("red")
+        alone, alone_color = closed_with()
+    with and_("running chats that now wear the first two colors"):
+        tabs.wears(hubs_color)
+        tabs.wears("red")
+        assert tabs.color(tabs.asks()) in NAMES - {hubs_color, "red"}  # a claim, so the record drops the closed chats
+    with when("all three are resumed"):
+        back = resumed(hubs)
+        offer = tabs.read(back)
+    with then("the first one gets a color that no running chat wears, and is offered the same one until it has it"):
+        assert offer["session"] == hubs and offer["color"] in NAMES - {hubs_color, "red"}
+        assert tabs.read(back) == offer
+    with and_("the user's red stays, and so does a color that nobody else wears"):
+        assert tabs.read(resumed(users)) is None
+        assert alone_color != hubs_color and tabs.read(resumed(alone)) is None
+    with when("Claude Code has saved the new color, and the chat is closed and resumed once more"):
+        tabs.history(hubs, offer["color"])
+        assert tabs.read(back) is None
+        back.end()
+        again = resumed(hubs)
+    with then("it keeps that one"):
+        assert [tabs.read(again), tabs.read(again)] == [None, None]
+    with when("the user picks another color, and a chat with that color starts before the next resume"):
+        tabs.history(hubs, "default", "pink")
+        again.end()
+        tabs.wears("pink")
+        assert tabs.color(tabs.asks()) in NAMES
+    with then("the user's pick stays"):
+        assert tabs.read(resumed(hubs)) is None
+
+
+def test_a_color_the_user_puts_back_after_hub_changed_it_stays(tabs):
+    with given("a chat that hub gave a color and that closed, and a running chat that wears that color now"):
+        chat = tabs.asks()
+        color = tabs.color(chat)
+        tabs.history(chat.session, message("hello"), color)
+        chat.end()
+        tabs.wears(color)
+    with when("it is resumed, and hub's /color changes its color"):
+        back = tabs.asks()
+        tabs.claude_writes(back.pid, chat.session)
+        offer = tabs.read(back)
+        assert offer["session"] == chat.session and offer["color"] in NAMES - {color}
+        tabs.history(chat.session, offer["color"])
+        assert tabs.read(back) is None  # the mod reads the screen right after its own /color
+    with and_("the user changes it back with no turn in between, and the chat is closed and resumed"):
+        tabs.history(chat.session, color)
+        back.end()
+        again = tabs.asks()
+        tabs.claude_writes(again.pid, chat.session)
+    with then("hub offers nothing, although the two chats match"):
+        assert [tabs.read(again), tabs.read(again)] == [None, None]
+
+
+def test_a_tab_that_changes_its_conversation_keeps_its_color_and_frees_it_later(tabs):
+    with given("a tab that hub gave a color, and seven more running chats with the other colors"):
+        tab = tabs.asks()
+        color = tabs.color(tab)
+        tabs.history(tab.session, message("hello"), color)
+        assert tabs.read(tab) is None
+        others = sorted(NAMES - {color})
+        for other in others:
+            tabs.wears(other)
+    with when("the tab clears its conversation, then branches it, and each new one saves the color it gets"):
+        for number in (90, 91):
+            tabs.claude_writes(tab.pid, session_id(number))
+            assert tabs.read(tab) == {"session": session_id(number), "color": color}
+            tabs.history(session_id(number), color)
+            assert tabs.read(tab) is None
+    with and_("clears it again, and the user picks a color there that another chat sees first"):
+        tabs.claude_writes(tab.pid, session_id(92))
+        tabs.history(session_id(92), others[0])
+        neighbor = tabs.asks()
+        tabs.color(neighbor)
+        neighbor.end()
+        assert tabs.read(tab) is None
+    with then("the color the tab had before is free for the next chat"):
+        assert tabs.color(tabs.asks()) == color
+
+
+def test_files_that_fail_midway_never_bring_a_second_color(tabs):
+    def slow_look(chat):
+        code, out, err = chat.run([sys.executable, "-I", "-c", (
+            "import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom hub import chat_colors\n"
+            "chat_colors.LOOK_SECONDS = 0\nprint(json.dumps(chat_colors.own()))"),
+            os.path.join(tabs.home.plugin, "lib")])
+        assert code == 0, out + err
+        return json.loads(out)
+
+    with given("a chat whose user picked red long ago, where hub has read half of its history"):
+        half_read = tabs.asks()
+        path = tabs.history(half_read.session, "red", message("x" * 3_000_000))
+        assert slow_look(half_read) is None
+    with when("the history can not be read for a while, and another chat asks meanwhile"):
+        os.chmod(path, 0)
+        try:
+            unseen = [slow_look(half_read), slow_look(half_read)]
+            neighbor = tabs.asks()
+            neighbors_color = tabs.color(neighbor)
+            unseen.append(slow_look(half_read))
+        finally:
+            os.chmod(path, 0o600)
+    with then("it gets no color, then or after, and the other chat still gets one"):
+        assert unseen + [slow_look(half_read) for _ in range(10)] == [None] * 13
+        assert neighbors_color in NAMES
+    with when("the record can not be written, as a folder stands in its place"):
+        os.unlink(tabs.record())
+        os.makedirs(os.path.join(tabs.record(), "in the way"))
+        new = tabs.asks()
+        unsaved = [tabs.color(new), tabs.color(new), tabs.color(neighbor)]
+    with then("no color goes out, since hub could not tell the next chat about it"):
+        assert unsaved == [None] * 3
+    with when("the record works again, the chat gets its color, and the record fails right after that"):
+        os.rmdir(os.path.join(tabs.record(), "in the way"))
+        os.rmdir(tabs.record())
+        color = tabs.color(new)
+        os.unlink(tabs.record())
+        os.makedirs(os.path.join(tabs.record(), "in the way"))
+        tabs.history(new.session, color)
+    with then("the color never goes out again"):
+        assert color in NAMES and [tabs.color(new), tabs.color(new)] == [None, None]
+
+
 def test_a_look_that_runs_out_of_time_goes_on_at_the_next_one(tabs):
     def slow_look(chat):
         code, out, err = chat.run([sys.executable, "-I", "-c", (
@@ -324,7 +463,8 @@ def test_a_damaged_record_is_written_again(tabs):
         chat = tabs.asks()
         assert tabs.color(chat) in NAMES - {"blue"}
     damaged = {"empty": "", "cut off": '{"chats": {"0000', "a list": "[1]", "nested too deep": "[" * 60_000,
-               "of another shape": json.dumps({"chats": {chat.session: {"files": 7}, "x": None}}),
+               "of another shape": json.dumps({"chats": {chat.session: {"files": 7}, "x": None},
+                                               "given": [7, ["x"], [chat.session, ["/clear"]]]}),
                "with a color that is none": json.dumps(
                    {"chats": {chat.session: {"files": {}, "claim": "/clear", "pid": chat.pid}}})}
     for reason, text in damaged.items():

@@ -121,11 +121,13 @@ def section_runs(flags, where):
 def marker_problem(marker, at, nodes=None):
     """The sentence for a marker naming a value its option does not take, else None."""
     flag_id, _, wanted = marker.partition("=")
+    if not wanted:  # most markers name no value, and reading every part for each of them made an apply slow
+        return None
     if nodes is None:
         from . import files, tree as tree_module
         nodes = tree_module.load(files.PARTS_DIR).nodes
     node = nodes.get(flag_id)
-    if wanted and node is not None and wanted not in node.allowed_values():
+    if node is not None and wanted not in node.allowed_values():
         return (f"{at}: {flag_id} has no value {wanted!r}. It takes one of "
                 f"{', '.join(node.allowed_values())}.")
     return None

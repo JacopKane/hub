@@ -18,15 +18,22 @@ git commit, git push and gh pr create in the call:
   has the line. Files the upstream branch already carries do not count.
 
 A command the reader can not follow for sure passes, with the check's
-unreadable signal. So does any error, which goes to errors.log. A variable set
+unreadable signal. So does one that meets an error in the guard itself, which
+goes to errors.log. A variable set
 where the shell may not get to, such as after || or in an if, still counts with
 its value, and the call gets the signal too.
+
+A command that is too long, nested too deep or too slow to check (see TooMuch)
+is stopped when it names a commit, a push or gh pr create. That holds in any
+repo, since the guard can not tell which one it means. The text says to run git
+alone.
 """
 import collections
 import fnmatch
 import os
 import re
 import subprocess
+import time
 import traceback
 
 from hub import claims, files, links
@@ -37,6 +44,18 @@ GUARDED_FOLDERS = frozenset(["hooks", "scripts", "agents", "commands"])
 PERSONAL = re.compile(r"^[ \t]*Personal-because:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 RETIRES = re.compile(r"^[ \t]*Retires:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 MENTIONS_GIT = re.compile(r"\b(?:git|gh)\b")
+NAMES_A_STEP = re.compile(r"\b(?:commit|push|pr\s+create)\b")
+QUOTING = re.compile(r"\\\n|['\"\\]")  # what the shell takes out of a word, so git 'comm'it is found too
+# Far above what a person or a chat writes, and low enough that the guard stays fast.
+DEEPEST = 100  # groups, bodies and ( ) in each other, and scripts in each other
+MOST_COMMANDS = 10_000
+LONGEST_VALUE = 100_000  # characters in a variable, since A="$B$B" in a row doubles it each time
+TOO_MUCH_TEXT = ("hub's setup guard stopped this command. It is a check for hub maintainers, not a safety refusal. The "
+                 "command is too long, nested too deep or too slow to check, and it names a commit or a push. Run git "
+                 "commit, git push or gh pr create in a call of its own. To run the command as it is, the user can say "
+                 "\"turn off the setup guard\" in the coordinator chat.")
+LONGEST_CHECK = 8  # seconds. The hook ends after 15, and a call whose check was cut off would run unchecked
+LEAST_READING = 2  # seconds the reader always gets, so a slow git lookup before it never stops a lone git commit
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 GIT_TIMEOUT = 10
 GIT_LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX")
@@ -50,11 +69,21 @@ WORD_END = " \t\n;&|()<>"
 # Words that come before the real command and change nothing the guard reads.
 PREFIX_WORDS = frozenset(["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command",
                           "exec", "nohup", "builtin"])
+# Programs that run the command after their own options, each with the options that take the next word as a value.
+RUNNERS = {"time": ("-o", "-f", "--output", "--format"), "command": (), "exec": ("-a",),
+           "env": ("-u", "--unset", "-P", "-C", "--chdir"), "nice": ("-n", "--adjustment"),
+           "timeout": ("-k", "-s", "--kill-after", "--signal"), "gtimeout": ("-k", "-s", "--kill-after", "--signal")}
 TIME_LIMITS = frozenset(["timeout", "gtimeout"])
+# Programs that run the command in a process of its own, so a cd behind one leaves the shell where it is.
+OWN_PROCESS = frozenset(["env", "nice", "nohup", *TIME_LIMITS])
+# Options of env that run the command in another folder, or that hold the command itself.
+ENV_UNREADABLE = ("-C", "--chdir", "-S", "--split-string")
 SHELLS = frozenset(["sh", "bash", "zsh", "dash"])
 # The words that start and end a group or a body.
 BODY_STARTS = frozenset(["{", "if", "while", "until", "for", "select", "repeat", "case"])
 BODY_ENDS = frozenset(["}", "fi", "done", "esac"])
+# Words that can have their { later in the same simple command, as in function f { ls; } or zsh's repeat 3 { ls; }.
+BODY_HEADS = frozenset(["repeat", "for", "select", "case", "[[", "always", "function", "coproc"])
 VARIABLE_USE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 COMMIT_VALUE_OPTIONS = {"--message": "message", "--file": "file", "--trailer": "trailer",
                         "--reuse-message": "unknown", "--reedit-message": "unknown", "--template": "unknown",
@@ -69,6 +98,18 @@ Word = collections.namedtuple("Word", "value raw")  # value is None when the she
 
 class Unreadable(Exception):
     """The command has a shape the guard can not read for sure."""
+
+
+class TooMuch(Exception):
+    """The command is nested deeper, is longer or takes more time than the guard allows."""
+
+
+check_until = float("inf")  # when the check of this call has to end, by time.monotonic()
+
+
+def stop_when_slow():
+    if time.monotonic() > check_until:
+        raise TooMuch
 
 
 # The shell reader. It returns segments, one per simple command, each with its words and the text a heredoc or
@@ -89,6 +130,9 @@ def read_segments(text, start=0, closing=False, variables=None):
         """Ends a simple command at a sign. unsure holds the variables set where the shell may not get to, such as
         after && or in an if. After a && b, b's variables are sure until that && list ends."""
         nonlocal current, after_pipe, after_and
+        stop_when_slow()
+        if len(braces) + len(shells) > DEEPEST or len(segments) >= MOST_COMMANDS:
+            raise TooMuch
         if current["words"]:
             first = current["words"][0].raw
             braces.extend((word, len(segments), len(shells)) for word in opening_words(current["words"]))
@@ -172,12 +216,13 @@ def new_segment():
 
 def opening_words(words):
     """The {, if, for and so on that a simple command holds, also behind words such as then, time -p or function f.
-    A { counts anywhere, since a missed one would let its } end the group around it."""
-    found, starts = [], True  # starts says whether a command can begin at the word
+    After another command, as in echo {, a { is only a word and opens nothing."""
+    found, starts, headed = [], True, False  # starts says whether a command can begin at the word
     for word in words:
-        if word.raw == "{" and not starts and found and found[-1] != "{":
+        headed = headed or (starts and word.raw in BODY_HEADS)
+        if word.raw == "{" and not starts and headed and found and found[-1] != "{":
             found[-1] = "{"  # zsh's repeat 3 { ls; } ends with the } and has no done
-        elif word.raw == "{" or (starts and word.raw in BODY_STARTS):
+        elif (word.raw == "{" and (starts or headed)) or (starts and word.raw in BODY_STARTS):
             found.append(word.raw)
         starts = word.raw == "{" or (starts and (word.raw in PREFIX_WORDS or word.raw.startswith("-")))
     return found
@@ -192,6 +237,8 @@ def note_variables(words, variables, depth):
     rest = words[1:] if words[0].value == "export" else words
     plain = bool(rest) and depth == 0 and all(ASSIGNMENT.match(word.raw) for word in rest)
     for word in words:
+        if len(word.value or "") > LONGEST_VALUE and ASSIGNMENT.match(word.raw):
+            raise TooMuch
         name, equals, value = (word.value or word.raw).partition("=")
         start = word.raw.partition("=")[2]
         if start.startswith("~"):  # not in quotes, so the shell puts the home folder there
@@ -268,10 +315,12 @@ def read_word(text, index, variables):
             index = end + 1
         elif char == '"':
             value, index = read_double_quoted(text, index + 1, variables)
-            known, pieces = known and value is not None, pieces + [value or ""]
+            known = known and value is not None
+            pieces.append(value or "")
         elif char == "$":
             value, index = read_dollar(text, index, variables, quoted=False)
-            known, pieces = known and value is not None, pieces + [value or ""]
+            known = known and value is not None
+            pieces.append(value or "")
         elif char == "`":
             index = backtick_end(text, index)
             known = False
@@ -304,7 +353,8 @@ def read_double_quoted(text, index, variables):
             index += 2
         elif char == "$":
             value, index = read_dollar(text, index, variables, quoted=True)
-            known, pieces = known and value is not None, pieces + [value or ""]
+            known = known and value is not None
+            pieces.append(value or "")
         elif char == "`":
             index = backtick_end(text, index)
             known = False
@@ -368,28 +418,54 @@ def heredoc_of_cat(segments):
 
 def command_words(words):
     """The words from the real command on, after assignments, words such as env, command or {, and with-key ... --."""
+    if words and words[-1].raw == "}":  # zsh also ends a group here, as in { git commit }
+        words = words[:-1]
     index = 0
     while index < len(words):
         word = words[index]
+        runner = os.path.basename(word.value or "")
         if ASSIGNMENT.match(word.raw):
             if word.raw.split("=", 1)[0] in GIT_LOCATION_VARIABLES:
                 raise Unreadable("the command sets where git looks")
-        elif word.value == "env":
-            index += 1
-            while index < len(words) and (words[index].value or "").startswith("-"):
-                index += 1
-            continue
         elif os.path.basename(word.value or word.raw.strip("\"'")) in claims.WITH_KEY:
             while index < len(words) and words[index].value != "--":
                 index += 1
-        elif word.value in TIME_LIMITS:  # its options, and then the time
-            index += 1
-            while index < len(words) and (words[index].value or "").startswith("-"):
-                index += 2 if words[index].value in ("-k", "-s", "--kill-after", "--signal") else 1
+        elif runner in RUNNERS:
+            index = after_options(words, index + 1, runner)
+            if runner not in TIME_LIMITS:  # these have the time before the command
+                continue
+        elif word.raw in BODY_HEADS and any(later.raw == "{" for later in words[index:]):
+            while words[index].raw != "{":
+                index += 1
         elif word.value not in PREFIX_WORDS:
             return words[index:]
         index += 1
     return []
+
+
+def after_options(words, index, runner):
+    """The index after the options of a program in RUNNERS. It is the end when the program only looks the command up."""
+    while index < len(words) and (words[index].value or "").startswith("-"):
+        option = words[index].value
+        if runner == "command" and option.lower() in ("-v", "-pv"):
+            return len(words)
+        if runner == "env" and option.startswith(ENV_UNREADABLE):
+            raise Unreadable("env runs the command in another folder, or reads it from an option")
+        index += 2 if option in RUNNERS[runner] else 1
+        if option == "--":
+            break
+    return index
+
+
+def moves_the_shell(words, command):
+    """Whether a cd, pushd or popd, the first word of command, moves the shell itself. Words holds the whole simple command."""
+    for word in words:
+        if word is command[0]:
+            return True
+        name = "" if ASSIGNMENT.match(word.raw) else word.value or ""
+        if os.path.basename(name) in OWN_PROCESS or ("/" in name and os.path.basename(name) in RUNNERS):
+            return False
+    return True
 
 
 def moved_folder(folder, arguments):
@@ -405,8 +481,9 @@ def moved_folder(folder, arguments):
     return None if folder is None else os.path.normpath(os.path.join(folder, target))
 
 
-def steps_of(segments, folder):
-    """The git steps of a command, in order: dicts with kind add, commit, push or unreadable."""
+def steps_of(segments, folder, level=0):
+    """The git steps of a command, in order: dicts with kind add, commit, push or unreadable. level counts the
+    scripts this one is in, as in bash -c or a heredoc for bash."""
     steps, shells, outside, written, unsure_folder = [], [], [], set(), False
     for segment in segments:
         found = len(steps)
@@ -421,6 +498,7 @@ def steps_of(segments, folder):
             words = command_words(segment["words"])
         except Unreadable:
             steps.append({"kind": "unreadable"})
+            written = written | (writes - {None})
             continue
         name = words[0].value if words else ""
         if name == "tee":
@@ -429,14 +507,15 @@ def steps_of(segments, folder):
         if not words:
             continue
         if name in ("cd", "pushd"):
-            folder = moved_folder(folder, words[1:])
-            unsure_folder = unsure_folder or segment["unsure"]
+            if moves_the_shell(segment["words"], words):
+                folder = moved_folder(folder, words[1:])
+                unsure_folder = unsure_folder or segment["unsure"]
         elif name == "popd":
-            folder = None
+            folder = None if moves_the_shell(segment["words"], words) else folder
         elif name is not None and os.path.basename(name) in SHELLS and script_of(words) is not None:
-            steps += shell_steps(script_of(words), folder)
+            steps += shell_steps(script_of(words), folder, level + 1)
         elif name is not None and os.path.basename(name) in SHELLS and reads_stdin(words):
-            steps += shell_steps(Word(segment["stdin"], segment["stdin_raw"]), folder)
+            steps += shell_steps(Word(segment["stdin"], segment["stdin_raw"]), folder, level + 1)
         elif name is not None and os.path.basename(name) == "git":
             steps += [{**step, "written": before} for step in git_steps(words[1:], folder, segment["stdin"])]
         elif name is not None and os.path.basename(name) == "gh":
@@ -479,11 +558,13 @@ def reads_stdin(words):
     return index >= len(words)
 
 
-def shell_steps(script, folder):
+def shell_steps(script, folder, level):
+    if level > DEEPEST:
+        raise TooMuch
     if script.value is None:
         return [{"kind": "unreadable"}] if MENTIONS_GIT.search(script.raw) else []
     try:
-        return steps_of(read_segments(script.value)[0], folder)
+        return steps_of(read_segments(script.value)[0], folder, level)
     except Unreadable:
         return [{"kind": "unreadable"}]
 
@@ -926,12 +1007,16 @@ def blocked_in_push(folder, remote, tip, source, pending, personal_skills):
 
 def verdict(command, folder, personal_skills):
     """("pass" | "refuse" | "unreadable", kind, paths). Refuse wins, then unreadable."""
+    global check_until
     config = repo_of(links.claude_dir())
     if config is None:
         return "pass", None, []
+    check_until = max(check_until, time.monotonic() + LEAST_READING)
     segments, _ = read_segments(command)
     repos, adds, pending, unreadable = {}, {}, {}, False
-    for step in steps_of(segments, folder):
+    for position, step in enumerate(steps_of(segments, folder)):
+        if position:  # a lone git commit in a slow repo is never stopped for its time
+            stop_when_slow()
         if step["kind"] == "unreadable":
             unreadable = True
             continue
@@ -970,6 +1055,8 @@ def refusal_text(text, paths, hub_repo):
 
 
 def handle(event, hook_input, flags, answer):
+    global check_until
+    check_until = time.monotonic() + LONGEST_CHECK
     if event != "PreToolUse" or hook_input.get("tool_name") != "Bash" or not flags.runs(CHECK):
         return
     tool_input = hook_input.get("tool_input")
@@ -982,14 +1069,22 @@ def handle(event, hook_input, flags, answer):
         result, kind, paths = verdict(command, folder, personal_skills)
     except Unreadable:
         result, kind, paths = "unreadable", None, []
+    except (TooMuch, RecursionError):  # $( ) in each other ends at Python's own limit, over 200 deep
+        result, kind, paths = "unreadable", None, []
+        if NAMES_A_STEP.search(QUOTING.sub("", command)):
+            result, kind = "refuse", "too much"
     except Exception:  # the guard never stops work by its own error; the error goes to the log
+        from hub import clock  # only the log line needs it
         try:
-            files.append_text(files.state_path("errors.log"), f"{PART}\n{traceback.format_exc()}\n")
+            files.append_text(files.state_path("errors.log"), f"{clock.stamp()} {PART}\n{traceback.format_exc()}\n")
         except OSError:
             pass
         result, kind, paths = "unreadable", None, []
     if result == "unreadable":
         answer.signal(CHECK, "unreadable")
+    elif kind == "too much":
+        answer.signal(CHECK, "refused")
+        answer.refuse(TOO_MUCH_TEXT)
     elif result == "refuse":
         text = flags.text(f"{PART}.refused_commit" if kind == "commit" else f"{PART}.refused_push")
         answer.signal(CHECK, "refused")

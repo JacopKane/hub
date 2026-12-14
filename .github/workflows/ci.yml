@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the older run of that pull request. Any other run is in a group of its own, so
+# a run on main is never cancelled, and never drops out of the queue when the next push comes.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # The check that the branch rule asks for. GitHub counts a skipped check as passed, so this job always runs, and it
   # fails when a part failed, was cancelled or never ran.

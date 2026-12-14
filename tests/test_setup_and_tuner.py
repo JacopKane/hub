@@ -11,6 +11,8 @@ import shlex
 import sys
 import time
 
+import pytest
+
 from conftest import FIXTURES, PLUGIN, load_fixture
 from steps import and_, given, then, when
 
@@ -206,6 +208,105 @@ def test_compare_rules_turns_off_a_hub_instruction_the_user_already_has(home):
         assert entry == {"value": "off", "by": "setup"}
         assert "tier_rule.check_claims" in summary
         assert "nope.instruction" not in json.dumps(home.settings())
+
+
+def say_in_a_chat(home, *args):
+    """The step as a chat runs it for the user, inside a tool call, so hub stores the change as the model's."""
+    home.env["AI_AGENT"] = "claude-code_2-1-319_agent"
+    try:
+        return home.step(*args)
+    finally:
+        del home.env["AI_AGENT"]
+
+
+def test_setup_run_again_never_turns_on_a_part_the_user_turned_off_in_a_chat(home):
+    off_by_chat = {"by": "model", "value": "off"}
+    with given("the user turned the chat names off in a chat, and a later setup answer has options that turn them on"):
+        home.install()
+        say_in_a_chat(home, "off", "chat_names")
+        path = os.path.join(home.root, "answer.json")
+        home.write_json(path, {"questions": [{"id": "use", "text": "Work or home?", "options": [
+            {"label": "Work", "does": "Sets work parts.",
+             "flags": {"chat_names": "on", "critic": "on", "task_list": "off"}},
+            {"label": "Home", "does": "Turns the chat names on.", "flags": {"chat_names": "on"}}]}]})
+    with when("hub makes the dialog"):
+        dialog = json.loads(setup(home, "--answer", path).stdout)
+    with then("the option that only turns them on is gone, and the other one says that they stay off"):
+        options = dialog["questions"][0]["options"]
+        assert [option["label"] for option in options] == ["Work", "Skip"]
+        assert options[0]["does"] == "Sets work parts. Setup leaves chat_names off, as you chose."
+    with when("the user turns critic off in a chat while the dialog is open, and then picks Work"):
+        say_in_a_chat(home, "off", "critic")
+        summary = setup(home, "--reply", replies(dialog, {"use": "Work"})).stdout
+    with then("both parts stay off as the chat stored them, and the rest of the option applies"):
+        stored = home.settings()["flags"]
+        assert stored["chat_names"] == off_by_chat and stored["critic"] == off_by_chat
+        assert stored["task_list"] == {"by": "setup", "value": "off"}
+        assert "- chat_names" not in summary and "- critic" not in summary
+    with when("setup turns critic off itself"):
+        home.set_by("setup", "critic", "off")
+    with then("the off is still the one from the chat, so no later setup can turn critic on"):
+        assert home.settings()["flags"]["critic"] == off_by_chat
+
+
+def test_setup_and_the_tuner_do_not_repeat_a_change_the_user_took_back_in_a_chat(home):
+    claims, texts = "tier_rule.check_claims", "pr.instructions.texts_first"
+    recorded = os.path.join(ANSWERS, "compare_rules.json")
+    with given("setup turned an instruction off, because the user's own rules say it already"):
+        on_day(home, 1)
+        home.install()
+        setup(home, "--answer", recorded)
+        setup(home, "--reply", "{}")
+        assert home.settings()["flags"][claims] == {"value": "off", "by": "setup"}
+    with when("the user turns it on in a chat, and setup runs again with the same answer"):
+        say_in_a_chat(home, "on", claims)
+        setup(home, "--answer", recorded)
+        summary = setup(home, "--reply", "{}").stdout
+    with then("it stays on, setup lists no change to it, and no value is stored, so it follows a later default"):
+        assert home.show("--all")["flags"][claims]["runs"] and claims not in summary
+        assert claims not in home.settings()["flags"]
+    with when("the tuner turns another instruction off, and the user takes that back in a chat with undo"):
+        seed_signals(home, texts)
+        session_start(home)
+        path = os.path.join(home.root, "tuner-answer.json")
+        home.write_json(path, {"pick": [texts]})
+        home.step("tuner", "decide", "--answer", path)
+        assert home.settings()["flags"][texts] == {"value": "off", "by": "tuner"}
+        say_in_a_chat(home, "undo")
+    with and_("a session starts two days later with new signals for it"):
+        on_day(home, 3)
+        seed_signals(home, texts)
+        context = context_of(session_start(home))
+    with then("the tuner does not propose it again, and the instruction still runs"):
+        assert pending(home) == [] and "tuner decide" not in context
+        assert home.show("--all")["flags"][texts]["runs"]
+
+
+def test_an_instruction_the_user_turns_on_in_a_chat_while_setup_or_the_tuner_waits_for_an_answer_stays_on(home):
+    claims, texts = "tier_rule.check_claims", "pr.instructions.texts_first"
+    with given("setup has an answer that turns an instruction off, waits for the user's reply, and never changed that "
+               "instruction before"):
+        on_day(home, 1)
+        home.install()
+        setup(home, "--answer", os.path.join(ANSWERS, "compare_rules.json"))
+        assert home.state_file("setup/pending.json")["instructions_off"] == [claims]
+    with when("the user turns the instruction on in a chat, and then answers setup"):
+        say_in_a_chat(home, "on", claims)
+        summary = setup(home, "--reply", "{}").stdout
+    with then("it still runs, and setup lists no change to it"):
+        assert home.show("--all")["flags"][claims]["runs"] and claims not in summary
+        assert not [line for line in home.history() if line.get("by") == "setup" and line["flag"] == claims]
+    with when("the tuner proposes to turn another instruction off, and the user turns it on in a chat before the pick"):
+        seed_signals(home, texts)
+        session_start(home)
+        assert [candidate["flag"] for candidate in pending(home)] == [texts]
+        say_in_a_chat(home, "on", texts)
+        path = os.path.join(home.root, "tuner-answer.json")
+        home.write_json(path, {"pick": [texts]})
+        home.step("tuner", "decide", "--answer", path)
+    with then("it still runs, and the tuner changed nothing"):
+        assert home.show("--all")["flags"][texts]["runs"] and pending(home) == []
+        assert not [line for line in home.history() if line.get("by") == "tuner"]
 
 
 def test_a_profile_fact_the_user_types_is_pinned_so_a_scan_leaves_it_and_a_tool_call_can_change_it(home):
@@ -464,6 +565,64 @@ def test_a_notice_that_always_fails_and_damaged_tuner_files_stop_no_other_notice
         with then("the rules find the next change, with no error"):
             assert [candidate["flag"] for candidate in pending(home)] == ["scout"]
             assert home.errors() == ""
+
+
+def test_a_history_hub_can_not_read_for_a_while_costs_no_notice_and_one_broken_notice_is_dropped_after_five_tries(home):
+    notices = os.path.join(home.state, "tuner", "notices.json")
+    history = os.path.join(home.state, "history.jsonl")
+
+    def start_with_errors():
+        data = dict(load_fixture("claude_code", "SessionStart.json"), cwd=home.work)
+        return json.dumps(home.send("claude_code", "SessionStart", data, errors_expected=True).output)
+
+    def waiting_ids():
+        return [notice["id"] for notice in json.load(open(notices)).get("claude_code", [])]
+
+    with given("a tuner change whose line waits for the next chat"):
+        change = tuner_change(home)
+        undo = f'Say "undo {change["id"]}"'
+    with when("hub can not read its history, since a folder has that name, at six chat starts in a row"):
+        os.rename(history, history + ".away")
+        os.mkdir(history)
+        shown = [undo in start_with_errors() for _ in range(6)]
+    with then("no chat shows the line, and it still waits"):
+        assert not any(shown) and waiting_ids() == [change["id"]]
+    with when("the history is back, with a damaged line that undoes a list, and the next chat starts"):
+        os.rmdir(history)
+        os.rename(history + ".away", history)
+        with open(history, "a") as handle:
+            handle.write(json.dumps({**change, "id": "damaged", "undoes": [change["id"]]}) + "\n")
+        os.unlink(os.path.join(home.state, "errors.log"))
+        back = json.dumps(session_start(home).output)
+    with then("the line shows once, with no error"):
+        assert change["id"] in back and "claude_code" not in json.load(open(notices)) and home.errors() == ""
+    for kind in ("OSError", "ValueError"):
+        with given(f"one notice whose change sits in a repo with hub settings that raise {kind}, and a whole one"):
+            repo = os.path.join(home.root, f"repo-{kind}")
+            settings = os.path.join(repo, ".hub", "hub.json")
+            os.makedirs(os.path.join(repo, ".git"))
+            os.makedirs(settings if kind == "OSError" else os.path.dirname(settings))
+            if kind == "ValueError":
+                with open(settings, "w") as handle:
+                    handle.write("{broken")
+            whole = {**change, "id": f"whole-{kind}"}
+            with open(history, "a") as handle:
+                for line in (whole, {**change, "id": "broken", "scope": "project", "repo": repo}):
+                    handle.write(json.dumps(line) + "\n")
+            home.write_json(notices, {"claude_code": [{"id": "broken", "text": "a broken change"},
+                                                      {"id": whole["id"], "text": f"the whole change for {kind}"}]})
+        with when("the first chat starts"):
+            first = start_with_errors()
+        with then("the whole notice shows, and only the broken one waits"):
+            assert f"the whole change for {kind}" in first and "a broken change" not in first
+            assert waiting_ids() == ["broken"]
+        with when("four more chats start"):
+            still_waiting = []
+            for _ in range(4):
+                assert "a broken change" not in start_with_errors()
+                still_waiting.append(waiting_ids())
+        with then("the broken notice waits for three of them and is dropped at the fifth try"):
+            assert still_waiting == [["broken"]] * 3 + [[]]
 
 
 def test_a_band_record_hub_can_not_use_stops_no_tuner_stays_as_it_is_and_the_doctor_names_it(home):
@@ -943,3 +1102,23 @@ def setup_refused(home, reply):
     refused = home.step("setup", "--reply", reply, check=False)
     assert refused.returncode != 0
     return refused.stdout + refused.stderr
+
+
+@pytest.mark.parametrize("picks", [{"remote_control": "On"}, {}], ids=["an answer", "no answer"])
+def test_setup_says_which_part_it_turned_off_and_a_broken_claude_json_stops_nothing(home, picks):
+    claude_json = os.path.join(home.root, ".claude.json")
+    with given("DISABLE_AUTOUPDATER is set, and ~/.claude.json is empty, then cut off"):
+        home.env["DISABLE_AUTOUPDATER"] = "1"
+        home.install()
+        with open(claude_json, "w") as handle:
+            handle.write('{"mcpServers": {' if picks else "")
+        dialog = json.loads(setup(home, "--answer", answer_file(home, [])).stdout)
+    with when("the user answers setup's question, or leaves it out"):
+        lines = setup(home, "--reply", replies(dialog, picks)).stdout.splitlines()
+    with then("setup finishes, and says once that brew_update is off"):
+        assert len([line for line in lines if "so brew_update is now off" in line]) == 1, lines
+        assert home.settings()["flags"]["brew_update"]["value"] == "off"
+        assert profile(home)["machines"]["laptop"]
+    with and_("~/.claude.json is as it was"):
+        with open(claude_json) as handle:
+            assert handle.read() == ('{"mcpServers": {' if picks else "")

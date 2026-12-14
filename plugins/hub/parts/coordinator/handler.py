@@ -323,6 +323,13 @@ def title_for_address(target):
     return None
 
 
+def target_of(address):
+    """What a SendMessage `to` names, with the session in place of an inbox address. The session still finds a chat
+    that was renamed since its last prompt, while its record holds the old title."""
+    return next((data["session"] for data in sessions.records()
+                 if data.get("address") and address == "uds:" + data["address"]), address)
+
+
 def note_call(hook_input, flags):
     """Keep a merge or push from any chat, and each coordinator Read, Bash or SendMessage as a check."""
     if not flags.runs(VERIFY):
@@ -507,13 +514,14 @@ def start_nudge(event, hook_input, flags, answer, data):
 
 
 def schedule_start_line(flags, answer):
-    """The coordinator's start line about hub's schedule, when it holds an approved job or an open run."""
+    """The coordinator's start line about hub's schedule, when it holds a job that runs or an open run."""
     if not flags.runs(f"{PART}.schedule"):
         return
     try:
         now = clock.epoch()
-        approved = [event for event in schedule.read_events() if not event.get("proposed")]
-        unfinished = schedule.open_fires(schedule.read_fires())
+        events = schedule.read_events()
+        approved = [event for event in events if not event.get("proposed") and not event.get("paused")]
+        unfinished = schedule.unfinished_runs(schedule.read_fires(), events, now)
         if not approved and not unfinished:
             return
         upcoming = schedule.next_run(approved, now)
@@ -774,7 +782,11 @@ def idle_state_path():
 def changed_idle_state(change):
     """Read the state, apply change(state), which returns (new state, result), and write it. Returns the result."""
     with files.locked(idle_chats.LOCK):
-        state = idle_chats.cleaned(files.read_json(idle_state_path()))
+        try:
+            stored = files.read_json(idle_state_path())
+        except ValueError:  # an empty or cut-off file is a blank state, and the write below replaces it
+            stored = None
+        state = idle_chats.cleaned(stored)
         new_state, result = change(state)
         files.write_json(idle_state_path(), new_state)
     return result
@@ -835,7 +847,7 @@ def idle_send_check(hook_input, flags, answer):
     tool_input = hook_input.get("tool_input") or {}
     flagged = tool_input.get("notify_when_idle") is True
     rows = idle_rows(flags)
-    row = idle_chats.target_row(tool_input.get("to"), rows or [], title_for_address)
+    row = idle_chats.target_row(target_of(tool_input.get("to")), rows or [], title_for_address)
     if row is None:
         return
     refusal = changed_idle_state(lambda state: idle_chats.checked_send(
@@ -847,7 +859,7 @@ def idle_send_check(hook_input, flags, answer):
 
 def send_change(tool_input, rows):
     """A send that ran: with the idle notice it makes the chat the coordinator's and opens a wait."""
-    row = idle_chats.target_row(tool_input.get("to"), rows, title_for_address)
+    row = idle_chats.target_row(target_of(tool_input.get("to")), rows, title_for_address)
     flagged = tool_input.get("notify_when_idle") is True
     if row is None:
         return None
@@ -1015,7 +1027,8 @@ def handle(event, hook_input, flags, answer):
     session = hook_input.get("session_id")
     if event == "SessionEnd":
         sessions.note(event, hook_input)
-        drop_mark(session)
+        if sessions.record(session) is None:  # the record stays while another window of this chat runs
+            drop_mark(session)
         return
     if event in ("SessionStart", "UserPromptSubmit"):
         if event == "SessionStart":

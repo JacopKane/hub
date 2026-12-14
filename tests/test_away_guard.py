@@ -1,7 +1,7 @@
 """away_guard: while the user is away, every question still reaches them, with at most a one-line note."""
 import os
 
-from dialogs import answered, ask, prompt, question, set_clock, state_lines
+from dialogs import SESSION_DOCS, _send, answered, ask, prompt, question, set_clock, state_lines
 from steps import and_, given, then, when
 
 URGENT_LOG = "away_urgent.jsonl"
@@ -155,3 +155,34 @@ def test_quiet_hours_count_as_away_in_the_time_zone_the_user_set(home):
         set_clock(home, "2026-03-02T13:40:00Z")
     with then("only the idle limit counts"):
         assert ask(home, [question()]).context == ""
+
+
+def test_a_print_run_and_a_dialog_that_closed_by_itself_are_no_sign_of_the_user(home):
+    with given("away_guard is on, and Alex typed at 08:00"):
+        home.install()
+        home.step("on", "away_guard")
+        set_clock(home, "2026-03-02T08:00:00Z")
+        prompt(home, "Add the layout test, then wait for me.")
+    with when("a script's claude -p run gets its prompt at 08:30, and a dialog closes by itself at 08:59"):
+        set_clock(home, "2026-03-02T08:30:00Z")
+        home.write_json(os.path.join(home.state, "sessions", SESSION_DOCS + ".json"),
+                        {"session": SESSION_DOCS, "args": ["claude", "-p", "check the build"]})
+        printed = prompt(home, "check the build", SESSION_DOCS)
+        set_clock(home, "2026-03-02T08:59:00Z")
+        closed = {"questions": [question()], "answers": {}, "afkTimeoutMs": 60000}
+        _send(home, "PostToolUse", "PostToolUse.AskUserQuestion.json", tool_response=closed)
+    with then("at 09:01 Alex counts as silent since his own prompt"):
+        set_clock(home, "2026-03-02T09:01:00Z")
+        asked = ask(home, [question()])
+        assert reaches_with_note(asked) and "silent since" in asked.context
+        assert printed.context == ""
+    with when("he is away for the train, and both come again"):
+        home.step("away", "set", "train", "--hours", "8")
+        printed = prompt(home, "check the build", SESSION_DOCS)
+        _send(home, "PostToolUse", "PostToolUse.AskUserQuestion.json", tool_response=closed)
+    with then("the run is not asked whether he is back, and he still counts as away"):
+        assert printed.context == "" and "train" in ask(home, [question()]).context
+    with when("he types himself"):
+        back = prompt(home, "check the build")
+    with then("the chat is asked to judge"):
+        assert "away clear" in back.context

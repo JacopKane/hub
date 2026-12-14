@@ -8,14 +8,17 @@
   file and makes no link of its own.
 - A Claude Code settings file that did not parse at the last apply, so a
   key hub writes there, such as outputStyle, stays as it is.
+- A link hub could not make or remove at the last apply, such as in a
+  folder it may not write to, and a damaged record of its links.
 - A profile file that can not be read, so hub uses no facts from it.
 - A record of what the band showed that can not be read, so hub keeps nothing new in it.
 - A section marker in a shipped file that names a value its option does not take.
 - ~/.claude/agents made by hub. Claude Code watches that folder only when it
   was there at the start of a session, so hub's agents show from the next one.
 - A hub link whose target is gone, a program hub needs that is missing, a
-  Python older than hub needs, a Claude Code version that is not in tested-versions.json, and
-  disableAllHooks in any Claude Code settings file.
+  Python older than hub needs, and disableAllHooks in any Claude Code settings file.
+- A Claude Code version that is not in tested-versions.json. This is a note and not a
+  failed check, because most parts still work and the user can not fix it.
 - A /hub that Claude Code gave to something else, such as the user's own
   skill named hub. The mod then takes another name and tells the step with
   `mod-command --json`, which keeps the record in mod-command.json.
@@ -27,20 +30,23 @@ doctor --json gives the report as JSON.
 part_lines adds what each running part says about itself. A handler that
 has doctor(flags) returns [(level, text)], with level "note" or "warning",
 and each line starts with the part's id. The log the hooks keep for the
-doctor is named with its newest line. report() holds these lines and terminal_lines as "part_lines", and the
-text prints each as "level: text" after the warnings.
+doctor is named with its newest line. The parts that failed in the last day are
+counted from errors.log, with the type of each error and never its text.
+report() holds these lines, terminal_lines and version_lines as "part_lines",
+and the text prints each as "level: text" after the warnings.
 
 terminal_lines names the terminal hub sees (tmux, iTerm or plain) while a
 chat part runs that reaches chats through the terminal. Mail leaves its
 notices through hooks, so it alone does not name the terminal.
 """
+import builtins
 import json
 import os
+import re
 import shutil
 import subprocess
-import time
 
-from . import apply, board, build, files, keys, links, old_python, profile, resolve, settings, slots, tuner
+from . import apply, board, build, clock, files, keys, links, old_python, profile, resolve, settings, slots, tuner
 from . import tree as tree_module
 from .adapters import terminal
 
@@ -72,12 +78,14 @@ def warnings(cwd=None):
     for key, unread in sorted(keys.unreadable().items()):
         found.append(keys.unreadable_line(key, unread))
     found.extend(keys.record_problems())
+    found.extend(links.record_problems())
+    found.extend(links.not_written())
     if profile.problem():
         found.append(profile.problem())
     if tuner.band_problem():
         found.append(tuner.band_problem())
     found.extend(build.marker_problems(files.PARTS_DIR))
-    made = files.read_json(files.state_path(links.AGENTS_FOLDER_MADE))
+    made = files.read_state(links.AGENTS_FOLDER_MADE)
     if made:
         found.append(f"hub made {made.get('made', os.path.join(links.claude_dir(), 'agents'))}, so hub's "
                      f"agents show from the next new session.")
@@ -166,12 +174,6 @@ def problems(cwd=None):
     clash = command_clash()
     if clash:
         found.append({"kind": "command_clash", "text": clash_text(clash)})
-    tested = files.read_json(TESTED, {}) or {}
-    version = claude_code_version()
-    if version and version not in tested.get("claude_code", []):
-        listed = ", ".join(tested.get("claude_code", [])) or "none"
-        found.append({"kind": "untested_version", "text": f"hub is tested with Claude Code {listed}, not with "
-                      f"{version}. Most parts still work. Say \"update hub\" to get a newer hub."})
     for path in settings_files(cwd):
         try:
             with open(path, encoding="utf-8") as handle:
@@ -184,6 +186,16 @@ def problems(cwd=None):
     return found
 
 
+def version_lines():
+    """[(level, text)] with a note when hub was not tested with this Claude Code version."""
+    tested = (files.read_json(TESTED, {}) or {}).get("claude_code", [])
+    version = claude_code_version()
+    if not version or version in tested:
+        return []
+    return [("note", f"hub is tested with Claude Code {', '.join(tested) or 'none'}, not with {version}. "
+             "Most parts still work. Say \"update hub\" to get a newer hub.")]
+
+
 def report(cwd=None):
     cwd = cwd or os.getcwd()
     data = resolve.current(cwd)
@@ -194,10 +206,11 @@ def report(cwd=None):
              "beta": [{"part": part.id, "runs": flags[part.id]["runs"]}
                       for part in tree.parts if part.stage == tree_module.BETA],
              "problems": problems(cwd),
-             "part_lines": [{"level": level, "text": text} for level, text in part_lines(cwd) + terminal_lines(cwd)]}
+             "part_lines": [{"level": level, "text": text}
+                            for level, text in part_lines(cwd) + terminal_lines(cwd) + version_lines()]}
     # The band's failed checks counter reads this, so the band never runs the checks itself.
     failed = len(found["problems"]) + sum(1 for line in found["part_lines"] if line["level"] == "warning")
-    files.write_json(files.state_path(board.DOCTOR_LAST), {"time": time.time(), "failed": failed})
+    files.write_json(files.state_path(board.DOCTOR_LAST), {"time": clock.epoch(), "failed": failed})
     return found
 
 
@@ -227,6 +240,62 @@ def doctor_log_line():
     return f"hub's hooks wrote {count} to {path}. The newest is \"{lines[-1]}\""
 
 
+ERROR_HEAD = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (\S.*)")
+ERROR_TYPE = re.compile(r"(?:\w+\.)*(\w+)(?=:|$)")
+TRACEBACK = "Traceback (most recent call last):"
+
+
+def error_type(line):
+    """The error type at the start of a log line. Any other word gives "unknown error", so no error text is shown."""
+    found = ERROR_TYPE.match(line)
+    name = found[1] if found else ""
+    known = isinstance(getattr(builtins, name, None), type) and issubclass(getattr(builtins, name), BaseException)
+    return name if known or name.endswith(("Error", "Exception", "Expired")) else "unknown error"
+
+
+def logged_errors(path):
+    """(time, what failed, error type) of each entry in errors.log. An entry is a line with the time and the part,
+    and ends with the type, or has a traceback below it."""
+    found = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().split("\n")
+    except OSError:
+        return found
+    for index, line in enumerate(lines):
+        head = ERROR_HEAD.fullmatch(line)
+        if not head:
+            continue
+        stamp, words = head[1], head[2].split()
+        last_word = words[-1]
+        if lines[index + 1:index + 2] == [TRACEBACK]:
+            # in a traceback every line before the type starts with a space
+            last_word = next((below for below in lines[index + 2:] if below and not below.startswith(" ")), "")
+        try:
+            found.append((resolve.seconds(stamp), words[1:2] if words[0] == "dispatch" else words[:1],
+                          error_type(last_word)))
+        except ValueError:  # a time that does not exist
+            continue
+    return found
+
+
+def failed_parts_line():
+    """One line that counts the errors of the last day for each part, or None when there are none."""
+    path = files.state_path("errors.log")
+    parts = {part.id for part in tree_module.load(files.PARTS_DIR).parts}
+    failed = {}
+    for at, what, kind in logged_errors(path):
+        if at >= resolve.epoch() - 86400:
+            part = what[0].split(".")[0] if what else ""
+            failed.setdefault(part if part in parts else "hub itself", []).append(kind)
+    if not failed:
+        return None
+    count = sum(map(len, failed.values()))
+    each = ", ".join(f"{part} {len(kinds)} ({', '.join(sorted(set(kinds)))})" for part, kinds in sorted(failed.items()))
+    return (f"hub's parts failed {count} time{'' if count == 1 else 's'} in the last day: {each}. Each call went on "
+            f"without the part that failed. Say \"update hub\" to get a newer hub. The errors are in {path}.")
+
+
 def part_lines(cwd=None):
     """[(level, text)] about the parts that run, in tree order, then the doctor log."""
     from . import dispatch  # the dispatcher's Flags and handler loader, only when the doctor runs
@@ -249,6 +318,9 @@ def part_lines(cwd=None):
     log = doctor_log_line()
     if log:
         found.append(("note", log))
+    failed = failed_parts_line()
+    if failed:
+        found.append(("warning", failed))
     return found
 
 

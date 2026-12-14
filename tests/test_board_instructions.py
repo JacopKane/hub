@@ -112,7 +112,7 @@ def test_every_command_the_task_line_instruction_names_works_in_a_chat(home, cha
         for command in commands:
             for placeholder, words in PLACEHOLDERS.items():
                 command = command.replace(placeholder, words)
-            command = command.replace('drop "<task>"', 'drop "old idea"')
+            command = command.replace("drop '<task>'", "drop 'old idea'")
             words = shlex.split(command.replace("<task>", "write the README"))
             results.append(web.run([*step, *words]))
     with then("the instruction names every kind of row, and each command ends well"):

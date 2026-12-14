@@ -22,8 +22,9 @@ long time. The day is kept for the project, so other chats in it are not told
 that day. It reads these files and never changes them.
 
 It only adds context and never stops a call. A damaged state
-file starts over and an unreadable transcript is skipped, so this part never
-makes the dispatcher fail. Claude Code only.
+file starts over, and a file it can not open is skipped. Any other error goes
+to the dispatcher, which logs it and lets the call run, so a reminder that
+broke leaves a line in errors.log. Claude Code only.
 """
 import datetime
 import json
@@ -198,7 +199,7 @@ def handle(event, hook_input, flags, answer):
         try:
             if flags.runs(LOOP) and not hook_input.get("agent_id") and hook_input.get("session_id"):
                 compaction_event(event, hook_input, flags, answer)
-        except (OSError, ValueError, TypeError, KeyError):
+        except OSError:
             return
         return
     if event != "PreToolUse":
@@ -207,7 +208,7 @@ def handle(event, hook_input, flags, answer):
         path = transcript_for(hook_input)
         if path is not None:
             check(path, hook_input, flags, answer)
-    except (OSError, ValueError, TypeError):
+    except OSError:
         return
 
 
@@ -216,10 +217,9 @@ def check(path, hook_input, flags, answer):
     key = hook_input.get("agent_id") or hook_input.get("session_id") or os.path.basename(path)
     name = state_file(key)
     with files.locked(name + ".lock"):
-        stored = files.read_json(files.state_path(name))
-        if stored is None:
+        if not os.path.exists(files.state_path(name)):
             prune(files.state_path(STATE))
-        state = stored if isinstance(stored, dict) else {}
+        state = read_state(name)
         start_over_if_needed(state, path)
         before_size, before_steps = state.get("size", 0), state.get("steps", 0)
         found, compacted = read_new(state, path, is_agent)
@@ -275,8 +275,7 @@ def store_reminder(project, flags, answer):
     day = zoned_time(now).strftime("%Y-%m-%d")
     name = state_file("store-" + os.path.basename(project))
     with files.locked(name + ".lock"):
-        stored = files.read_json(files.state_path(name))
-        if isinstance(stored, dict) and stored.get("day") == day:
+        if read_state(name).get("day") == day:
             return
         files.write_json(files.state_path(name), {"day": day})
     ledger = os.path.basename(str(flags.value(f"{STORE}.ledger") or "ledger.md"))

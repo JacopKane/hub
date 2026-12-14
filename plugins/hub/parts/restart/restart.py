@@ -17,7 +17,9 @@ writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 <name>-screen.txt (a chat's screen before its stop) and, last,
 result.json. ready and hold are a chat's answer to "may I restart you?" or
 "may I shut you down?".
-They are kept in <state>/restart/answers/, count for 15 minutes, and are
+When the chat listing fails, or a name given to --only or --skip fits no chat,
+plan, run and shutdown stop with an error before any answer is used up.
+The answers are kept in <state>/restart/answers/, count for 15 minutes, and are
 used up when a run starts. A run with --only uses up only the answers of the
 chats it picks. A ready counts only for the kind it names with
 --for, or for a restart when it names none. A hold counts for both.
@@ -200,7 +202,8 @@ def timing(name, default):
 POLL = timing("HUB_RESTART_POLL", 2)
 EXIT_WAIT = timing("HUB_RESTART_EXIT_WAIT", 60)
 RESUME_WAIT = timing("HUB_RESTART_RESUME_WAIT", 90)
-LISTING_WAIT = timing("HUB_RESTART_LISTING_WAIT", 10)  # how long a failed chat listing is asked again before a resume
+LISTING_WAIT = timing("HUB_RESTART_LISTING_WAIT", 10)  # how long a failed chat listing is asked again, at the start and before a resume
+RETURN_WAIT = 10  # how long a Return that failed may still arrive, since a stalled terminal keeps it in its queue
 STILL = timing("HUB_RESTART_STILL", 30)  # typed text that stays this long is not being typed
 CALLER_WAIT = timing("HUB_RESTART_CALLER_WAIT", 600)
 RENAME_WAIT = timing("HUB_RESTART_RENAME_WAIT", 10)  # how long a chat that came back may take to reach its prompt
@@ -224,13 +227,17 @@ NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be r
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 TAB_GONE = "nothing was typed because its tab is gone"
+TAB_NOT_FOUND = "its tab could not be found at the last look"  # a failed lookup too, so it is looked for again
+NO_ANSWER = ("its tab did not answer when the resume line was typed, so the line may not have reached it. Check that "
+             "it is not running first")
 NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not tell whether it already runs again, and "
                "started nothing. Check that it is not running first")
 CHAT_OPEN = "somebody has it open, and a stop would lose text typed there but not sent"
 MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one, and a stop would lose text " \
              "typed there but not sent"
 # Reasons that end a wait at once, because waiting longer can not make them go.
-FINAL = ("its process changed", "its tab changed", NOT_SHELL)
+FOLDER_GONE = "its folder {} is gone, so it could not come back"
+FINAL = ("its process changed", "its tab changed", "its folder ", NOT_SHELL)
 USER_TYPED = "the user typed in it again, so it is still in use"
 # Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
 AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED)
@@ -576,7 +583,9 @@ def flags_problem(flags, unknown):
     limits = [name for name in unknown if LIMIT_WORD.search(name.lstrip("-"))]
     if limits:
         return f"it was started with {', '.join(limits)}, a limit hub does not know and would lose in a restart"
-    if any(ord(character) < 32 and character != "\n" for word in flags for character in word):
+    # A terminal reads character 127 as backspace, which can take away the quote that holds the value together.
+    if any((ord(character) < 32 and character != "\n") or ord(character) == 127
+           for word in flags for character in word):
         return "a value of one of its flags holds a tab or another control key, which can not be typed in its tab"
     if len(shlex.join(flags).encode()) > TYPED_MOST:
         return "its flags are too long to type in its tab"
@@ -757,10 +766,18 @@ in_terminal = sessions.in_terminal
 one_row_per_chat = sessions.one_row_per_chat
 
 
-def plan(options, values, rows=None):
-    """Every chat with what a restart does to it and why. rows is the listing, read fresh when not given."""
+def fresh_listing():
+    """The chat listing, asked again for up to LISTING_WAIT seconds while it fails. None when it kept failing."""
+    end = time.time() + LISTING_WAIT
+    while (rows := sessions.listing(max_age=0)) is None and time.time() < end:
+        time.sleep(POLL)
+    return rows
+
+
+def plan(options, values, rows):
+    """Every chat of the listing's rows with what a restart does to it and why."""
     planned_at = time.time()
-    rows = one_row_per_chat((sessions.listing(max_age=0) if rows is None else rows) or [])
+    rows = one_row_per_chat(rows)
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
     shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
@@ -808,6 +825,8 @@ def plan(options, values, rows=None):
             entry["action"], entry["why"] = "leave", "the calling chat, left out of a model switch unless --only names it"
         elif selected(entry["name"], skip) or (only and not selected(entry["name"], only)):
             entry["action"], entry["why"] = "leave", "not selected"
+        elif kind == "background" and not entry["pid"]:
+            entry["action"], entry["why"] = "leave", "it has already ended"
         elif answered and answered["answer"] == "hold":
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
         elif ask_first and not entry["caller"] and not answered and (given or options.verb in ("run", "shutdown")):
@@ -817,6 +836,8 @@ def plan(options, values, rows=None):
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:
             entry["action"], entry["why"] = "leave", NOT_TYPABLE
+        elif not shutdown and not os.path.isdir(entry["cwd"]):
+            entry["action"], entry["why"] = "leave", FOLDER_GONE.format(entry["cwd"])
         elif not shutdown and (problem := flags_problem(entry["flags"] if kind == "interactive" else [],
                                                         entry.get("flags_dropped", []))):
             entry["action"], entry["why"] = "leave", problem
@@ -924,7 +945,7 @@ def armed_for(name, session=None):
     [] when none can be read, for any reason, so no step runs and the plan still works.
     """
     try:
-        return [GAP.listed(record, step, name, session) for record, step in GAP.armed(name, on_skip=log)]
+        return [GAP.listed(record, step, name, session) for record, step in GAP.armed(name, on_skip=log, session=session)]
     except Exception as error:  # noqa: BLE001  a step that can not be read never runs
         log(f"gap steps for {name} could not be read ({error})")
         return []
@@ -1240,8 +1261,8 @@ class Run:
 
     def tab_closed(self, row):
         """Whether the chat's tab is gone. A new tab can get a closed one's tty, so what runs on that tty then says
-        nothing about this chat. The tab must be missing at its tty and its screen must give nothing."""
-        return self.where_now(row) != row["location"] and not (terminal.screen(row["location"]) or "").strip()
+        nothing about this chat. The terminal must answer that it has no such tab. No answer leaves the tab open."""
+        return terminal.gone(row["location"])
 
     def needs_its_shell(self, row):
         """True when a restart has to hold the chat, because it has no shell around it to come back in.
@@ -1280,6 +1301,8 @@ class Run:
             return "its process changed since the plan"
         if self.user_came_back(row):
             return USER_TYPED
+        if not self.shutdown and row.get("cwd") and not os.path.isdir(row["cwd"]):
+            return FOLDER_GONE.format(row["cwd"])
         status = now.get("status")
         if status == "waiting":
             return DIALOG_OPEN
@@ -1291,8 +1314,11 @@ class Run:
                 (None if row["caller"] else held_open(row, rows))
         if self.needs_its_shell(row):
             return NOT_SHELL
-        if self.where_now(row) != row["location"]:
-            return "its tab changed since the plan, or it could not be found again"
+        found = self.where_now(row)
+        if found is None:
+            return TAB_NOT_FOUND
+        if found != row["location"]:
+            return "its tab changed since the plan"
         screen = terminal.screen(row["location"])
         if not (screen or "").strip():
             return "its screen could not be read"
@@ -1419,8 +1445,10 @@ class Run:
             return
         if terminal.notify(ALERT_TITLE, text("not_back_alert.md", name=row["name"])):
             log(f"{row['name']}: NOT BACK alert shown")
-        if row.get("tab_gone"):
-            return  # notification only, since whatever now sits where its tab was does not belong to the chat
+        if row.get("tab_gone") or row.get("line_unsure"):
+            # Notification only. Whatever now sits where its tab was does not belong to the chat, and a tab that
+            # did not answer may still hold the resume line, which this line would then be added to.
+            return
         if self.tab_line(row, text("not_back_tab.md", name=row["name"], report=self.path("report.md"))):
             log(f"{row['name']}: NOT BACK line typed in its tab")
 
@@ -1449,7 +1477,7 @@ class Run:
     def run_gap(self, row):
         """The gap itself, as gap() describes it. gap() turns an error here into a chat kept down."""
         name = row["name"]
-        steps = armed_for(name)
+        steps = armed_for(name, row["session"])
         ids = [step["id"] for step in steps]
         if not ids:
             return [], []
@@ -1507,6 +1535,11 @@ class Run:
             if found == wanted or time.time() >= end:
                 return found
 
+    @staticmethod
+    def box_drawn(row):
+        """Whether the chat's screen can be read and shows its input box."""
+        return box_start(tail(terminal.screen(row["location"]))) is not None
+
     def stop_chat(self, row):
         """None when the chat exited, else why it was held."""
         end = time.time() + self.options.wait * 60
@@ -1548,13 +1581,12 @@ class Run:
         location = row["location"]
         if not terminal.type_into(location, "/exit", enter=False):
             self.forget(row)
-            return "its tab did not take the keys, so nothing was sent"
+            return "its tab did not answer when /exit was typed; /exit may be in its input box, check it by hand"
         box = self.box(row, "/exit")
         again = self.why_not_safe(row) if box == "/exit" else None
         if box == "/exit" and (not again or again in (TYPED, TYPING)):
             row["sent"] = True
-            terminal.press(location, "enter")
-            return None
+            return None if terminal.press(location, "enter") else self.return_failed(row)
         self.forget(row)
         why = again or f"its input box shows {box!r}"
         if screen_state(terminal.screen(location)) in ("dialog", "exit-dialog") or not box:
@@ -1569,7 +1601,27 @@ class Run:
             return f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back"
         if left:
             return f"it changed just before the stop ({why}); its input box still holds {left!r}, check it by hand"
+        if not self.box_drawn(row):  # a screen that can not be read shows no text either
+            return f"it changed just before the stop ({why}); /exit may still be in its input box, check it by hand"
         return f"it changed just before the stop ({why}); /exit was taken back"
+
+    def return_failed(self, row):
+        """The Return after /exit failed, so it may still arrive or never. None when only the wait for the exit can
+        tell, else why the chat was held, with /exit out of its box again."""
+        if self.box(row, "") == "/exit":
+            for _ in "/exit":
+                terminal.press(row["location"], "backspace")
+            # A late Return empties the box too, and the chat then exits a moment later. Only a chat that still runs
+            # with its box drawn after a while did not get it.
+            end = time.time() + min(RETURN_WAIT, EXIT_WAIT)
+            while (stays := runs(row["pid"]) and self.box_drawn(row)) and time.time() < end:
+                time.sleep(min(1, POLL))
+            if stays and not self.box(row, "").startswith("/") and runs(row["pid"]) and self.box_drawn(row):
+                row.pop("sent")
+                self.forget(row)
+                return "its tab did not take the Return after /exit; /exit was taken back"
+        row["exit_in_box"] = True
+        return None
 
     def by_hand(self, row):
         """The command that resumes the chat by hand, for the log and the reports.
@@ -1794,7 +1846,8 @@ class Run:
         if runs(row["pid"]):
             if unknown:
                 return f"a dialog opened after /exit ({unknown}); nothing was pressed and it was left running"
-            return f"it did not exit within {EXIT_WAIT:.0f} s of the stop, so it was left running"
+            in_box = "; /exit may still be in its input box, check it by hand" if row.get("exit_in_box") else ""
+            return f"it did not exit within {EXIT_WAIT:.0f} s of the stop, so it was left running{in_box}"
         return None
 
     def prompt(self, row, note):
@@ -1823,6 +1876,12 @@ class Run:
             return self.missed_switch("back, resumed by hand")
         if self.listing_failed and row["kind"] == "background":
             return self.not_back(row, NOT_STARTED)
+        # Without the listing, hub's own record still tells. A chat resumed by hand wrote its new process there.
+        recorded = sessions.record(row["session"]) if self.listing_failed else None
+        if recorded and recorded.get("pid") != row["pid"] and sessions.is_alive(recorded):
+            self.forget(row)
+            log(f"{row['name']}: back, resumed by hand, as its record says while the chat listing fails")
+            return self.missed_switch("back, resumed by hand")
         prompt = self.prompt(row, note)
         log(f"{row['name']}: resuming")
         seconds = self.resume_wait()
@@ -1834,7 +1893,8 @@ class Run:
         command = resume_command(row, prompt)
         for attempt in (1, 2):
             typed = self.type_resume(row, command)
-            if typed is not True:
+            row["line_unsure"] = typed == NO_ANSWER  # it may still have arrived, so only a wait can tell
+            if typed is not True and not row["line_unsure"]:
                 if row["caller"] and typed == TAB_GONE:
                     # The caller exited by hand and its own tab is gone, so it can not be typed into. Bring it
                     # back in the background instead of leaving it NOT BACK; see caller_background_fallback.
@@ -1844,9 +1904,21 @@ class Run:
             back = self.wait_resumed(row, seconds)
             if back is not None:
                 return back
+            if row["line_unsure"] and (attempt == 2 or not self.may_type_again(row)):
+                return self.not_back(row, NO_ANSWER)
             if attempt == 1:
                 log(f"{row['name']}: not back on the first resume, typing it once more")
         return self.resume_failed(row, f"it did not come back within {seconds:.0f} s, after one retry")
+
+    def may_type_again(self, row):
+        """Whether the resume line may be typed again after a write that failed and a chat that did not come back.
+
+        A late line would start the chat, and a second one would then be typed into it. A terminal takes its
+        commands in order, so once it answers again, no line is still on its way. The listing and the programs in
+        the tab must be readable too, since type_resume looks there for a chat that already runs.
+        """
+        return not self.listing_failed and self.where_now(row) == row["location"] and \
+            bool((terminal.screen(row["location"]) or "").strip()) and bool(terminal.processes_on(row.get("tty")))
 
     def resume_background(self, row, prompt, seconds):
         """Resume the chat in the background with its planned flags and cwd, and wait for it to come back.
@@ -1910,7 +1982,8 @@ class Run:
 
     def type_resume(self, row, command):
         """Type the resume command into the chat's own tab, once it is idle. Returns True when it was typed,
-        else the reason nothing was typed: another chat or program holds the tab, or the tab is gone."""
+        NO_ANSWER when the write failed in a tab that may still be there, else the reason nothing was typed:
+        another chat or program holds the tab, or the tab is gone."""
         if row.get("tab_gone"):
             return TAB_GONE
         self.wait_idle(row)
@@ -1928,9 +2001,11 @@ class Run:
             if self.tab_closed(row):
                 return TAB_GONE
             return f"nothing was typed because another program runs in its tab ({os.path.basename(program[0])})"
-        terminal.press(row["location"], "clear-line")  # text left at the prompt would become part of the command
+        # Text left at the prompt would become part of the command. After a failed write it can be the line itself.
+        if not terminal.press(row["location"], "clear-line") and row.get("line_unsure"):
+            return NO_ANSWER
         if not terminal.type_into(row["location"], command):
-            return TAB_GONE
+            return TAB_GONE if self.tab_closed(row) else NO_ANSWER
         return True
 
     def wait_resumed(self, row, seconds):
@@ -2002,7 +2077,7 @@ class Run:
         if screen_state(terminal.screen(row["location"]) or "") != "idle":
             return f"back, but not renamed: its screen is not at an idle prompt. Type /rename {row['name']} in it by hand"
         if not terminal.type_into(row["location"], f"/rename {row['name']}"):
-            return f"back, but not renamed: its tab is gone. Type /rename {row['name']} in it by hand"
+            return f"back, but not renamed: its tab did not take the command. Type /rename {row['name']} in it by hand"
         log(f"{row['name']}: renamed")
         return "back, renamed"
 
@@ -2636,7 +2711,21 @@ def main(argv):
         if getattr(options, option, None) is None:
             configured = values.get(f"{PART}.{option}_minutes")
             setattr(options, option, float(default if configured is None else configured))
-    rows = plan(options, values)
+    if options.only is not None and not names(options.only):
+        print("--only names no chat, and without a name it would mean every chat. Nothing was done.", file=sys.stderr)
+        return 1
+    listed = fresh_listing()
+    if listed is None:
+        print("The chat listing (claude agents --json) kept failing, so hub can not tell which chats run. Nothing was "
+              "done. Try again.", file=sys.stderr)
+        return 1
+    rows = plan(options, values, listed)
+    unknown = [name for name in names(options.only) + names(options.skip)
+               if not selected(name, [row["name"] for row in rows])]
+    if unknown:
+        print(f"No chat has the name {', '.join(unknown)}, given to --only or --skip. Nothing was done. "
+              f"The chats are {', '.join(row['name'] for row in rows) or 'none'}.", file=sys.stderr)
+        return 1
     if options.verb == "plan":
         if options.json:
             print(json.dumps([{**row, "flags": without_json(row["flags"])} for row in rows], indent=1))

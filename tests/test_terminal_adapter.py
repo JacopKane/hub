@@ -225,6 +225,22 @@ def test_a_plain_terminal_has_no_location_so_nothing_is_typed(fakes):
         assert terminal.locate({"session": "API", "tty": ""}) is None
 
 
+def test_a_tab_counts_as_gone_only_when_the_terminal_says_so(fakes, tmux_server, monkeypatch):
+    with given("one shell in a private tmux server and one iTerm session"):
+        tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "sh")
+        pane = tmux(tmux_server, "list-panes", "-F", "#{pane_id}")
+        fakes["iterm"]([["A1B2-WEB", "/dev/ttys004"]])
+        here = [{"kind": "tmux", "server": tmux_server, "pane": pane}, {"kind": "iterm", "session": "A1B2-WEB"}]
+        closed = [{"kind": "tmux", "server": tmux_server, "pane": "%99"}, {"kind": "iterm", "session": "E5F6-GONE"}]
+    with then("only the pane and the session that are not there are gone"):
+        assert [terminal.gone(location) for location in here + closed] == [False, False, True, True]
+    with when("the terminal gives no answer in time"):
+        monkeypatch.setattr(terminal, "_run", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(terminal, "_tmux", lambda *_args, **_kwargs: None)
+    with then("no tab is called gone"):
+        assert not any(terminal.gone(location) for location in here + closed)
+
+
 def test_a_close_shuts_only_the_pane_or_tab_that_still_holds_the_chats_terminal(fakes, tmux_server):
     with given("two shells run in panes of a private tmux server"):
         tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "sh")

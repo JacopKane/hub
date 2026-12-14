@@ -7,13 +7,15 @@ the answer. A typed prompt and a dialog answer mark the user active. After
 a silent stretch they turn the silence into a set away state instead of
 ending it. While the user is away, each typed prompt asks the chat to judge
 from the user's words whether they are back. Prompts from other sessions and
-from the harness count as nothing. The state and its files are in away.py.
+from the harness count as nothing, and so do the prompt of a claude -p run,
+where nobody types, and a dialog that closed by itself. The state and its
+files are in away.py.
 Claude Code only.
 """
 import importlib.util
 import os
 
-from hub import files, prompts
+from hub import files, prompts, sessions
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PART = "away_guard"
@@ -71,12 +73,16 @@ def handle(event, hook_input, flags, answer):
         answer.signal(f"{PART}.hold_not_urgent", "noted")
         answer.add_context(note_text(away, state, options))
     elif event == "PostToolUse" and hook_input.get("tool_name") == TOOL:
+        result = hook_input.get("tool_response")
+        if isinstance(result, dict) and result.get("afkTimeoutMs"):
+            return  # the dialog closed by itself while the user was away
         if flags.runs(f"{PART}.release_on_return"):
             to_flag(away, away.current(options))
         away.mark_active(prompt=False)
     elif event == "UserPromptSubmit":
         prompt = hook_input.get("prompt")
-        if not isinstance(prompt, str) or not prompts.from_user(hook_input):
+        if not isinstance(prompt, str) or not prompts.from_user(hook_input) \
+                or sessions.is_print_run((sessions.record(hook_input.get("session_id")) or {}).get("args")):
             return
         if not flags.runs(f"{PART}.release_on_return"):
             away.mark_active(prompt=True)

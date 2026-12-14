@@ -62,7 +62,7 @@ def test_the_user_hears_once_per_update_that_a_flag_is_still_off_because_of_a_bu
     with and_("the switch skill teaches the option, and a plain off when the bug is not clear"):
         with open(os.path.join(home.plugin, "skills", "switch", "SKILL.md")) as handle:
             skill = handle.read()
-        assert '`off <flag> --because-of-bug "<what went wrong>"`' in skill and "plain `off`" in skill
+        assert "`off <flag> --because-of-bug '<what went wrong>'`" in skill and "plain `off`" in skill
     with then("history shows the bug beside the one change, and the same version says nothing"):
         printed = home.step("history").stdout.splitlines()
         assert printed[1].endswith(f'because "{BUG}"') and "because" not in printed[0]

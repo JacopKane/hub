@@ -45,8 +45,9 @@ DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop"
                  "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock",
                  "live_notes")
 # Flags that moved to a new id. Loading the settings gives the value to the new id, unless the settings
-# already set it, before the old id is dropped. The work guard's paths now belong to the delegate nudge, and
-# the rule broadcast of the removed live notes part is the coordinator's now.
+# already set it, before the old id is dropped. An off of a removed part counts for its moved flags.
+# The work guard's paths now belong to the delegate nudge, and the rule broadcast of the removed live notes
+# part is the coordinator's now.
 MOVED_FLAGS = {"coordinator.work_guard.allowed": "coordinator.delegate_nudge.allowed",
                "live_notes.broadcast": "coordinator.broadcast"}
 
@@ -62,7 +63,13 @@ def without_dropped_flags(flags):
         return flags
     kept = {name: entry for name, entry in flags.items() if not is_dropped_flag(name)}
     for old, new in MOVED_FLAGS.items():
-        if new not in kept and old in flags:
+        old_part = old.split(".", 1)[0]
+        part_entry = flags.get(old_part) if old_part in DROPPED_PARTS else None
+        if new in kept:
+            continue
+        if isinstance(part_entry, dict) and part_entry.get("value") == "off":
+            kept[new] = part_entry  # nothing in the part ran, so the flag that moved out of it stays off
+        elif old in flags:
             kept[new] = flags[old]
     return kept
 
@@ -257,6 +264,34 @@ def set_aside_damaged(path, fits, now=None):
     return aside
 
 
+# hub's own state files that the next apply can build again, with what each must hold.
+STATE_SHAPES = {"resolved.json": {"tools": dict}, "seen.json": {"parts": list, "nodes": list},
+                "offers.json": {"offers": list}, "update-summary.json": {"changes": list},
+                "switch-offers.json": {"offers": list}, "clashes.json": {"clashes": list},
+                "agents-folder-made.json": {}, "cost.json": {}}
+
+
+def read_state(name, missing=None):
+    """One of the state files in STATE_SHAPES. A damaged one counts as missing, so it never stops hub.
+
+    It is set aside at once, because the next write would replace it.
+    """
+    path, shape = state_path(name), STATE_SHAPES[name]
+
+    def fits(data):
+        return isinstance(data, dict) and all(isinstance(data.get(key), kind) for key, kind in shape.items())
+
+    try:
+        data = read_json(path, missing)
+        if data is missing or fits(data):
+            return data
+    except ValueError:
+        pass
+    with contextlib.suppress(FileNotFoundError):  # another hook that started with this one set it aside first
+        set_aside_damaged(path, fits)
+    return missing
+
+
 def one_line(text):
     """Text as one printable line, for a notice or a strip line a file may have forged.
 
@@ -304,11 +339,16 @@ def write_json(path, data):
 
 
 def append_text(path, text):
+    """Add text at the end of the file. A last line that was cut off, as by a full disk, stays on its own."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    # half an emoji is written as its code, since UTF-8 has no form for it
-    with open(path, "a", encoding="utf-8", errors="backslashreplace") as handle:
+    with open(path, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.write(text)
+        if handle.seek(0, os.SEEK_END):
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                text = "\n" + text
+        # half an emoji is written as its code, since UTF-8 has no form for it
+        handle.write(text.encode("utf-8", "backslashreplace"))
 
 
 def append_line(path, data):

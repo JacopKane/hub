@@ -72,15 +72,18 @@ def start_counts(hook_input, flags, unread, rows):
     needs_listing = flags.runs("coordinator") and any(note["to"] in (mail.USER, mail.COORDINATOR) for note in unread)
     rows = rows() if needs_listing else []
     coordinator = mail.coordinator_name(flags)
-    is_coordinator_chat = hook_input.get("session_id") in mail.coordinator_sessions(flags, rows)
+    coordinators = mail.coordinator_sessions(flags, rows)
+    is_coordinator_chat = hook_input.get("session_id") in coordinators
     name = sessions.name_of(hook_input)
-    own = sum(1 for note in unread if mail.addressed_to(note, name, coordinator, is_coordinator_chat))
+    in_background = mail.in_background(hook_input.get("session_id"), rows)
+    own = sum(1 for note in unread if mail.addressed_to(note, name, coordinator, is_coordinator_chat,
+                                                        yields=in_background and bool(coordinators)))
     user = sum(1 for note in unread if note["to"] == mail.USER)
     lines = [mail.text("start_count_one") if own == 1 else mail.text("start_count", count=own)] if own else []
     if user and is_coordinator_chat:
         lines.append(mail.text("user_count_coordinator",
                                notes="1 unread note" if user == 1 else f"{user} unread notes"))
-    elif user and rows is not None and not mail.coordinator_running(flags, rows):
+    elif user and rows is not None and not coordinators and not in_background:
         lines.append(mail.text("user_count_one") if user == 1 else mail.text("user_count", count=user))
     return "\n".join(lines)
 

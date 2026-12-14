@@ -189,12 +189,14 @@ def store(words):
     value = text.encode("utf-8")
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # so Control C can not cut a write that has begun
     (key_items.replace if replacing else key_items.write)(name, value)
-    key_items.note_name(name)
+    damaged_list = key_items.note_name(name)
     if value != pasted:
         print("The space around the key was left out.")
     print(f"{'Replaced' if replacing else 'Stored'} {name} ({len(text):,} characters). "
           f"{'The old value is gone. ' if replacing else ''}"
           f"Chats see only its name{' and its length' if by_window else ''}.")
+    if damaged_list:
+        print(damaged_list)
 
 
 def main():

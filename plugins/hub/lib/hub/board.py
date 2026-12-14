@@ -27,7 +27,7 @@ import socket
 import time
 import unicodedata
 
-from . import alarms, closed_chats, files, mail, needs_you, schedule, sessions
+from . import alarms, clock, closed_chats, files, mail, needs_you, schedule, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
@@ -37,6 +37,7 @@ STRIP = os.path.join(FOLDER, "strip.jsonl")
 WAITS = os.path.join(FOLDER, "waits.json")  # the rows that wait for others, so a wait an older hub dropped shows
 TITLES = os.path.join(FOLDER, "titles.json")  # the titles found in ended chats' transcripts
 DOCTOR_LAST = "doctor-last.json"
+CHECKS_HOURS = 24  # how long the doctor's last result counts, since the user may have fixed the problem after it
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
 
 STATES = ["needs_you", "busy", "idle", "offline"]  # the card order, which is the counter order
@@ -807,6 +808,8 @@ def load(at=None, notice=True, unread=None, flags=None):
         session = card["session"]
         record = record_of(session)
         row = by_session.get(session)
+        if record is not None:  # only a chat of this machine has a record, also after the host name changed
+            card = dict(card, machine=here)
         alive = chat_runs(record, row, here) is not False  # when hub can not tell, the card keeps its own state
         if card.get("state") == "offline" and (
                 (record is None and row is None) or
@@ -910,11 +913,21 @@ def column_entry(task):
     return {**entry, **kept, **ended, **({"closed": task["closed"]} if task.get("closed") else {})}
 
 
-def failed_checks():
-    """The failed checks of the doctor's last run, or 0 when it never ran or its file is broken."""
+def last_checks():
+    """(failed, end): the failed checks of the doctor's last run and when they stop counting, in epoch seconds.
+    (0, None) when none failed, the doctor never ran, its result is too old or its file is broken."""
     last = read(files.state_path(DOCTOR_LAST))
-    failed = last.get("failed") if isinstance(last, dict) else 0
-    return failed if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0 else 0
+    failed, ran_at = (last.get("failed"), last.get("time")) if isinstance(last, dict) else (None, None)
+    if not isinstance(failed, int) or isinstance(failed, bool) or failed <= 0 or not isinstance(ran_at, (int, float)):
+        return 0, None
+    now_seconds = clock.epoch()
+    if not now_seconds - CHECKS_HOURS * 3600 < ran_at <= now_seconds:
+        return 0, None
+    return failed, ran_at + CHECKS_HOURS * 3600
+
+
+def failed_checks():
+    return last_checks()[0]
 
 
 def own_session():

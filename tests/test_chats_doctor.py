@@ -6,6 +6,7 @@ When the restart looks for tmux panes, it asks a private tmux server that
 does not run, so no test reads the user's own panes.
 """
 import os
+import time
 
 import pytest
 
@@ -65,6 +66,11 @@ def test_the_doctor_names_each_chat_part_and_whether_the_listing_works(home, cha
         assert "runs now" in lines_about(lines, "coordinator")[0]
         assert "listing works" in lines_about(lines, "chat_names")[0]
         assert "listing works" in lines_about(lines, "restart")[0]
+    with when("the clock moved back 30 minutes after hub saved a listing in which no chat ran"):
+        home.write_json(os.path.join(home.state, "sessions", "listing.json"), {"time": time.time() + 1800, "rows": []})
+    with then("hub asks for the chats again, and the coordinator's note still names LOBBY as running"):
+        note = lines_about(doctor(home), "coordinator")[0]
+        assert "runs now" in note and "no chat" not in note, note
     with when("no chat named LOBBY runs"):
         chats.set_listing([chats.row("WEB", pid=os.getpid())])
         coordinator = lines_about(doctor(home), "coordinator")[0]

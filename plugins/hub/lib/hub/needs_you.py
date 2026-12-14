@@ -5,10 +5,11 @@ answer clear. A name is 1 to MAX_NAME_WORDS plain words, never a bare reply such
 never the same as or inside the name of another open row.
 
 match reads one typed message against the waiting rows. A line that starts with a row's name answers that row,
-and the lines after it belong to the same answer. Otherwise a message that names exactly one row answers it, and
-a message that names several answers none. A row put off with until is answered only by its name until that
-time. A bare reply such as yes never picks a row. A short reply that is the label of one decision's option
-answers that decision, but an approval's label never does.
+and the lines after it belong to the same answer. When those words hold the name of another waiting row, hub can
+not tell where the answer ends, so the message answers none, unless the words are one option's label. Otherwise a
+message that names exactly one row answers it, and a message that names several answers none. A row put off with
+until is answered only by its name until that time. A bare reply such as yes never picks a row. A short reply that
+is the label of one decision's option answers that decision, but an approval's label never does.
 
 A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
 only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
@@ -153,8 +154,9 @@ def says_later(task, words):
 
 def named_line(line, rows, taken):
     """(row, the words after its name) when the line starts with the name of a row not taken yet, else None."""
+    straight = line.replace("’", "'").replace("‘", "'")  # as plain does, since phones type curly ones
     for row in rows:
-        found = re.match(LINE_START + name_pattern(row[1]["text"]), line, re.I)
+        found = re.match(LINE_START + name_pattern(row[1]["text"]), straight, re.I)
         if found and not any(row is other for other in taken):
             return row, SEPARATOR.sub("", line[found.end():])
     return None
@@ -182,6 +184,17 @@ def answer_of(row, words, text):
     return session, task, said, picked(task, said)
 
 
+def unsorted_rows(answers, rows):
+    """The rows of every answer, plus the other rows that the words of an answer name, when there is such a row, else
+    []. An option's label may name another row, so a picked option is always clear."""
+    def named_in(words, own):
+        return [row for row in rows if not same_name(row[1]["text"], own["text"])
+                and re.search(name_pattern(row[1]["text"]), plain(words))]
+    others = [row for _, task, words, label in answers if not label for row in named_in(words, task)]
+    return [row for row in rows if any(row[1] is task for _, task, _, _ in answers)
+            or any(row is other for other in others)] if others else []
+
+
 def match(text, rows, at):
     """What one typed message does to the waiting rows: ("answers", [answer_of]), ("several", rows),
     ("unclear", rows, why) with why "bare", "label" or "approval", or ("none", None). It reads, and changes nothing."""
@@ -194,7 +207,9 @@ def match(text, rows, at):
     if shared:  # a name that two rows share, as an older hub or a hand-written ledger could leave, picks neither
         return ("several", shared)
     if lines:
-        return ("answers", [answer_of(row, "\n".join(said), text) for row, said in lines])
+        answers = [answer_of(row, "\n".join(said), text) for row, said in lines]
+        unsorted = unsorted_rows(answers, rows)
+        return ("several", unsorted) if unsorted else ("answers", answers)
     named = [row for row in rows if re.search(name_pattern(row[1]["text"]), plain(text))]
     if len(named) == 1:
         return ("answers", [answer_of(named[0], text, text)])

@@ -192,8 +192,8 @@ def test_a_chat_adds_a_note_a_plain_line_a_table_row_and_a_finding_in_the_right_
     with given("hub is installed, and every chat's start text names the two ledger steps"):
         home.install()
         step = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
-        assert f'{step} ledger append <ledger file> "<section>" "<line>"' in start_text(home)
-        assert f'{step} ledger remove <ledger file> "<line>"' in start_text(home)
+        assert f"{step} ledger append <ledger file> '<section>' '<line>'" in start_text(home)
+        assert f"{step} ledger remove <ledger file> '<line>'" in start_text(home)
         path = project_ledger(home)
     with when("MUSIC adds a note to a list its section does not have yet"):
         done = ledger(home, "append", path, "MUSIC", "2026-12-11 rekordbox closed before reads",

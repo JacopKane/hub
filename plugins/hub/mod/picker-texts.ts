@@ -42,3 +42,7 @@ export const FEATURES_LABEL = 'features'
 export function failedLine(reason: string) {
   return `✗ hub did not answer: ${reason}`
 }
+
+export function savedUnreadLine(reason: string) {
+  return `Your change is saved, but the list did not load again: ${reason}`
+}

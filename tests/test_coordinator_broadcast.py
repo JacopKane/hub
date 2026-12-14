@@ -102,31 +102,35 @@ def test_a_rule_sent_to_an_agent_reminds_the_main_chat_only_while_the_coordinato
         assert home.errors() == ""
 
 
-@pytest.mark.parametrize("old_value", ["off", "on", None])
-def test_an_older_install_keeps_the_broadcast_value_it_set_under_live_notes(home, chats, old_value):
-    with given(f"settings from an older hub that turned live_notes on and set live_notes.broadcast to {old_value}"):
+@pytest.mark.parametrize("old_part, old_value", [("on", "off"), ("on", "on"), ("on", None), ("off", None),
+                                                 ("off", "on")])
+def test_an_older_install_keeps_the_broadcast_value_it_set_under_live_notes(home, chats, old_part, old_value):
+    with given(f"settings from an older hub that turned live_notes {old_part} and set live_notes.broadcast to "
+               f"{old_value}"):
         home.install()
         home.step("set", "coordinator.name", "LOBBY")
         data = home.settings()
-        data["flags"]["live_notes"] = {"value": "on", "by": "model"}
+        data["flags"]["live_notes"] = {"value": old_part, "by": "model"}
         if old_value is not None:
             data["flags"]["live_notes.broadcast"] = {"value": old_value, "by": "user"}
         home.write_json(home.user_file, data)
     with when("the switch step changes another flag, so hub writes the settings again"):
         home.step("set", "coordinator.delegate_nudge.every", "4")
-    with then("the old id is gone, and the user's value sits under the coordinator's switch"):
+    with then("the old id is gone, and the user's value sits under the coordinator's switch. An off of the whole "
+              "part counts as off, because the broadcast did not run then"):
+        expected = {"value": "off", "by": "model"} if old_part == "off" else {"value": old_value, "by": "user"}
         flags = home.settings()["flags"]
         assert not [name for name in flags if name.split(".")[0] == "live_notes"], flags
-        if old_value is None:
+        if expected["value"] is None:
             assert FLAG not in flags
         else:
-            assert flags[FLAG] == {"value": old_value, "by": "user"}
+            assert flags[FLAG] == expected
     with and_("the full model shows the switch with that value"):
         row = flag_row(json.loads(home.step("screen", "--json", "--all").stdout), FLAG)
-        assert row is not None and row["value"] == (old_value or "on"), row
+        assert row is not None and row["value"] == (expected["value"] or "on"), row
     with when("LOBBY runs and WEB sends its agent a new rule"):
         lobby_runs(chats)
         result = sent(chats, "WEB")
     with then("the reminder comes only when the old value was not off"):
-        assert (REMINDER in result.context) == (old_value != "off"), result.context
+        assert (REMINDER in result.context) == (expected["value"] != "off"), result.context
         assert home.errors() == ""

@@ -11,9 +11,9 @@ away state, so a state that just ended does not turn straight into silence.
 The files live in hub's state folder: away.json and last_active.json. A
 broken file means not away, so a broken file never holds a question.
 """
+import datetime
 import json
 import os
-import re
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -28,7 +28,8 @@ STATE = "away.json"
 ACTIVE = "last_active.json"
 DEFAULT_HOURS = 12
 IDLE_MINUTES = 60
-WINDOW = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
+UNREADABLE_HOURS = ("hub can not read the hours in away_guard.quiet_hours, so no hours count as away. Set them in "
+                    "24-hour time such as 23:30-06:30, or to an empty text for none.")
 USAGE = 'usage: away set "<reason>" [--hours N] | away clear | away status'
 
 
@@ -119,31 +120,40 @@ def clear():
         files.write_json(files.state_path(STATE), dict(record, until=now))
 
 
+def wall_time(moment, days, minutes, options, fold=0):
+    """Seconds since 1970 when the user's clock shows minutes after midnight, days after the moment's date.
+
+    It goes by the clock on the wall, so the night of a clock change ends at the hour the user set.
+    fold=1 is the second of two same times, in the night the clock goes back.
+    """
+    day = moment.date() + datetime.timedelta(days=days)
+    return datetime.datetime.combine(day, datetime.time(minutes // 60, minutes % 60, fold=fold),
+                                     tzinfo=clock.zone(options.time_zone)).timestamp()
+
+
 def quiet_stretch(now, options):
     """(start, end) in seconds when now is inside the quiet hours, else None."""
-    match = WINDOW.match(options.quiet_hours)
-    if not match:
+    window = clock.hours_window(options.quiet_hours)
+    if window is None:
         return None
-    start_hour, start_minute, end_hour, end_minute = (int(part) for part in match.groups())
-    if max(start_hour, end_hour) > 23 or max(start_minute, end_minute) > 59:
-        return None
-    start_of_window, end_of_window = start_hour * 60 + start_minute, end_hour * 60 + end_minute
-    if start_of_window == end_of_window:
-        return None
+    start_of_window, end_of_window = window
     moment = zoned_time(now, options.time_zone)
     minute = moment.hour * 60 + moment.minute
-    since_midnight = minute * 60 + moment.second
     if start_of_window < end_of_window:
         if not start_of_window <= minute < end_of_window:
             return None
-        start = now - since_midnight + start_of_window * 60
+        start_day, end_day = 0, 0
     elif minute >= start_of_window:
-        start = now - since_midnight + start_of_window * 60
+        start_day, end_day = 0, 1
     elif minute < end_of_window:
-        start = now - since_midnight + start_of_window * 60 - 24 * 3600
+        start_day, end_day = -1, 0
     else:
         return None
-    return start, start + ((end_of_window - start_of_window) % (24 * 60)) * 60
+    end = wall_time(moment, end_day, end_of_window, options)
+    if end <= now:
+        end = wall_time(moment, end_day, end_of_window, options, fold=1)
+    # A start the clock jumped over counts as later than now, so it is capped.
+    return min(wall_time(moment, start_day, start_of_window, options), now), end
 
 
 def current(options):
@@ -207,6 +217,8 @@ def main(words):
         options = options_here()
         state = current(options)
         print(describe(state, options) if state else "not away")
+        if options.quiet_hours and clock.hours_window(options.quiet_hours) is None:
+            print(UNREADABLE_HOURS)
         return 0
     print(USAGE, file=sys.stderr)
     return 2

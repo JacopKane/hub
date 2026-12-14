@@ -94,7 +94,10 @@ def repo_facts(cwd):
 
 
 def mcp_servers(home):
-    data = files.read_json(os.path.join(home, ".claude.json"), {}) or {}
+    try:
+        data = files.read_json(os.path.join(home, ".claude.json"), {})
+    except (OSError, ValueError):
+        return []  # Claude Code's own file, so hub leaves a broken one as it is
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     return sorted(servers) if isinstance(servers, dict) else []
 

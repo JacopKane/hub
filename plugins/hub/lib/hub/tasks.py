@@ -372,10 +372,15 @@ def on_event(folder, event, hook_input, owner_name=""):
             read_transcripts(store)
             for task in store.all():
                 if is_open(task) and task["owner"].get("session") == session:
-                    if task.get("kind") == "question" and settle(task):
-                        store.put(task)
-                        continue
-                    close(store, task["id"], "gone", only_open=True)
+                    close_left(store, task)
+
+
+def close_left(store, task):
+    """Close an open task of a chat that ended: ok for a question its transcript answers, else gone."""
+    if task.get("kind") == "question" and settle(task):
+        store.put(task)
+    else:
+        close(store, task["id"], "gone", only_open=True)
 
 
 def is_open(task):
@@ -415,6 +420,8 @@ def open_task(store, task, owner, hook_input):
         old = store.get(task["id"])
         if old and is_open(old):
             return
+        if task["kind"] == "wait":
+            read_transcripts(store)  # an older message of that chat must not close this new wait at the next read
         store.put(task)
 
 
@@ -690,12 +697,24 @@ def seconds_of(stamp):
         return None
 
 
-def refresh(store):
-    """Read what changed since the last read, drop old done tasks, and return the tasks left."""
+def left_open(store, ended):
+    """The ids of the open tasks whose chat ended. ended(session) says so, and each chat is asked about once."""
+    found = [(task["id"], (task.get("owner") or {}).get("session")) for task in store.all() if is_open(task)]
+    gone = {session for session in {session for _, session in found} if session and ended(session)}
+    return {task_id for task_id, session in found if session in gone}
+
+
+def refresh(store, ended=None):
+    """Read what changed since the last read, drop old done tasks, and return the tasks left. A killed chat sends no
+    event that closes its tasks, so ended, when given, says whether the chat of a session ended."""
     if not store_exists(store):
         return []
+    left = left_open(store, ended) if ended else set()  # before the lock, since it looks at processes
     with store.locked():
         read_transcripts(store)
+        for task in store.all():
+            if task["id"] in left and is_open(task):
+                close_left(store, task)
         kept, cutoff = [], now() - KEEP_SECONDS
         for task in store.all():
             if task.get("state") == "done" and number(task.get("ended")) < cutoff:
@@ -889,8 +908,9 @@ def plain_wanted(flag):
     return bool(locale) and "utf-8" not in locale.lower() and "utf8" not in locale.lower()
 
 
-def main(argv, folder=None, hook_verb=True):
-    """The task list command: the list, done, show <name>, or hook, which reads one hook input from stdin."""
+def main(argv, folder=None, hook_verb=True, ended=None):
+    """The task list command: the list, done, show <name>, or hook, which reads one hook input from stdin. ended is
+    what refresh takes, and a setup without hub has none."""
     parser = argparse.ArgumentParser(prog="/hub tasks")
     parser.add_argument("view", nargs="?", default="list", choices=["list", "done", "show", "hook"])
     parser.add_argument("rest", nargs="*")
@@ -914,7 +934,7 @@ def main(argv, folder=None, hook_verb=True):
         if isinstance(hook_input, dict):
             on_event(args.store, hook_input.get("hook_event_name"), hook_input, hook_input.get("session_title") or "")
         return 0
-    tasks = refresh(Store(args.store))
+    tasks = refresh(Store(args.store), ended)
     plain = plain_wanted(args.plain)
     width = min(max(args.width or shutil.get_terminal_size((80, 24)).columns, 40), 300)
     if args.view == "show":

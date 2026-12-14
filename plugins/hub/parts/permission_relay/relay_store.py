@@ -471,6 +471,17 @@ def clear(session, keep=lambda record: False):
 
 # the coordinator's lock and marks
 
+def read_own(name):
+    """What one of the relay's own files holds, or None when it is missing, a link or damaged.
+
+    None means no owner, no mark and no hold, so a damaged file can only make a dialog show again."""
+    path = files.state_path(name)
+    try:
+        return files.read_json(path) if os.path.isfile(path) and not os.path.islink(path) else None
+    except ValueError:
+        return None
+
+
 def take_owner(session):
     """Whether this session is the coordinator that holds the relay, taking it when nobody live holds it.
 
@@ -480,7 +491,7 @@ def take_owner(session):
     if not data or not sessions.is_alive(data):
         return False
     path = files.state_path(OWNER)
-    owner = files.read_json(path) if os.path.isfile(path) and not os.path.islink(path) else None
+    owner = read_own(OWNER)
     if isinstance(owner, dict) and owner.get("session") == session and owner.get("pid") == data.get("pid") \
             and owner.get("start") == data.get("start"):
         return True
@@ -493,9 +504,8 @@ def take_owner(session):
 
 
 def marks():
-    path = files.state_path(MARKS)
-    data = files.read_json(path) if os.path.isfile(path) and not os.path.islink(path) else None
-    return {name: value for name, value in (data or {}).items() if ID.match(str(name))} \
+    data = read_own(MARKS)
+    return {name: value for name, value in data.items() if ID.match(str(name))} \
         if isinstance(data, dict) else {}
 
 
@@ -511,11 +521,7 @@ def save_marks(data, records):
 
 def holds():
     """The holds whose chat still runs as the same process. Call it under store()."""
-    path = files.state_path(HOLDS)
-    try:
-        data = files.read_json(path) if os.path.isfile(path) and not os.path.islink(path) else None
-    except ValueError:
-        data = None
+    data = read_own(HOLDS)
     return [hold for hold in data if isinstance(hold, dict) and chat_is_back(hold)] \
         if isinstance(data, list) else []
 

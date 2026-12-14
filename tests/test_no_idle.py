@@ -1480,3 +1480,57 @@ def test_a_ready_chat_closes_by_its_name_and_chats_find_then_lists_it_to_bring_b
             assert home.errors() == ""
     finally:
         world.close()
+
+
+def test_an_empty_or_cut_off_state_file_costs_one_look_and_never_the_idle_check(home, chats):
+    def damage(*path, content):
+        with open(os.path.join(home.state, *path), "w") as handle:
+            handle.write(content)
+
+    with given("HUB coordinates, and its idle state was cut off while it was written"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "WEB"))
+        prompt(chats)
+        damage("coordinator_idle.json", content='{"prompt": 4, "chats": {')
+    with when("HUB gives WEB work, the chat listing's cache is emptied, and the user types six minutes later"):
+        send(chats, "WEB")
+        damage("sessions", "listing.json", content="")
+        home.env["HUB_TEST_NOW"] = at(6)
+        result = prompt(chats)
+    with then("the prompt names WEB, both files are whole again, and nothing went to the error log"):
+        assert sweep_line(home, "WEB") in result.context
+        assert SESSIONS["WEB"] in state(home)["chats"]
+        with open(os.path.join(home.state, "sessions", "listing.json")) as handle:
+            assert json.load(handle)["rows"]
+        assert home.errors() == ""
+    with when("the listing's cache holds a time that is no number, and the user types again"):
+        damage("sessions", "listing.json", content='{"time": "noon", "rows": []}')
+        prompt(chats)
+    with then("the chats are listed afresh, and nothing went to the error log"):
+        with open(os.path.join(home.state, "sessions", "listing.json")) as handle:
+            assert json.load(handle)["rows"]
+        assert home.errors() == ""
+
+
+def test_a_send_to_the_inbox_of_a_chat_renamed_since_its_last_prompt_still_reaches_the_idle_check(home, chats):
+    with given("WEB is HUB's chat, and it was renamed to SHOP after its last prompt, so its record says WEB"):
+        hub_coordinates(home, chats)
+        chats.start("WEB", title="WEB", live=True, inbox=True)
+        with open(os.path.join(home.state, "sessions", SESSIONS["WEB"] + ".json")) as handle:
+            record = json.load(handle)
+        assert record["title"] == "WEB" and record["address"]
+        listing(chats, idle(chats, "WEB"))
+        prompt(chats)
+        send(chats, "WEB")
+        listing(chats, idle(chats, "SHOP", session=SESSIONS["WEB"]))
+        home.env["HUB_TEST_NOW"] = at(6)
+        prompt(chats)
+    with when("HUB sends a message to its inbox address without the idle notice, and then with it"):
+        without = send(chats, "uds:" + record["address"], flagged=False)
+        home.env["HUB_TEST_NOW"] = at(7)
+        flagged = send(chats, "uds:" + record["address"])
+    with then("the first is refused by the new name, and the second opens SHOP's wait"):
+        assert without.refused and without.reason == text(home, "idle_send_refusal.md", chat="SHOP", switch=SWITCH)
+        assert not flagged.refused
+        assert state(home)["chats"][SESSIONS["WEB"]]["wait"] == NOW_EPOCH + 7 * 60
+        assert home.errors() == ""

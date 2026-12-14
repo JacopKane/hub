@@ -1,4 +1,6 @@
 """knowledge_only: a prompt that only shares material gets a reminder to explain, not act."""
+import time
+
 from dialogs import prompt
 from steps import and_, given, then, when
 
@@ -63,3 +65,18 @@ def test_a_pasted_page_with_no_ask_gets_a_reminder_to_explain_not_act(home):
         result = prompt(home, "https://example.com/release-notes")
     with then("nothing is added"):
         assert not result.context
+
+
+def test_thousands_of_blank_lines_in_a_prompt_do_not_hold_it_up(home):
+    with given("knowledge_only is on"):
+        home.install()
+        home.step("on", "knowledge_only")
+    for gap in ("\n" * 20000, " \t\r\n" * 5000):
+        with when("Alex shares a link behind thousands of blank lines, and asks for a deploy the same way"):
+            start = time.monotonic()
+            shared = prompt(home, "see" + gap + "https://example.com/release-notes")
+            asked = prompt(home, "https://example.com/app" + gap + "deploy the app")
+            took = time.monotonic() - start
+        with then("both get their answer at once, and it is the same as with one line break"):
+            assert took < 10, took
+            assert "knowledge_only" in shared.context and not asked.context

@@ -15,14 +15,14 @@
       "kind": "option",
       "type": "list",
       "default": [],
-      "does": "Words that must never go public, such as names of people, projects and machines."
+      "does": "Words that must never go public, such as names of people, projects and machines. pr-check looks for them in a PR body, as whole words in any case, and names the line. Nothing checks commits, PR titles, comments or files for them."
     },
     {
       "id": "private_words_files",
       "kind": "option",
       "type": "list",
       "default": [],
-      "does": "Files with one private word per line. A file missing on this machine is skipped."
+      "does": "Files with one private word per line, checked the same way as private_words. A file missing on this machine is skipped."
     }
   ]
 }

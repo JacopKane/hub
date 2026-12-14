@@ -24,17 +24,20 @@ never changes the body. The kinds:
   "colour: #123456" is not a PR, and a prefix in TICKET_SKIP, such as UTF in
   UTF-8, is not a ticket.
 - em_dash: an em dash on any line, code too.
+- private_word: a word from core.private_words or a file in
+  core.private_words_files, as a whole word in any case, code and comments too.
 
 A body with more than 240 words outside code blocks, details blocks and
 HTML comments, which is more than a minute's read, gets a notice. So does a
-body in hub's own shape with no image and no mermaid chart. A notice is not a
-finding. The exit code is 0 without findings, 1 with one and 2 on
-wrong words.
+body in hub's own shape with no image and no mermaid chart, and a list of
+private words that can not be read. A notice is not a finding. The exit code
+is 0 without findings, 1 with one and 2 on wrong words.
 """
 import json
 import os
 import re
 import sys
+import unicodedata
 
 PART_DIR = os.path.dirname(os.path.abspath(__file__))
 PARTS_DIR = os.path.dirname(PART_DIR)
@@ -77,15 +80,24 @@ NOT_TESTED = re.compile(r"(?i)\b(not|un)[ -]?tested\b|\bleft out\b|\bnot (covere
                         r"|\bno (smoke run|bdd|scenarios?)\b|\bdid(?: not|n['\u2019]?t) test\b")
 # This one keeps the link text, so a mention in it still counts.
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-MENTION = re.compile(r"(?<![\w@.+/-])@[A-Za-z0-9][\w-]*")
+# The second form is a name behind marks such as _ or ..., with no letter or digit before them. It leaves out
+# a name that a slash or a domain follows, since that is a package or a mail address.
+MENTION = re.compile(r"(?<![\w@.+/-])@[A-Za-z0-9][\w-]*"
+                     r"|(?<![\w@.+/-])[_.+-]+@(?![\w-]*(?:/|\.\w))[A-Za-z0-9][\w-]*")
 WORD = re.compile(r"\S+")
 TEMPLATE_NAME = "pull_request_template.md"
 TEMPLATE_FOLDER = "pull_request_template"
 TEMPLATE_PLACES = ("", ".github", "docs")
 
 
-FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
-INLINE_CODE = re.compile(r"`[^`\n]*`")
+# A line with a backtick after the opening ones is inline code, not the start of a block.
+FENCE = re.compile(r"^[ \t]*(`{3,}(?!.*`)|~{3,})")
+FENCE_END = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t\r]*$")
+# Inline code is a run of backticks up to the next run of the same length, which is group 1. The other two
+# are text, a backslash with the mark it escapes and a run that nothing closes.
+CODE_MARKS = r"\\[\\`]|(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+"
+INLINE_CODE = re.compile(CODE_MARKS)
+CODE_OR_COMMENT = re.compile(CODE_MARKS + r"|<!--")
 URL = re.compile(r"<?https?://[^\s>)\]]+>?")
 # A link with its text, which bare_references leaves out whole.
 WHOLE_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
@@ -94,11 +106,17 @@ PR_WORD = re.compile(r"\bPR\s+(\d+)\b")
 ISSUE_REPO = re.compile(r"(?<![\w/])[\w.-]+/[\w.-]+#\d+\b")
 ISSUE_WORD = re.compile(r"\b[Ii]ssue\s+#?(\d+)\b")
 TICKET = re.compile(r"(?<![\w/-])([A-Z][A-Z0-9]{1,9})-(\d+)(?![\w-])")
-TICKET_SKIP = {"UTF", "SHA", "ISO", "AES", "RSA", "TLS", "SSL", "HTTP", "IPV", "MP", "ES"}
+TICKET_SKIP = {"UTF", "SHA", "ISO", "AES", "RSA", "TLS", "SSL", "HTTP", "IPV", "MP", "ES",
+               "RFC", "PEP", "IEEE", "ECMA", "WCAG", "CRC", "GPL", "LGPL", "AGPL", "GPT", "GLM", "COVID"}
 COLOUR_BEFORE = re.compile(r"(colou?r|fill|stroke|background|border|bg|hex)\s*:?\s*$", re.I)
 # A path that starts with ~/ or ./ runs to the first space, quote, bracket, comma or semicolon,
 # and never ends on a full stop or colon.
 HOME_PATH = re.compile(r"(?<![\w/.~-])(?:~/|\./)[^\s`'\"()\[\]<>,;]+(?<![.:])")
+
+
+def without_code(line):
+    """The line with each piece of inline code replaced by a space."""
+    return INLINE_CODE.sub(lambda match: " " if match.group(1) else match.group(0), line)
 
 
 def bare_references(line):
@@ -106,7 +124,7 @@ def bare_references(line):
 
     Text in backticks is left out, since a path or a name there is meant as code.
     """
-    body = URL.sub(" ", WHOLE_LINK.sub(" ", INLINE_CODE.sub(" ", line)))
+    body = URL.sub(" ", WHOLE_LINK.sub(" ", without_code(line)))
     found = ISSUE_REPO.findall(body) + [match.group(0) for match in ISSUE_WORD.finditer(body)]
     for match in PR.finditer(body):
         before = body[max(0, match.start() - 20):match.start()]
@@ -122,7 +140,7 @@ def plain_lines(body):
     """The body's lines with fenced code and HTML comments blanked, so line numbers stay."""
     lines, fenced, in_comment = [], None, False
     for line in body.split("\n"):
-        match = FENCE.match(line)
+        match = FENCE_END.match(line) if fenced else FENCE.match(line)
         if fenced:
             if match and match.group(1)[0] == fenced[0] and len(match.group(1)) >= len(fenced):
                 fenced = None
@@ -142,11 +160,12 @@ def plain_lines(body):
                 else:
                     in_comment, rest = False, rest[end + 3:]
             else:
-                start = rest.find("<!--")
-                if start < 0:
+                # A comment mark inside inline code is text, so the marks are read from left to right.
+                found = next((mark for mark in CODE_OR_COMMENT.finditer(rest) if mark.group(0) == "<!--"), None)
+                if found is None:
                     kept, rest = kept + rest, ""
                 else:
-                    kept, rest, in_comment = kept + rest[:start], rest[start + 4:], True
+                    kept, rest, in_comment = kept + rest[:found.start()], rest[found.end():], True
         lines.append(kept)
     return lines
 
@@ -290,7 +309,39 @@ def has_story(lines):
 
 
 def has_picture(body, lines):
-    return bool(CHART.search(body)) or any(IMAGE.search(INLINE_CODE.sub(" ", line)) for line in lines)
+    return bool(CHART.search(body)) or any(IMAGE.search(without_code(line)) for line in lines)
+
+
+def private_words(flags):
+    """(the user's private words, whether every list could be read). A file that is not on this machine is skipped."""
+    if "core.private_words" not in flags:
+        return [], False
+    words, all_read = list(flags["core.private_words"]["value"] or []), True
+    for path in flags["core.private_words_files"]["value"] or []:
+        if not os.path.exists(path):
+            continue
+        try:
+            if not os.path.isfile(path):  # a folder or a pipe holds no list, and a pipe would never end
+                raise OSError
+            with open(path, encoding="utf-8-sig") as handle:
+                words += handle.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            all_read = False
+    return words, all_read
+
+
+def private_word_lines(body, words):
+    """The numbers of the lines that hold a private word, also one that runs on to the next line."""
+    def one_form(value):  # an accented letter can be stored in two ways that look the same
+        return unicodedata.normalize("NFC", value)
+
+    shapes = [r"\s+".join(map(re.escape, one_form(word).split())) for word in words if word.strip()]
+    if not shapes:
+        return set()
+    # An underscore is no part of a word here, so a name inside a file name such as notes_acme.txt counts.
+    found = re.compile(r"(?<![^\W_])(?:" + "|".join(shapes) + r")(?![^\W_])", re.I)
+    body = one_form(body)
+    return {body.count("\n", 0, match.start()) + 1 for match in found.finditer(body)}
 
 
 def check(body, cwd):
@@ -313,15 +364,21 @@ def check(body, cwd):
         findings += empty_parts(body)
         if not has_picture(body, lines):
             notices.append(text("check_no_picture.md"))
+    words_to_find, all_read = private_words(flags)
+    if not all_read:
+        notices.append(text("check_words_not_read.md"))
+    private_lines = private_word_lines(body, words_to_find)
     for number, line in enumerate(body.split("\n"), 1):
         plain = lines[number - 1]
-        words = URL.sub(" ", LINK.sub(lambda match: " " + match.group(1) + " ", INLINE_CODE.sub(" ", plain)))
+        words = URL.sub(" ", LINK.sub(lambda match: " " + match.group(1) + " ", without_code(plain)))
         if MENTION.search(words):
             findings.append({"kind": "mention", "line": number})
         if bare_references(plain):
             findings.append({"kind": "bare_reference", "line": number})
         if DASH in line:
             findings.append({"kind": "em_dash", "line": number})
+        if number in private_lines:
+            findings.append({"kind": "private_word", "line": number})
     count = sum(len(WORD.findall(line)) for line in readable_lines(lines))
     if count > WORDS_A_MINUTE:
         notices.append(text("check_length.md", words=count))

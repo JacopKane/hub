@@ -55,6 +55,7 @@ class Context:
         self.rows = sessions.listing()  # None when the listing failed, so no one knows which chats run
         self.coordinator = mail.coordinator_name(self.flags)
         self.coordinator_sessions = mail.coordinator_sessions(self.flags, self.rows)
+        self.in_background = mail.in_background(self.session, self.rows)
         self.name = self.chat_name() if self.session else None
 
     def chat_name(self):
@@ -71,9 +72,19 @@ class Context:
     def coordinator_runs(self):
         return bool(self.coordinator_sessions)
 
+    @property
+    def yields(self):
+        """Whether a coordinator in a terminal reads the coordinator's notes in place of this background chat."""
+        return self.in_background and self.coordinator_runs
+
 
 def body_of(arguments):
-    body = arguments.body if arguments.body is not None else sys.stdin.read()
+    """The note's text. A script may send output that is not UTF-8, so each byte that is not becomes a mark."""
+    if arguments.body is not None:
+        body = arguments.body.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    else:
+        sys.stdin.reconfigure(errors="replace")
+        body = sys.stdin.read()
     if len(body) > mail.BODY_LIMIT:
         raise Refused(mail.text("body_too_long"))
     return body
@@ -118,7 +129,7 @@ def whose_notes(arguments, context):
                                                      sessions.same_name(whose, context.coordinator))
     if context.session:
         return context.name, lambda note: mail.addressed_to(note, context.name, context.coordinator,
-                                                            context.is_coordinator_chat)
+                                                            context.is_coordinator_chat, context.yields)
     return "anyone", lambda note: True
 
 
@@ -138,10 +149,9 @@ def may_mark(note, context):
     if not context.session:
         return False
     if note["to"] == mail.USER:
-        return context.is_coordinator_chat or (context.rows is not None and not context.coordinator_runs)
-    if note["to"] == mail.COORDINATOR:
-        return context.is_coordinator_chat or sessions.same_name(context.name, context.coordinator)
-    return sessions.same_name(context.name, note["to"])
+        return context.is_coordinator_chat or (context.rows is not None and not context.coordinator_runs
+                                               and not context.in_background)
+    return mail.addressed_to(note, context.name, context.coordinator, context.is_coordinator_chat, context.yields)
 
 
 def read(arguments, context):

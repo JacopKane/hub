@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 SERVICE = "claude-hub"
 NAMES_FILE = "key-names.json"
@@ -217,7 +218,9 @@ def replace(name, value):
 
 
 def remove(name):
-    """Delete the key from the store, and then its name from the list. False when the store did not hold it."""
+    """Delete the key from the store, and then its name from the list.
+
+    Returns whether the store held it, and a line for the user when the list was damaged, else None."""
     held = is_stored(name)
     if held:
         still_there = STORE.delete(name)
@@ -225,8 +228,7 @@ def remove(name):
             raise KeyStoreError(still_there)
     elif name not in stored_names():
         raise KeyStoreError(f"No key is stored as {name}, so nothing was removed.")
-    forget_name(name)
-    return held
+    return held, forget_name(name)
 
 
 def missing_names(names):
@@ -239,6 +241,8 @@ def write(name, value):
     replace_line = f"{shown_command('store-key')} {name} --replace"
     try:
         STORE.put(name, encoded(value), replacing=False)
+        if STORE.item(name) is None:
+            raise KeyStoreError(f"The {STORE.called} did not take it. Most often that means it is locked. {STORE.unlock}")
         came_back = read(name) == value
     except KeyStoreError as error:
         raise KeyStoreError(f"hub could not check that {name} was stored. {error} If hub then says that {name} is "
@@ -264,39 +268,82 @@ def shown_command(command):
     return "~" + path[len(home):] if path.startswith(home + os.sep) else path
 
 
+def is_entry(name, entry):
+    return is_key_name(name) and isinstance(entry, dict) and "stored" in entry
+
+
+def is_names_list(data):
+    listed = data.get("keys", {}) if isinstance(data, dict) else None
+    return isinstance(listed, dict) and all(is_entry(name, entry) for name, entry in listed.items())
+
+
 def stored_names():
-    """{name: the time it was stored}, with only the entries that have the shape of a name."""
+    """{name: the time it was stored}, with only the entries that have the shape of one."""
     files = load_files()
     try:
         listed = (files.read_json(files.state_path(NAMES_FILE)) or {}).get("keys", {})
-        return {name: str(entry["stored"]) for name, entry in sorted(listed.items()) if is_key_name(name)}
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {name: str(entry["stored"]) for name, entry in sorted(listed.items()) if is_entry(name, entry)}
+    except (OSError, ValueError, AttributeError):
         raise KeyStoreError(f"hub could not read {files.state_path(NAMES_FILE)}, which lists the names of your keys. "
-                            f"The keys are in the {STORE.called} under {SERVICE}.") from None
+                            f"The keys are in the {STORE.called} under {SERVICE}. If that file is damaged, "
+                            "leave it there. The next key you store starts a new list.") from None
+
+
+def names_to_change(files):
+    """The names a change of the list starts from, and a line for the user when the list was damaged, else None.
+
+    A damaged list is kept under another name, with the good names in the new one. So is an empty one, since that copy
+    shows later that the list may lack names (may_lack_names). One that hub may not read stays as it is, with an
+    OSError. Call it under the list's lock."""
+    path = files.state_path(NAMES_FILE)
+    try:
+        names = stored_names()
+    except KeyStoreError:
+        names = None
+    aside = files.set_aside_damaged(path, is_names_list)
+    if aside is None:
+        files.read_text(path)
+        if names is not None:
+            return names, None
+        aside = f"{path}{files.BROKEN_MARK}{time.time_ns()}"
+        os.replace(path, aside)
+    return names or {}, (f"hub's list of key names was damaged, so hub wrote a new one. The old one is now {aside}. A key "
+                         f"that key list no longer shows is still in the {STORE.called} under {SERVICE}, and with-key "
+                         "still finds it by its name.")
+
+
+def may_lack_names():
+    """Whether the list is damaged now or was once, so a key the store holds may not be on it."""
+    files = load_files()
+    path = files.state_path(NAMES_FILE)
+    return files.is_damaged(path, is_names_list) or bool(files.set_aside_copies(path))
 
 
 def note_name(name):
-    """Add a name to the list, with the time now."""
+    """Add a name to the list, with the time now. Returns a line for the user when the list was damaged, else None."""
     files = load_files()
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         with files.locked("key-names.lock", wait=10):
-            listed = {known: {"stored": stored} for known, stored in stored_names().items()}
-            listed[name] = {"stored": now}
-            files.write_json(files.state_path(NAMES_FILE), {"keys": listed})
-    except (OSError, KeyStoreError):
+            names, damaged = names_to_change(files)
+            names[name] = now
+            files.write_json(files.state_path(NAMES_FILE), {"keys": {each: {"stored": names[each]} for each in names}})
+            return damaged
+    except OSError:
         raise KeyStoreError(f"{name} is in the {STORE.called}, but hub could not add its name to "
                             f"{files.state_path(NAMES_FILE)}. `{STORE.delete_line(name)}` deletes it.") from None
 
 
 def forget_name(name):
-    """Take a name off the list."""
+    """Take a name off the list. Returns a line for the user when the list was damaged, else None."""
     files = load_files()
     try:
         with files.locked("key-names.lock", wait=10):
-            listed = {known: {"stored": stored} for known, stored in stored_names().items() if known != name}
-            files.write_json(files.state_path(NAMES_FILE), {"keys": listed})
-    except (OSError, KeyStoreError):
+            names, damaged = names_to_change(files)
+            names.pop(name, None)
+            files.write_json(files.state_path(NAMES_FILE), {"keys": {each: {"stored": names[each]} for each in names}})
+            return damaged
+    except OSError:
         raise KeyStoreError(f"{name} is not in the {STORE.called} any more, but hub could not take its name off "
                             f"{files.state_path(NAMES_FILE)}. Run this again.") from None
 

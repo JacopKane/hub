@@ -11,8 +11,9 @@ The key goes into the user's ~/.claude/settings.json. A write keeps the
 file's key order and indent, and goes to a link's target, so the link stays.
 Each key hub wrote is in ~/.local/state/claude-hub/keys.json with the value hub
 wrote and the value the file held before. A damaged keys.json counts as a missing
-one, so the values in the file then count as the user's. The next write keeps the
-damaged file under another name, and the doctor names it. A value hub did not
+one, so the values in the file then count as the user's. An entry that lacks one of
+ENTRY_PARTS is left out, and its file counts as damaged too. The next write keeps
+the damaged file under another name, and the doctor names it. A value hub did not
 write is the user's own choice: apply turns the part that wanted the key off, pinned, with
 one line, and leaves the user's value. A key recorded with no part only
 follows another key, so a value the user set there stays, and hub writes it no
@@ -38,6 +39,7 @@ from . import files, history, settings
 
 RECORD = "keys.json"
 UNREADABLE = "keys_unreadable.json"  # {key: file} hub could not read at the last apply
+ENTRY_PARTS = {"file", "key", "hub_value"}  # what hub needs of an entry to put the earlier value back
 MISSING = object()
 NOT_WRITTEN_LINE = "hub could not write {path}, so {key} stays as it is."
 INDENT = re.compile(r"^\{\s*\n([ \t]+)\S")
@@ -66,8 +68,13 @@ def read_state(name):
     return data if isinstance(data, dict) else {}
 
 
+def is_entry(entry):
+    return isinstance(entry, dict) and ENTRY_PARTS <= entry.keys()
+
+
 def is_record(data):
-    return not data or (isinstance(data, dict) and isinstance(data.get("keys"), list))
+    return not data or (isinstance(data, dict) and isinstance(data.get("keys"), list)
+                        and all(map(is_entry, data["keys"])))
 
 
 def damaged_records():
@@ -84,8 +91,7 @@ def record_problems():
 
 def read_record():
     entries = read_state(RECORD).get("keys")
-    return [entry for entry in (entries if isinstance(entries, list) else [])
-            if isinstance(entry, dict) and {"file", "key", "hub_value"} <= entry.keys()]
+    return [entry for entry in (entries if isinstance(entries, list) else []) if is_entry(entry)]
 
 
 def write_record(entries):
@@ -393,9 +399,23 @@ def stand_down(key, value, part, lines, env_names=(), users_value_counts=True):
 
 
 def restore_all(lines):
+    """Put back every earlier value. Returns the entries hub could not put back, and the record then holds only those."""
+    left = []
     for entry in read_record():
         try:
-            if not put_back(entry):
-                lines.append(f"hub could not read {entry['file']}, so {entry['key']} stays as it is.")
+            if put_back(entry):
+                continue
+            line = f"hub could not read {entry['file']}, so {entry['key']} stays as it is."
         except OSError:
-            lines.append(NOT_WRITTEN_LINE.format(path=entry["file"], key=entry["key"]))
+            line = NOT_WRITTEN_LINE.format(path=entry["file"], key=entry["key"])
+        left.append(entry)
+        by_hand = (f"set {entry['key']} back to {json.dumps(entry.get('earlier'), ensure_ascii=False)}"
+                   if entry.get("had_earlier") else f"take {entry['key']} out")
+        lines.append(f"{line} To undo hub's change by hand, fix the file and {by_hand}.")
+    # Uninstall keeps a damaged record for the user. Under its own name a later install would take it for its own
+    # record, and the values hub just put back for changes the user made.
+    files.set_aside_damaged(files.state_path(RECORD), is_record)
+    if left:
+        write_record(left)
+        lines.append(f"hub kept {files.state_path(RECORD)}, its list of the values it could not put back.")
+    return left

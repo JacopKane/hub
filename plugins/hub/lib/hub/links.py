@@ -32,7 +32,15 @@ The next apply or uninstall settles each marked entry first, by the same rule
 as is_own. A planned link is hub's only while it points at the target hub
 planned or had before, inside that target's root. Any other path drops out of
 the record and stays as it is.
+
+A link hub can not make or remove, such as in a folder it may not write to,
+stops nothing else. The record keeps what is there, marked not_written_by with
+this copy of hub, so is_fresh does not ask for an apply at every hook. The
+doctor names each one until a later apply works. A damaged links.json keeps a
+copy, and hub makes the record again from the links on disk that have its own
+name and target.
 """
+import contextlib
 import hashlib
 import os
 import shutil
@@ -42,6 +50,7 @@ from . import build, files, history, settings
 RECORD = "links.json"
 OFFERS = "switch-offers.json"
 CLASHES = "clashes.json"
+NOT_WRITTEN = "links_not_written.json"  # {"lines": [...]}, one for each link hub could not change at the last apply
 RELOAD_SKILLS = "reload-skills"
 AGENTS_FOLDER_MADE = "agents-folder-made.json"
 PREFIX = "hub-"
@@ -83,11 +92,100 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def is_record(data):
+    return isinstance(data, dict) and isinstance(data.get("links"), list) and all(
+        isinstance(entry, dict) and {"path", "part", "kind", "type"} <= entry.keys() for entry in data["links"])
+
+
+def load_record():
+    """(the entries, whether links.json is damaged). A damaged record is made again from the links on disk."""
+    try:
+        data = files.read_json(files.state_path(RECORD), {"links": []})
+        if is_record(data):
+            return data["links"], False
+    except ValueError:
+        pass
+    return links_on_disk(), True
+
+
 def read_record():
-    return files.read_json(files.state_path(RECORD), {"links": []})["links"]
+    return load_record()[0]
+
+
+def copy_root(target, part, name):
+    """The plugin copy a link's target is in, when it is <copy>/parts/<part>/<name> and the copy is this one or in a
+    folder beside it, where Claude Code keeps the copy from before an update. Else None."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(target)))
+    shipped = os.path.join(root, "parts", part, name)
+    beside = os.path.dirname(root) == os.path.dirname(files.PLUGIN_ROOT)
+    return root if beside and target == shipped == os.path.normpath(target) else None
+
+
+def links_on_disk():
+    """A record entry for each link that has the name and the target hub gives its links, and so is hub's own."""
+    parts = set()
+    for folder in (files.PARTS_DIR, os.path.join(claude_dir(), "agents"), os.path.join(claude_dir(), "skills")):
+        with contextlib.suppress(OSError):  # the last two also name a part that an update took out of hub
+            parts.update(name.removeprefix(PREFIX).removesuffix(".md") for name in os.listdir(folder)
+                         if folder == files.PARTS_DIR or name.startswith(PREFIX))
+    found = {}
+    for part in sorted(parts):
+        has_style = os.path.isfile(os.path.join(files.PARTS_DIR, part, "style.md"))
+        for kind, path, name in (("agent", agent_path(part), "agent.md"), ("skill", skill_path(part), "skill"),
+                                 ("style", style_path(), "style.md")):
+            if not os.path.islink(path):
+                continue
+            target = os.readlink(path)
+            is_built = target == built_path(kind, part) and (kind != "style" or has_style)
+            root = files.state_dir() if is_built else copy_root(target, part, name)
+            if root:
+                found[path] = {"path": path, "part": part, "kind": kind, "type": "link", "target": target, "root": root}
+        for name, script in PROGRAMS.get(part, {}).items():
+            path, target = files.state_path(name), os.path.join(files.PARTS_DIR, part, script)
+            if os.path.islink(path) and os.readlink(path) == target:
+                found[path] = {"path": path, "part": part, "kind": "program", "type": "link", "target": target,
+                               "root": files.PLUGIN_ROOT}
+    return list(found.values())
+
+
+def damaged_records():
+    """A damaged links.json, and each damaged one a write set aside."""
+    path = files.state_path(RECORD)
+    return ([path] if files.is_damaged(path, is_record) else []) + files.set_aside_copies(path)
+
+
+def record_problems():
+    return [f"hub could not read {path}, its list of the links it made. It made the list again from the links that "
+            "are still as hub makes them. Any other hub- link in your Claude Code folders stays, so check them, then "
+            "delete the file." for path in damaged_records()]
+
+
+def not_written():
+    """A line for each link hub could not make or remove at the last apply."""
+    try:
+        data = files.read_json(files.state_path(NOT_WRITTEN), {})
+    except ValueError:
+        return []
+    lines = data.get("lines") if isinstance(data, dict) else None
+    return lines if isinstance(lines, list) else []
+
+
+def keep_not_written(lines):
+    """Keep the lines for the doctor, since the apply of a hook drops its lines."""
+    if lines:
+        files.write_json(files.state_path(NOT_WRITTEN), {"lines": lines})
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(files.state_path(NOT_WRITTEN))
+
+
+def not_written_line(step, path, error):
+    return (f"hub could not {step} {path} ({error.strerror or error}), so it went on without that. Make the folder "
+            "writable, then say \"apply hub's settings\".")
 
 
 def write_record(entries):
+    files.set_aside_damaged(files.state_path(RECORD), is_record)
     files.write_json(files.state_path(RECORD), {"links": sorted(entries, key=lambda entry: entry["path"])})
 
 
@@ -350,7 +448,7 @@ def skill_files(shipped, flags):
 
 
 def clashes():
-    return files.read_json(files.state_path(CLASHES), {"clashes": []})["clashes"]
+    return files.read_state(CLASHES, {"clashes": []})["clashes"]
 
 
 def listing_cost(text):
@@ -430,7 +528,9 @@ def link_root(entry):
 
 
 def put(entry):
-    """Make one wanted link over nothing or over hub's own entry. Returns the record line, and whether it changed."""
+    """Make one wanted link over nothing or over hub's own entry. Returns the record line, whether it changed,
+    and the error when the link itself could not be written. A built copy that can not be written stops the apply,
+    because the link may then point at half a copy."""
     path, record = entry["path"], {key: entry[key] for key in ("path", "part", "kind", "type")}
     rebuild = "built" in entry and not built_copy_matches(entry)
     relink = rebuild or not os.path.islink(path) or os.readlink(path) != entry["target"]
@@ -441,12 +541,15 @@ def put(entry):
         write_built(entry)
     record.update(target=entry["target"], root=link_root(entry))
     if relink:
-        replace_link(path, entry["target"])
-    return record, relink
+        try:
+            replace_link(path, entry["target"])
+        except OSError as error:
+            return record, False, error
+    return record, relink, None
 
 
-def clear_stale_built(entries):
-    keep = {entry["target"] for entry in entries if "built" in entry}
+def clear_stale_built(keep):
+    """Remove each built copy that is not in keep, the targets of hub's links."""
     for kind in ("agents", "skills", "output-styles"):
         folder = files.state_path(os.path.join("built", kind))
         try:
@@ -467,7 +570,7 @@ def reconcile(tree, resolved, lines, held=()):
     """
     entries, offers, listing = wanted(tree, resolved, lines)
     old = {entry["path"]: entry for entry in repair()}
-    record, skills_changed = [], False
+    record, skills_changed, failed = [], False, []
 
     def save(*marked):
         write_record(record + list(old.values()) + list(marked))
@@ -475,8 +578,9 @@ def reconcile(tree, resolved, lines, held=()):
     if any(entry["kind"] == "agent" for entry in entries):
         folder = os.path.join(claude_dir(), "agents")
         if not os.path.isdir(folder):
-            os.makedirs(folder)
-            files.write_json(files.state_path(AGENTS_FOLDER_MADE), {"made": folder})
+            with contextlib.suppress(OSError):  # each link below then names the folder hub can not write to
+                os.makedirs(folder)
+                files.write_json(files.state_path(AGENTS_FOLDER_MADE), {"made": folder})
     for entry in entries:
         path, before = entry["path"], old.pop(entry["path"], None)
         if before is not None and path in held:
@@ -492,7 +596,16 @@ def reconcile(tree, resolved, lines, held=()):
             listing.pop(entry["part"], None)
             continue
         save(plan(entry, before))
-        made, changed = put(entry)
+        made, changed, error = put(entry)
+        if error is not None:
+            # One folder hub can not write to must not stop the rest, and the guards least of all.
+            failed.append(not_written_line("write", path, error))
+            made = settle(plan(entry, before))
+            if made is None or not os.path.lexists(path):
+                listing.pop(entry["part"], None)
+                save()
+                continue
+            made = dict(made, not_written_by=files.PLUGIN_ROOT)
         record.append(made)
         save()
         skills_changed = skills_changed or (changed and entry["kind"] == "skill")
@@ -507,13 +620,19 @@ def reconcile(tree, resolved, lines, held=()):
             if entry["kind"] == "skill":
                 ask_for_skill_reload()
                 skills_changed = True
-            remove(entry, lines)
+            try:
+                remove(entry, lines)
+            except OSError as error:
+                failed.append(not_written_line("remove", path, error))
+                record.append(dict(entry, not_written_by=files.PLUGIN_ROOT))
         elif os.path.lexists(path):
             lines.append(f"hub left {path} as it is, because it changed since hub made it.")
         del old[path]
         save()
-    clear_stale_built(entries)
+    clear_stale_built({entry["target"] for entry in entries + record if entry.get("target")})
     write_record(record)
+    keep_not_written(failed)
+    lines += failed
     files.write_json(files.state_path(OFFERS), {"offers": offers})
     # Written again at the end, in case a session that started during this apply already took the first mark.
     if skills_changed:
@@ -522,7 +641,7 @@ def reconcile(tree, resolved, lines, held=()):
 
 
 def offers():
-    return files.read_json(files.state_path(OFFERS), {"offers": []})["offers"]
+    return files.read_state(OFFERS, {"offers": []})["offers"]
 
 
 def held_path(source):

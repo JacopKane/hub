@@ -26,7 +26,9 @@ started and stays armed.
   arm ID HASH         queue a step. Refused unless every check above passes,
                       and as `rule` refuses it
   run --stopped NAME --session ID [--out DIR]
-                      run the steps armed for NAME, in arm order. Writes
+                      run the steps armed for NAME, in arm order. A step armed
+                      for the same session under another name, as before a
+                      rename, is refused with the reason. Writes
                       DIR/gap-result.json, prints one line and exits 0
   revoke ID           write revoked/ID and drop the step from armed/. It never
                       edits a settings file. It prints the rule line that a
@@ -316,8 +318,11 @@ def skip_note(line):
     print(line, file=sys.stderr)
 
 
-def armed(name=None, on_skip=skip_note):
-    """The armed steps, oldest arm first, as (queue record, step or None).
+def armed(name=None, on_skip=skip_note, session=None):
+    """The armed steps, oldest arm first, as (queue record, step or None). With a name, only those for that chat.
+
+    With its session too, a step armed for the session under another name is in the list. check() refuses it, so a
+    chat that was renamed gets the reason instead of a step that waits for ever.
 
     A step whose file is malformed is left out, so it never runs, and on_skip
     gets one line that names it and why.
@@ -333,7 +338,8 @@ def armed(name=None, on_skip=skip_note):
     for step_id, why in problems.items():
         on_skip(f"gap step {step_id} is skipped, {why}")
     wanted = [(record, step) for record, step in pairs if record["id"] not in problems
-              and (name is None or (step is not None and step["needs"].get("name") == name))]
+              and (name is None or (step is not None and (step["needs"].get("name") == name or (
+                  session is not None and step["needs"].get("session") == session))))]
     return sorted(wanted, key=lambda pair: (pair[0].get("armed_at", 0), pair[0]["id"]))
 
 
@@ -541,7 +547,7 @@ def cmd_run(args):
     make_folder(run_dir)
     out = args.out or run_dir
     groups = Groups(os.path.join(out, "gap-groups"))
-    queue = armed(args.stopped)
+    queue = armed(args.stopped, session=args.session)
     results = []
     for record, step in queue:
         results = [*results, run_one(record, step, run_dir, groups, args, end)]

@@ -133,7 +133,7 @@ def strip(keep_minutes, now=None, away_since=None):
     oldest_offer = now - OFFER_KEEP_MINUTES * 60
     lines = []
     every = history.lines()
-    undone = {line.get("undoes") for line in every}
+    undone = {line["undoes"] for line in every if isinstance(line.get("undoes"), str)}
     changes = [line for line in every if line["id"] not in undone and seconds(line.get("time")) >= oldest]
     tree = tree_module.load(files.PARTS_DIR)
     for place, line in enumerate(changes[-STRIP_CHANGES:], start=1):
@@ -149,7 +149,7 @@ def strip(keep_minutes, now=None, away_since=None):
         elif "flag" not in line or changes_module.holds(tree, line):
             entry["buttons"] = [{"label": "Undo", "args": ["undo", line["id"]]}]
         lines.append(entry)
-    for offer in files.read_json(files.state_path("offers.json"), {"offers": []}).get("offers", []):
+    for offer in files.read_state("offers.json", {"offers": []}).get("offers", []):
         if seconds(offer.get("since")) < oldest_offer:
             continue
         lines.append({"id": f"offer:{offer['id']}", "kind": "offer", "mark": "+", "time": offer.get("since"),
@@ -157,7 +157,7 @@ def strip(keep_minutes, now=None, away_since=None):
                       "reason": offer.get("reason", ""),
                       "buttons": [{"label": "Turn on", "args": ["on", offer["id"]]},
                                   {"label": "No", "args": ["no", offer["id"]]}]})
-    summary = files.read_json(files.state_path("update-summary.json"), {"changes": []})
+    summary = files.read_state("update-summary.json", {"changes": []})
     lines += update_lines([change for change in summary.get("changes", []) if seconds(change.get("since")) >= oldest])
     # Newest first. Within one second, a later history line is newer.
     lines.sort(key=lambda entry: (seconds(entry["time"]), entry.get("place", 0)), reverse=True)
@@ -239,15 +239,17 @@ def alarm_zone(band_flags, all_flags):
     """The alarm rows every chat draws, also with the band off, where the mod shows the short line instead.
 
     The failed setup checks join as one error row while the band's problems zone is on. check_coordinator says
-    whether this chat looks at the coordinator's heartbeat: only when the coordinator's schedule runs, jobs wait
-    and this chat is not the coordinator. coordinator says this chat stamps the heartbeat.
+    whether this chat looks at the coordinator's heartbeat: only when it is not the coordinator, and either the
+    coordinator's schedule runs and jobs wait, or the no-coordinator alarm is stored and a check may clear it.
+    coordinator says this chat stamps the heartbeat.
     """
-    failed = board_module.failed_checks() if band_flags["problems"] else 0
-    view = alarms.band_view(failed_checks=failed)
+    failed, checks_end = board_module.last_checks() if band_flags["problems"] else (0, None)
+    view = alarms.band_view(failed_checks=failed, checks_end=checks_end)
     is_coordinator = schedule_mark(all_flags)["coordinator"]
     schedule_runs = bool(all_flags.get("coordinator.schedule", {}).get("runs"))
+    jobs_wait = schedule_runs and alarms.waiting_jobs() > 0
     return dict(view, coordinator=is_coordinator,
-                check_coordinator=schedule_runs and not is_coordinator and alarms.waiting_jobs() > 0)
+                check_coordinator=not is_coordinator and (jobs_wait or alarms.coordinator_down_stored()))
 
 
 def board_zones(flags, all_flags=None):
@@ -330,7 +332,7 @@ def model(cwd=None, tool="claude_code", everything=False):
     keep = keep if isinstance(keep, (int, float)) else KEEP_MINUTES_DEFAULT
     since_away = away_since(flags)
     families = []
-    offered = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})
+    offered = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})
                .get("offers", [])} if everything else set()
     groups = [(family, [part for part in parts if part.family == family and part.stage != tree_module.BETA])
               for family in tree_module.FAMILIES]

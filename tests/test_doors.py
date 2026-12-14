@@ -169,6 +169,28 @@ def test_an_offer_goes_when_the_user_says_on_or_no_and_pin_keeps_a_value(home):
         assert home.settings()["flags"]["scout.model"]["value"] == "haiku"
 
 
+def test_an_undo_of_an_older_no_never_drops_the_on_the_user_chose_after_it(home):
+    with given("the user said no to the offered hub_style, and later turned it on"):
+        home.install()
+        home.write_json(os.path.join(home.state, "offers.json"),
+                        {"offers": [{"id": "hub_style", "since": utc(60), "does": "Gives Claude hub's style."}]})
+        home.step("no", "hub_style")
+        declined = home.history()[-1]["id"]
+        home.step("on", "hub_style")
+    with when("the user undoes the older no by its id"):
+        refused = home.step("undo", declined, check=False)
+    with then("hub says the part changed since, and their on and the offers stay as they are"):
+        assert refused.returncode != 0 and "hub_style changed since" in refused.stderr, refused.stderr
+        assert home.settings()["flags"]["hub_style"] == {"by": "user", "value": "on"}
+        assert home.state_file("offers.json")["offers"] == []
+    with when("the user turns it off again and undoes the no"):
+        home.step("off", "hub_style")
+        home.step("undo", declined)
+    with then("the offer is back"):
+        assert "hub_style" not in home.settings()["flags"]
+        assert [offer["id"] for offer in home.state_file("offers.json")["offers"]] == ["hub_style"]
+
+
 def test_project_and_local_write_their_own_files(home):
     with given("a git repo"):
         home.install()
@@ -345,6 +367,22 @@ def test_history_lists_a_change_that_left_the_band_so_undo_by_its_id_still_reach
         listed = json.loads(home.step("history", "--json").stdout)["changes"]
         assert [(line["id"] == DASH_LINE, line["undone"]) for line in listed] == [(False, False), (True, True), (False, False)]
         assert home.step("history").stdout.splitlines()[1].endswith("by tuner  (undone)")
+
+
+def test_a_change_after_a_cut_off_history_line_is_kept_and_undo_takes_back_that_one(home):
+    with given("the user changed scout's model, and the next write to the history was cut off, as by a full disk"):
+        home.install()
+        home.step("set", "scout.model", "sonnet")
+        with open(os.path.join(home.state, "history.jsonl"), "a") as handle:
+            handle.write('{"by": "user", "door": "step", "flag": "ma')
+    with when("the user turns mail off, and then undoes the newest change"):
+        home.step("off", "mail")
+        listed = json.loads(home.step("history", "--json").stdout)["changes"]
+        home.step("undo")
+    with then("the history holds both changes, and the undo turned mail on and left scout's model"):
+        assert [line["flag"] for line in listed] == ["mail", "scout.model"]
+        assert home.show()["flags"]["mail"]["runs"]
+        assert home.settings()["flags"]["scout.model"]["value"] == "sonnet"
 
 
 def test_history_shows_the_last_20_changes_and_says_so_when_there_are_none(home):
@@ -607,10 +645,16 @@ def test_the_doctor_names_broken_links_the_cost_an_untested_version_and_disable_
     with then("each problem is one line that says what to do"):
         problems = report["problems"]
         kinds = {problem["kind"] for problem in problems}
-        assert {"broken_link", "untested_version", "hooks_disabled"} <= kinds
+        assert {"broken_link", "hooks_disabled"} <= kinds and "untested_version" not in kinds
         for problem in problems:
             assert "\n" not in problem["text"] and problem["text"] in text
-        assert "2.1.346" in text and link in text
+        assert link in text
+    with and_("the untested version is a note, and the count the band shows leaves it out"):
+        [note] = [line for line in report["part_lines"] if "is tested with Claude Code 2.1.287" in line["text"]]
+        assert note["level"] == "note" and "not with 2.1.346" in note["text"]
+        assert f"note: {note['text']}" in text
+        warnings = [line for line in report["part_lines"] if line["level"] == "warning"]
+        assert home.state_file("doctor-last.json")["failed"] == len(problems) + len(warnings)
     with and_("the text says hooks, slots and the band are quiet, while links, the switch skill and the web page still work"):
         line = [problem["text"] for problem in problems if problem["kind"] == "hooks_disabled"][0]
         for word in ("hooks", "slots", "band", "links", "switch skill", "web page"):

@@ -13,8 +13,9 @@ file gets made:
 These pass: existing files, the ledger (context_budget.store_size.ledger,
 ledger.md by default, so hub's ledger append and a first open item can make
 it), memory/, Claude Code's subagents/, tool-results/ and workflows/,
-files that are not .md, and paths on the allowed list. A command the reader
-can not split passes. Any error goes to errors.log and the call runs.
+files that are not .md, and paths on the allowed list. A command with a quote
+that never closes, such as a here-document with an apostrophe in its text, is
+checked up to that quote. Any error goes to errors.log and the call runs.
 
 No chat or agent changes the allowed list on its own. A shell call that runs
 hub's set on the list is refused in every chat; the user's own set, typed
@@ -41,7 +42,6 @@ interactive chat also looks like words the user typed there.
 """
 import os
 import re
-import shlex
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -62,6 +62,11 @@ NAME_WORDS = re.compile(r"[a-z]+")
 WRITERS = frozenset([">", ">>", ">|", "&>", "&>>"])
 SEPARATORS = frozenset([";", "&&", "||", "|", "&", "(", ")", "\n"])
 HOME_VARIABLE = re.compile(r"^\$(?:HOME\b|\{HOME\})")
+# One piece of a shell command. A word is made of the quoted, escaped, hash and plain pieces that touch.
+PIECE = re.compile(r"""(?P<space>[ \t\r]+)|(?P<newline>\n)|(?P<signs>[();<>|&]+)|'(?P<single>[^']*)'"""
+                   r"""|"(?P<double>[^"\\]*(?:\\.[^"\\]*)*)"|\\(?P<escaped>.)|(?P<hash>\#)"""
+                   r"""|(?P<plain>[^ \t\r\n();<>|&'"\\\#]+)""", re.DOTALL)
+ESCAPED_IN_DOUBLE = re.compile(r'\\(["\\\n])')
 
 
 def handle(event, hook_input, flags, answer):
@@ -106,7 +111,7 @@ def allow_command():
 def change_refusal(hook_input, flags, command):
     """The refusal for a shell call that changes the allowed list without the user's words, or that lowers
     the guard without them, or None."""
-    for words in segments(command):
+    for words in (words for segments in readings(command) for words in segments):
         if ALLOW_COMMAND in words:
             text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
         elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
@@ -279,19 +284,53 @@ def full_path(path, cwd):
     return os.path.normpath(path)
 
 
-def segments(command):
-    """The words of each simple command in a shell call, in order. [] when it can not be split."""
+def readings(command):
+    """The segments of a shell call, read in two ways. The guard refuses a call when either way gives it a reason.
+
+    The first way takes the call as one line and stops at the first #. The second reads comments and continued
+    lines as the shell does. The first way stays because it catches a few calls that the second lets pass.
+    """
     if not isinstance(command, str):
         return []
-    try:
-        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.wordchars += "~$/{}.-+=:@%,"
-        tokens = list(lexer)
-    except ValueError:
-        return []
+    ways = (False, True) if "#" in command or "\\\n" in command else (False,)
+    return [segments(tokens(command, as_the_shell)) for as_the_shell in ways]
+
+
+def tokens(command, as_the_shell):
+    """The words and signs of a command, up to the first quote that never closes. readings explains the two ways.
+
+    This does not use shlex, which is slow on a long quoted text."""
+    if not as_the_shell:
+        command = command.replace("\n", " ; ")
+    found, word, position = [], None, 0  # word holds the pieces of the word that is open
+    while position < len(command):
+        piece = PIECE.match(command, position)
+        if piece is None:
+            return found
+        kind, text, position = piece.lastgroup, piece[piece.lastgroup], piece.end()
+        if kind in ("space", "newline", "signs"):
+            if word is not None:
+                found.append("".join(word))
+            word = None
+            if kind != "space":
+                found.append(";" if kind == "newline" else text)
+        elif kind == "hash" and (word is None or not as_the_shell):  # a comment, up to the end of its line
+            line_end = command.find("\n", position)
+            position = len(command) if line_end == -1 else line_end
+        elif kind == "escaped" and text == "\n":
+            continue  # the next line goes on with this one
+        else:
+            if kind == "double":
+                text = ESCAPED_IN_DOUBLE.sub(lambda escape: escape[1].strip("\n"), text)
+            word = [] if word is None else word
+            word.append(text.replace("\n", " ; "))
+    return found if word is None else found + ["".join(word)]
+
+
+def segments(tokens_found):
+    """The words of each simple command, in order."""
     found, segment = [], []
-    for token in tokens + [";"]:
+    for token in tokens_found + [";"]:
         if token in SEPARATORS or set(token) <= set(";&|()"):
             if segment:
                 found.append(segment)
@@ -302,10 +341,12 @@ def segments(command):
 
 
 def shell_targets(command, cwd):
-    """The literal paths the plain shell forms in a command would write. [] when it can not be split."""
+    """The literal paths the plain shell forms in a command would write."""
     targets = []
-    for words in segments(command):
-        cwd = segment_targets(words, cwd, targets)
+    for found in readings(command):
+        folder = cwd
+        for words in found:
+            folder = segment_targets(words, folder, targets)
     return targets
 
 

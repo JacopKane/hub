@@ -8,6 +8,7 @@ plugins/hub/mod/tests check that.
 """
 import json
 import os
+import time
 import unicodedata
 
 import pytest
@@ -328,14 +329,16 @@ def test_only_the_coordinator_chats_band_is_told_to_reread_the_board_while_idle(
         assert screen_in(home, running["HUB"])["board"]["coordinator"] is False
 
 
-@pytest.mark.parametrize("content", ['{"failed": -3}','{"failed": true}', '{"failed": "2"}', '[2]', "not json",
-                                     '{"failed": 1e400}'])
+@pytest.mark.parametrize("content", ['{"time": NOW, "failed": -3}', '{"time": NOW, "failed": true}',
+                                     '{"time": NOW, "failed": "2"}', '[2]', "not json", '{"time": NOW, "failed": 1e400}',
+                                     '{"failed": 2}', '{"time": "NOW", "failed": 2}', '{"time": 1e400, "failed": 2}'])
 def test_a_broken_doctor_result_shows_no_counter(home, chats, content):
     with given("the doctor's last result file is broken"):
         board_on(home)
         web = start(chats, "WEB")["WEB"]
         os.makedirs(home.state, exist_ok=True)
         with open(os.path.join(home.state, "doctor-last.json"), "w") as handle:
-            handle.write(content)
+            handle.write(content.replace("NOW", str(time.time())))
     with then("the band shows no counter, and the screen still reads"):
-        assert screen_in(home, web)["board"]["failed"] == 0
+        screen = screen_in(home, web)
+        assert screen["board"]["failed"] == 0 and screen["alarms"]["ends"] is None

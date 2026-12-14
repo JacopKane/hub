@@ -11,10 +11,10 @@
   "children": [
     {"id": "hub_repo", "kind": "option", "type": "text", "default": "",
      "does": "The hub plugin repo that new features belong in, such as owner/hub. While it is empty, the guard does not load."},
-    {"id": "personal_skills", "kind": "option", "type": "list", "default": [],
+    {"id": "personal_skills", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
      "does": "Skill folders in the personal Claude config repo that stay personal, such as notes-*. Changes to them pass."},
     {"id": "check", "kind": "behavior", "default": "on", "signals": ["refused", "unreadable"], "cost": "per use",
-     "does": "A commit or push to the personal Claude config repo that adds or changes a hook, script, agent, command or shared skill is stopped, unless a commit message says Personal-because: or Retires:. A command the guard can not read passes."},
+     "does": "A commit or push to the personal Claude config repo that adds or changes a hook, script, agent, command or shared skill is stopped, unless a commit message says Personal-because: or Retires:. A command the guard can not read passes, unless it is too long, nested too deep or too slow to check and names a commit or a push."},
     {"id": "refused_commit", "kind": "instruction", "default": "on", "text": "text/refused_commit.md", "cost": "per use",
      "does": "The refusal of a commit names the files and says how to mark a change as personal."},
     {"id": "refused_push", "kind": "instruction", "default": "on", "text": "text/refused_push.md", "cost": "per use",
