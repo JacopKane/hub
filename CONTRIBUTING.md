@@ -12,6 +12,8 @@ Run the scenarios. You need Python 3.13, pytest 9.2.0 and tmux.
 python3 -m pytest -q -p no:cacheprovider
 ```
 
+GitHub runs the scenarios in parts at the same time. Add `--part 2/8` to run only the second of eight parts.
+
 When you change the mod in `plugins/hub/mod`, or raise the Claude Code version in `plugins/hub/tested-versions.json`, run the mod's tests too. CI does not run them, because they need Claude Code.
 
 ```sh

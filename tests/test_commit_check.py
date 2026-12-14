@@ -420,19 +420,61 @@ def test_the_privacy_job_scans_every_changed_file_as_a_path(tmp_path):
 
 
 def ci_jobs():
-    """The check name GitHub reports for each job.
+    """{the check name GitHub reports: the job's text} for each job of ci.yml.
 
-    That is the job's name key when it has one, and its id otherwise. A matrix job reports one check per entry
-    under other names, so it counts as unknown.
+    That is the job's name key when it has one, and its id otherwise.
     """
     with open(os.path.join(REPO, ".github", "workflows", "ci.yml")) as handle:
         jobs = re.split(r"^  ([A-Za-z0-9_-]+):\n", handle.read().split("\njobs:\n", 1)[1], flags=re.M)[1:]
-    checks = []
+    checks = {}
     for job_id, body in zip(jobs[::2], jobs[1::2]):
         named = re.search(r"^    name: *(.+?) *$", body, re.M)
-        checks.append("<matrix>" if re.search(r"^    strategy:", body, re.M) else
-                      named.group(1).strip("\"'") if named else job_id)
-    return sorted(checks)
+        checks[named.group(1).strip("\"'") if named else job_id] = body
+    return checks
+
+
+def runs_in_parts(body):
+    """Whether the job is a matrix job. It reports one check per part under other names, so no rule can ask for it."""
+    return re.search(r"^    strategy:", body, re.M) is not None
+
+
+def test_the_parts_of_the_suite_hold_every_scenario_once():
+    def scenarios(*options):
+        run = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *options],
+                             cwd=REPO, capture_output=True, text=True)
+        assert run.returncode == 0, run.stdout[-2000:] + run.stderr
+        return [line for line in run.stdout.splitlines() if "::" in line]
+    with given("the whole list of scenarios"):
+        everything = scenarios()
+        assert len(everything) > 100 and len(set(everything)) == len(everything)
+    with when("the list is split in three parts"):
+        parts = [scenarios("--part", f"{part}/3") for part in (1, 2, 3)]
+    with then("each scenario is in exactly one part, and the parts are equally long"):
+        assert sorted(parts[0] + parts[1] + parts[2]) == sorted(everything)
+        assert max(map(len, parts)) - min(map(len, parts)) <= 1
+    with and_("a part that does not exist stops the run instead of running nothing"):
+        for wrong in ("4/3", "0/3", "2"):
+            run = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "--part", wrong],
+                                 cwd=REPO, capture_output=True, text=True)
+            assert run.returncode == 4 and "--part" in run.stderr, wrong
+
+
+def test_the_linux_and_macos_checks_pass_only_when_every_part_passed():
+    with given("the CI workflow, which runs the scenarios in parts"):
+        jobs = ci_jobs()
+        in_parts = sorted(name for name, body in jobs.items() if runs_in_parts(body))
+        assert in_parts == ["linux-parts", "macos-parts"]
+    for name in in_parts:
+        with then(f"{name} runs the parts 1 to n, and takes n from the matrix itself"):
+            listed = re.search(r"^        part: \[(.+)\]$", jobs[name], re.M).group(1).split(", ")
+            assert listed == [str(number) for number in range(1, len(listed) + 1)]
+            assert "--part ${{ matrix.part }}/${{ strategy.job-total }}" in jobs[name]
+            assert "continue-on-error" not in jobs[name]
+        with and_("the check the branch rule asks for always runs, and accepts only a success of all parts"):
+            gate = jobs[name.removesuffix("-parts")]
+            assert f"\n    needs: {name}\n    if: always()\n" in "\n" + gate
+            assert f"PARTS: ${{{{ needs.{name}.result }}}}\n        run: test \"$PARTS\" = success\n" in gate
+            assert "continue-on-error" not in gate
 
 
 def ruleset(name):
@@ -447,7 +489,7 @@ def rules_by_type(rules):
 def test_the_rulesets_hold_main_stable_and_release_tags():
     with given("the three ruleset files and the CI workflow"):
         main, stable, tags = ruleset("main"), ruleset("stable"), ruleset("tags")
-    with then("main needs a PR with no approval, squash only, and every CI job as a strict check"):
+    with then("main needs a PR with no approval, squash only, and every CI job that is no part as a strict check"):
         assert main["target"] == "branch" and main["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
         assert main["bypass_actors"] == []
         rules = rules_by_type(main)
@@ -456,8 +498,10 @@ def test_the_rulesets_hold_main_stable_and_release_tags():
         assert rules["pull_request"]["allowed_merge_methods"] == ["squash"]
         checks = rules["required_status_checks"]
         assert checks["strict_required_status_checks_policy"] is True
-        assert sorted(check["context"] for check in checks["required_status_checks"]) == ci_jobs()
-        assert ci_jobs() == ["linux", "macos", "privacy"]
+        assert sorted(check["context"] for check in checks["required_status_checks"]) == sorted(
+            name for name, body in ci_jobs().items() if not runs_in_parts(body))
+        assert sorted(name for name, body in ci_jobs().items() if not runs_in_parts(body)) == [
+            "linux", "macos", "privacy"]
     with and_("stable and the v tags can be made, moved or deleted only by a repository admin"):
         for rules, target, ref in ((stable, "branch", "refs/heads/stable"), (tags, "tag", "refs/tags/v*")):
             assert rules["target"] == target and rules["conditions"]["ref_name"]["include"] == [ref]
