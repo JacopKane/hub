@@ -1,7 +1,8 @@
 """hub's one alarm store: what went wrong, or waits for the owner, for every chat's band to show.
 
-Producers, such as the coordinator's schedule, raise and clear alarms here. The alarm widget reads them with
-open_alarms, which never writes. The file is <state>/alarms/alarms.json, {"version": 1, "alarms": [...]}.
+Producers, such as the coordinator's schedule and the compaction loop warning, raise and clear alarms here. The
+alarm widget reads them with open_alarms, which never writes. The file is <state>/alarms/alarms.json,
+{"version": 1, "alarms": [...]}.
 
 The rules the store keeps:
 
@@ -13,7 +14,7 @@ The rules the store keeps:
   writes the labels. A button holds only ["alarm", "act", <id>, <action>]. act checks the action again under the
   lock, lets go of the lock, and only then runs the step.
 - Every alarm has an end time. An alarm that has ended, whose source part is off or whose run is gone leaves the
-  view at once and the file at the next write.
+  view at once and the file at the next write. The view names its next end, so an idle chat rereads it then.
 - A broken file is copied aside at the next write, the store starts over, and one error alarm names the copy.
 """
 import calendar
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import time
 
-from . import clock, files, resolve, settings, tree as tree_module
+from . import clock, files, resolve, sessions, settings, tree as tree_module
 
 VERSION = 1
 FOLDER = "alarms"
@@ -71,6 +72,12 @@ def schedule_run_gone(check):
     return schedule.run_gone(check.get("fire"))
 
 
+def chat_gone(check):
+    """Whether the chat behind an alarm died without its end hook: its record is there and its process is not."""
+    pid = (sessions.record(check.get("session")) or {}).get("pid")
+    return pid is not None and not sessions.pid_runs(pid)
+
+
 def never_gone(check):
     return False
 
@@ -81,6 +88,7 @@ SOURCES = {
         "run_now": ("Run now", ("schedule", "decide", "{subject}", "run")),
         "skip": ("Skip", ("schedule", "decide", "{subject}", "skip")),
     }},
+    "compaction": {"part": "context_budget.compaction_loop", "subject": "session", "gone": chat_gone, "actions": {}},
     COORDINATOR_SOURCE: {"part": "coordinator", "subject": None, "gone": never_gone, "actions": {}},
     STORE_SOURCE: {"part": None, "subject": None, "gone": never_gone, "actions": {}},
 }
@@ -519,8 +527,9 @@ def short_line(shown_alarms, counts):
 
 
 def band_view(failed_checks=0, now=None):
-    """What a chat draws: up to ROWS_SHOWN rows worst first, the rest as "+N more", the counts, the short line, and
-    the blocked and error alarms the owner was not told about yet (warnings are never pushed). Never writes."""
+    """What a chat draws: up to ROWS_SHOWN rows worst first, the rest as "+N more", the counts, the short line, the
+    blocked and error alarms the owner was not told about yet (warnings are never pushed), and when the next alarm
+    ends, in epoch seconds. Never writes."""
     from . import board
 
     now = clock.epoch() if now is None else now
@@ -538,6 +547,7 @@ def band_view(failed_checks=0, now=None):
         "line": short_line(shown_alarms, counts),
         "new": [{"id": alarm["id"], "text": alarm["text"]} for alarm in stored
                 if alarm["level"] != "warning" and alarm["notified_at"] is None],
+        "ends": min((seconds_of(alarm["ends_at"]) for alarm in stored if alarm["id"] != UNREADABLE_ID), default=None),
         "file": path(),
         "heartbeat": heartbeat_path(),
     }

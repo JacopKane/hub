@@ -13,7 +13,7 @@
       "default": "on",
       "text": "text/table.md",
       "cost": "start text",
-      "does": "A table of the agent tiers, with one row for each agent that runs.",
+      "does": "A table of the agent tiers, with one row for each agent that runs. The agents of a workflow script follow it too.",
       "children": [
         {"id": "mechanical", "kind": "instruction", "default": "on", "needs": ["scout"],
          "text": "text/mechanical.md", "cost": "start text",

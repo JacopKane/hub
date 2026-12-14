@@ -9,7 +9,8 @@
     "PreToolUse": {"tools": []},
     "PreCompact": {"tools": [], "needs": ["context_budget.compaction_loop"]},
     "SessionStart": {"tools": [], "needs": ["context_budget.compaction_loop"]},
-    "UserPromptSubmit": {"tools": [], "needs": ["context_budget.compaction_loop"]}
+    "UserPromptSubmit": {"tools": [], "needs": ["context_budget.compaction_loop"]},
+    "SessionEnd": {"tools": [], "needs": ["context_budget.compaction_loop"]}
   },
   "does": "Tells a chat or an agent when its context gets big, because every step reads all of it again. It also tells the main chat when the project's ledger or memory grows past its limits, or when the chat keeps auto-compacting. It never stops a call or a compaction.",
   "children": [
@@ -104,7 +105,7 @@
       "default": "on",
       "signals": ["warned"],
       "cost": "per use",
-      "does": "Warns the main chat and the user at the chat's next start when the chat keeps auto-compacting. It warns about three things: several auto compactions in a short time with no prompt from the user, too little room between the chat's load after a compaction and the point where it compacts, and a compaction window in the Claude Code settings that leaves too little room. A manual /compact or a prompt the user types clears the count. It skips agents and never stops a compaction.",
+      "does": "Warns the main chat and the user at the chat's next start when the chat keeps auto-compacting. It warns about three things: several auto compactions in a short time with no prompt from the user, too little room between the chat's load after a compaction and the point where it compacts, and a compaction window in the Claude Code settings that leaves too little room. A manual /compact or a prompt the user types clears the count. Several auto compactions in a short time also show as an alarm in every chat's band, which names the chat and leaves when the loop is over. It skips agents and never stops a compaction.",
       "children": [
         {"id": "repeats", "kind": "option", "type": "number", "default": 3,
          "does": "How many auto compactions within the minutes below warn. 0 turns this check off."},

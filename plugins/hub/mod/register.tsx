@@ -334,8 +334,9 @@ export function refresh($: EngineInterface): Promise<void> {
 }
 
 // The alarm watch. Every ALARM_TICK each chat checks the alarm file's time and rereads the screen when it has
-// changed, so a new alarm shows in every chat within seconds. A tick costs one file stat, with no step run and
-// no model call. The first tick only notes the time, and a missing file counts as time 0.
+// changed or an open alarm has ended. So a new alarm shows in every chat within seconds, and an ended one leaves
+// every chat as fast. A tick costs one file stat, with no step run and no model call. The first tick only notes
+// the time, and a missing file counts as time 0.
 // Chats that wait on the coordinator also check its heartbeat file. When a heartbeat is more than
 // HEARTBEAT_STALE old, they run `alarm coordinator-check` once for that heartbeat and show what it prints.
 // The coordinator chat stamps the heartbeat every HEARTBEAT_EVERY, and runs the check once at its start to
@@ -376,6 +377,8 @@ async function modifiedAt($: EngineInterface, path: string) {
 
 const fileChanged = (seen: number | null, time: number) => seen !== null && seen !== time
 
+const alarmEnded = (ends: number | null, time: number) => ends !== null && time >= ends * 1000
+
 const heartbeatStale = (beat: number | null, checked: number | null, time: number) =>
   beat !== null && beat !== checked && time - beat > HEARTBEAT_STALE
 
@@ -403,7 +406,7 @@ async function followAlarmFile($: EngineInterface) {
   const time = (await modifiedAt($, alarms.file)) ?? 0
   const seen = alarmWatch.fileTime
   alarmWatch = { ...alarmWatch, fileTime: time }
-  if (fileChanged(seen, time)) {
+  if (fileChanged(seen, time) || alarmEnded(alarms.ends, await $.clock.now())) {
     await refresh($)
   }
 }

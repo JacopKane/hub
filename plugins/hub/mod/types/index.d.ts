@@ -71,7 +71,8 @@ export type HubAlarmRow = { id: string; level: HubAlarmLevel; text: string; cell
 // The alarm block of the screen model. rows are the worst alarms (at most 3), more the "+N more" line, line the
 // counts and the worst alarm in at most 40 cells for the question dialog and the status line. new holds the
 // blocked and error alarms the owner was not told about yet. file and heartbeat are the paths the mod checks
-// every 5 seconds. coordinator says this chat stamps the heartbeat, check_coordinator that it watches it.
+// every 5 seconds. ends is when the next open alarm ends, in epoch seconds, or null. coordinator says this chat
+// stamps the heartbeat, check_coordinator that it watches it.
 export type HubAlarms = {
   rows: HubAlarmRow[]
   more: string | null
@@ -80,6 +81,7 @@ export type HubAlarms = {
   counts_cells: number
   line: string | null
   new: { id: string; text: string }[]
+  ends: number | null
   file: string
   heartbeat: string
   coordinator: boolean

@@ -613,7 +613,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "id": "tier_rule.table",
               "name": "table",
               "depth": 1,
-              "does": "A table of the agent tiers, with one row for each agent that runs.",
+              "does": "A table of the agent tiers, with one row for each agent that runs. The agents of a workflow script follow it too.",
               "value": "on",
               "effective": "on",
               "runs": true,

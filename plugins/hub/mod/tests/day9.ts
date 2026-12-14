@@ -17,7 +17,7 @@ export const DAY9: HubScreen = /* json */ {
     "use": "",
     "parts_on": 32,
     "parts_total": 34,
-    "start_text": 12373
+    "start_text": 12565
   },
   "strip": [
     {
@@ -98,6 +98,7 @@ export const DAY9: HubScreen = /* json */ {
     "counts_cells": 0,
     "line": null,
     "new": [],
+    "ends": null,
     "file": "/state/alarms/alarms.json",
     "heartbeat": "/state/alarms/heartbeat",
     "coordinator": false,

@@ -36,11 +36,18 @@ HAND_BACK = ["Before you hand back a commit that will be pushed for review", "sm
              "what was not tested and why"]
 UNTESTED = ["no recorded passing test run", "what was not tested and why", "is a finding"]
 REAL_FLOW = "a few large scenarios that walk the real flow"
+# A workflow script starts agents without the Agent tool, so the table's models never reach them by themselves.
+WORKFLOW_START = "In a workflow script"
+WORKFLOW = ["`agent()` call", "the agent type of its tier, or else its model and effort", "a call with neither runs on this chat's model",
+            "A model the user asks for wins"]
+# The two agents that have the Agent tool send the whole call, so the main chat can start it as it is.
+FULL_CALL = ["stop and ask the main chat to start them", "full call", "whole prompt"]
 # The checks each tier gained, as {section: phrases its text must hold}.
 CHECKS = {
     "builder": {"test_first": [REAL_FLOW], "tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES],
-                "no_agents": ["Start no other agents, unless your brief says you may"]},
-    "worker": {"tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES]},
+                "no_agents": ["Start no other agents, unless your brief says you may", *FULL_CALL]},
+    "worker": {"tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES],
+               "no_agents": ["Start no other agents.", *FULL_CALL]},
     "critic": {"read_only": ["You are read-only.", "run only commands that read"], "untested_is_a_finding": UNTESTED,
                "report_short": [PROGRESS_LINES]},
     "reviewer": {"untested_is_a_finding": UNTESTED, "report_short": [PROGRESS_LINES]},
@@ -102,6 +109,11 @@ def test_each_agent_the_user_switches_on_adds_its_row(home):
         assert "| builder, reviewer | opus | high |" in rows(text)["Judgement"]
         assert "| planner | opus | high |" in rows(text)["Planning"]
         assert "| critic | opus | high |" in rows(text)["Critical"]
+    with and_("one sentence above the table gives the agents of a workflow script the same tiers"):
+        above = text.split("| Tier |")[0]
+        assert text.count(WORKFLOW_START) == 1 and WORKFLOW_START in above
+        for phrase in WORKFLOW:
+            assert phrase in above.split(WORKFLOW_START)[1], phrase
     with when("the user switches builder off and worker off"):
         home.step("off", "builder")
         home.step("off", "worker")
@@ -115,6 +127,11 @@ def test_each_agent_the_user_switches_on_adds_its_row(home):
     with then("the row is gone and the researcher agent stays"):
         assert "Standard" not in tiers(text)
         assert os.path.islink(agent_link(home, "researcher"))
+    with when("the user switches off the tier rule"):
+        home.step("off", "tier_rule")
+        text, _ = session_start(home)
+    with then("the table and the workflow sentence are gone"):
+        assert tiers(text) == [] and WORKFLOW_START not in text
 
 
 def test_each_new_agent_has_its_model_tools_and_one_marked_section_per_instruction(home):

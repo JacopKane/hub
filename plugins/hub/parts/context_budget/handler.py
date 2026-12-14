@@ -31,7 +31,7 @@ import os
 import re
 import time
 
-from hub import clock, files, keys, prompts
+from hub import alarms, clock, files, keys, prompts, sessions
 from hub.clock import local as zoned_time
 
 PART = "context_budget"
@@ -410,9 +410,13 @@ def day_start(year, month, day_of_month):
 # or a resume compares the compaction window in the user's Claude Code settings with the start loads of the
 # last days, so a window that changed shows at the first start. Agents are skipped, since they compact often
 # in normal work.
+#
+# The loop warning also goes into hub's alarm list, so every other chat's band shows it. The alarm ends when the
+# chat has not auto-compacted for the same minutes, when the count is cleared or when the chat ends.
 
 LOOP = f"{PART}.compaction_loop"
-LOOP_EVENTS = ("PreCompact", "SessionStart", "UserPromptSubmit")
+LOOP_EVENTS = ("PreCompact", "SessionStart", "UserPromptSubmit", "SessionEnd")
+ALARM_SOURCE = "compaction"
 LOOP_STATE = os.path.join(STATE, "compaction")
 LOOP_TAIL = 8 * 1024 * 1024  # a previous compaction further back than this means there is plenty of room
 STARTS = os.path.join(LOOP_STATE, "starts.json")
@@ -427,14 +431,25 @@ def compaction_event(event, hook_input, flags, answer):
     if event == "UserPromptSubmit":
         if prompts.from_user(hook_input):
             remove_state(name)
+            end_loop_alarm(session)
         return
-    with files.locked(os.path.join(LOOP_STATE, "state.lock")):
-        if event == "PreCompact":
+    if event == "SessionEnd":
+        sessions.note(event, hook_input)
+        answer.after_all(lambda final: end_loop_alarm(session))  # it can wait for a lock, so the other parts go first
+        return
+    if event == "PreCompact":
+        with files.locked(os.path.join(LOOP_STATE, "state.lock")):
             record_compaction(hook_input, session, name, flags, now)
-            return
+        if hook_input.get("trigger") == "manual":
+            end_loop_alarm(session)
+        return
+    repeats = 0
+    with files.locked(os.path.join(LOOP_STATE, "state.lock")):
         source = hook_input.get("source")
         if source == "compact":
-            warnings = after_compaction(read_state(name), flags, now)
+            state = read_state(name)
+            repeats = loop_count(state, flags, now)
+            warnings = after_compaction(state, repeats, flags)
         elif source in ("startup", "resume"):
             warnings = window_warning(hook_input, session, flags, now)
         else:
@@ -444,6 +459,8 @@ def compaction_event(event, hook_input, flags, answer):
         answer.notify(for_user)
     if warnings:
         answer.signal(LOOP, "warned")
+    if repeats:  # last, so a held alarm file never costs the chat its own warning
+        raise_loop_alarm(hook_input, session, repeats, flags, now)
 
 
 def record_compaction(hook_input, session, name, flags, now):
@@ -460,12 +477,41 @@ def record_compaction(hook_input, session, name, flags, now):
         files.write_json(files.state_path(name), {"auto": times, **room})
 
 
-def after_compaction(state, flags, now):
-    """The loop and room warnings after an auto compaction, as (for Claude, for the user) pairs."""
+def loop_count(state, flags, now):
+    """How many auto compactions the chat had in the last minutes when they make a loop, else 0."""
     count, limit = len(recent_times(state, flags, now)), number(flags, f"{LOOP}.repeats")
+    return count if limit and count >= limit else 0
+
+
+def loop_alarm_id(session):
+    return f"{ALARM_SOURCE}:{session}"
+
+
+def raise_loop_alarm(hook_input, session, count, flags, now):
+    """Show the loop in every chat's band. Each further compaction updates the alarm and moves its end.
+
+    It keeps the chat's record fresh first, because the alarm leaves once the process in that record is gone."""
+    from hub import board
+
+    sessions.note("SessionStart", hook_input)
+    minutes = number(flags, f"{LOOP}.minutes")
+    name = board.clean(sessions.name_of(hook_input), cell_limit=board.NAME_CELLS) or session[:8]
+    alarms.raise_alarm(loop_alarm_id(session), ALARM_SOURCE, "loop", "warning",
+                       loop_text("compaction_loop_alarm", name=name, count=count, minutes=minutes),
+                       chat={"name": name, "session": session}, subject=session, ends_at=now + minutes * 60)
+
+
+def end_loop_alarm(session):
+    """Take the chat's loop alarm out. Looks first without the lock, since most chats have none."""
+    if alarms.find(alarms.read_store()[0], loop_alarm_id(session)):
+        alarms.clear_alarm(loop_alarm_id(session))
+
+
+def after_compaction(state, count, flags):
+    """The loop and room warnings after an auto compaction, as (for Claude, for the user) pairs."""
     minutes = number(flags, f"{LOOP}.minutes")
     loop = [(loop_text("compaction_loop", count=count, minutes=minutes),
-             loop_text("compaction_loop_notice", count=count, minutes=minutes))] if limit and count >= limit else []
+             loop_text("compaction_loop_notice", count=count, minutes=minutes))] if count else []
     room = state.get("room") if isinstance(state.get("room"), dict) else {}
     start, point = whole(room.get("start")), whole(room.get("point"))
     least = number(flags, f"{LOOP}.room")
@@ -593,6 +639,6 @@ def whole(value):
         return 0
 
 
-def loop_text(name, **values):
-    with open(os.path.join(TEXT, name + ".md"), encoding="utf-8") as handle:
+def loop_text(text_name, **values):
+    with open(os.path.join(TEXT, text_name + ".md"), encoding="utf-8") as handle:
         return files.fill_step(handle.read().strip()).format(**values)
