@@ -108,6 +108,9 @@ export type HubScreen = {
   // The name the user gave this chat, its session, and a key for its Remote Control connection. Null while
   // the chat is not connected, its conversation does not hold the name, or remote_control.phone_names does not run.
   phone_name: { session: string; name: string; connection: string } | null
+  // The prompt bar color hub claimed for this chat, and its session. Null once the conversation holds a color,
+  // while hub still reads its history, or when chat_colors does not run.
+  chat_color: { session: string; color: string } | null
   // How many tuner candidates wait, since when, and whether the mod's side call decides them.
   tuner: { pending: number; since: string; side_call: boolean }
 }

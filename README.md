@@ -104,7 +104,7 @@ When a script needs the key, the chat runs the script with it. If the script pri
 
 ## What starts on
 
-Thirty-three parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, and core, which holds the settings. hub's own list leaves core out of its count.
+Thirty-four parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -188,7 +188,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 33 parts and three planned parts, and how they start</summary>
+<summary>Core, 34 parts and three planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -225,6 +225,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | on | "turn off the permission relay" |
 | restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down. A restart of only some chats upgrades only when you ask for it, and any restart can skip the upgrade. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back. When a newer Claude Code is on disk and older chats still run, it tells you once per version, in the coordinator chat or in every chat when none runs | on | "turn off restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
+| chat_colors | Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors. hub runs `/color` once per chat, while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, so it can match a newer chat. A chat after `/clear` or `/branch` is a new one, so hub runs `/color` again with the tab's color | on | "turn off chat colors" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 | self_update | Updates hub by itself through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings. Setup does not ask about it. If you set autoUpdate to false yourself, your value stays and the part is off. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC keeps it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say "turn on self_update". Those plugins then update by themselves too. A hub that runs from a local folder is left alone. See Install | on | "turn off self_update" |
@@ -245,6 +246,8 @@ hub sends no telemetry and opens no network connection of its own. Its first-run
 The remote_control part is on by default and turns on Claude Code's Remote Control, so you can follow new chats from claude.ai or the Claude app, also on a phone. While a chat is connected, Claude Code keeps its transcript on Anthropic's servers so your phone or browser can show it (see the [Remote Control docs](https://code.claude.com/docs/en/remote-control#connection-and-security)). If you do not want it, pick Off in setup or say "turn off remote control". Skipping that setup question counts as On. If you remove the plugin without saying "uninstall hub" first, Remote Control stays on for new chats and the chat link stays out of commits.
 
 In a terminal chat you named, hub also has Claude Code send that name to claude.ai, so your phone can show it. "turn off phone names" stops only that.
+
+While Remote Control is connected, Claude Code also sends the chat's prompt bar color to claude.ai, and that includes a color hub picked. The [commands docs](https://code.claude.com/docs/en/commands) say so under `/color`. "turn off chat colors" stops hub from picking colors.
 
 ## License
 

@@ -554,6 +554,6 @@ def test_the_readme_lists_state_files_as_a_part_that_starts_on_and_no_longer_as_
         assert DASH not in STATE_FILES_ROW
     with and_("the README counts state_files as a part, and only own_repos and the learn skill stay planned"):
         assert "own_repos is planned." in readme
-        assert "Core, 33 parts and three planned parts" in readme
+        assert "Core, 34 parts and three planned parts" in readme
         assert "Own repos and a learn skill are planned." in readme
         assert "a guard for working-state files" not in readme
