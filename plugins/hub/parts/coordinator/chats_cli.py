@@ -25,7 +25,7 @@ A chat that ran in the background before gets no flags there, since Claude Code
 would start a copy with a new session id. Without flags it wakes with the
 options Claude Code saved for it. When those skip permissions or can not be
 read, it gets flags that do not, and comes back as a copy. Resume waits for a
-copy and prints its session.
+copy and prints its session, and which saved options the copy lost.
 A chat counts as running when a live row has its session, in the background
 too and under any name, or has its name. Resume starts nothing while the chat
 runs, while the chat listing fails, or while a restart or shutdown runs, so it
@@ -77,6 +77,7 @@ DAYS = closed_chats.DAYS
 CARRIED_MODES = ("acceptEdits", "plan", "auto")  # never bypassPermissions or dontAsk; default needs no flag
 SKIPS_PERMISSIONS = re.compile(r"bypassPermissions|dontAsk|skip-permissions")  # in any spelling of a saved option
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]+")
+FLAG_NAME = re.compile(r"--[A-Za-z][A-Za-z-]{1,40}")  # any other word may be a value, which can hold a secret
 LAUNCH_SECONDS = 30
 WAIT_SECONDS = 60  # HUB_CHATS_RESUME_WAIT may set another
 POLL_SECONDS = 0.5
@@ -146,17 +147,28 @@ def carried_flags(chat):
 
 
 def background_flags(carried, row, restart):
-    """The flags for a resume in the background. row is the chat's ended background row, or None.
+    """(the flags for a resume in the background, what lost_options says). row is the chat's ended background row,
+    or None.
 
     Such a chat gets none, so it wakes as itself with the options Claude Code saved for it. When those skip
     permissions, a copy gets the other saved ones with the carried mode, or the default mode when none is carried."""
     if row is None:
-        return carried
+        return carried, None
     saved, unknown = restart.saved_flags(row.get("id") or row["sessionId"][:8])
     if unknown is not None and not any(map(SKIPS_PERMISSIONS.search, saved + unknown)):
-        return []
+        return [], None
     kept = restart.set_flags(restart.without_mode(saved), {"model": "keep"} if "--model" in carried else {})
-    return kept + ([] if "--permission-mode" in carried else ["--permission-mode", "default"]) + carried
+    return kept + ([] if "--permission-mode" in carried else ["--permission-mode", "default"]) + carried, \
+        lost_options(unknown)
+
+
+def lost_options(unknown):
+    """The end of the line that says which saved options a copy has no more, or None when it lost none."""
+    if unknown is None:
+        return ". hub could not read its saved options, so any tool limit it had is gone."
+    names = dict.fromkeys(name if FLAG_NAME.fullmatch(name) else "an option with no clear name"
+                          for name in unknown if not SKIPS_PERMISSIONS.search(name))
+    return f" without {' and '.join(names)}, which hub does not know." if names else None
 
 
 def caller_location():
@@ -241,7 +253,8 @@ def brought_back(chat):
     ended = next((row for row in rows if isinstance(row, dict) and row.get("sessionId") == chat["session"]
                   and row.get("kind") == "background"), None)
     carried = carried_flags(chat)
-    problem, copy = launched(chat, carried, background_flags(carried, ended, restart), restart.COPY_NOTE)
+    flags, lost = background_flags(carried, ended, restart)
+    problem, copy = launched(chat, carried, flags, restart.COPY_NOTE)
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -252,6 +265,8 @@ def brought_back(chat):
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
             if copy:
                 print(f"Claude Code started it as a copy with the session {live['session']}.")
+            if copy and lost:  # the schedule finds this line in the output by its words (schedule.worker_result)
+                print(f"{chat['name']} is back as a copy{lost}")
             return 0
         if time.time() >= end:
             break

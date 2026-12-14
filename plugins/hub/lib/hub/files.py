@@ -67,6 +67,9 @@ def without_dropped_flags(flags):
     return kept
 
 
+BROKEN_MARK = ".broken-"  # a damaged file that was set aside has this and the time behind its name
+
+
 def home():
     return os.path.expanduser("~")
 
@@ -219,6 +222,39 @@ def read_object(path):
     if not isinstance(data, dict):
         raise ValueError("it holds JSON, but not an object in curly braces")
     return data
+
+
+def is_damaged(path, fits):
+    """Whether the file holds no JSON, or JSON that does not fit. False when it is missing, empty or hub may not read it."""
+    try:
+        text = read_text(path)
+        return bool((text or "").strip()) and not fits(json.loads(text))
+    except ValueError:
+        return True
+    except OSError:
+        return False
+
+
+def set_aside_copies(path):
+    """The copies set_aside_damaged kept of the file, oldest first."""
+    folder, start = os.path.dirname(path), os.path.basename(path) + BROKEN_MARK
+    try:
+        names = [name for name in os.listdir(folder) if name.startswith(start) and name[len(start):].isdecimal()]
+    except OSError:
+        return []
+    return [os.path.join(folder, name) for name in sorted(names, key=lambda name: int(name[len(start):]))]
+
+
+def set_aside_damaged(path, fits, now=None):
+    """Give a damaged file another name, since the next write would replace it. Returns that name, or None."""
+    if not is_damaged(path, fits):
+        return None
+    moment = int(time.time() if now is None else now)
+    while os.path.lexists(f"{path}{BROKEN_MARK}{moment}"):
+        moment += 1  # two in one second, so the earlier copy stays
+    aside = f"{path}{BROKEN_MARK}{moment}"
+    os.replace(path, aside)
+    return aside
 
 
 def one_line(text):

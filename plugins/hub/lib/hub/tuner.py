@@ -35,6 +35,7 @@ SIDE_CALL_FRESH_DAYS = 14
 BAND = os.path.join(FOLDER, "band.json")
 BAND_KEEP = 200
 AGENT_TUNING = "## Tuning"
+NOTICE_TRIES = 5  # the chat starts a notice that fails gets before hub drops it
 
 # A check the user went past often enough is turned off.
 WENT_PAST_MIN_WARNINGS = 10
@@ -42,10 +43,31 @@ WENT_PAST_SHARE = 0.8
 TOOLS = ("claude_code",)
 
 
+def stored(name):
+    """One of the tuner's own files. A missing or damaged one is empty, and the next write makes it good again."""
+    try:
+        return files.read_object(files.state_path(name))
+    except (OSError, ValueError):
+        return {}
+
+
+def has_time(record):
+    """Whether the record is an object with a time hub can read."""
+    try:
+        resolve.seconds(record["time"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def is_signal(line):
+    return has_time(line) and all(isinstance(line.get(key, ""), str) for key in ("flag", "signal"))
+
+
 def signal_lines(keep_days=None):
     """The signal log without its damaged lines. With keep_days, lines older than that are pruned from the file first."""
     path = files.state_path(SIGNALS)
-    every = [line for line in files.read_lines(path, skip_damaged=True) if isinstance(line, dict)]
+    every = [line for line in files.read_lines(path, skip_damaged=True) if is_signal(line)]
     if keep_days is None:
         return every
     oldest = resolve.epoch() - keep_days * 86400
@@ -106,11 +128,12 @@ def run_if_due(cwd, tool):
         return []
     every_hours = flags.get("tuner.tune.every_hours", {}).get("value") or 24
     with files.locked("tuner.lock"):
-        last = files.read_json(files.state_path(LAST_RUN), {}) or {}
+        last = stored(LAST_RUN)
+        last = last if has_time(last) and isinstance(last.get("signals"), int) else {}
         lines = len(signal_lines())
-        if lines <= last.get("signals", 0) and "time" in last:
+        if last and lines <= last["signals"]:
             return []
-        if "time" in last and resolve.epoch() - resolve.seconds(last["time"]) < every_hours * 3600:
+        if last and resolve.epoch() - resolve.seconds(last["time"]) < every_hours * 3600:
             return []
         found = candidates(cwd, tool)
         files.write_json(files.state_path(LAST_RUN), {"time": resolve.now(), "signals": len(signal_lines())})
@@ -123,7 +146,11 @@ def candidate_lines(found):
 
 
 def waiting():
-    return files.read_json(files.state_path(PENDING)) or {"candidates": []}
+    """The list that waits for a decision, with only the candidates that are whole."""
+    pending = stored(PENDING)
+    found = pending.get("candidates") if isinstance(pending.get("candidates"), list) else []
+    return {**pending, "candidates": [one for one in found if isinstance(one, dict)
+                                      and all(isinstance(one.get(key), str) for key in ("flag", "value", "reason"))]}
 
 
 def screen_state(flags):
@@ -139,8 +166,8 @@ def mod_decides(flags):
     """Whether the mod's side call takes the candidates: it is on, in Claude Code, and the mod asked lately."""
     if flags.tool != "claude_code" or not flags.runs("tuner.tune.side_call"):
         return False
-    mark = files.read_json(files.state_path(SIDE_CALL)) or {}
-    if not isinstance(mark.get("time"), str):
+    mark = stored(SIDE_CALL)
+    if not has_time(mark):
         return False
     return resolve.epoch() - resolve.seconds(mark["time"]) < SIDE_CALL_FRESH_DAYS * 86400
 
@@ -195,7 +222,7 @@ def decide(answer, cwd):
 
 def make_picked(picked, cwd):
     """Under the lock, so a chat and the mod deciding at once make each change once."""
-    pending = files.read_json(files.state_path(PENDING)) or {"candidates": []}
+    pending = waiting()
     flags = tool_flags(cwd, "claude_code")
     tree = tree_module.load(files.PARTS_DIR)
     made = []
@@ -223,31 +250,43 @@ def add_notice(line):
 
 def queue_notice(notice):
     with files.locked("tuner.lock"):
-        notices = files.read_json(files.state_path(NOTICES), {}) or {}
-        for tool in TOOLS:
-            notices.setdefault(tool, []).append(notice)
-        files.write_json(files.state_path(NOTICES), notices)
+        notices = stored(NOTICES)
+        files.write_json(files.state_path(NOTICES),
+                         {**notices, **{tool: notices_of(notices, tool) + [notice] for tool in TOOLS}})
+
+
+def notices_of(notices, tool):
+    """The waiting notices of a tool, without the entries that are no notice."""
+    found = notices.get(tool)
+    return [notice for notice in found if isinstance(notice, dict)] if isinstance(found, list) else []
+
+
+def put_back(failed, tool):
+    """Put notices that failed back on the list for the next chat. One that failed NOTICE_TRIES times is dropped."""
+    again = [{**notice, "tries": notice["tries"] + 1 if isinstance(notice.get("tries"), int) else 1}
+             for notice in failed]
+    again = [notice for notice in again if notice["tries"] < NOTICE_TRIES]
+    with files.locked("tuner.lock"):
+        notices = stored(NOTICES)
+        files.write_json(files.state_path(NOTICES), {**notices, tool: again + notices_of(notices, tool)})
 
 
 def take_notices(tool):
     """The notices this tool has not shown yet, whose change still holds. They are shown once.
 
-    When the look at them fails, they go back on the list for the next chat.
+    When the look at them fails, they go back on the list for the next chat. When only one fails, the others show.
     """
     with files.locked("tuner.lock"):
-        notices = files.read_json(files.state_path(NOTICES), {}) or {}
-        waiting = notices.pop(tool, [])
+        notices = stored(NOTICES)
+        waiting = notices_of(notices, tool)
         if waiting:
-            files.write_json(files.state_path(NOTICES), notices)
+            files.write_json(files.state_path(NOTICES), {key: kept for key, kept in notices.items() if key != tool})
     if not waiting:
         return []
     try:
         return notice_lines(waiting, tool)
     except Exception:
-        with files.locked("tuner.lock"):
-            notices = files.read_json(files.state_path(NOTICES), {}) or {}
-            notices[tool] = waiting + notices.get(tool, [])
-            files.write_json(files.state_path(NOTICES), notices)
+        put_back(waiting, tool)
         raise
 
 
@@ -255,16 +294,29 @@ def notice_lines(waiting, tool):
     """The text of each of these notices whose change still holds and that the band has not shown."""
     tree = tree_module.load(files.PARTS_DIR)
     every = history.lines()
-    lines = {line["id"]: line for line in every if "flag" in line}
+    lines = {line["id"]: line for line in every if "flag" in line and isinstance(line.get("id"), str)}
     undone = {line.get("undoes") for line in every}
 
     def still_true(notice):
         line = lines.get(notice.get("id"))
         return line is not None and line["id"] not in undone and changes.holds(tree, line)
 
-    waiting = [notice for notice in waiting if still_true(notice)]
+    true, failed = [], []
+    for notice in waiting:
+        try:
+            true += [notice] if still_true(notice) else []
+        except (KeyError, TypeError):
+            continue  # its line in the history lost a part for good, so nothing is left to show or undo
+        except (OSError, ValueError) as error:
+            failed.append(notice)
+            problem = error
+    if failed and len(failed) == len(waiting):
+        raise problem
     if tool == "claude_code":
-        waiting = not_on_the_band(waiting)
+        true = not_on_the_band(true)
+    if failed:
+        put_back(failed, tool)
+    waiting = true
     return [files.one_line(notice.get("text", "")) for notice in waiting]
 
 

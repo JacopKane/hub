@@ -20,7 +20,7 @@ never changes the body. The kinds:
   It is named by its heading too. Only for hub's own shape.
 - mention: an @ before a name, outside code and links.
 - bare_reference: a PR, issue or ticket without a link, or a path that
-  starts with ~/ or ./, outside code blocks, links and URLs. A colour such as
+  starts with ~/ or ./, outside code, links and URLs. A colour such as
   "colour: #123456" is not a PR, and a prefix in TICKET_SKIP, such as UTF in
   UTF-8, is not a ticket.
 - em_dash: an em dash on any line, code too.
@@ -104,8 +104,7 @@ HOME_PATH = re.compile(r"(?<![\w/.~-])(?:~/|\./)[^\s`'\"()\[\]<>,;]+(?<![.:])")
 def bare_references(line):
     """The bare PR, issue and ticket references and the ~/ or ./ paths in one line, in that order.
 
-    References are looked for outside inline code. Paths are looked for in inline code too,
-    since a path in backticks opens no better.
+    Text in backticks is left out, since a path or a name there is meant as code.
     """
     body = URL.sub(" ", WHOLE_LINK.sub(" ", INLINE_CODE.sub(" ", line)))
     found = ISSUE_REPO.findall(body) + [match.group(0) for match in ISSUE_WORD.finditer(body)]
@@ -115,7 +114,7 @@ def bare_references(line):
             found.append(match.group(0))
     found += [match.group(0) for match in PR_WORD.finditer(body)]
     found += [match.group(0) for match in TICKET.finditer(body) if match.group(1) not in TICKET_SKIP]
-    found += HOME_PATH.findall(URL.sub(" ", WHOLE_LINK.sub(" ", line)).replace("`", " "))
+    found += HOME_PATH.findall(body)
     return found
 
 

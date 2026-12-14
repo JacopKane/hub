@@ -414,11 +414,13 @@ def worker_result(code, error_text, output=""):
 
     The chat counts as reopened by hub only when that resume launched it, not when it already ran. A resume that
     started nothing because a restart ran or the chat listing failed is tried again at the next take. When Claude
-    Code started a copy of the chat, the fire goes on with the copy's session."""
+    Code started a copy of the chat, the fire goes on with the copy's session, and with the line that says which
+    saved options the copy lost."""
     if code == 0:
         copied = re.search(r"as a copy with the session ([\w-]+)", output)
+        lost = re.search(r"^.+ is back as a copy(?: without |\. ).+$", output, re.MULTILINE)
         return dict({"state": "live", "reopened": " is back. Send it the work" in output},
-                    **({"session": copied.group(1)} if copied else {}))
+                    **({"session": copied.group(1)} if copied else {}), **({"lost": lost.group()} if lost else {}))
     if "A restart or shutdown runs now" in error_text or "could not read the chat listing" in error_text:
         return {"state": "claimed"}
     reasons = (("is gone", "folder_gone"), ("No named chat", "not_found"), ("did not show", "never_showed"))

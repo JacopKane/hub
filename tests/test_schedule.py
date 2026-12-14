@@ -796,6 +796,7 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
         rows = [chats.row("HUB", pid=hub.pid), chats.row("DOCS", session=DOCS_SESSION, kind="background")]
         launches = chats.listing_file + ".launches"
         model = ["--model", "claude-opus-4-5"]
+        lost = []  # what each resume by hand says about the saved options the copy has no more
 
     def ended_again():
         chats.set_listing(rows, background=[("DOCS", DOCS_SESSION, dummy.pid)])
@@ -812,14 +813,17 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
         """Resume DOCS once more with this text as its saved options. Returns the flags Claude Code got."""
         ended_again()
         saved_options(home, DOCS_SESSION, text)
-        home.step("chats", "resume", DOCS_SESSION)
+        printed = home.step("chats", "resume", DOCS_SESSION).stdout
+        assert "DOCS is back. Send it the work" in printed and "made-up" not in printed
+        lost.append([line for line in printed.splitlines() if "is back as a copy" in line])
         return flags_sent()
 
     try:
         with when("its job is due"):
             ended_again()
             saved_options(home, DOCS_SESSION, json.dumps({"respawnFlags": [
-                "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch", "--model", "opus"]}))
+                "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch", "--model", "opus",
+                "--deny-network=made-up-value"]}))
             at(home, "2026-12-08T09:04:10Z")
             take(home, hub.session)
             [job] = fires(home)
@@ -828,18 +832,31 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
         with then("a copy starts in auto mode with the tool limit, and gets the job"):
             assert flags_sent() == ["--disallowedTools", "WebFetch", "--permission-mode", "auto", *model]
             assert send["session"] != DOCS_SESSION
+        with when("the job ends"):
+            unknown_flag = "DOCS is back as a copy without --deny-network, which hub does not know."
+            printed = home.step("schedule", "done", job, "failed", "The docs page is gone.").stdout
+        with then("its report names the limit hub does not know, without its value"):
+            assert fire(home, job)["line"] == f"The docs page is gone. {unknown_flag}"
+            assert unknown_flag in printed and "made-up" not in json.dumps(fire(home, job))
         with when("DOCS is resumed with each other way to skip permissions saved, or with options nobody can read"):
             asked = [resumed_with(json.dumps({"respawnFlags": words})) for words in (
                 ["--permission-mode=bypassPermissions"], ["--permission-mode", "dontAsk"],
                 ["--dangerously-skip-permissions"], ["--allow-dangerously-skip-permissions"])]
             unreadable = resumed_with("{")
+            resumed_with(json.dumps({"respawnFlags": [
+                "--dangerously-skip-permissions", "--deny-network", "made-up-host", "--new-key", "-made-up-key"]}))
         with then("each comes back in auto mode, without them"):
             assert asked == [["--permission-mode", "auto", *model]] * 4
             assert unreadable == ["--permission-mode", "auto", *model]
+        with and_("hub says what a copy lost, and nothing when it lost nothing"):
+            assert lost == [[]] * 4 + [
+                ["DOCS is back as a copy. hub could not read its saved options, so any tool limit it had is gone."],
+                ["DOCS is back as a copy without --deny-network and --new-key and an option with no clear name, "
+                 "which hub does not know."]]
         with when("its saved options are harmless"):
             harmless = resumed_with(json.dumps({"respawnFlags": ["--permission-mode", "plan", "--effort", "high"]}))
         with then("DOCS itself wakes, with no flags"):
-            assert harmless == []
+            assert harmless == [] == lost[-1]
         with when("DOCS last ran in bypassPermissions itself"):
             [transcript] = [os.path.join(folder, DOCS_SESSION + ".jsonl")
                             for folder, _, names in os.walk(os.path.join(home.root, ".claude", "projects"))

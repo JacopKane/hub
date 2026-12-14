@@ -305,6 +305,24 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
         "a variable with a ~": (f"W=~/{in_home}; cd $W && {commit}", other),
         "after a cd in a subshell": (f"(cd {other} && ls); {commit}", config),
         "inside a subshell": (f"(cd {config} && {commit})", other),
+        "after a cd in a group into a pipe": (f"{{ cd {other}; ls; }} | cat; {commit}", config),
+        "in a group after another one in a pipe": (
+            f"{{ cd {config}; ! {{ cd {other}; ls; }} | cat; {commit}; }}", other),
+        "in a group after a timed one in a pipe": (
+            f"{{ cd {config}; time -p {{ ls; }} | cat; {commit}; }}", other),
+        "in a group after a select loop in a pipe": (
+            f"{{ cd {config}; {{ select x in a; do ls; done; }} | cat; {commit}; }}", other),
+        "in a group after zsh's repeat in a pipe": (
+            f"{{ cd {config}; repeat 3 {{ ls; }} | cat; {commit}; }}", other),
+        "in a group after a repeat loop in a pipe": (
+            f"{{ cd {config}; {{ repeat 3; do ls; done; }} | cat; {commit}; }}", other),
+        "in a group after zsh's always in a pipe": (
+            f"{{ cd {config}; {{ ls; }} always {{ ls; }} | cat; {commit}; }}", other),
+        "after a cd in a group with zsh's while into a pipe": (
+            f"{{ cd {other}; while [[ -d x ]] {{ ls; }}; }} | cat; {commit}", config),
+        "a variable set after &&": (f'true && W={config}; git -C "$W" commit -m "Add it"', other),
+        "commands a shell reads from a heredoc": (f"bash <<'END'\ncd {config}\n{commit}\nEND", other),
+        "commands a shell reads from a string": (f'bash -s <<< "git -C {config} commit -m new"', other),
         "after a cd in a pipe": (f"cd {other} | cat; {commit}", config),
         "into a pipe": (f"cd {config} && {commit} | tail -5", other),
         "a login shell": (f"bash -lc 'cd {config} && {commit.replace(chr(39), chr(34))}'", other),
@@ -323,6 +341,9 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
         "a variable for another repo": (f'W={other}; git -C "$W" commit -m "Add it"', config),
         "after a cd in a subshell": (f"(cd {config} && ls); {commit}", other),
         "after a cd in a pipe": (f"cd {config} | cat; {commit}", other),
+        "after a cd in a group into a pipe": (f"{{ cd {config}; ls; }} | cat; {commit}", other),
+        "a variable set in the same && list": (f'cd {config} &&\nW={other} && git -C "$W" commit -m "Add it"', config),
+        "a heredoc for a script file": (f"bash run.sh <<'END'\ncd {config}\n{commit}\nEND", other),
         "a login shell in another repo": (f"bash -lc '{commit.replace(chr(39), chr(34))}'", other),
         "a time limit in another repo": (f"timeout 60 {commit}", other),
         "only another path": ("git add notes.txt hooks/new_hook.sh && git commit -m 'Add a note' -- notes.txt", config),
@@ -338,6 +359,10 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
     unknown = {
         "a variable set twice": f'W={other}; W={config}; git -C "$W" commit -m "Add it"',
         "a variable set in a subshell": f'(W={config}); git -C "$W" commit -m "Add it"',
+        "a variable set after && that may not run": f'false && W={other}; git -C "$W" commit -m "Add it"',
+        "a variable set after ||": f'true || W={other}; cd "$W"; git commit -m "Add it"',
+        "a variable set in an if": f'if false; then\nW={other}\nfi\ngit -C "$W" commit -m "Add it"',
+        "a heredoc for a shell with a variable": 'bash <<END\ncd "$FOLDER"\ngit commit -m new\nEND',
         "an array": f'repos=({config} {other}); cd "$repos"; git commit -m "Add it"',
         "a variable a loop sets": f'for W in a b; do git -C "$W" commit -m "Add it"; done',
         "a message file the call writes": f"echo 'Personal-because: mine' > ~/message.txt && cd {config} "

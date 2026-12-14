@@ -379,8 +379,10 @@ def done(fire_id, result, line):
     def change(fire, now):
         if fire.get("reopened"):  # under the lock, so no take starts the shutdown before the answer is there
             ready_to_close(fire)
-        record = dict(fire, state="done", result=result, line=files.one_line(line), done_at=now)
-        return record, 0, f"Scheduled job {fire_id} is saved as {result}."
+        lost = [fire["lost"]] if fire.get("lost") else []  # the saved options the chat lost when hub reopened it
+        report = " ".join([files.one_line(line), *lost]).strip()
+        record = dict(fire, state="done", result=result, line=report, done_at=now)
+        return record, 0, " ".join([f"Scheduled job {fire_id} is saved as {result}.", *lost])
     return changed_fire(fire_id, change)
 
 

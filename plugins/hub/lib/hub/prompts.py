@@ -23,9 +23,17 @@ NOT_TYPED = (
     "[Cross-session idle notice]",
     "[Cross-session delivery notice]",
     "<system-reminder>",
-    "Another Claude session",
+    "Another Claude session",  # at the start of a prompt. See CUTS for the rest of it
     "From hub-restart, not typed by the user",  # the start of restart's text/resume.md
 )
+
+# Where a typed message ends. Claude Code puts a whole sentence on a line of its own before a chat's message. So the
+# words "Another Claude session" cut at the start of a line. In the middle of one, where the user may type them too,
+# only the sentence cuts.
+MESSAGE_LEAD = "Another Claude session"
+CUTS = re.compile("|".join([re.escape(mark) for mark in NOT_TYPED if mark != MESSAGE_LEAD]
+                           + [r"^[^\S\n]*" + MESSAGE_LEAD, MESSAGE_LEAD + r"\s+sent\s+(?:a\s+message|this)\b"]),
+                  re.MULTILINE)
 
 # The start of a round of a /loop with no prompt, which Claude Code lists by a short name such as <<autonomous-loop>>.
 # Not in NOT_TYPED, because key removal cuts a typed message at those marks wherever they stand.
@@ -37,9 +45,9 @@ def typed(prompt):
 
 
 def typed_part(prompt):
-    """The text before the first mark of NOT_TYPED, so a message of another chat that stands behind the user's words
+    """The text before the first mark of CUTS, so a message of another chat that stands behind the user's words
     is never read as theirs."""
-    return re.split("|".join(map(re.escape, NOT_TYPED)), prompt)[0]
+    return CUTS.split(prompt, maxsplit=1)[0]
 
 
 def from_user(hook_input):

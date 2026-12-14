@@ -167,6 +167,10 @@ def test_a_task_list_hub_cannot_read_is_kept_under_another_name_before_a_new_one
         path = os.path.join(folder, SESSIONS["WEB"] + ".json")
         with open(path, "w") as handle:
             handle.write(broken)
+    with and_("five older copies of it, from 5 to 50 days ago"):
+        for days in (50, 40, 20, 10, 5):
+            with open(f"{path}.broken-{T - days * 86400}", "w") as handle:
+                handle.write("[")
     with when("WEB adds two rows"):
         first, second = (in_chat(home, web, "board", "task", "add", words) for words in ("PR", "README"))
     with then("the first says where the old file went, and the new list holds both rows"):
@@ -176,3 +180,6 @@ def test_a_task_list_hub_cannot_read_is_kept_under_another_name_before_a_new_one
             assert handle.read() == broken
         with open(path) as handle:
             assert [task["text"] for task in json.load(handle)["tasks"]] == ["PR", "README"]
+    with and_("the copies older than 30 days are gone, and the others stay"):
+        copies = sorted(name.rpartition("-")[2] for name in os.listdir(folder) if ".broken-" in name)
+        assert copies == [str(T - days * 86400) for days in (20, 10, 5, 0)]

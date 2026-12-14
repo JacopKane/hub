@@ -11,7 +11,8 @@ The key goes into the user's ~/.claude/settings.json. A write keeps the
 file's key order and indent, and goes to a link's target, so the link stays.
 Each key hub wrote is in ~/.local/state/claude-hub/keys.json with the value hub
 wrote and the value the file held before. A damaged keys.json counts as a missing
-one, so the values in the file then count as the user's. A value hub did not
+one, so the values in the file then count as the user's. The next write keeps the
+damaged file under another name, and the doctor names it. A value hub did not
 write is the user's own choice: apply turns the part that wanted the key off, pinned, with
 one line, and leaves the user's value. A key recorded with no part only
 follows another key, so a value the user set there stays, and hub writes it no
@@ -65,6 +66,22 @@ def read_state(name):
     return data if isinstance(data, dict) else {}
 
 
+def is_record(data):
+    return not data or (isinstance(data, dict) and isinstance(data.get("keys"), list))
+
+
+def damaged_records():
+    """A damaged keys.json, and each damaged one a write set aside."""
+    path = files.state_path(RECORD)
+    return ([path] if files.is_damaged(path, is_record) else []) + files.set_aside_copies(path)
+
+
+def record_problems():
+    return [f"hub could not read {path}, its list of the values your Claude Code settings held before hub changed "
+            "them. hub can not put those values back by itself. Look in the file for them, then delete it."
+            for path in damaged_records()]
+
+
 def read_record():
     entries = read_state(RECORD).get("keys")
     return [entry for entry in (entries if isinstance(entries, list) else [])
@@ -72,6 +89,7 @@ def read_record():
 
 
 def write_record(entries):
+    files.set_aside_damaged(files.state_path(RECORD), is_record)
     files.write_json(files.state_path(RECORD), {"keys": entries})
 
 
