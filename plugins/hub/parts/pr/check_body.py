@@ -6,14 +6,18 @@ It names each finding by its kind and line, never by the text it found, and
 never changes the body. The kinds:
 
 - missing_heading: a heading of the body shape is not there. The shape comes
-  from the repo's PR template when it has one, else from text/body.md. While
-  pr.instructions.test_gate runs, tested_part() looks for the testing part
-  instead. It takes the "How it was tested" heading of text/body.md, a near
-  miss of it (see NEAR_MISSES) or the template's own testing heading (see
-  TESTING_NAMES). When the body has none, the missing heading is the
+  from the repo's PR template when it has one, else from text/body.md without
+  the headings in ONLY_WHEN_NEEDED. While pr.instructions.test_gate runs,
+  tested_part() looks for the testing part instead. It takes the "How it was
+  tested" heading of text/body.md, a near miss of it (see NEAR_MISSES) or the
+  template's own testing heading (see TESTING_NAMES). When the body has none, the missing heading is the
   template's testing heading, else hub's.
 - missing_not_tested: the testing part has no line on what was not tested.
   Its line is the heading's.
+- missing_story: no line "As a ..., when ..., I expect ..." outside code,
+  comments and <details> blocks. Only for hub's own shape.
+- empty_part: a heading with nothing under it, or only words such as "None".
+  It is named by its heading too. Only for hub's own shape.
 - mention: an @ before a name, outside code and links.
 - bare_reference: a PR, issue or ticket without a link, or a path that
   starts with ~/ or ./, outside code blocks, links and URLs. A colour such as
@@ -22,8 +26,9 @@ never changes the body. The kinds:
 - em_dash: an em dash on any line, code too.
 
 A body with more than 240 words outside code blocks, details blocks and
-HTML comments, which is more than a minute's read, gets a notice. A notice
-is not a finding. The exit code is 0 without findings, 1 with one and 2 on
+HTML comments, which is more than a minute's read, gets a notice. So does a
+body in hub's own shape with no image and no mermaid chart. A notice is not a
+finding. The exit code is 0 without findings, 1 with one and 2 on
 wrong words.
 """
 import json
@@ -56,6 +61,17 @@ TESTING_NAMES = {"testing", "tests", "test plan", "how to test", "how it was tes
 # Body headings that pass as hub's "How it was tested", with a reminder to use hub's wording.
 NEAR_MISSES = {"how it s tested", "how its tested", "how this was tested", "how was it tested", "how we tested",
                "tested", "testing", "tests", "test plan"}
+# The headings of hub's shape that a body has only when they hold something.
+ONLY_WHEN_NEEDED = {"env changes", "open questions"}
+# What a part with nothing in it says, without case and punctuation.
+NOTHING = {"", "none", "nothing", "n a", "no env changes", "no open questions"}
+# A story starts its line or list item. It may run over more lines, up to an empty line or the next list item.
+# Each gap holds 400 characters at most, so a huge body without a story is still read fast.
+STORY_WORDS = r"(?:.|\n(?![ \t]*(?:\n|[-*+#]|\d+[.)]))){1,400}?"
+STORY = re.compile(r"(?im)^[ \t>]*(?:[-*+]|\d+[.)])?[ \t]*as an?\s(?!\{)" + STORY_WORDS + r"\bwhen\b" + STORY_WORDS
+                   + r"\bI\s+expect\b")
+IMAGE = re.compile(r"!\[[^\]]*\][(\[]|<img\b", re.I)
+CHART = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*mermaid\b")
 # A line on what was not tested, searched in the testing part up to the next heading of its level or higher.
 NOT_TESTED = re.compile(r"(?i)\b(not|un)[ -]?tested\b|\bleft out\b|\bnot (covered|run|checked)\b"
                         r"|\bno (smoke run|bdd|scenarios?)\b|\bdid(?: not|n['\u2019]?t) test\b")
@@ -174,8 +190,9 @@ def about_testing(heading):
 
 
 def hub_shape():
+    """The headings every body in hub's own shape has."""
     with open(os.path.join(PART_DIR, "text", "body.md"), encoding="utf-8") as handle:
-        return headings_of(handle.read())
+        return [heading for heading in headings_of(handle.read()) if same(heading) not in ONLY_WHEN_NEEDED]
 
 
 def templates(root):
@@ -258,8 +275,27 @@ def tested_part(body, cwd, expected):
     return {"findings": findings, "heading": heading, "near_miss": near_miss}
 
 
+def empty_parts(body):
+    """A finding for each heading with nothing, or only a word such as None, up to the next one of its level or higher."""
+    lines, found, findings = plain_lines(body), headings_with_lines(body), []
+    for index, (line, level, heading) in enumerate(found):
+        end = next((number - 1 for number, next_level, _ in found[index + 1:] if next_level <= level), len(lines))
+        words = " ".join(re.findall(r"[^\W_]+", " ".join(lines[line:end]).lower()))
+        if words in NOTHING and not any(FENCE.match(part_line) for part_line in body.split("\n")[line:end]):
+            findings.append({"kind": "empty_part", "line": line, "heading": heading})
+    return findings
+
+
+def has_story(lines):
+    return bool(STORY.search("\n".join(readable_lines(lines)).replace("**", "")))
+
+
+def has_picture(body, lines):
+    return bool(CHART.search(body)) or any(IMAGE.search(INLINE_CODE.sub(" ", line)) for line in lines)
+
+
 def check(body, cwd):
-    """{"findings": [{"kind", "line"}], "notice": a line or None, "headings_from": "hub" or a path,
+    """{"findings": [{"kind", "line"}], "notice": a line for each notice or None, "headings_from": "hub" or a path,
     "tested": {"heading": the testing heading found or None, "near_miss": bool}}."""
     try:
         flags = resolve.in_memory(cwd)["claude_code"]["flags"]
@@ -271,7 +307,13 @@ def check(body, cwd):
     findings += [{"kind": "missing_heading", "line": None, "heading": heading} for heading in missing]
     tested = tested_part(body, cwd, testing_needed)
     findings += tested["findings"]
-    lines = plain_lines(body)
+    lines, notices = plain_lines(body), []
+    if headings_from == "hub":
+        if not has_story(lines):
+            findings.append({"kind": "missing_story", "line": None})
+        findings += empty_parts(body)
+        if not has_picture(body, lines):
+            notices.append(text("check_no_picture.md"))
     for number, line in enumerate(body.split("\n"), 1):
         plain = lines[number - 1]
         words = URL.sub(" ", LINK.sub(lambda match: " " + match.group(1) + " ", INLINE_CODE.sub(" ", plain)))
@@ -282,18 +324,14 @@ def check(body, cwd):
         if DASH in line:
             findings.append({"kind": "em_dash", "line": number})
     count = sum(len(WORD.findall(line)) for line in readable_lines(lines))
-    notice = text("check_length.md", words=count) if count > WORDS_A_MINUTE else None
-    return {"findings": findings, "notice": notice, "headings_from": headings_from,
+    if count > WORDS_A_MINUTE:
+        notices.append(text("check_length.md", words=count))
+    return {"findings": findings, "notice": "\n".join(notices) or None, "headings_from": headings_from,
             "tested": {"heading": tested["heading"], "near_miss": tested["near_miss"]}}
 
 
 def sentences(result):
-    found = []
-    for finding in result["findings"]:
-        if finding["kind"] == "missing_heading":
-            found.append(text("check_missing_heading.md", heading=finding["heading"]))
-        else:
-            found.append(text(f"check_{finding['kind']}.md", line=finding["line"]))
+    found = [text(f"check_{finding['kind']}.md", **finding) for finding in result["findings"]]
     if not found:
         found.append(text("check_clean.md"))
     if result["notice"]:

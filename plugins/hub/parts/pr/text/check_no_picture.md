@@ -1,0 +1,1 @@
+The body has no image and no chart. Add a GIF when there is something to see, and a chart when the change has steps, parts or a before and after. When neither fits, tell the user why, and leave the reason out of the body. This is a notice, not a failure.

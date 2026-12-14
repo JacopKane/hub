@@ -1,6 +1,6 @@
 ---
 name: hub-pr
-description: How to open and update pull requests in any repo the way the repo's own guide asks. Use it when the user asks to open, prepare, split or update a PR, to write or check a PR body, or to push a branch for review.
+description: How to open and update pull requests in any repo the way the repo's own guide asks. Use it when the user asks to open, prepare, split or update a PR, to write or check a PR title or body, or to push a branch for review.
 ---
 
 # Pull requests
@@ -54,46 +54,68 @@ When a change adds or rewrites words that users read, put the texts and every tr
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.body -->
-## The body
+## The title and the body
 
-Use the repo's PR template when it has one. Otherwise use this shape:
+The title follows these rules:
 
-```markdown
-## What it is
+1. The repo's own pattern wins, such as a ticket id or `fix(upload):` in front.
+2. Start with a verb and say what changes for the person who uses it. Use up to 70 characters and no full stop.
+3. Name one change. When the title needs a list, the PR may need a split.
+4. Use plain words. Leave out file names, function names, step numbers, and vague words such as "improve", "update" or "various fixes".
+5. Name no person. Use no em dash.
 
-{what}
+The body has this shape:
 
-### To check it
+````markdown
+{What changed and why it matters to the person who uses it, in one or two sentences.}
 
-{check}
+- As a {role}, when I {action}, I expect to see {result}.
 
-### How it was tested
+{A GIF or screenshot of the product in use}
 
-{tested}
+*{What it shows, in one line.}*
 
-## What is decided
+```mermaid
+{A chart with plain-word labels}
+```
 
-{decided}
+*{What the chart shows, in one line.}*
 
-## What is open
+## To check it
 
-{open}
+1. {A step, and what you should see after it.}
+
+## How it was tested
+
+{What ran.}
+
+{What was not tested, and why.}
 
 ## Env changes
 
-{env}
-```
+- `{KEY}` is {added, renamed or removed} in `{file}`, line {line}. {Which environments need a value, and whether a default keeps it safe without one.}
 
-- "What it is" says what changed and why it matters. "To check it" gives the exact steps or commands a reviewer can run. "How it was tested" says what ran, and what was not tested and why.
-- "What is open" names open questions, never people. A question that gets an answer leaves the body.
-- With no env changes, the last part says only "No env changes."
-- Describe the change, not how it came about. Leave out how the problem was found, the branch history, a red-then-green CI story, test counts CI already shows, and anything about your machine or tools. A check that was not done is reported as not done.
+## Open questions
+
+- {A question that is still open.}
+````
+
+Use the repo's PR template when it has one. Otherwise use the shape above.
+
+- In the repo's template, keep every heading, with "None" or the repo's own wording under a part with nothing in it. The story, the GIF and the chart go in its first part that describes the change, when they fit there.
+- The top has no heading. It holds the summary, one to three user stories, the GIF and the chart, in that order. More stories go in a `<details>` block.
+- A story names a real result that a person can see, such as a message or a number. "I expect it to work" is not one. When only developers notice the change, the role is a developer.
+- Add a GIF when there is something to see, and a chart when the change has steps, parts or a before and after. When neither fits, leave them out and tell the user why. The reason does not go in the body.
+- "To check it" and "How it was tested" are always there. "Env changes" and "Open questions" appear only when they hold something. In hub's own shape, never write "None" or "Nothing" under a heading.
+- A decision the reviewer must know goes into the summary as one sentence with its reason. It has no heading of its own.
+- Give the reason for a rule or a choice, never who asked for it. Name questions, never people.
+- Describe the change, not how it came about. Leave out how the problem was found, the branch history, test counts CI already shows, and anything about your machine or tools. Report a check that was not done as not done.
 - Link every PR, issue, ticket, commit and doc the body names.
-- A reader should finish it in 30 to 60 seconds. Diagrams and `<details>` blocks do not count. Read each sentence as the reviewer and drop the ones they would not miss.
+- A reader should finish it in 30 to 60 seconds. Code blocks, charts and `<details>` blocks do not count.
 - Publish settled work only. When a decision could still change, publish the question instead.
-- When the body needs an update, write it whole again from the PR's current state, in the same shape.
+- When the body needs an update, write it whole again from the PR's current state, in the same order.
 
-Before you show the body to the user, save it to a file and run `{{step}} pr-check <file>`, or pass `-` to read it from stdin. It names each finding with its line. Fix each one and run it again. A length notice is not a failure, so ask the user before you trim.
+Before you show the body to the user, save it to a file and run `{{step}} pr-check <file>`, or pass `-` to read it from stdin. It names each finding with its line. When the repo describes its body shape in CONTRIBUTING.md or in an organisation-wide template, findings about hub's own shape do not count. Fix each of the others and run it again. A notice is not a failure. Ask the user before you trim a long body, and tell the user why when no picture fits.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.test_gate -->
