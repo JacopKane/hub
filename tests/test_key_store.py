@@ -35,6 +35,7 @@ NAME = "WEATHER_API_KEY"
 KEY = 'made up "key" $HOME \\ with+odd/signs é'
 PART = os.path.join(PLUGIN, "parts", "key_store")
 PROMPT = "Nothing shows while you paste: "
+OPENS_THE_WINDOW = 'OSASCRIPT = "/usr/bin/osascript"\n'
 PICKS_THE_STORE = 'STORE = Keychain() if sys.platform == "darwin" else Keyring()\n'
 SYSTEMS = {
     "macOS": types.SimpleNamespace(
@@ -66,9 +67,11 @@ class KeyHome(Home):
     def install(self, **options):
         super().install(**options)
         self.change_code(PICKS_THE_STORE, f"STORE = {self.system.store}\n")
+        fake = os.path.join(self.root, "replay-bin", "osascript")  # so no test opens a window on a real screen
+        self.change_code(OPENS_THE_WINDOW, f"OSASCRIPT = {fake!r}\n", "key_window.py")
 
-    def change_code(self, line, changed):
-        path = os.path.join(self.plugin, "parts", "key_store", "key_items.py")
+    def change_code(self, line, changed, file="key_items.py"):
+        path = os.path.join(self.plugin, "parts", "key_store", file)
         with open(path) as handle:
             text = handle.read()
         assert text.count(line) == 1
@@ -693,7 +696,9 @@ def test_bad_input_stores_nothing_and_says_the_fix_in_one_line(home):
     typed = "made-up-value-1"
     refusals = [([NAME, typed], {}, "only the name"), ([f"{NAME}={typed}"], {}, "only capital letters"),
                 ([typed], {}, "only capital letters"), ([], {}, "Give the key a name"),
-                (["OTHER_KEY"], {"AI_AGENT": "claude-code_2-1-319_agent"}, "A chat can not store a key")]
+                (["OTHER_KEY"], {"AI_AGENT": "claude-code_2-1-319_agent"},
+                 {"macOS": "A chat can not store a key without --window, because",
+                  "Linux": "A chat can not store a key, because"}[home.system.name])]
     for words, environment, reason in refusals:
         with when(f"store-key runs with a mistake: {reason}"):
             terminal = Terminal(home, [store_key, *words], **environment)
@@ -793,6 +798,235 @@ def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_th
         for value in (KEY, new):
             assert files_with(home, value) == [] and not holds(json.dumps(calls(home)), value)
             assert value == new or not holds(json.dumps(items(home)), value)
+
+
+SEEN = "Chats see only its name and its length."
+
+
+def in_window(home, does, text="", after=None):
+    """What the user does in the next window."""
+    home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "window.json"),
+                    {"does": does, "text": text, "after": after})
+
+
+PURPOSE = "the weather script. It's at https://weather.example/keys?a=1&b={2}"
+
+
+def start_in_chat(home, *words, purpose=PURPOSE):
+    """A chat's window call says what the key is for, unless purpose is None."""
+    words += ("--for", purpose) if "--window" in words and purpose is not None else ()
+    return subprocess.Popen([program(home, "store-key"), *words], cwd=home.work, stdin=subprocess.DEVNULL,
+                            env={**home.env, "AI_AGENT": "claude-code_2-1-319_agent"}, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+
+def end_in_chat(home, process):
+    """(exit code, stdout, stderr) of store-key in a chat's tool call."""
+    printed, errors = process.communicate(timeout=60)
+    home.note(printed + errors)
+    assert "osascript" not in printed + errors and "Traceback" not in errors
+    return process.returncode, printed, errors
+
+
+def chat_stores(home, *words, purpose=PURPOSE):
+    return end_in_chat(home, start_in_chat(home, *words, purpose=purpose))
+
+
+def open_window(home, start):
+    """Start store-key with start(), and return it with the id of the osascript whose window is now open."""
+    pid_path = os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "window-pid")
+    if os.path.exists(pid_path):
+        os.unlink(pid_path)
+    process = start()
+    wait_for_file(pid_path)
+    with open(pid_path) as handle:
+        return process, int(handle.read())
+
+
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def held_key(home, name=NAME):
+    return base64.b64decode(items(home)[f"claude-hub/{name}"].removeprefix("hub1:")).decode()
+
+
+@pytest.mark.parametrize("home", ["macOS"], indirect=True)
+def test_a_chat_opens_a_window_and_the_key_goes_to_the_keychain_past_the_chat(home):
+    with given("hub is installed"):
+        home.install()
+    keys = {KEY: KEY, 'typed "a", {b:"c"}, \\n \\\\ closed \U0001f600 \u00fc': None, "cancelled": None,
+            "made-up-key-1\n": "made-up-key-1", "made-up-key-2\r\n": "made-up-key-2", "\nmade-up-key-3": "made-up-key-3"}
+    for number, (pasted, kept) in enumerate(keys.items()):
+        name, kept = f"KEY_{number}", kept or pasted
+        with when(f"a chat runs store-key --window, and the user pastes {pasted!r} there"):
+            in_window(home, "types", pasted)
+            answer = chat_stores(home, name, "--window")
+        with then("the keychain holds every character, and the chat sees the name and the length"):
+            assert held_key(home, name) == kept and name in home.state_file("key-names.json")["keys"]
+            space = "The space around the key was left out.\n" if pasted != kept else ""
+            assert answer == (0, f"{space}Stored {name} ({len(kept)} characters). {SEEN}\n", "")
+        with and_("a command gets that key, and what it prints is hidden"):
+            assert with_key(home, [name], ["sh", "-c", f'printf "%s" "${name}"']).stdout == f"[{name} hidden]"
+    with and_("the window hides what is pasted, has its time limit, and names the key and the keychain"):
+        shown = calls(home, "osascript")
+        assert [call["args"] for call in shown] == [[]] * len(keys)
+        for part in ("hub asks for the key KEY_0.", f"The chat says: {PURPOSE}", "Nothing is stored, and you can ask",
+                     "click Store or press Enter", "keychain", "with hidden answer", "giving up after 100",
+                     'buttons {"Cancel", "Store"}', 'cancel button "Cancel"', "only the name and the length"):
+            assert part in shown[0]["stdin"]
+        assert "old value" not in shown[0]["stdin"]
+
+    new = "a new 'made up' key, with more letters"
+    with when("the chat opens the window to replace a key"):
+        in_window(home, "types", new)
+        answer = chat_stores(home, "KEY_0", "--replace", "--window")
+        script = calls(home, "osascript")[-1]["stdin"]
+    with then("the new key is in its place, and the window had said that the old value will be gone"):
+        assert answer[:2] == (0, f"Replaced KEY_0 ({len(new)} characters). The old value is gone. "
+                                 f"{SEEN}\n")
+        assert held_key(home, "KEY_0") == new and "new value for KEY_0" in script and "old value will be gone" in script
+        assert f"The chat says: {PURPOSE}" in script and "Click Cancel. The old value stays" in script
+    with and_("Enter stores a new key, and it never replaces one, because it may be typed for another window"):
+        assert 'buttons {"Cancel", "Replace"} cancel button' in script and "Enter does nothing here" in script
+        assert "default button" not in script
+        assert all(call["stdin"].count('default button "Store"') == 1 for call in shown)
+    with and_("no key is in a file of the home, a command line or a script"):
+        for key in {*keys, new} - {"cancelled"}:  # hub's own code has that word
+            assert files_with(home, key.strip()) == []
+            assert not holds(json.dumps([*calls(home), *calls(home, "osascript")]), key.strip())
+
+
+@pytest.mark.parametrize("home", ["macOS"], indirect=True)
+def test_a_window_that_gives_no_key_stores_nothing_and_says_why_in_one_line(home):
+    with given("a stored key, and a hub that gives up one second after a window that hangs"):
+        home.install()
+        store(home, KEY)
+        home.change_code("GRACE_SECONDS = 5", "GRACE_SECONDS = 1 - WINDOW_SECONDS", "key_window.py")
+        listed = home.state_file("key-names.json")
+    ask_first = ", so nothing was stored. A chat asks the user before it opens the window again."
+    limit, no_window = f"closed by itself after 100 seconds{ask_first}", "The window did not open or gave no whole answer"
+    outcomes = [("cancels", "half a key", 130, f"The window was cancelled{ask_first}"), ("closes", "half a key", 1, limit),
+                ("hangs", "half a key", 1, limit), ("refuses", "half a key", 1, no_window),
+                ("dies", "half a key", 1, no_window), ("breaks", "the first half of a key", 1, no_window),
+                ("fails", "a whole made up key", 1, no_window), ("types", "", 1, "The key is empty"),
+                ("types", " \n ", 1, "The key is empty"), ("types", "short 1", 1, "at least 8 characters"),
+                ("types", "x" * 2801, 1, "at most 2,800 bytes"), ("types", "with\ta tab in it", 1, "control character")]
+    outcomes += [("types", f"the first line{line_break}the second line", 1, "more than one line")
+                 for line_break in ("\n", "\r", "\r\n", "\u2028")]
+    for words, old_stays in (["OTHER_KEY"], ""), ([NAME, "--replace"], f" {NAME} keeps its old value."):
+        line = f"~/.local/state/claude-hub/store-key {' '.join(words)}"
+        for does, text, expected, reason in outcomes:
+            with when(f"the window {does} with {text[:30]!r}, for {words}"):
+                in_window(home, does, text)
+                code, printed, error = chat_stores(home, *words, "--window")
+            with then("nothing changes, and one line says why, without the text"):
+                assert (code, printed) == (expected, "") and reason in error and error.count("\n") == 1
+                end = f" Run this in your own Terminal: {line}" if reason == no_window else ""
+                assert error.endswith(f"{old_stays}{end}\n") and ("keeps its old value" in error) == bool(old_stays)
+                assert not text.strip() or text.strip() not in error
+                assert items(home).keys() == {f"claude-hub/{NAME}"} and held_key(home) == KEY
+                assert home.state_file("key-names.json") == listed
+
+    before = calls(home, "osascript")
+    for_it = " --for 'what the key is for, and where the user gets it'\n"
+    refusals = [([NAME, "--window"], f"store-key {NAME} --replace --window{for_it}"),
+                (["OTHER_KEY", "--replace", "--window"], f"store-key OTHER_KEY --window{for_it}"),
+                (["OTHER_KEY", "made-up-value-1", "--window"], "only the name"),
+                (['X" & (do shell script "id") & "', "--window"], "only capital letters"),
+                (["--window"], "Give the key a name"), (["OTHER_KEY"], "A chat can not store a key without --window")]
+    for words, reason in refusals:
+        with when(f"a chat runs store-key with {words}"):
+            code, printed, error = chat_stores(home, *words)
+        with then("it is refused, and no window opens"):
+            assert (code, printed) == (1, "") and reason in error and "made-up-value-1" not in error
+            assert calls(home, "osascript") == before and len(items(home)) == 1
+    example = "what the key is for, and where the user gets it"
+    bad_purposes = [None, example, "", "  ", "two  spaces", " a space first", "two\nlines", 'a " quote', "a \\ backslash", "\u00fc",
+                    "x" * 201, "--replace", "- a dash", '" & (do shell script "id") & "']
+    for purpose in bad_purposes:
+        for words, spelled in ((["OTHER_KEY"], "OTHER_KEY"), ([NAME, "--replace"], f"{NAME} --replace")):
+            with when(f"a chat opens the window for {words} and says {purpose!r} about the key"):
+                code, printed, error = chat_stores(home, *words, "--window", purpose=purpose)
+            with then("it is refused with the form hub takes, the text is not repeated, and no window opens"):
+                reason = f"store-key {spelled} --window --for '{example}'\n"
+                missing = purpose in (None, example)
+                assert missing or len(purpose.strip()) < 6 or purpose not in error
+                reason = reason if missing else "at most 200 plain characters"
+                assert (code, printed) == (1, "") and reason in error and error.count("\n") == 1
+                assert calls(home, "osascript") == before
+    for words in (["--for", "the", "made-up-value-1"], ["--for=made-up-value-1"], ["--for", "one", "--for", "two"]):
+        with when(f"a chat gives {words}, which is not one line in quotes"):
+            code, printed, error = chat_stores(home, "OTHER_KEY", "--window", *words, purpose=None)
+        with then("hub says how --for works, and no window opens"):
+            assert (code, printed) == (1, "") and "--for goes with --window and takes one line in quotes" in error
+            assert "made-up-value-1" not in error and calls(home, "osascript") == before
+    with when("a chat says what the key is for and forgets --window"):
+        code, _printed, error = chat_stores(home, "OTHER_KEY", "--for", PURPOSE)
+    with then("hub says that the two go together"):
+        assert code == 1 and "--for goes with --window" in error and calls(home, "osascript") == before
+    with when("the Mac has no osascript"):
+        os.unlink(os.path.join(home.root, "replay-bin", "osascript"))
+        code, _printed, error = chat_stores(home, "OTHER_KEY", "--window")
+    with then("hub gives the line for the Terminal"):
+        assert code == 1 and no_window in error and "Terminal: ~/.local/state/claude-hub/store-key OTHER_KEY\n" in error
+
+
+@pytest.mark.parametrize("home", ["macOS"], indirect=True)
+def test_no_window_stays_behind_when_store_key_is_stopped_and_two_at_once_overwrite_nothing(home):
+    with given("hub is installed"):
+        home.install()
+        go = os.path.join(home.root, "go")
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        with when(f"{number.name} reaches store-key alone while its window is open"):
+            in_window(home, "hangs")
+            process, window = open_window(home, lambda: start_in_chat(home, NAME, "--window"))
+            assert is_running(window)
+            process.send_signal(number)
+            answer = end_in_chat(home, process)
+        with then("the window is gone, and nothing was stored"):
+            assert answer == (130, "", "store-key: Stopped. Nothing was stored.\n")
+            assert not is_running(window) and items(home) == {}
+    with when("the user opens the window from a terminal and presses Control C there"):
+        terminal, window = open_window(home, lambda: Terminal(home, [program(home, "store-key"), NAME, "--window"]))
+        terminal.type("\x03")
+        code = terminal.end()
+    with then("the window is gone as well"):
+        assert code == 130 and "Nothing was stored." in terminal.shown and not is_running(window)
+
+    with when("a chat's window is open, and another chat and a terminal store the same names first"):
+        in_window(home, "types", "made-up-first", after=go)
+        first, _window = open_window(home, lambda: start_in_chat(home, NAME, "--window"))
+        other, _window = open_window(home, lambda: start_in_chat(home, "OTHER_KEY", "--window"))
+        in_window(home, "types", "made-up-second")
+        assert chat_stores(home, NAME, "--window")[0] == 0
+        assert store(home, "made-up-second", "OTHER_KEY")[0] == 0
+        open(go, "w").close()
+        answers = [end_in_chat(home, process) for process in (first, other)]
+    with then("the keys that came first stay, and the late windows say so"):
+        for name, (code, printed, error) in zip((NAME, "OTHER_KEY"), answers):
+            assert (code, printed) == (1, "") and f"holds another value for {name}" in error
+            assert held_key(home, name) == "made-up-second" and "made-up" not in error
+
+
+@pytest.mark.parametrize("home", ["Linux"], indirect=True)
+def test_a_linux_computer_gets_the_terminal_line_in_place_of_a_window(home):
+    with given("a stored key"):
+        home.install()
+        store(home, KEY)
+    for words in (["OTHER_KEY"], [NAME, "--replace"]):
+        with when(f"a chat and a user run store-key {words} with --window"):
+            terminal = Terminal(home, [program(home, "store-key"), *words, "--window"])
+            answers = [chat_stores(home, *words, "--window"), (terminal.end(), "", terminal.shown)]
+        with then("one line gives the command for the Terminal, and nothing opens or changes"):
+            for code, printed, error in answers:
+                assert (code, printed) == (1, "") and error.count("\n") == 1 and PROMPT not in error
+                assert f"Terminal: ~/.local/state/claude-hub/store-key {' '.join(words)}" in error
+            assert calls(home, "osascript") == [] and held_key(home) == KEY and len(items(home)) == 1
 
 
 def test_a_command_never_starts_when_its_key_can_not_be_read(home):
@@ -986,7 +1220,7 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
     with when("a chat reads the skill that came with the part"):
         with open(os.path.join(skill_folder(home), "SKILL.md"), encoding="utf-8") as handle:
             text = handle.read()
-        key_list, store_line, run, run_renamed, run_curl, remove_line = re.findall(r"```sh\n(.*)\n```", text)
+        key_list, store_line, window_line, run, run_renamed, run_curl, remove_line = re.findall(r"```sh\n(.*)\n```", text)
         mark = f"[{NAME} hidden]"
 
     def chat(command):
@@ -1005,6 +1239,11 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
         assert chat(key_list).stdout.startswith(f"{NAME}  stored ")
         again = Terminal(home, ["bash", "-c", store_line])
         assert again.end() == 1 and f"{store_line} --replace" in again.shown and f"`{store_line} --replace`" in text
+    with and_("the line for the window is the same one with --window and --for, and it knows the key is there or has no "
+              "window"):
+        assert window_line.startswith(f"{store_line} --window --for '") and "with `--replace` added" in text
+        assert "at least 180 seconds (180000 ms)" in text and "ask before you open it again" in text
+        assert {"macOS": "already stored", "Linux": "no window"}[home.system.name] in chat(window_line).stderr
     with and_("the script gets the key under its own name, or under the other one"):
         assert chat(run).stdout == f"today {mark} none\n" and chat(run_renamed).stdout == f"today none {mark}\n"
     with and_("curl gets it through the pipe as one header, and not in its words"):
@@ -1022,7 +1261,7 @@ def test_every_command_in_the_skill_works_as_the_skill_says(home):
         assert re.findall(r"(\w+ \w+) `[^`]*with-key \*", text) == ["Never propose"]
     with and_("the removal it shows is one that hub knows, and hub refuses it here, where no user asked"):
         assert set(re.findall(r"(?:`|hub_switch\.py )key (\w+)", text)) == {"list", "remove"}
-        assert set(re.findall(r"--\w+", text)) == {"--replace", "--words"}
+        assert set(re.findall(r"--\w+", text)) == {"--replace", "--window", "--for", "--words"}
         refused = chat(remove_line)
         assert f"key remove {NAME} --words " in remove_line and f'"Remove {NAME}"' in text
         assert refused.returncode == 1 and "Only the chat that speaks for the user" in refused.stderr

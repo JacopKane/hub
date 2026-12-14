@@ -36,6 +36,16 @@ window. With $HUB_FAKE_TOOLS/no-current-window there, iTerm has windows but no
 current window, so `set kept_window to current window` and `select
 kept_window` each stop the script unless a try holds them.
 
+A script with `display dialog` opens hub's window for a key. What the user does
+there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
+types, cancels, closes (the time limit, with text half typed), refuses (no
+window may open, as over SSH), dies (it ends with no output, as without a screen),
+breaks (its output ends in the middle), fails (exit 1 after a whole answer) or
+hangs. With after, the window answers once that file exists. The fake answers
+through the script's own `return` lines, with the one line break that the real
+osascript adds. An error the script does not catch goes to stderr with exit 1.
+window-pid beside window.json holds the fake's process id while it is open.
+
 security and secret-tool keep their items in $HUB_FAKE_KEYCHAIN/items.json,
 a folder outside the test home, so a test can search the whole home for a
 key. Their stdin is recorded without the value. A word in
@@ -128,6 +138,36 @@ if TOOL == "systemctl":
         sys.exit(0 if active else 3)
     save_state(state)
     sys.exit(0)
+
+if TOOL == "osascript" and "display dialog" in stdin:
+    KEYCHAIN = os.environ["HUB_FAKE_KEYCHAIN"]
+    with open(os.path.join(KEYCHAIN, "window.json")) as handle:
+        window = json.load(handle)
+    pid_path = os.path.join(KEYCHAIN, "window-pid")
+    with open(f"{pid_path}.{os.getpid()}", "w") as handle:
+        handle.write(str(os.getpid()))
+    os.rename(f"{pid_path}.{os.getpid()}", pid_path)
+    does, after = window["does"], window.get("after")
+    opened = time.monotonic()
+    while (does == "hangs" or (after and not os.path.exists(after))) and time.monotonic() < opened + 60:
+        time.sleep(0.01)
+    print(f"made up osascript noise with {window.get('text')}", file=sys.stderr)
+    if does == "dies":
+        sys.exit(134)
+    if does in ("cancels", "refuses"):
+        number, reason = {"cancels": (-128, "User canceled."), "refuses": (-1713, "No user interaction allowed.")}[does]
+        caught = re.search(r'on error number (\w+)\s+if \1 is (-\d+) then return "([^"]*)"\s+return "([^"]*)"\s+end try',
+                           stdin)
+        if not caught:
+            print(f"execution error: {reason} ({number})", file=sys.stderr)
+            sys.exit(1)
+        print(caught[3] if int(caught[2]) == number else caught[4])
+        sys.exit(0)
+    gave_up = re.search(r'if gave up of reply then return "([^"]*)"', stdin)
+    typed = re.search(r'return "([^"]*)" & text returned of reply', stdin)
+    sys.stdout.buffer.write((gave_up[1] if does == "closes" and gave_up else typed[1] + window["text"]).encode()
+                            + (b"" if does == "breaks" else b"\n"))
+    sys.exit(1 if does == "fails" else 0)
 
 if TOOL == "osascript":
     import subprocess
