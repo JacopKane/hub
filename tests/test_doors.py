@@ -610,7 +610,7 @@ def test_the_doctor_names_broken_links_the_cost_an_untested_version_and_disable_
         assert {"broken_link", "untested_version", "hooks_disabled"} <= kinds
         for problem in problems:
             assert "\n" not in problem["text"] and problem["text"] in text
-        assert "2.1.319" in text and link in text
+        assert "2.1.346" in text and link in text
     with and_("the text says hooks, slots and the band are quiet, while links, the switch skill and the web page still work"):
         line = [problem["text"] for problem in problems if problem["kind"] == "hooks_disabled"][0]
         for word in ("hooks", "slots", "band", "links", "switch skill", "web page"):

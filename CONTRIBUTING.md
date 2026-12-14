@@ -12,6 +12,12 @@ Run the scenarios. You need Python 3.13, pytest 9.2.0 and tmux.
 python3 -m pytest -q -p no:cacheprovider
 ```
 
+When you change the mod in `plugins/hub/mod`, or raise the Claude Code version in `plugins/hub/tested-versions.json`, run the mod's tests too. CI does not run them, because they need Claude Code.
+
+```sh
+claude plugin test plugins/hub
+```
+
 Then run the two checks the `privacy` job runs:
 
 ```sh
