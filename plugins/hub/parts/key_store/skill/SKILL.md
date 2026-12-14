@@ -27,9 +27,19 @@ Never ask for the value. Send the user one message with these three things:
 ~/.local/state/claude-hub/store-key WEATHER_API_KEY
 ```
 
-Do not run this line yourself, because it refuses to run in a chat. A name has only capital letters, digits and `_`. The prompt takes one line and shows nothing while the user pastes. A key file with several lines stays a file.
+Do not run this line yourself, because it refuses to run in a chat. On a Mac, also offer to open a window for the key, when the user sits at that Mac. Leave the offer out when they are away or on a phone, because the window opens on the Mac's screen. After their yes, run this yourself:
 
-To put a new value in the place of a stored one, the user runs `~/.local/state/claude-hub/store-key WEATHER_API_KEY --replace`. The old value is then gone, and hub keeps no copy.
+```sh
+~/.local/state/claude-hub/store-key WEATHER_API_KEY --window --for 'the weather script. Create it at weather.example/keys'
+```
+
+The window shows the line after `--for`, and the user may not see the chat behind it. So say there what the key is for and where to get it, in plain words. It takes one line of at most 200 plain characters, with no `"`, `\` or apostrophe.
+
+Only the user types in that window. The key goes straight to the keychain, and you see only "Stored WEATHER_API_KEY (39 characters)". The window closes by itself after 100 seconds, and a locked keychain can add a minute. So give the call at least 180 seconds (180000 ms). When nothing was stored, such as after a cancel or the time limit, tell the user why and ask before you open it again. When hub's message gives a line for the Terminal, send the user that line.
+
+A name has only capital letters, digits and `_`. The prompt and the window take one line and do not show the key. A key file with several lines stays a file.
+
+To put a new value in the place of a stored one, the user runs `~/.local/state/claude-hub/store-key WEATHER_API_KEY --replace`. The old value is then gone, and hub keeps no copy. With the window, the line is the one above with `--replace` added. Enter stores a new key there, but a replacement takes a click.
 
 Storing and replacing need the computer. Listing, using and removing keys also work while the user is on a phone, so until they are back, go on with the work that does not need the new key.
 

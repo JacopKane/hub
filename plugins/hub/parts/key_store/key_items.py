@@ -64,6 +64,7 @@ def run_tool(arguments, typed=None, errors=False):
 class Keychain:
     """The login keychain of macOS."""
     called, tool = "keychain", "security"
+    key_window = True  # store-key --window works here
     no_tool = "hub keeps keys in the macOS keychain, and this computer has no `security` command on its PATH."
     window = "If macOS shows a window, answer it on that Mac and run this again."
     unlock = "Unlock it in your own Terminal with `security unlock-keychain`, then run this again."
@@ -109,6 +110,7 @@ class Keychain:
 class Keyring:
     """The keyring of a Linux desktop. secret-tool exits 1 for each failure, so only its search tells them apart."""
     called, tool = "keyring", "secret-tool"
+    key_window = False
     no_tool = ("hub keeps keys in this computer's keyring, and there is no `secret-tool` command on its PATH. Install it "
                "with your package manager, as libsecret-tools on Debian and Ubuntu or libsecret on Fedora and Arch.")
     window = "If your desktop shows a window, answer it and run this again."
