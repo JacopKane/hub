@@ -15,7 +15,10 @@ import sys
 import time
 
 from chats import FAKES, SESSIONS, Chats
+from dialogs import prompt as prompt_in
 from steps import and_, given, then, when
+from test_restart import wait_for
+from test_restart_extras import world  # noqa: F401 (world is a fixture)
 
 CASK = "claude-code@latest"
 KEY = "CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE"
@@ -551,3 +554,49 @@ def test_a_brew_user_gets_claude_codes_own_upgrade_turned_on_and_every_way_out_p
         home.step("uninstall")
     with then("the user's earlier 0 is back"):
         assert settings()["env"] == {KEY: "0"}
+
+
+def test_a_restart_that_leaves_or_holds_a_chat_on_the_old_version_still_gets_a_notice_after_the_round(world):  # noqa: F811
+    home = world.home
+    link = os.path.join(home.root, "replay-bin", "claude")
+
+    def install_native(version):
+        """Claude Code at version from the native installer, with the claude on PATH pointed at it."""
+        binary = native_file(home, version)
+        os.makedirs(os.path.dirname(binary), exist_ok=True)
+        shutil.copy(os.path.join(FAKES, "claude_restart.py"), binary)
+        os.chmod(binary, 0o755)
+        os.unlink(link)
+        os.symlink(binary, link)
+
+    hang = os.path.join(world.chats, "update-hangs")
+    with given("Claude Code 2.1.319 runs WEB, API and DOCS. WEB gave no answer, API and DOCS answered ready, and API "
+               "has an open question"):
+        install_native("2.1.319")
+        for name in ("WEB", "API", "DOCS"):
+            world.start(name, "tmux")
+        for name in ("API", "DOCS"):
+            world.answer(name, "ready")
+        world.status("API", "waiting")
+        assert release_state(home)["seen"] == "2.1.319"
+    with when("a restart round upgrades to 2.1.320 and brings DOCS back"):
+        open(hang, "w").close()
+        begun = world.begin("--upgrade", "--wait", "0.1")
+        wait_for(lambda: [line for line in world.events() if line["event"] == "upgrade"], "the upgrade")
+        install_native("2.1.320")
+        os.unlink(hang)
+        _started, report, results = world.finish(begun)
+    with then("DOCS is back on the new version, WEB was left and API was held, and nothing was announced on the way"):
+        assert "Claude Code upgrade: 2.1.319 -> 2.1.320" in report, report
+        assert results["DOCS"] == "back" and results["API"].startswith("HELD"), results
+        assert results["WEB"] == "it did not answer ready", results
+        assert notes(home) == []
+    with when("DOCS takes its next prompt, and one more"):
+        wait_for(lambda: world.record("DOCS"), "DOCS's new record")
+        first = prompt_in(home, "Go on.", session=SESSIONS["DOCS"]).context
+        second = prompt_in(home, "Go on.", session=SESSIONS["DOCS"]).context
+    with then("it says once that the two chats still run an older version, and the version counts as seen"):
+        line = restart_text(home, "release_notice_many.md", version="2.1.320", count=2)
+        assert line in first, (first, release_state(home))
+        assert line not in second
+        assert (release_state(home)["seen"], release_state(home)["announced"]) == ("2.1.320", "2.1.320")

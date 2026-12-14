@@ -21,6 +21,11 @@ window next to the caller's pane, and in iTerm a new tab next to the caller's
 tab, both behind the tab the user has in front, so the view stays where it
 was. Anywhere else, or when no tab opens, it resumes in the background. It
 waits until the chat listing shows the chat and prints where to send the work.
+A chat that ran in the background before gets no flags there, since Claude Code
+would start a copy with a new session id. Without flags it wakes with the
+options Claude Code saved for it. When those skip permissions or can not be
+read, it gets flags that do not, and comes back as a copy. Resume waits for a
+copy and prints its session.
 A chat counts as running when a live row has its session, in the background
 too and under any name, or has its name. Resume starts nothing while the chat
 runs, while the chat listing fails, or while a restart or shutdown runs, so it
@@ -70,6 +75,7 @@ from hub.adapters import terminal  # noqa: E402
 SWITCH = "coordinator.resume_first"
 DAYS = closed_chats.DAYS
 CARRIED_MODES = ("acceptEdits", "plan", "auto")  # never bypassPermissions or dontAsk; default needs no flag
+SKIPS_PERMISSIONS = re.compile(r"bypassPermissions|dontAsk|skip-permissions")  # in any spelling of a saved option
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]+")
 LAUNCH_SECONDS = 30
 WAIT_SECONDS = 60  # HUB_CHATS_RESUME_WAIT may set another
@@ -139,6 +145,20 @@ def carried_flags(chat):
     return flags
 
 
+def background_flags(carried, row, restart):
+    """The flags for a resume in the background. row is the chat's ended background row, or None.
+
+    Such a chat gets none, so it wakes as itself with the options Claude Code saved for it. When those skip
+    permissions, a copy gets the other saved ones with the carried mode, or the default mode when none is carried."""
+    if row is None:
+        return carried
+    saved, unknown = restart.saved_flags(row.get("id") or row["sessionId"][:8])
+    if unknown is not None and not any(map(SKIPS_PERMISSIONS.search, saved + unknown)):
+        return []
+    kept = restart.set_flags(restart.without_mode(saved), {"model": "keep"} if "--model" in carried else {})
+    return kept + ([] if "--permission-mode" in carried else ["--permission-mode", "default"]) + carried
+
+
 def caller_location():
     """Where the caller runs: its tmux pane, its iTerm tab, or None."""
     if os.environ.get("TMUX") and os.environ.get("TMUX_PANE"):
@@ -157,28 +177,34 @@ def wait_seconds():
         return WAIT_SECONDS
 
 
-def launched(chat, flags):
-    """Start the chat next to the caller, else in the background. Returns a line saying why not, or None."""
+def launched(chat, tab_flags, flags, copy_note):
+    """Start the chat next to the caller with tab_flags, else in the background with flags. Returns (why not, the
+    copy's short id), each None when there is none. copy_note finds the id in what Claude Code prints when it starts
+    a copy."""
     location = caller_location()
-    row = {"kind": "interactive", "session": chat["session"], "name": chat["name"], "flags": flags,
+    row = {"kind": "interactive", "session": chat["session"], "name": chat["name"], "flags": tab_flags,
            "cwd": chat["cwd"]}
     if location and terminal.open_tab(location, sessions.resume_command(row)):
-        return None
+        return None, None
     try:
         result = subprocess.run(["claude", "--bg", "--resume", chat["session"], *flags], cwd=chat["cwd"],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=LAUNCH_SECONDS)
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                timeout=LAUNCH_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
-        return f"The background resume of {chat['name']} did not start ({type(error).__name__})."
+        return f"The background resume of {chat['name']} did not start ({type(error).__name__}).", None
     if result.returncode != 0:
-        return f"The background resume of {chat['name']} exited {result.returncode}."
-    return None
+        return f"The background resume of {chat['name']} exited {result.returncode}.", None
+    copied = copy_note.search(result.stdout + result.stderr)
+    return None, copied.group(1) if copied else None
 
 
-def running_chat(chat, rows):
-    """The chat's live copy with the address to send it work, or None: by its session first, then by its name."""
-    for live in sessions.live_rows_of(chat["session"], rows):
+def running_chat(chat, rows, copy=None):
+    """The live chat with the address to send it work, or None: by its session first, then by its name. With the
+    short id of a copy, only that copy counts."""
+    session = (sessions.copy_row(rows, copy) or {}).get("sessionId") if copy else chat["session"]
+    for live in sessions.live_rows_of(session, rows):
         return dict(live, address=live["address"] or live["name"] or live["session"])
-    return sessions.find_live(chat["name"], rows)
+    return None if copy else sessions.find_live(chat["name"], rows)
 
 
 def resume(session):
@@ -194,6 +220,13 @@ def resume(session):
     if not os.path.isdir(chat["cwd"]):
         print(f"The folder of {chat['name']}, {chat['cwd']}, is gone, so it was not resumed.", file=sys.stderr)
         return 1
+    # Held until the chat shows in the listing, so a second resume of it waits and then finds it running.
+    with files.locked(os.path.join(sessions.FOLDER, session + ".resume.lock")):
+        return brought_back(chat)
+
+
+def brought_back(chat):
+    """Start the chat unless it runs, and wait until the listing shows it. Returns the exit code."""
     restart, _ = restart_module()
     if restart_runs(restart):
         return refused("A restart or shutdown runs now, so nothing was started. Try again when it has ended.")
@@ -205,15 +238,20 @@ def resume(session):
     if live:
         print(f"{chat['name']} already runs. Send it the work with SendMessage to {live['address']}.")
         return 0
-    problem = launched(chat, carried_flags(chat))
+    ended = next((row for row in rows if isinstance(row, dict) and row.get("sessionId") == chat["session"]
+                  and row.get("kind") == "background"), None)
+    carried = carried_flags(chat)
+    problem, copy = launched(chat, carried, background_flags(carried, ended, restart), restart.COPY_NOTE)
     if problem:
         print(problem, file=sys.stderr)
         return 1
     end = time.time() + wait_seconds()
     while True:
-        live = running_chat(chat, sessions.listing(max_age=0))
+        live = running_chat(chat, sessions.listing(max_age=0), copy)
         if live:
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
+            if copy:
+                print(f"Claude Code started it as a copy with the session {live['session']}.")
             return 0
         if time.time() >= end:
             break
@@ -234,9 +272,8 @@ def restart_module():
 
 
 def restart_runs(restart):
-    """Whether a restart or shutdown runs now: its lock holds the pid of a live run."""
-    lock = (files.read_text(files.state_path(os.path.join(restart.FOLDER, "lock"))) or "").strip()
-    return lock.isdigit() and restart.runs(int(lock))
+    """Whether a restart or shutdown runs now."""
+    return restart.running_now() is not None
 
 
 def refused(line):
@@ -252,8 +289,9 @@ def restart_name(row):
 
 
 def same_name_rows(name, rows):
-    """Every row a restart limited to this name would pick, background chats too."""
-    return [row for row in rows if isinstance(row, dict) and row.get("sessionId")
+    """Every running chat's row a restart limited to this name would pick, background chats too. An ended background
+    chat stays in the listing with no pid, and does not count."""
+    return [row for row in rows if isinstance(row, dict) and row.get("sessionId") and row.get("pid")
             and sessions.same_name(restart_name(row), name)]
 
 
@@ -328,7 +366,7 @@ def named_session(chat, rows, verb="dispose"):
     """(session, refusal): a session id as it is, else the one live chat's session that has this name."""
     if rows is None or any(isinstance(row, dict) and row.get("sessionId") == chat for row in rows):
         return chat, None
-    found = sorted({row["sessionId"] for row in rows if isinstance(row, dict)
+    found = sorted({row["sessionId"] for row in rows if isinstance(row, dict) and row.get("pid")
                     and isinstance(row.get("sessionId"), str) and sessions.same_name(row.get("name"), chat)})
     if len(found) > 1:
         return None, (f"More than one live chat is named {chat}, so {verb} can not tell which one is meant. "

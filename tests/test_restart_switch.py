@@ -39,10 +39,10 @@ def resumed_session(world, started, session):
 
 
 def flags_of(args, session, name=None):
-    """The flags of a resume line, between the session (and -n name) and the prompt."""
+    """The flags of a resume line, between the session (and -n name) and the -- before the prompt."""
     start = 4 if name else 2
     assert args[:start] == (["--resume", session, "-n", name] if name else ["--resume", session])
-    return args[start:-1]
+    return args[start:args.index("--")]
 
 
 def idle_background(world, name):
@@ -73,7 +73,8 @@ def test_a_named_set_comes_back_on_the_new_model_effort_and_compaction_in_one_ro
         begun = world.begin(*switch, "--wait", "0.1")
         started, report, results = world.finish(begun)
     with then("all three are back in one round, each on the new model, effort and compaction"):
-        assert results == {"WEB": "back", "API": "back", "LOBBY": "back"}
+        assert {name: results[name] for name in ("WEB", "API")} == {"WEB": "back", "API": "back"}
+        assert results["LOBBY"].startswith("back as a copy with a new session id")
         resumed = resumed_args(world, started)
         assert flags_of(resumed["WEB"], SESSIONS["WEB"], "WEB") == ["--brief", *new]
         assert flags_of(resumed["API"], SESSIONS["API"], "API") == new
@@ -84,6 +85,17 @@ def test_a_named_set_comes_back_on_the_new_model_effort_and_compaction_in_one_ro
     with and_("the log and the report say which switch was asked"):
         assert "switch asked: model claude-opus-5-5, effort max, autocompact 500k" in run_log(begun)
         assert "Switch asked: model claude-opus-5-5, effort max, autocompact 500k." in report
+
+
+def test_a_switch_takes_the_model_ids_of_bedrock_and_vertex(world):
+    with given("WEB runs in tmux"):
+        world.start("WEB", "tmux", flags=("--model", "opus"))
+    for model in ("us.anthropic.claude-opus-4-8-v1:0", "claude-opus-4-8@20260101",
+                  "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/example[1m]"):
+        with when(f"a restart to {model} is planned"):
+            [row] = json.loads(world.restart("plan", "--json", "--model", model).stdout)
+        with then("WEB would come back on it"):
+            assert row["action"] == "restart" and row["flags"] == ["--model", model]
 
 
 def test_a_bad_or_forbidden_value_is_refused_before_any_chat_is_touched(world):
@@ -161,7 +173,7 @@ def test_a_switch_reports_what_it_could_not_change_and_leaves_the_calling_chat_a
     with when("HUB runs the switch"):
         started, report, results = world.run_to_end(*switch, "--caller", SESSIONS["HUB"], "--wait", "0.1")
     with then("WEB and LOBBY come back on fable at ultracode"):
-        assert results["WEB"] == "back" and results["LOBBY"] == "back"
+        assert results["WEB"] == "back" and results["LOBBY"].startswith("back as a copy with a new session id")
         resumed = resumed_args(world, started)
         assert flags_of(resumed["WEB"], SESSIONS["WEB"], "WEB") == ["--model", "fable", "--effort", "ultracode"]
         assert flags_of(resumed["LOBBY"], SESSIONS["LOBBY"]) == ["--model", "fable", "--effort", "ultracode"]

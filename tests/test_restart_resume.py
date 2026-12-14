@@ -21,14 +21,18 @@ terminal and scripted screen states and process rows, so the timing is exact.
 """
 import argparse
 import importlib.util
+import json
 import os
+import shlex
+import subprocess
+import sys
 
 import pytest
 
 from chats import SESSIONS
 from conftest import PLUGIN
 from steps import and_, given, then, when
-from test_restart import REAL_TMUX, World, run_log, wait_for  # noqa: F401
+from test_restart import REAL_TMUX, World, run_log, set_busy, wait_for  # noqa: F401
 
 RESTART_FILE = os.path.join(PLUGIN, "parts", "restart", "restart.py")
 IDLE = f"chat WEB\n\n{'-' * 30}\n❯ \n{'-' * 30}\n? for shortcuts\n"
@@ -53,6 +57,237 @@ def world(home, tmp_path):
 
 def closes(world):
     return [call for call in world.osascript_calls() if "close each_session" in call]
+
+
+def one_file(folder, name):
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_text("{}")
+    return str(path)
+
+
+def test_each_chat_comes_back_with_the_flags_it_was_started_with_and_the_prompt_as_one_argument(world, tmp_path):
+    spaced, second = one_file(tmp_path / "My Config", "mcp.json"), one_file(tmp_path / "other", "mcp.json")
+    hooks = json.dumps({"env": {"MODE": "two words"}, "disableAllHooks": True})
+    first_prompt = "fix the bug with --dangerously-skip-permissions"
+    flags = {
+        "WEB": ["--settings", hooks, "--tools", "", "--mcp-config", spaced, second],
+        "DOCS": ["--strict-mcp-config", "--setting-sources=user", "--append-system-prompt",
+                 "- never push\n- it's fine to commit", "--disallowedTools", "Bash(git push *)", "WebFetch"],
+        "API": ["--model", "opus", "--verbose", "--color-theme", "dark blue"],
+        "LOBBY": ["--deny-network", "--model", "opus"],
+    }
+    with given("WEB's last flag names two MCP files, one with a space in its path, DOCS was started with bans and "
+               "with a first prompt, API with a flag hub does not know, and LOBBY with a limit hub does not know"):
+        for name, words in flags.items():
+            prompt = ["--", first_prompt] if name == "DOCS" else []
+            world.start(name, flags=[shlex.quote(word) for word in words + prompt])
+            world.answer(name, "ready")
+        assert next(line["prompt"] for line in world.events() if line["name"] == "DOCS") == first_prompt
+    with and_("the record of WEB holds its arguments cut at each space, as an older hub wrote them on macOS"):
+        path = os.path.join(world.home.state, "sessions", SESSIONS["WEB"] + ".json")
+        with open(path) as handle:
+            record = json.load(handle)
+        with open(path, "w") as handle:
+            json.dump(dict(record, args=" ".join(record["args"]).split(" ")), handle)
+    with when("the restart is planned"):
+        rows = {row["name"]: row for row in json.loads(world.restart("plan", "--json").stdout)}
+        shown = world.restart("plan").stdout
+    with then("every value is whole, the plan names the flag API loses, and it shows no value in JSON"):
+        assert rows["WEB"]["flags"] == ["--settings", "{...}", *flags["WEB"][2:]]
+        assert rows["DOCS"]["flags"] == flags["DOCS"]
+        assert rows["API"]["flags"] == ["--model", "opus", "--verbose"]
+        api = next(line for line in shown.splitlines() if " API: " in line)
+        assert "does not come back with --color-theme" in api and "dark blue" not in api
+        assert "two words" not in shown and "--settings '{...}'" in shown
+    with and_("LOBBY is left running, because a restart would lift its limit"):
+        assert rows["LOBBY"]["action"] == "leave" and "--deny-network" in rows["LOBBY"]["why"]
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("the others come back at the first try, with their flags and the resume prompt as one argument"):
+        assert {name: results[name] for name in ("WEB", "DOCS", "API")} == dict.fromkeys(("WEB", "DOCS", "API"), "back")
+        events = world.events(started)
+        assert not [line for line in events if line["event"] == "resume-failed"]
+        for name in ("WEB", "DOCS", "API"):
+            resumed, = [line for line in events if line["event"] == "resume" and line["name"] == name]
+            assert resumed["args"][:-2] == ["--resume", SESSIONS[name], "-n", name,
+                                           *(flags["WEB"] if name == "WEB" else rows[name]["flags"])]
+            assert resumed["args"][-2] == "--" and resumed["args"][-1] == resumed["prompt"]
+            assert len(resumed["prompt"].split()) > 5 and first_prompt not in resumed["prompt"]
+    with and_("LOBBY was never stopped, and the report says why"):
+        assert not [line for line in events if line["name"] == "LOBBY"]
+        assert "--deny-network" in report
+    with when("a second plan is made"):
+        again = {row["name"]: row["flags"] for row in json.loads(world.restart("plan", "--json").stdout)}
+    with then("the flags are the same, and the prompt of the first resume is not among them"):
+        assert again == {name: rows[name]["flags"] for name in flags}
+
+
+def start_in_background(world, name, *flags):
+    world.home.run(["claude", "--bg", "--session-id", SESSIONS[name], "-n", name, *flags], cwd=world.home.work)
+    world.status(name, "idle")
+    wait_for(lambda: (world.row(name) or {}).get("status") == "idle", f"{name} to run in the background")
+    world.answer(name, "ready")
+
+
+def test_a_background_chat_keeps_its_session_unless_the_restart_changes_one_of_its_options(world):
+    saved = ["--model", "opus", "--permission-mode", "auto", "--disallowedTools", "Bash(git push *)", "WebFetch"]
+    with given("LOBBY runs in the background in auto mode with two banned tools, and API there with no flags"):
+        start_in_background(world, "LOBBY", *saved)
+        start_in_background(world, "API")
+    for asked in ((), ("--auto", "--only", "LOBBY", "--model", "opus"), ("--only", "LOBBY", "--model", "keep")):
+        with when(f"a restart runs with {' '.join(asked) or 'no options'}, which changes nothing of LOBBY"):
+            old = world.row("LOBBY")["pid"]
+            world.answer("LOBBY", "ready")
+            started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1", *asked)
+        with then("it is resumed without flags, so the same session wakes with its saved options"):
+            assert results["LOBBY"] == "back"
+            resumed, = [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "LOBBY"]
+            assert resumed["args"][:3] == ["--resume", SESSIONS["LOBBY"], "--"]
+            assert world.row("LOBBY")["pid"] not in (None, old)
+    with and_("the first restart, of every chat, brought API back the same way"):
+        assert world.row("API")["pid"] and "copy" not in world.restart("plan").stdout
+    with when("a restart moves both to another model"):
+        switch = ("--no-upgrade", "--model", "claude-opus-5-5")
+        world.answer("LOBBY", "ready")
+        world.answer("API", "ready")
+        shown = world.restart("plan", *switch).stdout
+        started, report, results = world.run_to_end("--wait", "0.1", *switch)
+    with then("each comes back as a copy, LOBBY's with all its saved options, and the plan and report say so"):
+        resumed = {line["name"]: line for line in world.events(started) if line["event"] == "resume"}
+        kept = [word for word in saved if word not in ("--model", "opus")]
+        assert resumed["LOBBY"]["args"][2:-2] == [*kept, "--model", "claude-opus-5-5"]
+        assert resumed["API"]["args"][2:-2] == ["--model", "claude-opus-5-5"]
+        assert shown.count("comes back as a copy with a new session id") == 2
+        for name in ("LOBBY", "API"):
+            assert resumed[name]["session"] != SESSIONS[name]
+            assert f"back as a copy with a new session id ({resumed[name]['session'][-8:]})" in results[name]
+            assert "keeps its own saved options, so the flags you passed started a copy" in results[name]
+            assert results[name] in report
+
+
+def test_new_flags_wait_when_the_options_saved_for_a_background_chat_can_not_be_read(world):
+    with given("LOBBY runs in the background with a banned tool"):
+        start_in_background(world, "LOBBY", "--disallowedTools", "WebFetch")
+        path = os.path.join(world.home.root, ".claude", "jobs", SESSIONS["LOBBY"][-8:], "state.json")
+    for state, words in {"damaged": "{", "not a list of words": '{"respawnFlags": "--disallowedTools WebFetch"}',
+                         "gone": None}.items():
+        with when(f"the file with its saved options is {state}"):
+            if words is None:
+                os.unlink(path)
+            else:
+                with open(path, "w") as handle:
+                    handle.write(words)
+        with then("a plain restart still brings it back, and one with a new model leaves it running and says why"):
+            plain, = json.loads(world.restart("plan", "--json").stdout)
+            switched, = json.loads(world.restart("plan", "--json", "--model", "fable").stdout)
+            assert (plain["action"], plain["flags"]) == ("restart", [])
+            assert switched["action"] == "leave" and "could not be read" in switched["why"], state
+
+
+def test_a_background_chat_is_not_started_twice_while_the_chat_listing_fails(world, monkeypatch, tmp_path):
+    with given("LOBBY, in the background, is stopped, the restart waits on busy WEB, and the listing starts to fail"):
+        start_in_background(world, "LOBBY")
+        world.start("WEB", "tmux")
+        set_busy(world, "WEB")
+        world.answer("LOBBY", "ready")
+        world.answer("WEB", "ready")
+        begun = world.begin("--upgrade", "--wait", "0.2")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun) and not world.row("LOBBY"), "LOBBY to be stopped")
+        open(os.path.join(world.chats, "listing-fails"), "w").close()
+    with when("LOBBY's turn to be resumed comes"):
+        started, report, results = world.finish(begun)
+    with then("nothing was started, and the result says why and gives the command"):
+        assert not [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "LOBBY"]
+        assert results["LOBBY"].startswith("NOT BACK") and f"--resume {SESSIONS['LOBBY']}" in results["LOBBY"]
+        assert "the chat listing (claude agents --json) failed" in results["LOBBY"]
+
+    with given("a listing that fails twice and then shows that the user resumed the chat"):
+        started_by_hub, looks = [], []
+
+        def row_now(row):
+            looks.append(row)
+            run.listing_failed = len(looks) < 3
+            return None if run.listing_failed else {"pid": 222, "name": "WEB"}
+
+        restart, run = make_run(monkeypatch, tmp_path, row_now=row_now)
+        monkeypatch.setattr(restart, "call", lambda words, cwd=None: started_by_hub.append(words) or (0, ""))
+    with then("hub looks again, finds it and starts nothing"):
+        assert run.resume_once(a_row(kind="background"), "") == "back, resumed by hand"
+        assert started_by_hub == []
+
+
+def test_a_flag_value_in_json_is_written_only_to_the_file_the_user_alone_can_read(world):
+    hooks = json.dumps({"env": {"MADE_UP_VALUE": "only-in-one-file"}})
+    with given("WEB was started with settings in JSON, its resume will fail, and it answered ready"):
+        world.home.env.update(HUB_RESTART_RESUME_WAIT="2", HUB_RESTART_RESUME_IDLE_WAIT="3")
+        world.start("WEB", flags=["--settings", shlex.quote(hooks)])
+        world.status("WEB", "", ".resume-fails")
+        world.answer("WEB", "ready")
+    with when("the restart runs and WEB does not come back"):
+        begun = world.begin("--no-upgrade", "--wait", "0.1")
+        started, report, results = world.finish(begun)
+    with then("stopped.json holds the whole command and only the user can read it"):
+        folder = next(where for where, _folders, names in os.walk(os.path.join(world.home.state, "restart"))
+                      if "stopped.json" in names)
+        path = os.path.join(folder, "stopped.json")
+        with open(path) as handle:
+            assert hooks in shlex.split(json.load(handle)["WEB"])
+        assert os.stat(path).st_mode & 0o777 == 0o600
+    with and_("the log, the report and the result name that file and hold no value"):
+        assert results["WEB"].startswith("NOT BACK") and f"the command under WEB in {path}" in results["WEB"]
+        assert path in report
+        for name in os.listdir(folder):
+            # WEB-screen.txt is the screen as it was, where the command that started WEB was typed
+            if name not in ("stopped.json", "WEB-screen.txt") and os.path.isfile(os.path.join(folder, name)):
+                with open(os.path.join(folder, name), errors="replace") as handle:
+                    assert "only-in-one-file" not in handle.read(), name
+
+
+def test_flags_are_read_as_claude_code_reads_them():
+    restart = load()
+    cases = {
+        "a joined value takes no word after it": (["--disallowedTools=Bash", "fix it"], ["--disallowedTools=Bash"], []),
+        "one value is taken even when it starts with a dash": (
+            ["--append-system-prompt", "--model is a word here", "--effort", "high"],
+            ["--append-system-prompt", "--model is a word here", "--effort", "high"], []),
+        "an optional value": (["--debug", "hooks,mcp", "--debug", "--ide"], ["--debug", "hooks,mcp", "--debug", "--ide"],
+                              []),
+        "what opens a session or runs once stays away": (
+            ["--print", "--resume", "old", "--continue", "--session-id", "x", "--fork-session", "--bg", "--from-pr",
+             "12", "--worktree", "--file", "a:b", "c:d", "--effort", "low", "first prompt"], ["--effort", "low"], []),
+        "nothing after -- is a flag": (["--brief", "--", "--verbose"], ["--brief"], []),
+        "unknown flags are named": (["--shiny=yes", "--max-hosts", "3", "--chrome"], ["--chrome"],
+                                    ["--shiny", "--max-hosts"]),
+    }
+    for name, (words, kept, unknown) in cases.items():
+        assert restart.split_flags(["claude", *words]) == (kept, unknown), name
+    for flag, held in {"--shiny": False, "--theme": False, "--max-hosts": True, "--no-network": True,
+                       "--read-only": True, "--sandbox-mode": True}.items():
+        assert bool(restart.flags_problem([], [flag])) is held, flag
+    assert "can not be typed" in restart.flags_problem(["--append-system-prompt", "a\tb"], [])
+    assert "too long" in restart.flags_problem(["--append-system-prompt", "a" * 9000], [])
+    assert restart.flags_problem(["--append-system-prompt", "a\nb"], []) is None
+
+
+def test_the_arguments_of_a_process_are_whole_and_its_environment_is_never_among_them(monkeypatch):
+    sessions = load().sessions
+    words = ["-c", "import time; time.sleep(60)", "a b", "", "{\"k\": \"v w\"}", "two\nlines", ""]
+    process = subprocess.Popen([sys.executable, "-I", *words], env={"MADE_UP_VALUE": "never-read"})
+    nameless = subprocess.Popen(["", "-I", *words], executable=sys.executable, env={"MADE_UP_VALUE": "never-read"},
+                                cwd="/")  # with a folder Python forks, and posix_spawn refuses an empty name
+    try:
+        info = wait_for(lambda: (found := sessions.process_info(process.pid)) and found["args"][1:] == ["-I", *words]
+                        and found, "the process to run its own program")
+        assert "never-read" not in json.dumps(info)
+        assert "never-read" not in json.dumps(sessions.process_info(nameless.pid))
+        if sys.platform == "darwin":
+            monkeypatch.setattr(sessions, "_darwin_args", lambda pid: None)
+            assert sessions.process_info(process.pid)["args"][1:3] == ["-I", "-c"]
+    finally:
+        for started in (process, nameless):
+            started.kill()
+            started.wait()
 
 
 def test_a_non_caller_chats_failed_resume_closes_its_tab_so_no_bare_shell_is_left(world):
@@ -102,6 +337,9 @@ class StubTerminal:
         self.typed.append(text)
         return True
 
+    def press(self, _location, _key):
+        return True
+
     def close(self, location, tty):
         self.calls.append("close")
         self.closed.append((location, tty))
@@ -143,6 +381,29 @@ def test_the_upgrade_resume_wait_is_double_the_normal_one(monkeypatch, tmp_path)
         assert upgrading.resume_wait() == 0.2
 
 
+def test_a_chat_the_user_resumed_in_another_tab_is_not_started_a_second_time(monkeypatch, tmp_path):
+    with given("a stopped chat that already runs again under a new process"):
+        terminal = StubTerminal()
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: {"pid": 222, "name": "WEB"})
+        row = a_row()
+        run.stopped[row["session"]] = row
+    with when("its turn to be resumed comes"):
+        result = run.resume_once(row, "")
+    with then("nothing is typed in its old tab, and it no longer counts as stopped"):
+        assert result == "back, resumed by hand" and terminal.typed == []
+        assert run.stopped == {}
+
+
+def test_a_dead_background_row_is_not_the_chat_coming_back(monkeypatch, tmp_path):
+    with given("a background chat whose old entry, with no pid, is all the listing shows"):
+        restart, run = make_run(monkeypatch, tmp_path, row_now=lambda row: {"name": "WEB", "state": "blocked"})
+        monkeypatch.setattr(restart, "call", lambda words, cwd=None: (0, ""))
+    with when("it is resumed"):
+        result = run.resume_once({**a_row(), "kind": "background"}, "")
+    with then("it is reported as not back"):
+        assert result.startswith("NOT BACK")
+
+
 def test_the_resume_is_typed_only_once_the_tab_is_at_an_idle_prompt(monkeypatch, tmp_path):
     with given("a tab that is still printing the exit line for its first few reads, then reaches an idle prompt"):
         reads = {"count": 0}
@@ -153,7 +414,7 @@ def test_the_resume_is_typed_only_once_the_tab_is_at_an_idle_prompt(monkeypatch,
 
         terminal = StubTerminal(screens=screen)
         restart, run = make_run(monkeypatch, tmp_path, terminal=terminal,
-                                row_now=lambda row: {"pid": 222, "name": "WEB"})
+                                row_now=lambda row: {"pid": 222 if terminal.typed else 111, "name": "WEB"})
     with when("the chat is resumed"):
         result = run.resume_once(a_row(), "")
     with then("the resume is typed once, only after the busy screens were read and an idle prompt was seen"):
@@ -214,7 +475,7 @@ def test_a_tab_with_another_program_in_front_is_left_open_after_a_failed_resume(
         terminal = StubTerminal()
         restart, run = make_run(monkeypatch, tmp_path, terminal=terminal,
                                 row_now=lambda row: {"pid": 111, "name": "WEB"},
-                                front=["/usr/bin/vim", "notes.txt"])
+                                front=lambda row: ["/usr/bin/vim", "notes.txt"] if len(terminal.typed) >= 2 else None)
     with when("the chat is resumed"):
         result = run.resume_once(a_row(), "")
     with then("its tab is left open, named with the program that runs in front, and no close was sent"):

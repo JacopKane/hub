@@ -176,6 +176,11 @@ def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_
         quiet = home.step_from_mod("alarm", "coordinator-check")
     with then("nothing is raised"):
         assert quiet.stdout == "" and block(home)["rows"] == []
+    with when("the chat listing fails while HUB runs"):
+        chats.set_listing([chats.row("HUB", pid=hub.pid)], exit_code=1)
+        unknown = home.step_from_mod("alarm", "coordinator-check")
+    with then("nothing is raised, because hub can not tell whether HUB runs"):
+        assert unknown.stdout == "" and block(home)["rows"] == []
     with when("HUB is gone from the chat listing and WEB runs the check twice"):
         chats.set_listing([chats.row("WEB", pid=others["WEB"].pid)])
         first = home.step_from_mod("alarm", "coordinator-check")
@@ -187,6 +192,11 @@ def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_
         assert os.stat(store_path(home)).st_mtime_ns == mtime
         [row] = block(home)["rows"]
         assert (row["id"], row["level"]) == ("coordinator:down", "error")
+    with when("the chat listing fails while the alarm shows"):
+        chats.set_listing([chats.row("WEB", pid=others["WEB"].pid)], exit_code=1)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the alarm stays"):
+        assert [row["id"] for row in block(home)["rows"]] == ["coordinator:down"]
     with when("HUB is back and its chat runs the check"):
         chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=others["WEB"].pid)])
         home.step_from_mod("alarm", "coordinator-check")

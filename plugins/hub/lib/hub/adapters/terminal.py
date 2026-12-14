@@ -207,7 +207,20 @@ def _iterm(session, action):
     return bool(result) and result.returncode == 0 and result.stdout.strip() == "OK"
 
 
-KEYS = {"enter": ("Enter", 13), "esc": ("Escape", 27), "backspace": ("BSpace", 127)}
+KEYS = {"enter": ("Enter", 13), "esc": ("Escape", 27), "backspace": ("BSpace", 127),
+        "clear-line": ("C-u", 21)}
+
+
+def _leave_tmux_mode(server, pane):
+    """Bring a scrolled pane back to its program, since a pane in copy mode or another tmux mode takes no typed text.
+    Returns False when the pane is still in a mode."""
+    for leave in (("send-keys", "-t", pane, "-X", "cancel"), ("copy-mode", "-q", "-t", pane), None):
+        mode = _tmux(server, "display-message", "-p", "-t", pane, "#{pane_in_mode}")
+        if mode is None or mode.returncode != 0 or mode.stdout.strip() in ("", "0"):
+            return True  # a pane that is gone is told by the typing itself
+        if leave:
+            _tmux(server, *leave)
+    return False
 
 
 def type_into(location, text, enter=True):
@@ -220,6 +233,8 @@ def type_into(location, text, enter=True):
         return False
     if location["kind"] == "tmux":
         server, pane = location.get("server"), location["pane"]
+        if not _leave_tmux_mode(server, pane):
+            return False
         typed = _tmux(server, "send-keys", "-t", pane, "-l", text) if text else _tmux(server, "has-session",
                                                                                          "-t", pane)
         if typed is None or typed.returncode != 0:
@@ -277,11 +292,13 @@ def notify(title, text):
 
 
 def press(location, key):
-    """Press enter, esc or backspace at the location. Returns whether it was sent."""
+    """Press one of KEYS at the location. Returns whether it was sent."""
     if not location or key not in KEYS:
         return False
     tmux_key, code = KEYS[key]
     if location["kind"] == "tmux":
+        if not _leave_tmux_mode(location.get("server"), location["pane"]):
+            return False
         sent = _tmux(location.get("server"), "send-keys", "-t", location["pane"], tmux_key)
         return bool(sent) and sent.returncode == 0
     if location["kind"] == "iterm":

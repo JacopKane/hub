@@ -463,13 +463,16 @@ def coordinator_down_text(jobs):
 def coordinator_check(flags):
     """Raise the no-coordinator alarm when the coordinator part runs, no coordinator chat does and jobs wait, and
     clear it otherwise. Returns the alarm's text when this call raised it anew, so the calling chat tells the owner
-    once, or None."""
-    from . import mail
+    once, or None. When the chat listing fails, nobody can tell whether the coordinator runs, so nothing changes."""
+    from . import mail, sessions
 
     # The coordinator chat's mod stamps its heartbeat here, and the folder otherwise exists only after a store.
     os.makedirs(os.path.dirname(heartbeat_path()), exist_ok=True)
     jobs = waiting_jobs() if flags.get("coordinator.schedule", {}).get("runs") else 0
-    if jobs == 0 or mail.coordinator_running(flags):
+    rows = sessions.listing() if jobs else []
+    if rows is None:
+        return None
+    if jobs == 0 or mail.coordinator_running(flags, rows):
         clear_alarm(COORDINATOR_DOWN_ID)
         return None
     text = coordinator_down_text(jobs)

@@ -37,6 +37,7 @@ COMPACT_LINES = 2000  # fires.jsonl is rewritten past this many lines
 KEEP_DAYS = 60  # days of fires a rewrite keeps
 TITLE_CELLS = 80  # the longest job title, so alarms and the start line can show it whole
 WORK_CELLS = 1000  # the longest work, so the owner reads all of it in the add dialog
+DEADLINE_CELLS = 80  # the longest deadline, which the add dialog and the late note show whole
 FIRE_STAMP = "%Y%m%d%H%M"
 ALARM_PREFIX = "schedule:"
 PRE_START = ("claimed", "live", "resuming", "taken", "delivered", "waiting")
@@ -266,7 +267,7 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", str(title).lower()).strip("-")[:30].strip("-") or "job"
 
 
-def job_problem(title, target, work):
+def job_problem(title, target, work, deadline=""):
     """Why a job's words can not be proposed, or None. Each is one clean line already."""
     if not title:
         return "a job needs a title"
@@ -278,6 +279,8 @@ def job_problem(title, target, work):
         return f"a job's title is at most {TITLE_CELLS} characters"
     if len(work) > WORK_CELLS:
         return f"a job's work is at most {WORK_CELLS} characters, so the owner can read all of it in the dialog"
+    if len(deadline) > DEADLINE_CELLS:
+        return f"a job's deadline is at most {DEADLINE_CELLS} characters"
     return None
 
 
@@ -345,8 +348,10 @@ def ready_to_hand_out(fire, now):
 
 
 def handed_out(fire, event, session, caller, now):
+    """The fire as taken by this chat, and the send. Only the chat hub reopened for it still counts as reopened."""
     attempt = fire["attempt"] + 1
-    record = dict(fire, state="taken", attempt=attempt, session=session, next_try=None,
+    reopened = bool(fire.get("reopened")) and session == fire.get("session")
+    record = dict(fire, state="taken", attempt=attempt, session=session, reopened=reopened, next_try=None,
                   lease={"session": caller, "until": now + LEASE})
     text = say("schedule_work", fire=fire["id"], title=event["title"], attempt=attempt, work=event["work"])
     return record, {"fire": fire["id"], "attempt": attempt, "session": session, "text": text}
@@ -404,10 +409,18 @@ def note_for(fire, event, zone=""):
     return say("schedule_note_title"), body
 
 
-def worker_result(code, error_text):
-    """The fire state a resume worker writes from `chats resume`'s exit code and its error lines."""
+def worker_result(code, error_text, output=""):
+    """The fire state a resume worker writes from `chats resume`'s exit code, its error lines and its answer.
+
+    The chat counts as reopened by hub only when that resume launched it, not when it already ran. A resume that
+    started nothing because a restart ran or the chat listing failed is tried again at the next take. When Claude
+    Code started a copy of the chat, the fire goes on with the copy's session."""
     if code == 0:
-        return {"state": "live"}
+        copied = re.search(r"as a copy with the session ([\w-]+)", output)
+        return dict({"state": "live", "reopened": " is back. Send it the work" in output},
+                    **({"session": copied.group(1)} if copied else {}))
+    if "A restart or shutdown runs now" in error_text or "could not read the chat listing" in error_text:
+        return {"state": "claimed"}
     reasons = (("is gone", "folder_gone"), ("No named chat", "not_found"), ("did not show", "never_showed"))
     reason = next((name for words, name in reasons if words in error_text), "launch_failed")
     return {"state": "unreachable", "reason": reason, "noted": False}

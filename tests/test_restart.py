@@ -12,9 +12,11 @@ in tests/fakes/os_tools.py, whose sessions are panes of a second private
 tmux server, because driving the real app is unsafe. No real chat, terminal
 or tmux session is touched.
 """
+import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -274,6 +276,15 @@ def world(home, tmp_path):
     made = World(home, tmp_path)
     yield made
     made.close()
+
+
+def load_restart():
+    """restart.py itself, for the checks that only read text."""
+    path = os.path.join(REPO, "plugins", "hub", "parts", "restart", "restart.py")
+    spec = importlib.util.spec_from_file_location("hub_restart_text_checks", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def steps_of(events, names):
@@ -1149,9 +1160,9 @@ def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(
         wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
         world.type("HUB", "/exit")
         wait_for(lambda: not world.row("HUB"), "HUB to exit")
-        world.type("HUB", "sleep 120")
+        world.type("HUB", "cat - made-up-password")
         server, pane, _tty = world.panes["HUB"]
-        wait_for(lambda: world.tmux(server, "display-message", "-p", "-t", pane, "#{pane_current_command}") == "sleep",
+        wait_for(lambda: world.tmux(server, "display-message", "-p", "-t", pane, "#{pane_current_command}") == "cat",
                  "the command to run in HUB's tab")
         world.status("WEB", "idle")
     with when("the run ends"):
@@ -1160,6 +1171,9 @@ def test_the_calling_chat_is_not_typed_into_when_something_else_runs_in_its_tab(
         assert results["HUB"].startswith("NOT RESUMED") and f"claude --resume {SESSIONS['HUB']}" in results["HUB"]
         assert results["HUB"] in report
         assert "claude --resume" not in world.screen("HUB")
+    with and_("the log names the command, but not its arguments, which can hold a password"):
+        assert "not typed, cat runs in its tab" in run_log(begun)
+        assert "made-up-password" not in run_log(begun) + report + json.dumps(results)
         assert "resume" not in touched(world, "HUB")
 
 
@@ -1487,6 +1501,239 @@ def test_a_shutdown_keeps_a_tab_open_while_a_job_its_shell_started_still_runs_th
         assert not world.tab_open("DOCS")
 
 
+def test_a_shutdown_looks_again_before_it_calls_a_short_command_of_the_shell_a_job(world):
+    world.home.env["HUB_RESTART_CLOSE_WAIT"] = "4"
+    with given("WEB's shell runs one short command as it shows its prompt again after the chat, and DOCS's shell "
+               "left a job that starts one short command after another"):
+        world.start("WEB", "tmux", after="; sleep 1.5 &")
+        world.start("DOCS", "tmux",
+                    before=f"(while :; do sleep 0.3; done) & echo $! >> {world.leftover_pids}; ")
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready", "--for", "shutdown")
+    with when("the shutdown runs"):
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("WEB's tab is closed once that command has ended"):
+        assert results["WEB"] == "stopped, not resumed; its tab was closed"
+        assert not world.tab_open("WEB")
+    with and_("DOCS's tab is left open, so its job keeps running"):
+        assert results["DOCS"] == ("stopped, not resumed; its tab was left open, because a job started from its "
+                                   "shell still runs there (sleep)")
+        assert world.tab_open("DOCS") and not has_ended(leftover_pids(world, 1)[0])
+
+
+def test_a_reply_under_an_old_band_title_shows_that_the_turn_goes_on(world):
+    with given("WEB and API released their running shells, and an old band title stands above the done line of each"):
+        for name in ("WEB", "API"):
+            world.status(name, "3 shells", ".own-work")
+            world.status(name, "", ".old-band")
+            world.start(name, "tmux")
+            wait_for(lambda name=name: (world.row(name) or {}).get("status") == "busy", f"{name} to be listed busy")
+    with and_("WEB wakes up while /exit is typed, with a reply that streams with no spinner"):
+        world.status("WEB", "● The build is done.", ".wakes")
+        web_pid = world.record("WEB")["pid"]
+    with when("both answer ready and the restart runs"):
+        for name in ("WEB", "API"):
+            world.answer(name, "ready", "--jobs-may-stop")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("WEB got no Return, and /exit was taken back"):
+        assert results["WEB"].startswith("HELD") and "(busy); /exit was taken back" in results["WEB"], results
+        assert touched(world, "WEB") == [] and world.record("WEB")["pid"] == web_pid
+    with and_("API, whose turn is over, is restarted"):
+        assert results["API"] == "back" and touched(world, "API") == ["stop", "resume"]
+
+
+def test_the_shell_commands_that_leave_a_shell_behind_are_told_from_those_that_do_not():
+    restart = load_restart()
+    stays = ["zsh", "bash --login", "bash --rcfile x", "bash -o pipefail", "bash wrapper.sh -c",
+             "sh -c claude; exec zsh", "sh -c claude; ${SHELL:-zsh}", 'sh -c claude; exec "${SHELL:-/bin/zsh}" -l',
+             "sh -c claude; exec env zsh", "sh -c claude; exec /usr/bin/env TERM=dumb zsh -l",
+             "sh -c claude; bash --rcfile x", "bash -o pipefail -c claude && exec bash -o vi -i"]
+    ends = ["sh -c claude", "bash -o pipefail -c claude", "bash -euo pipefail -c claude", "bash -euxc claude",
+            "bash --rcfile x -c claude", "bash +e -c claude", "sh -c claude; ${SHELL:+true}",
+            "sh -c claude; ${SHELL:-true}", "sh -c claude; exec env zsh -c true", "sh -c claude; env true",
+            "sh -c claude; bash --rcfile x script", "sh -c claude; bash -o pipefail -c true"]
+    with given("the command lines of shells a chat can have above it"):
+        found = {line: restart.runs_one_command({"args": line.split()}) for line in stays + ends}
+    with then("each one that leaves a shell in the tab counts as a shell that stays"):
+        assert [line for line in stays if found[line]] == []
+    with and_("each one that ends with its command does not, so its chat is held"):
+        assert [line for line in ends if not found[line]] == []
+
+
+def test_what_the_user_does_in_a_tab_while_its_chat_is_down_never_gets_the_resume_line(world):
+    got = os.path.join(world.home.root, "got.txt")
+    with given("four chats are ready, and WEB, the last one, is still busy"):
+        world.start("API", "tmux", after=f"; cat - made-up-password > {got}")
+        for name in ("DOCS", "MAIL", "WEB"):
+            world.start(name, "tmux")
+        set_busy(world, "WEB")
+        for name in ("API", "DOCS", "MAIL", "WEB"):
+            world.answer(name, "ready")
+    with when("the restart has stopped the other three and waits on WEB"):
+        begun = world.begin("--upgrade", "--wait", "1")
+        wait_for(lambda: not any(world.row(name) for name in ("API", "DOCS", "MAIL")), "the three chats to exit")
+    with and_("a program runs in API's tab, DOCS's prompt holds half a line, and MAIL's pane is scrolled"):
+        world.type("DOCS", "echo half", enter=False)
+        server, pane, _tty = world.panes["MAIL"]
+        world.tmux(server, "copy-mode", "-t", pane)
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    with then("nothing is typed into API's program, and the report gives the resume command"):
+        assert open(got).read() == ""
+        assert results["API"].startswith("NOT BACK"), results
+        assert "another program runs in its tab (cat)" in results["API"] and "--resume" in results["API"]
+        assert "made-up-password" not in run_log(begun) + report + json.dumps(results)
+        assert world.tab_open("API")
+    with and_("DOCS and MAIL come back in their own tabs"):
+        assert (results["DOCS"], results["MAIL"], results["WEB"]) == ("back", "back", "back")
+        assert world.row("DOCS") and world.row("MAIL")
+
+
+def test_a_chat_is_not_taken_for_gone_because_the_chat_listing_failed(world):
+    with given("WEB is ready but busy, so the restart waits on it"):
+        world.start("WEB", "tmux")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready")
+        begun = world.begin("--no-upgrade", "--wait", "1")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+    with when("the listing fails for a while, and then works again and shows WEB idle"):
+        fails = os.path.join(world.chats, "listing-fails")
+        open(fails, "w").close()
+        ended = os.path.join(os.path.dirname(begun[1]), "result.json")
+        wait_for(lambda: "the chat listing" in run_log(begun) or os.path.exists(ended), "the run to see it")
+        world.status("WEB", "idle")
+        os.unlink(fails)
+        started, report, results = world.finish(begun)
+    with then("WEB was waited on and restarted"):
+        assert results["WEB"] == "back", results
+
+
+def test_two_chats_with_the_same_name_each_keep_their_own_result_and_files(world):
+    with given("two chats named WEB, and only the first one said it is ready"):
+        first = world.start("WEB", "tmux", flags=("--settings", shlex.quote('{"a": "b c"}')))
+        second = first.replace("00000000", "11111111", 1)
+        world.open_pane("the other WEB", "tmux")
+        world.type("the other WEB", f"cd {world.home.work} && claude --session-id {second} -n WEB")
+        wait_for(lambda: os.path.exists(os.path.join(world.chats, "rows", second + ".json")), "the second WEB to run")
+        world.answer("WEB", "ready")
+    with when("the restart runs"):
+        begun = world.begin("--no-upgrade", "--wait", "0.05")
+        started, report, results = world.finish(begun)
+    with then("each has its own result, named with the start of its session id"):
+        assert set(results) == {"WEB-" + first[:8], "WEB-" + second[:8]}, results
+        assert results["WEB-" + first[:8]] == "back" and results["WEB-" + second[:8]] != "back"
+        assert "WEB-" + second[:8] + " (interactive)" in report
+    with when("the run's stopped list still names the first one, which is back"):
+        with open(os.path.join(os.path.dirname(begun[1]), "stopped.json"), "w") as handle:
+            json.dump({"WEB-" + first[:8]: "claude --resume " + first}, handle)
+    with then("the doctor does not call it down"):
+        assert not [line for line in restart_lines(world) if "did not bring" in line]
+    with when("both are ready in a restart with an upgrade, the first does not come back, and the second holds text"):
+        world.home.env.update(HUB_RESTART_RESUME_WAIT="1", HUB_RESTART_RESUME_IDLE_WAIT="3")
+        world.status("WEB", "", ".resume-fails")
+        world.type("the other WEB", "half a line", enter=False)
+        world.answer("WEB", "ready")
+        world.restart("ready", "--session", second)
+        begun = world.begin("--upgrade", "--wait", "0.05")
+        started, report, results = world.finish(begun)
+    with then("the first one's result names its own entry in stopped.json, because its flags hold JSON"):
+        assert results["WEB-" + second[:8]].startswith("HELD"), results
+        path = os.path.join(os.path.dirname(begun[1]), "stopped.json")
+        assert results["WEB-" + first[:8]].startswith("NOT BACK")
+        assert f"the command under WEB-{first[:8]} in {path}" in results["WEB-" + first[:8]]
+        with open(path) as handle:
+            assert first in json.load(handle)["WEB-" + first[:8]]
+    with and_("the held one still runs the old version, so the release watch can say that an upgrade waits"):
+        with open(os.path.join(world.home.state, "restart", "release.json")) as handle:
+            assert json.load(handle)["seen"] == "2.1.319"
+
+
+def test_a_lock_left_by_a_killed_run_does_not_block_the_next_run_once_its_pid_is_used_again(world):
+    lock = os.path.join(world.home.state, "restart", "lock")
+    with given("a lock that names a pid which now belongs to another program"):
+        world.start("WEB", "tmux")
+        world.answer("WEB", "ready")
+        with open(lock, "w") as handle:
+            handle.write(str(os.getpid()))
+        with open(lock + "-start", "w") as handle:
+            json.dump({"pid": os.getpid(), "start": "us:1.000000"}, handle)
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("it restarts WEB"):
+        assert results["WEB"] == "back"
+    with when("a lock from an older hub, with no start time, names a pid that runs"):
+        world.answer("WEB", "ready")
+        with open(lock, "w") as handle:
+            handle.write(str(os.getpid()))
+        refused = world.restart("run", "--no-upgrade", check=False)
+    with then("the next run is refused"):
+        assert refused.returncode == 1 and "Another restart is running" in refused.stderr
+        os.unlink(lock)
+
+
+def test_a_job_started_for_a_new_prompt_is_not_covered_by_an_earlier_ready(world):
+    with given("WEB and DOCS each have a shell running and answered that it may stop"):
+        for name in ("WEB", "DOCS"):
+            world.status(name, "1 shell", ".footer")
+            world.start(name, "tmux")
+            world.answer(name, "ready", "--jobs-may-stop")
+    with and_("WEB then gets a new prompt, which may have started another shell"):
+        prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+        prompt.update(session_id=SESSIONS["WEB"], cwd=world.home.work, prompt="Start the export now.")
+        world.home.send("claude_code", "UserPromptSubmit", prompt)
+        web_pid = world.record("WEB")["pid"]
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("WEB is held because of its shell, and it still runs"):
+        assert results["WEB"].startswith("HELD") and "background work is running" in results["WEB"], results
+        assert world.record("WEB")["pid"] == web_pid and touched(world, "WEB") == []
+    with and_("DOCS, which got no new prompt, is restarted"):
+        assert results["DOCS"] == "back"
+
+
+def test_a_shutdown_leaves_a_chat_open_when_the_user_types_in_it_before_the_stop(world):
+    held = "HELD, not stopped: the user typed in it again, so it is still in use"
+
+    def typed(name):
+        prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+        prompt.update(session_id=SESSIONS[name], cwd=world.home.work, prompt="Also fix the second page, please.")
+        world.home.send("claude_code", "UserPromptSubmit", prompt)
+
+    with given("the user typed in DOCS, then WEB and DOCS said they are ready for a shutdown, and WEB is busy"):
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+        typed("DOCS")
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready", "--for", "shutdown")
+        set_busy(world, "WEB")
+        web_pid = world.record("WEB")["pid"]
+    with when("the shutdown waits for WEB, the user types in WEB, and WEB has answered"):
+        begun = world.begin("--only", "WEB,DOCS", "--wait", "0.5", verb="shutdown")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the shutdown to wait for WEB")
+        typed("WEB")
+        end_turn(world, "WEB")
+        started, report, results = world.finish(begun)
+    with then("WEB stays open, and the report says why"):
+        assert results["WEB"] == held and "the user typed in it again" in report, results
+        assert world.record("WEB")["pid"] == web_pid and "/exit" not in world.screen("WEB")
+    with and_("DOCS, where the user typed only before its ready, is stopped"):
+        assert results["DOCS"].startswith("stopped") and world.row("DOCS") is None, results
+    with when("asking first is off, and the user types in WEB while another shutdown waits for it"):
+        world.home.step("off", "restart.ask_first")
+        set_busy(world, "WEB")
+        begun = world.begin("--only", "WEB", "--wait", "0.5", verb="shutdown")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the shutdown to wait for WEB")
+        typed("WEB")
+        end_turn(world, "WEB")
+        started, report, results = world.finish(begun)
+    with then("WEB stays open again, though it gave no ready"):
+        assert results["WEB"] == held and world.record("WEB")["pid"] == web_pid, results
+    with when("the user then asks for the shutdown by hand"):
+        started, report, results = world.run_to_end("--only", "WEB", "--wait", "0.1", verb="shutdown")
+    with then("WEB is stopped, since what the user typed came before it"):
+        assert results["WEB"].startswith("stopped") and world.row("WEB") is None, results
+
+
 def test_a_ready_given_for_a_restart_does_not_let_a_shutdown_stop_a_chat(world):
     with given("WEB answered ready for a restart, DOCS answered ready for a shutdown, and API answered hold "
                "for a restart"):
@@ -1712,7 +1959,8 @@ def test_auto_brings_every_chat_back_in_auto_mode_and_a_restart_never_closes_a_t
     with when("the restart runs with --auto"):
         started, report, results = world.run_to_end("--auto", "--wait", "0.1")
     with then("every chat is back, in auto mode, and none got a bypass or dontAsk mode"):
-        assert results == {"WEB": "back", "DOCS": "back", "LOBBY": "back"}
+        assert results == {"WEB": "back", "DOCS": "back", "LOBBY": results["LOBBY"]}
+        assert results["LOBBY"].startswith("back as a copy with a new session id")  # the new mode is a new flag
         resumed = {line["name"]: line["args"] for line in world.events(started) if line["event"] == "resume"}
         assert resumed["WEB"][:8] == ["--resume", SESSIONS["WEB"], "-n", "WEB", "--model", "opus",
                                       "--permission-mode", "auto"]

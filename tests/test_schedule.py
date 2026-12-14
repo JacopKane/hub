@@ -39,6 +39,7 @@ NEXT_SLOTS = {
     MONDAYS: ["Mon 14 Dec 08:47", "Mon 21 Dec 08:47", "Mon 28 Dec 08:47"],
 }
 DOCS_SESSION = "00000000-0000-4000-8000-0000000000d1"
+GUIDE_SESSION = "00000000-0000-4000-8000-0000000000d2"
 EMPTY_TAKE = {"coordinator": True, "sends": [], "dialog": None}
 
 
@@ -117,6 +118,12 @@ def notes_to_coordinator(home):
     return [note for note in notes if note["to"] == "coordinator"]
 
 
+def notices(home, session):
+    """The notices a chat reads at its next prompt."""
+    path = state_file(home, "chat_notices", session + ".jsonl")
+    return [json.loads(line)["text"] for line in open(path)] if os.path.exists(path) else []
+
+
 def wait_for(check, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
@@ -142,6 +149,21 @@ def wait_until_ended(pid, seconds=60):
         time.sleep(0.2)
     if pid_runs(pid):
         os.kill(pid, 15)
+
+
+def shutdown_stopped(home, close):
+    """Stop the shutdown a take started. It runs on its own and would wait on the stand-in chat for its full time."""
+    lock = state_file(home, "restart", "lock")
+
+    def running():
+        """The pid in the lock. One that has ended is left from a shutdown stopped before this one."""
+        pid = open(lock).read().strip() if os.path.exists(lock) else ""
+        return pid.isdigit() and pid_runs(int(pid)) and int(pid)
+
+    pid = wait_for(running)
+    wait_until_ended(close["pid"])
+    os.kill(pid, 15)
+    wait_until_ended(pid)
 
 
 def started(home, chats, *names):
@@ -185,6 +207,14 @@ def seed_closed_chat(home, name, session, cwd, age_seconds):
         handle.write("".join(json.dumps(line) + "\n" for line in lines))
     moment = utc(home.env["HUB_TEST_NOW"]) - age_seconds
     os.utime(path, (moment, moment))
+
+
+def saved_options(home, session, text):
+    """What Claude Code saved for a background chat, in the job folder it keeps under the chat's short id."""
+    folder = os.path.join(home.root, ".claude", "jobs", session[:8])
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "state.json"), "w") as handle:
+        handle.write(text)
 
 
 # the scenarios
@@ -325,16 +355,18 @@ def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job
             assert answer == EMPTY_TAKE
             assert took < 5, took
             record = fire(home, fire_id)
-            assert record["state"] == "resuming" and record["reopened"] is True
+            assert record["state"] == "resuming"
             worker = record["worker"]["pid"]
             assert pid_runs(worker)
         with when("DOCS shows in the chat listing once its background launch is seen"):
             launches = wait_for(lambda: os.path.exists(chats.listing_file + ".launches")
                                 and open(chats.listing_file + ".launches").read())
             assert DOCS_SESSION in launches
-            chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION)])
+            chats.set_listing([chats.row("HUB", pid=hub.pid),
+                               chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION, kind="background")])
             wait_for(lambda: fire(home, fire_id)["state"] == "live")
-        with then("the next take sends the job to DOCS"):
+        with then("the run says that hub reopened DOCS, and the next take sends the job to DOCS in the background"):
+            assert fire(home, fire_id)["reopened"] is True
             [send] = take(home, hub.session)["sends"]
             assert send["session"] == DOCS_SESSION and send["fire"] == fire_id
         with when("DOCS gets the job, starts it and finishes it"):
@@ -348,7 +380,7 @@ def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job
             close = fire(home, fire_id)["close"]
             assert close["state"] == "started"
             assert close["command"][-5:] == ["shutdown", "--only", "DOCS", "--caller", hub.session]
-            wait_until_ended(close["pid"])
+            shutdown_stopped(home, close)
             wait_until_ended(worker)
         with when("a week later DOCS never shows in the listing"):
             chats.set_listing([chats.row("HUB", pid=hub.pid)])
@@ -365,6 +397,7 @@ def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job
             [note] = notes_to_coordinator(home)
             assert "could not reach DOCS for the job Weekly report" in note["body"]
             assert f"schedule decide {second_id} run" in note["body"]
+            assert [note["id"] in notice for notice in notices(home, hub.session)] == [True]
             [alarm] = alarm_of(home, "unreachable")
             assert alarm["level"] == "blocked"
             assert alarm["text"] == ("The scheduled job Weekly report could not reach DOCS, because it did not "
@@ -382,6 +415,492 @@ def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job
     finally:
         dummy.terminate()
         dummy.wait(timeout=10)
+
+
+def take_process(home, session):
+    """One take in a process of its own, with no step around it, so killing it stops the take itself."""
+    script = os.path.join(home.plugin, "parts", "coordinator", "schedule_cli.py")
+    return subprocess.Popen([sys.executable, "-I", script, "take", "--session", session, "--json"], cwd=home.work,
+                            env=home.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+
+
+def take_at_its_listing(home, chats, session):
+    """A take that has read the chat listing and waits for the slow program to end, with its process."""
+    calls = chats.listing_calls()
+    process = take_process(home, session)
+    wait_for(lambda: chats.listing_calls() > calls)
+    time.sleep(0.3)  # the fake reads its rows right after it counts the call
+    return process
+
+
+def finished(home, fire_id, attempt="1"):
+    home.step_from_mod("schedule", "sent", fire_id, attempt, "delivered")
+    tool_call(home, "schedule", "start", fire_id)
+    tool_call(home, "schedule", "done", fire_id, "ok", "done")
+
+
+def test_a_chat_the_user_has_open_is_never_taken_for_one_hub_reopened(home, chats):
+    with given("HUB and WEB run, DOCS is closed, restart is on, and WEB and DOCS each have an approved daily job"):
+        hub, others = started(home, chats, "WEB")
+        web = others["WEB"]
+        seed_closed_chat(home, "WEB", web.session, home.work, 60)
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        home.step("on", "restart")
+        home.env["HUB_CHATS_RESUME_WAIT"] = "20"
+        added(home, hub, "Daily check", "WEB", DAILY, "Check the shop orders.")
+        only_open = [chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=web.pid)]
+        dummy = subprocess.Popen(["sleep", "600"])
+    try:
+        with when("WEB's slot comes while the chat listing fails, and then while it is too slow"):
+            at(home, "2026-12-08T09:04:10Z")
+            chats.set_listing(only_open, exit_code=1)
+            failed = take(home, hub.session)
+            [fire_id] = list(fires(home))
+            after_failure = fire(home, fire_id)
+            chats.set_listing(only_open, delay=3)
+            slow = take(home, hub.session)
+        with then("nothing is sent or reopened, and the run waits for a listing that works"):
+            assert failed == EMPTY_TAKE and slow == EMPTY_TAKE
+            for record in (after_failure, fire(home, fire_id)):
+                assert (record["state"], record["reopened"], record["worker"]) == ("claimed", False, None)
+        with when("the listing works again and WEB does its job"):
+            chats.set_listing(only_open)
+            [send] = take(home, hub.session)["sends"]
+            finished(home, fire_id)
+            after = take(home, hub.session)
+        with then("WEB got the job once and stays open, with no ready answer written for it"):
+            assert (send["session"], send["attempt"]) == (web.session, 1)
+            assert after == EMPTY_TAKE
+            assert fire(home, fire_id)["close"] is None
+            assert not os.path.exists(state_file(home, "restart", "answers", web.session + ".json"))
+        with when("DOCS has a job, and the user opens DOCS between the take's look and the worker's look"):
+            docs_event = added(home, hub, "Docs check", "DOCS", "30 11 * * *", "Check the docs.")
+            at(home, "2026-12-08T10:30:10Z")
+            chats.set_listing(only_open, delay=1)
+            process = take_at_its_listing(home, chats, hub.session)
+            chats.set_listing([*only_open, chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION)])
+            answer = json.loads(process.communicate(timeout=60)[0])
+            docs_fire = f"{docs_event}-202612081030"
+            wait_for(lambda: fire(home, docs_fire)["state"] == "live")
+            [send] = take(home, hub.session)["sends"]
+            finished(home, docs_fire)
+            after = take(home, hub.session)
+        with then("the worker launched nothing, DOCS got its job, and hub does not close the user's chat"):
+            assert answer == EMPTY_TAKE
+            assert not os.path.exists(chats.listing_file + ".launches")
+            assert send["session"] == DOCS_SESSION
+            assert after == EMPTY_TAKE
+            record = fire(home, docs_fire)
+            assert (record["reopened"], record["close"]) == (False, None)
+            assert not os.path.exists(state_file(home, "restart", "answers", DOCS_SESSION + ".json"))
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_a_job_follows_its_chat_when_it_is_renamed_or_runs_in_the_background(home, chats):
+    with given("WEB has the approved daily job, and API runs too"):
+        hub, others = started(home, chats, "WEB", "API")
+        web, api = others["WEB"], others["API"]
+        added(home, hub, "Daily check", "WEB", DAILY, "Check the shop orders.")
+
+    def sent_to(stamp, *rows):
+        at(home, stamp)
+        chats.set_listing([chats.row("HUB", pid=hub.pid), *rows])
+        sends = take(home, hub.session)["sends"]
+        for send in sends:
+            finished(home, send["fire"])
+        return [send["session"] for send in sends]
+
+    with when("WEB is renamed to SHOP and another chat takes the name WEB"):
+        renamed = sent_to("2026-12-08T09:04:10Z", dict(chats.row("WEB", pid=web.pid), name="SHOP"),
+                          dict(chats.row("API", pid=api.pid), name="WEB"))
+    with and_("the next day WEB runs in the background"):
+        in_background = sent_to("2026-12-09T09:04:10Z", chats.row("WEB", pid=web.pid, kind="background"))
+    with and_("the day after, WEB is closed and only the other chat has its name"):
+        by_name = sent_to("2026-12-10T09:04:10Z", dict(chats.row("API", pid=api.pid), name="WEB"))
+    with then("the job went to the chat it names each time, and to the chat with its name only once that one is closed"):
+        assert renamed == [web.session]
+        assert in_background == [web.session]
+        assert by_name == [api.session]
+        assert {record["state"] for record in fires(home).values()} == {"done"}
+    with when("a chat adds a job for a chat that runs in the background"):
+        chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("API", pid=api.pid, kind="background")])
+        added(home, hub, "API check", "API", MONDAYS, "Check the API.")
+    with then("the job names that chat's session"):
+        assert {event["title"]: event["session"] for event in events(home)} == {
+            "Daily check": web.session, "API check": api.session}
+
+
+def test_a_take_killed_halfway_loses_no_run_and_runs_no_slot_twice(home, chats):
+    with given("WEB has the approved daily job, and the chat listing takes a second to answer"):
+        hub, others = started(home, chats, "WEB")
+        daily = added(home, hub, "Daily check", "WEB", DAILY, "Check the shop orders.")
+        rows = [chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=others["WEB"].pid)]
+        [unmoved] = events(home)
+        at(home, "2026-12-08T09:04:10Z")
+        chats.set_listing(rows, delay=1.2)
+    with when("the take that claims Tuesday's slot is killed while it waits for the listing"):
+        process = take_at_its_listing(home, chats, hub.session)
+        process.kill()
+        process.communicate(timeout=10)
+        chats.set_listing(rows)
+        sends = take(home, hub.session)["sends"]
+    with then("the next take still sends Tuesday's run"):
+        fire_id = f"{daily}-202612080904"
+        assert [(send["fire"], send["attempt"]) for send in sends] == [(fire_id, 1)]
+        finished(home, fire_id)
+    with when("the job file still says the slot was not claimed, as after a kill between the two saves"):
+        home.write_json(state_file(home, "schedule", "events", daily + ".json"), unmoved)
+        again = take(home, hub.session)
+    with then("the slot does not run a second time"):
+        assert again == EMPTY_TAKE
+        assert list(fires(home)) == [fire_id]
+        assert events(home)[0]["last_slot"] == utc("2026-12-08T09:04:00Z")
+
+
+def test_a_job_due_while_a_restart_runs_waits_for_it_to_end(home, chats):
+    with given("DOCS is closed and has the approved daily job, and a restart runs"):
+        hub, _ = started(home, chats)
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        home.step("on", "restart")
+        home.env["HUB_CHATS_RESUME_WAIT"] = "1"
+        added(home, hub, "Daily check", "DOCS", DAILY, "Check the docs.")
+        restart = subprocess.Popen(["sleep", "600"])
+        lock = state_file(home, "restart", "lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        with open(lock, "w") as handle:
+            handle.write(str(restart.pid))
+    try:
+        with when("the slot comes and the coordinator takes"):
+            at(home, "2026-12-08T09:04:10Z")
+            during = take(home, hub.session)
+            [fire_id] = list(fires(home))
+            record = fire(home, fire_id)
+        with then("the run stays claimed, with no worker, no note and no alarm"):
+            assert during == EMPTY_TAKE
+            assert (record["state"], record["worker"]) == ("claimed", None)
+            assert notes_to_coordinator(home) == [] and alarms(home) == []
+    finally:
+        restart.terminate()
+        restart.wait(timeout=10)
+    with when("the restart has ended and the coordinator takes again"):
+        os.unlink(lock)
+        take(home, hub.session)
+    with then("hub reopens DOCS for the job"):
+        record = fire(home, fire_id)
+        assert record["state"] == "resuming"
+        wait_for(lambda: os.path.exists(chats.listing_file + ".launches"))
+        wait_until_ended(record["worker"]["pid"])
+    with and_("a worker that meets a restart or a failed listing after all leaves the run claimed too"):
+        result = schedule_module().worker_result
+        assert result(1, "A restart or shutdown runs now, so nothing was started.")["state"] == "claimed"
+        assert result(1, "hub could not read the chat listing, so it can not tell whether DOCS runs.")["state"] == "claimed"
+
+
+def test_a_chat_hub_reopened_closes_by_its_present_name_and_never_over_its_own_hold(home, chats):
+    with given("hub reopened DOCS in the background for its daily job, and WEB runs"):
+        hub, others = started(home, chats, "WEB")
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        home.step("on", "restart")
+        home.env["HUB_CHATS_RESUME_WAIT"] = "20"
+        added(home, hub, "Daily check", "DOCS", DAILY, "Check the docs.")
+        dummy = subprocess.Popen(["sleep", "600"])
+        base = [chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=others["WEB"].pid)]
+        docs = chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION, kind="background")
+        answer_path = state_file(home, "restart", "answers", DOCS_SESSION + ".json")
+
+    def job_done(stamp, *rows, before_done=lambda: None):
+        """One run of the job with DOCS closed at first, and rows in the listing when it ends. Returns its close."""
+        at(home, stamp)
+        chats.set_listing(base)
+        launches = chats.listing_file + ".launches"
+        if os.path.exists(launches):
+            os.unlink(launches)
+        take(home, hub.session)
+        fire_id = max(fires(home))
+        wait_for(lambda: os.path.exists(launches))
+        chats.set_listing([*base, docs])
+        wait_for(lambda: fire(home, fire_id)["state"] == "live")
+        [send] = take(home, hub.session)["sends"]
+        assert send["session"] == DOCS_SESSION
+        before_done()
+        finished(home, fire_id)
+        chats.set_listing([*base, *rows])
+        take(home, hub.session)
+        assert fire(home, fire_id)["reopened"] is True
+        return fire(home, fire_id)["close"]
+
+    try:
+        with when("DOCS answers hold during its job, such as because the user types in it"):
+            held = job_done("2026-12-08T09:04:10Z", docs, before_done=lambda: home.write_json(
+                answer_path, {"answer": "hold", "why": "the user types here", "time": utc("2026-12-08T09:05:00Z")}))
+        with then("its hold stands, and no shutdown starts"):
+            assert held == {"state": "kept", "reason": "it answered hold"}
+            assert json.load(open(answer_path))["answer"] == "hold"
+        with when("the next day DOCS is renamed during its job while another chat takes the name DOCS"):
+            renamed = job_done("2026-12-09T09:04:10Z", dict(docs, name="GUIDES"), dict(base[1], name="DOCS"))
+        with then("the old hold no longer counts, and the shutdown names the chat's present name"):
+            assert renamed["state"] == "started"
+            assert renamed["command"][-5:] == ["shutdown", "--only", "GUIDES", "--caller", hub.session]
+            shutdown_stopped(home, renamed)
+        with when("on later days DOCS shares its name, or has a comma in it, when its job ends"):
+            shared = job_done("2026-12-10T09:04:10Z", docs, dict(base[1], name="DOCS"))
+            comma = job_done("2026-12-11T09:04:10Z", dict(docs, name="DOCS, WEB"))
+        with then("no shutdown by that name starts, since it could reach another chat"):
+            assert shared == comma == {"state": "kept", "reason": "no name that only it has"}
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_hub_closes_only_the_copy_it_launched_and_one_chat_per_take(home, chats):
+    with given("DOCS and GUIDE are closed and each has an approved daily job, and the user's chat API runs"):
+        hub, others = started(home, chats, "API")
+        api = others["API"]
+        home.step("on", "restart")
+        home.env["HUB_CHATS_RESUME_WAIT"] = "20"
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        seed_closed_chat(home, "GUIDE", GUIDE_SESSION, home.work, 3600)
+        docs_event = added(home, hub, "Docs check", "DOCS", DAILY, "Check the docs.")
+        launched, opened_by_user = (subprocess.Popen(["sleep", "600"]) for _ in range(2))
+        base = [chats.row("HUB", pid=hub.pid), chats.row("API", pid=api.pid)]
+        docs = chats.row("DOCS", pid=launched.pid, session=DOCS_SESSION, kind="background")
+        guide = chats.row("GUIDE", pid=opened_by_user.pid, session=GUIDE_SESSION, kind="background")
+
+    def reopened_at(stamp, *rows):
+        """Take at this time with every target closed, and let the chats in rows come back. Returns the new fires."""
+        before = set(fires(home))
+        at(home, stamp)
+        chats.set_listing(base)
+        take(home, hub.session)
+        new = sorted(set(fires(home)) - before)
+        assert len(new) == len(rows)
+        launches = chats.listing_file + ".launches"
+        wait_for(lambda: os.path.exists(launches) and all(row["sessionId"] in open(launches).read() for row in rows))
+        chats.set_listing([*base, *rows])
+        wait_for(lambda: all(fire(home, fire_id)["state"] == "live" for fire_id in new))
+        os.unlink(launches)
+        return new
+
+    def answer_of(session):
+        return os.path.exists(state_file(home, "restart", "answers", session + ".json"))
+
+    try:
+        with when("the DOCS that hub reopened ends before the job arrives, and the user's chat API is named DOCS by then"):
+            [first] = reopened_at("2026-12-08T09:04:10Z", docs)
+            chats.set_listing([base[0], dict(base[1], name="DOCS")])
+            [send] = take(home, hub.session)["sends"]
+            finished(home, first)
+            take(home, hub.session)
+        with then("the user's chat does the job and stays open"):
+            assert send["session"] == api.session
+            record = fire(home, first)
+            assert (record["state"], record["reopened"], record["close"]) == ("done", False, None)
+            assert not answer_of(api.session)
+        with when("the next day hub reopens DOCS, and the user closes that copy and opens DOCS in his own tab"):
+            [second] = reopened_at("2026-12-09T09:04:10Z", docs)
+            take(home, hub.session)
+            chats.set_listing([*base, chats.row("DOCS", pid=opened_by_user.pid, session=DOCS_SESSION)])
+            finished(home, second)
+            take(home, hub.session)
+        with then("the copy in the user's tab stays open"):
+            assert fire(home, second)["close"] == {"state": "kept", "reason": "hub did not start this copy"}
+        with when("the day after, hub reopens DOCS and GUIDE for jobs at the same time, and both end before one take"):
+            guide_event = added(home, hub, "Guide check", "GUIDE", DAILY, "Check the guide.")
+            pair = reopened_at("2026-12-10T09:04:10Z", docs, guide)
+            assert len(take(home, hub.session)["sends"]) == 2
+            for fire_id in pair:
+                finished(home, fire_id)
+            take(home, hub.session)
+            closes = [fire(home, fire_id)["close"] for fire_id in pair]
+        with then("that take starts one shutdown, and the other chat waits for its own"):
+            assert sorted(str((close or {}).get("state")) for close in closes) == ["None", "started"]
+            shutdown_stopped(home, next(close for close in closes if close))
+        with when("that shutdown has ended and the coordinator takes again"):
+            take(home, hub.session)
+            later = [fire(home, fire_id)["close"] for fire_id in pair]
+        with then("the second chat gets its own shutdown"):
+            assert [close["state"] for close in later] == ["started", "started"]
+            assert sorted(close["command"][-3] for close in later) == ["DOCS", "GUIDE"]
+            assert {docs_event, guide_event} == {fire(home, fire_id)["event"] for fire_id in pair}
+            shutdown_stopped(home, next(close for close in later if close not in closes))
+    finally:
+        for process in (launched, opened_by_user):
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def test_a_chat_that_ran_in_the_background_comes_back_once_for_its_job(home, chats):
+    with given("DOCS ran in the background in auto mode and has ended, a daily job waits for it, and no tab can open"):
+        hub, _ = started(home, chats)
+        home.env["HUB_CHATS_RESUME_WAIT"] = "3"
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        added(home, hub, "Docs check", "DOCS", DAILY, "Check the docs.")
+        saved_options(home, DOCS_SESSION, json.dumps({"respawnFlags": ["--effort", "high"]}))
+        dummy = subprocess.Popen(["sleep", "600"])
+        hub_row, ended = chats.row("HUB", pid=hub.pid), chats.row("DOCS", session=DOCS_SESSION, kind="background")
+
+    def launches():
+        path = chats.listing_file + ".launches"
+        return [json.loads(line)["args"] for line in open(path)] if os.path.exists(path) else []
+
+    def running_docs():
+        rows = json.load(open(chats.listing_file))["rows"]
+        return [row["sessionId"] for row in rows if row["name"] == "DOCS" and row.get("pid")]
+
+    def due_at(stamp, *rows):
+        """Take at this time with these rows, wait until the worker is through, and take again. Returns the sends."""
+        at(home, stamp)
+        chats.set_listing([hub_row, *rows], background=[("DOCS", DOCS_SESSION, dummy.pid)])
+        before = set(fires(home))
+        sends = take(home, hub.session)["sends"]
+        [new] = set(fires(home)) - before
+        wait_for(lambda: fire(home, new)["state"] != "resuming")
+        return new, sends + take(home, hub.session)["sends"]
+
+    try:
+        with when("its job is due, and the coordinator takes twice"):
+            first, sends = due_at("2026-12-08T09:04:10Z", ended)
+        with then("DOCS itself wakes with its saved options, since flags would start a copy, and gets the job"):
+            assert launches() == [["--bg", "--resume", DOCS_SESSION]]
+            assert running_docs() == [DOCS_SESSION] == [send["session"] for send in sends]
+            assert (fire(home, first)["reopened"], fire(home, first)["reopened_pid"]) == (True, dummy.pid)
+            finished(home, first)
+        with when("the next day the listing no longer has its ended row, so hub sends flags and Claude Code starts a copy"):
+            second, sends = due_at("2026-12-09T09:04:10Z")
+        with then("hub finds the copy by the id Claude Code printed, and the copy gets the job"):
+            assert len(launches()) == 2 and "--permission-mode" in launches()[1]
+            [copy] = running_docs()
+            assert copy != DOCS_SESSION and [send["session"] for send in sends] == [copy]
+            assert (fire(home, second)["reopened"], fire(home, second)["reopened_pid"]) == (True, dummy.pid)
+            finished(home, second)
+        with when("the copy still runs when the job is due again"):
+            _, sends = due_at("2026-12-10T09:04:10Z", chats.row("DOCS", pid=dummy.pid, session=copy, kind="background"))
+        with then("the job follows the copy, and nothing new starts"):
+            assert [send["session"] for send in sends] == [copy] == [job["session"] for job in events(home)]
+            assert len(launches()) == 2 and running_docs() == [copy]
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, chats):
+    with given("DOCS ran in the background with bypassPermissions and a tool limit, last ran in auto mode, and ended"):
+        hub, _ = started(home, chats)
+        home.env["HUB_CHATS_RESUME_WAIT"] = "3"
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        added(home, hub, "Docs check", "DOCS", DAILY, "Check the docs.")
+        dummy = subprocess.Popen(["sleep", "600"])
+        rows = [chats.row("HUB", pid=hub.pid), chats.row("DOCS", session=DOCS_SESSION, kind="background")]
+        launches = chats.listing_file + ".launches"
+        model = ["--model", "claude-opus-4-5"]
+
+    def ended_again():
+        chats.set_listing(rows, background=[("DOCS", DOCS_SESSION, dummy.pid)])
+        if os.path.exists(launches):
+            os.unlink(launches)
+
+    def flags_sent():
+        [line] = open(launches).read().splitlines()
+        args = json.loads(line)["args"]
+        assert args[:3] == ["--bg", "--resume", DOCS_SESSION]
+        return args[3:]
+
+    def resumed_with(text):
+        """Resume DOCS once more with this text as its saved options. Returns the flags Claude Code got."""
+        ended_again()
+        saved_options(home, DOCS_SESSION, text)
+        home.step("chats", "resume", DOCS_SESSION)
+        return flags_sent()
+
+    try:
+        with when("its job is due"):
+            ended_again()
+            saved_options(home, DOCS_SESSION, json.dumps({"respawnFlags": [
+                "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch", "--model", "opus"]}))
+            at(home, "2026-12-08T09:04:10Z")
+            take(home, hub.session)
+            [job] = fires(home)
+            wait_for(lambda: fire(home, job)["state"] != "resuming")
+            [send] = take(home, hub.session)["sends"]
+        with then("a copy starts in auto mode with the tool limit, and gets the job"):
+            assert flags_sent() == ["--disallowedTools", "WebFetch", "--permission-mode", "auto", *model]
+            assert send["session"] != DOCS_SESSION
+        with when("DOCS is resumed with each other way to skip permissions saved, or with options nobody can read"):
+            asked = [resumed_with(json.dumps({"respawnFlags": words})) for words in (
+                ["--permission-mode=bypassPermissions"], ["--permission-mode", "dontAsk"],
+                ["--dangerously-skip-permissions"], ["--allow-dangerously-skip-permissions"])]
+            unreadable = resumed_with("{")
+        with then("each comes back in auto mode, without them"):
+            assert asked == [["--permission-mode", "auto", *model]] * 4
+            assert unreadable == ["--permission-mode", "auto", *model]
+        with when("its saved options are harmless"):
+            harmless = resumed_with(json.dumps({"respawnFlags": ["--permission-mode", "plan", "--effort", "high"]}))
+        with then("DOCS itself wakes, with no flags"):
+            assert harmless == []
+        with when("DOCS last ran in bypassPermissions itself"):
+            [transcript] = [os.path.join(folder, DOCS_SESSION + ".jsonl")
+                            for folder, _, names in os.walk(os.path.join(home.root, ".claude", "projects"))
+                            if DOCS_SESSION + ".jsonl" in names]
+            text = open(transcript).read()
+            with open(transcript, "w") as handle:
+                handle.write(text.replace('"permissionMode": "auto"', '"permissionMode": "bypassPermissions"'))
+            bypassed = resumed_with(json.dumps({"respawnFlags": ["--dangerously-skip-permissions"]}))
+        with then("it comes back in the default mode"):
+            assert bypassed == ["--permission-mode", "default", *model]
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_a_reopened_chat_the_user_typed_in_stays_open_after_its_job(home, chats):
+    with given("DOCS is closed and has an approved daily job, and restart is on"):
+        hub, _ = started(home, chats)
+        home.step("on", "restart")
+        home.env["HUB_CHATS_RESUME_WAIT"] = "20"
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        added(home, hub, "Docs check", "DOCS", DAILY, "Check the docs.")
+        base = [chats.row("HUB", pid=hub.pid)]
+        launches = chats.listing_file + ".launches"
+        answer = state_file(home, "restart", "answers", DOCS_SESSION + ".json")
+
+    def job_done(stamp, *prompts):
+        """Run the job in the DOCS hub reopens, which gets these prompts before it ends. Returns the close record."""
+        at(home, stamp)
+        chats.set_listing(base)
+        before = set(fires(home))
+        take(home, hub.session)
+        [new] = set(fires(home)) - before
+        wait_for(lambda: os.path.exists(launches))
+        docs = chats.start(DOCS_SESSION, title="DOCS", live=True)
+        chats.set_listing([*base, chats.row("DOCS", pid=docs.pid, session=DOCS_SESSION, kind="background")])
+        wait_for(lambda: fire(home, new)["state"] == "live")
+        [send] = take(home, hub.session)["sends"]
+        for prompt in (f"<cross-session-message from=\"HUB\">{send['text']}</cross-session-message>", *prompts):
+            chats.send(DOCS_SESSION, "UserPromptSubmit", prompt=prompt)
+        finished(home, new)
+        answered = os.path.exists(answer)
+        take(home, hub.session)
+        close = fire(home, new)["close"]
+        if close["state"] == "started":
+            shutdown_stopped(home, close)
+        docs.end()
+        os.unlink(launches)
+        return close, answered
+
+    with when("only the job's own message reaches the reopened DOCS, and the job is done"):
+        close, answered = job_done("2026-12-08T09:04:10Z")
+    with then("hub closes it"):
+        assert (close["state"], answered) == ("started", True)
+        if os.path.exists(answer):
+            os.unlink(answer)
+    with when("the next day the user types in the reopened DOCS before the job is done"):
+        close, answered = job_done("2026-12-09T09:04:10Z", "Also fix the second page, please.")
+    with then("it stays open, and hub gives no ready in its name"):
+        assert close == {"state": "kept", "reason": "the user has used it since"}
+        assert not answered
 
 
 def test_parallel_takes_a_crash_and_a_refused_send_never_send_twice_or_lose_the_job(home, chats):
@@ -577,10 +1096,10 @@ def test_a_job_the_owner_could_not_read_whole_in_the_dialog_is_never_proposed(ho
     with given("the coordinator HUB and INSTA run"):
         hub, _ = started(home, chats, "INSTA")
 
-    def add(title, work):
+    def add(title, work, *extra):
         return tool_call(home, "schedule", "add", "--title", title, "--target", "INSTA", "--cron", DAILY,
-                         "--work", work, check=False)
-    with when("a chat adds jobs with an empty title, a blank title, empty work, and a title or work too long"):
+                         "--work", work, *extra, check=False)
+    with when("a chat adds jobs with an empty title, a blank title, empty work, and a title, work or deadline too long"):
         refused = {
             "empty title": add("", "Read the new followers."),
             "blank title": add(" \n\t", "Read the new followers."),
@@ -588,6 +1107,7 @@ def test_a_job_the_owner_could_not_read_whole_in_the_dialog_is_never_proposed(ho
             "blank work": add("Daily read", "   "),
             "long title": add("T" * 81, "Read the new followers."),
             "long work": add("Daily read", "w" * 1001),
+            "long deadline": add("Daily read", "Read the new followers.", "--deadline", "d" * 81),
         }
     with then("each one is refused with the reason, and no job is proposed"):
         assert {name: process.returncode for name, process in refused.items()} == dict.fromkeys(refused, 1)
@@ -595,14 +1115,18 @@ def test_a_job_the_owner_could_not_read_whole_in_the_dialog_is_never_proposed(ho
         assert "needs work to send" in refused["blank work"].stderr
         assert "80 characters" in refused["long title"].stderr
         assert "1000 characters" in refused["long work"].stderr
+        assert "deadline is at most 80 characters" in refused["long deadline"].stderr
         assert events(home) == []
-    with when("a chat adds a job whose title and work hold line breaks and an escape code, at the longest allowed"):
-        add("Daily\nread\x1b" + "T" * 70, "Read the\nnew followers.\u200f" + "w" * 977)
-    with then("the dialog shows the title and the work as single clean lines"):
+    with when("a chat adds a job whose title, work and deadline hold line breaks and an escape code, at the longest "
+              "allowed"):
+        add("Daily\nread\x1b" + "T" * 70, "Read the\nnew followers.\u200f" + "w" * 977, "--deadline", "before\nlunch\x1b")
+    with then("the dialog shows the title, the work and the deadline as single clean lines"):
         dialog = take(home, hub.session)["dialog"]
         [event] = events(home)
         assert event["title"] == "Daily read" + "T" * 70
         assert event["work"] == "Read the new followers." + "w" * 977
+        assert event["deadline"] == "before lunch"
+        assert ", with the deadline before lunch. A run that is late waits for your answer." in dialog["text"]
         assert "\n" not in dialog["text"] and "\x1b" not in dialog["text"]
 
 

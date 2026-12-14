@@ -72,8 +72,48 @@ def _darwin_start(pid):
     return f"us:{seconds}.{microseconds:06d}" if seconds > 0 else ""
 
 
+def _darwin_args(pid):
+    """The arguments of pid on macOS, each one whole, from sysctl, or None when they can not be read.
+
+    `ps` joins them with spaces, so a value with a space in it could not be
+    told from two. KERN_PROCARGS2 gives the count, the program's path padded
+    with zero bytes to a multiple of 8, the arguments and then the
+    environment. Only the counted arguments are read, and nothing of the
+    environment is kept. An empty first argument looks like padding and would
+    move the count into the environment, so a start that is not a multiple
+    of 8 counts as not read.
+    """
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+        size = ctypes.c_size_t(os.sysconf("SC_ARG_MAX"))
+        buffer = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+            return None
+        data = buffer.raw[:size.value]
+        count, = struct.unpack_from("i", data, 0)
+        path_start = struct.calcsize("i")
+        position = data.index(b"\0", path_start)
+        while data[position] == 0:
+            position += 1
+        if count < 1 or (position - path_start) % 8:
+            return None
+        args = []
+        for _ in range(count):
+            end = data.index(b"\0", position)
+            args.append(data[position:end].decode(errors="replace"))
+            position = end + 1
+    except (OSError, AttributeError, ValueError, IndexError, struct.error):
+        return None
+    return args
+
+
 def process_info(pid):
-    """{ppid, start, tty, name, args} of a running process, or None."""
+    """{ppid, start, tty, name, args} of a running process, or None.
+
+    Each of the args is one whole argument. When macOS does not give them, as
+    for another user's process, they are the text of ps split at its spaces."""
     if not isinstance(pid, int) or pid <= 0:
         return None
     proc = f"/proc/{pid}"
@@ -82,7 +122,8 @@ def process_info(pid):
             with open(proc + "/stat") as handle:
                 stat = handle.read()
             with open(proc + "/cmdline", "rb") as handle:
-                args = [part.decode(errors="replace") for part in handle.read().split(b"\0") if part]
+                # Each argument ends with a zero byte, so an empty one, as in --tools "", counts too.
+                args = [part.decode(errors="replace") for part in handle.read().split(b"\0")[:-1]]
         except OSError:
             return None
         name = stat[stat.index("(") + 1:stat.rindex(")")]
@@ -97,7 +138,7 @@ def process_info(pid):
     ppid = _ps("ppid", pid)
     tty = _ps("tty", pid)
     return {"ppid": int(ppid) if ppid.isdigit() else 0, "start": start, "name": _ps("comm", pid),
-            "tty": "" if tty in ("", "??", "?") else tty, "args": _ps("args", pid).split(" ")}
+            "tty": "" if tty in ("", "??", "?") else tty, "args": _darwin_args(pid) or _ps("args", pid).split(" ")}
 
 
 def start_epoch(start):
@@ -148,7 +189,7 @@ def chat_process():
 def is_print_run(arguments):
     """Whether a process's arguments, program first, are those of a claude -p run, where nobody types or reads.
 
-    On macOS, ps gives the arguments as one text, so a prompt with -p as a word of its own counts too."""
+    Where the arguments come from ps as one text, a prompt with -p as a word of its own counts too."""
     program, *rest = arguments or [""]
     return os.path.basename(program) == "claude" and any(PRINT_FLAG.fullmatch(word) for word in rest)
 
@@ -326,6 +367,12 @@ def row_for(rows, session, prefer=None):
     return next(iter(preferred_rows + own_rows), None)
 
 
+def copy_row(rows, copy):
+    """The running row of the copy Claude Code started, by the short id it printed for it, or None."""
+    return next((row for row in rows or [] if isinstance(row, dict) and row.get("pid") and (
+        row.get("id") == copy or str(row.get("sessionId")).startswith(copy))), None)
+
+
 def name_of(hook_input, use_listing=True):
     """This chat's name: its title from hook input or its record, else its row in the listing.
 
@@ -418,10 +465,13 @@ def chat_at(address):
 
 
 def resume_command(row, prompt=None):
-    """The shell line that brings a chat back in its own mode and under its own name."""
+    """The shell line that brings a chat back in its own mode and under its own name.
+
+    The prompt comes after --, because a flag such as --mcp-config takes every word up to the next flag, so a
+    prompt right after it would be read as one more file."""
     if row["kind"] == "background":
         words = ["claude", "--bg", "--resume", row["session"], *row["flags"]]
     else:
         words = ["claude", "--resume", row["session"], "-n", row["name"], *row["flags"]]
-    line = " ".join(shlex.quote(word) for word in words + ([prompt] if prompt else []))
+    line = " ".join(shlex.quote(word) for word in words + (["--", prompt] if prompt else []))
     return f"cd {shlex.quote(row['cwd'])} && {line}"

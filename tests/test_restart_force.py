@@ -348,6 +348,35 @@ def test_a_caller_whose_tab_is_gone_is_resumed_in_the_background(world):
         assert back["pid"] != hub_pid and back["kind"] == "background"
 
 
+def test_a_program_in_a_new_tab_that_got_the_closed_tabs_tty_does_not_keep_the_caller_down(world):
+    with given("WEB is busy and HUB runs the restart of itself, each in tmux"):
+        world.start("WEB", "tmux")
+        world.start("HUB", "tmux")
+        set_busy(world, "WEB")
+        world.answer("WEB", "ready")
+        tty = world.panes["HUB"][2]
+    with when("the user exits HUB by hand and closes its tab"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        world.type("HUB", "/exit")
+        wait_for(lambda: not world.row("HUB"), "HUB to exit")
+        world.close_tab("HUB")
+    with and_("a new tab gets the tty HUB's tab had, and a program runs in front in it"):
+        for number in range(10):
+            world.open_pane(f"new {number}", "tmux")
+            if world.panes[f"new {number}"][2] == tty:
+                break
+        else:
+            pytest.skip("the system gave the closed tab's tty to no new tab")
+        world.type(f"new {number}", "sleep 300")
+        world.status("WEB", "idle")
+        started, report, results = world.finish(begun)
+    with then("HUB comes back in the background, and nothing was typed in the new tab"):
+        assert results["HUB"].endswith("in the background because its tab was gone"), results
+        assert wait_for(lambda: world.row("HUB"), "HUB's background row")["kind"] == "background"
+        assert "claude" not in world.screen(f"new {number}")
+
+
 def test_a_caller_whose_tab_is_gone_but_already_runs_again_is_not_started_twice(world):
     with given("WEB is busy and HUB runs the restart of itself, each in tmux"):
         world.start("WEB", "tmux")

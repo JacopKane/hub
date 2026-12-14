@@ -5,7 +5,10 @@ then the pid of this pytest run, then a few letters, such as zzt4242r. The
 older name zztest4242 has the same parts. conftest.py ends the run's own
 servers when the run finishes and when it gets SIGTERM or SIGINT, since a
 fixture's teardown does not run then. A run killed with SIGKILL cannot do
-that, so every run starts by ending the servers of runs that are gone.
+that, so a small watcher process ends them as soon as the run is gone. Every
+run also starts by ending the servers of runs that are gone, in case the
+watcher was killed too. The fake chats watch the run by themselves
+(tests/fakes/claude_restart.py and chat_process.py).
 
 Only names of exactly this shape are touched, and only when the pid in the
 name is not alive, or is this run's own. The default server and every other
@@ -16,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 
 REAL_TMUX = shutil.which("tmux")
 NAME_SHAPE = re.compile(r"zzt(?:est)?([0-9]+)[a-z]*")
@@ -92,6 +96,13 @@ def end_own_servers():
     end_servers(lambda pid: pid == own)
 
 
+def end_own_servers_when_killed():
+    """Start the watcher of this run. Its stdin is a pipe only this run holds open, so the pipe closes when the run
+    ends in any way. Returns the process, whose stdin must stay referenced until then."""
+    return subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), str(os.getpid())], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def end_own_servers_on_signals():
     """On SIGTERM or SIGINT, end this run's servers first, then let the signal do what it did before.
 
@@ -110,3 +121,8 @@ def end_own_servers_on_signals():
             os.kill(os.getpid(), received)
 
         signal.signal(number, handler)
+
+
+if __name__ == "__main__":  # the watcher, with the pid of its run
+    sys.stdin.buffer.read()
+    end_servers(lambda pid: pid == int(sys.argv[1]))

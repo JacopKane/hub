@@ -27,6 +27,8 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             says busy even after the turn has ended, and the screen looks as Claude Code 2.1.346
                             draws it: a line above the box says whether the turn runs or is done, the footer
                             counts the work, and the /exit menu takes the footer's place
+    status/<name>.old-band  with own-work, hub's band is not drawn above the box, and the title row of an old band
+                            stands above the done line
     status/<name>.footer-cut  the number of characters of that footer a narrow terminal shows
     status/<name>.wakes     with own-work, /exit in the box starts a new turn, as a shell that ends just then does.
                             Its text is the line that turn draws, such as a reply that streams with no spinner
@@ -65,7 +67,10 @@ ended, and it runs hub's Stop hook (pre_check.sh, beside the dispatcher) the
 way Claude Code runs it, and logs a turn-end event.
 `claude --bg ...` starts a background chat with a short id (the last 8
 characters of its session, so test sessions differ), which
-`claude stop <id>` ends. `claude agents --json` lists the rows whose
+`claude stop <id>` ends. It saves the chat's options in jobs/<id>/state.json of Claude Code's config folder.
+`claude --bg --resume S` without flags wakes the same session with them. With flags, a session that ran in the
+background before keeps them, and a copy with a new session id starts on the flags of the line, as Claude Code
+2.1.346 does. `claude agents --json` lists the rows whose
 process still runs. `claude rm <id>` takes a background row out of the list,
 as Claude Code 2.1.346 does, and takes the chat's name in place of the id. It ends a process the session still has, and it
 deletes jobs/<id> in Claude Code's config folder and the chat's folder inside
@@ -74,6 +79,9 @@ deletes jobs/<id> in Claude Code's config folder and the chat's folder inside
 `claude attach <chat>` and `claude agents` stand for a window that has a background chat open. As Claude Code
 2.1.346 does, each keeps a file in daemon/attach-journal while it runs. SIGTERM closes the window and takes the
 file away, and SIGKILL leaves it.
+
+A background chat and a window leave the test's terminal, so ending that does not end them. They end by
+themselves once the pytest run whose pid is in $HUB_FAKE_RUN is gone.
 """
 import json
 import os
@@ -88,7 +96,8 @@ import time
 FOLDER = os.environ["HUB_FAKE_CHATS"]
 ROWS = os.path.join(FOLDER, "rows")
 VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--autocompact", "-n", "--name", "--resume",
-               "--session-id"}
+               "--session-id", "--settings", "--append-system-prompt"}
+MANY_VALUE_FLAGS = {"--mcp-config", "--add-dir", "--disallowedTools", "--tools"}
 RULE = "─" * 30
 PROMPT = "❯"
 
@@ -104,6 +113,13 @@ def runs(pid):
     except OSError:
         return False
     return True
+
+
+def end_with_the_run():
+    """Exit when the pytest run this fake belongs to is gone, also when it was killed."""
+    run = os.environ.get("HUB_FAKE_RUN")
+    if run and not runs(int(run)):
+        os._exit(0)
 
 
 def rows():
@@ -156,6 +172,16 @@ def parse(words):
     index = 0
     while index < len(words):
         word = words[index]
+        if word == "--":  # everything after it is the prompt
+            prompt = " ".join(words[index + 1:]) or prompt
+            break
+        if word in MANY_VALUE_FLAGS:  # every word up to the next flag, as Claude Code reads it
+            index += 1
+            options.setdefault(word, [])
+            while index < len(words) and (words[index] == "" or not words[index].startswith("-")):
+                options[word].append(words[index])
+                index += 1
+            continue
         if word in VALUE_FLAGS and index + 1 < len(words):
             options[word] = words[index + 1]
             index += 2
@@ -190,12 +216,15 @@ def draw(name, text):
         lines += [read(name + ".note"), ""] if read(name + ".note") else []
         lines += ["✻ Working… (esc to interrupt)", ""] if busy_line == "above" else []
         own_work = read(name + ".own-work")
+        old_band = os.path.exists(os.path.join(FOLDER, "status", name + ".old-band"))
+        band = ["1 hub ── ● " + name + " 1/3 ──", "● CI wait · " + name]
         if own_work:
+            lines += band if old_band else []
             lines += ["✻ Cooked for 2m 5s · done 19:54 · " + own_work + " still running", ""]
             turn = [read(name + ".wakes")] if read(name + ".wakes") else [
                 "⏺ Background command completed", "✢ Stewing… (12s · ↓ 1.2k tokens)"]
             lines += turn if status == "busy" else []
-            lines += ["1 hub ── ● " + name + " 1/3 ──", "● CI wait · " + name]  # hub's band, right above the box
+            lines += [] if old_band else band  # hub's band, right above the box
         lines += [RULE, f"{PROMPT} {text}", RULE]
         if own_work:
             footer = (f"  ⏵⏵ auto mode on · {own_work}{' · esc to interrupt' if status == 'busy' else ''}"
@@ -232,6 +261,11 @@ def interactive(words):
     options, _flags, prompt = parse(words)
     session = options.get("--resume") or options["--session-id"]
     name = options.get("-n") or options.get("--name") or session[:8]
+    missing = [value for value in options.get("--mcp-config", []) if not os.path.exists(value)]
+    if missing:
+        event("resume-failed", name=name, session=session, missing=missing)
+        print("Error: Invalid MCP configuration:\nMCP config file not found: " + missing[0], file=sys.stderr)
+        sys.exit(1)
     if "--resume" in options and os.path.exists(os.path.join(FOLDER, "status", name + ".resume-fails")):
         event("resume-failed", name=name, session=session)
         print(f"No conversation found with session ID: {session}", file=sys.stderr)
@@ -304,9 +338,19 @@ def interactive(words):
         termios.tcsetattr(descriptor, termios.TCSADRAIN, saved)
 
 
+def saved_options(options, flags):
+    """The words Claude Code saves as respawnFlags."""
+    words = list(flags)
+    for name, value in options.items():
+        if name not in ("--resume", "--session-id", "-n"):
+            words += [name, *(value if isinstance(value, list) else [value])]
+    return words
+
+
 def background(words):
-    options, _flags, prompt = parse(words)
+    options, flags, prompt = parse(words)
     session = options.get("--resume") or options["--session-id"]
+    asked = saved_options(options, flags)
     names = os.path.join(FOLDER, "names")
     os.makedirs(names, exist_ok=True)
     if options.get("-n"):
@@ -317,6 +361,21 @@ def background(words):
             name = handle.read()
     except FileNotFoundError:  # a resume of a chat never started in the background, such as the tab-gone fallback
         name = session[-8:]
+    else:
+        if "--resume" in options and asked:
+            old, session = session, f"{session[:-8]}{os.getpid():08x}"
+            print(f"note: background session {old[-8:]} keeps its own saved options, so the flags you passed started "
+                  f"a copy as {session[-8:]}. Without flags, the same command continues {old[-8:]} itself.", flush=True)
+            write_row({"cwd": os.getcwd(), "kind": "background", "id": old[-8:], "sessionId": old, "name": name,
+                       "state": "done"})
+            with open(os.path.join(names, session), "w") as handle:
+                handle.write(name)
+    if asked or "--session-id" in options:
+        config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+        job = os.path.join(config, "jobs", session[-8:])
+        os.makedirs(job, exist_ok=True)
+        with open(os.path.join(job, "state.json"), "w") as handle:
+            json.dump({"sessionId": session, "respawnFlags": asked}, handle)
     if os.fork():
         return
     os.setsid()
@@ -331,6 +390,7 @@ def background(words):
            "pid": os.getpid(), "sessionId": session, "name": name}
     written = None
     while True:
+        end_with_the_run()
         # status/<name> is idle, busy or waiting, or "missing" for a row without a status; status/<name>.state is
         # working, blocked, done, failed or stopped. The row is written again only when one of them changes.
         status, state = read(name, "idle"), read(name + ".state", "done")
@@ -394,6 +454,7 @@ def window(surface):
         json.dump({"surface": surface, "startedAtEpochMs": int(time.time() * 1000), "pid": os.getpid()}, handle)
     os.replace(path + ".tmp", path)
     while True:
+        end_with_the_run()
         time.sleep(1)
 
 

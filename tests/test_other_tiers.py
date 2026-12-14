@@ -208,6 +208,7 @@ def test_every_tier_carries_its_new_checks_as_switches_and_keeps_its_ledger_note
                     assert phrase in sections[f"{name}.instructions.{section}"], (name, section, phrase)
         with and_("each section is a switch that runs by default, and the ledger notes section is still there"):
             assert f"{name}.instructions.chat_notes" in sections
+            assert set(sections) == {flag for flag in flags if flag.startswith(f"{name}.instructions.")}
             for section in sections:
                 assert flags[section]["runs"], section
 

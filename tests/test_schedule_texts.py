@@ -27,6 +27,7 @@ PLACEHOLDERS = {
     "schedule_already_started.md": ["fire"],
     "schedule_proposed.md": ["event"],
     "schedule_confirm.md": ["title", "target", "cron", "next", "work"],
+    "schedule_confirm_deadline.md": ["title", "target", "cron", "next", "deadline", "work"],
     "schedule_confirm_add.md": [],
     "schedule_confirm_reject.md": [],
     "schedule_pick_refusal.md": [],

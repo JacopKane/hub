@@ -67,6 +67,7 @@ import functools
 import hashlib
 import json
 import re
+import shlex
 
 from hub import sessions
 
@@ -392,7 +393,10 @@ def named_in_dialog(tool_input, state):
 
 def launched_name(words):
     """The name a `claude -n NAME` launch gives, from its words, or None."""
-    tokens = (words or "").split()
+    try:
+        tokens = shlex.split(words or "")
+    except ValueError:  # an open quote, such as the end of a quoted command around the launch
+        tokens = (words or "").split()
     for index, token in enumerate(tokens):
         if token in ("-n", "--name") and index + 1 < len(tokens):
             return tokens[index + 1].strip("'\"`") or None
