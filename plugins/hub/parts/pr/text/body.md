@@ -1,23 +1,31 @@
-## What it is
+{What changed and why it matters to the person who uses it, in one or two sentences.}
 
-{what}
+- As a {role}, when I {action}, I expect to see {result}.
 
-### To check it
+{A GIF or screenshot of the product in use}
 
-{check}
+*{What it shows, in one line.}*
 
-### How it was tested
+```mermaid
+{A chart with plain-word labels}
+```
 
-{tested}
+*{What the chart shows, in one line.}*
 
-## What is decided
+## To check it
 
-{decided}
+1. {A step, and what you should see after it.}
 
-## What is open
+## How it was tested
 
-{open}
+{What ran.}
+
+{What was not tested, and why.}
 
 ## Env changes
 
-{env}
+- `{KEY}` is {added, renamed or removed} in `{file}`, line {line}. {Which environments need a value, and whether a default keeps it safe without one.}
+
+## Open questions
+
+- {A question that is still open.}

@@ -10,9 +10,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 from conftest import DASH, PLUGIN
 from steps import and_, given, then, when
+from test_pr_gif import out_of_order
 
 SECTION = re.compile(r"^<!-- hub:section ([a-z0-9_.]+(?:=[a-z0-9_]+)?) -->$")
 SAFETY_RULES = [
@@ -86,13 +88,17 @@ def kinds(result):
     return sorted((finding["kind"], finding["line"]) for finding in result["findings"])
 
 
+STORY = ("- As a customer, when the network drops for two seconds during an upload, I expect to see the upload "
+         "finish.\n\n")
+CHART = "```mermaid\nflowchart LR\n  A[The network drops] --> B[The upload tries again]\n```\n\n"
+
+
 def good_body(extra=""):
-    return ("## What it is\n\nAdds a retry to the upload, so a short network drop no longer loses a file.\n\n"
-            "### To check it\n\nRun `make test` and upload a file with the network off for two seconds.\n\n"
-            "### How it was tested\n\nThe upload scenario drops the network for two seconds. Not tested on a phone.\n\n"
-            "## What is decided\n\nThree tries, one second apart.\n\n"
-            "## What is open\n\nWhether the limit should be a setting.\n\n"
-            "## Env changes\n\nNo env changes.\n" + extra)
+    return ("Adds a retry to the upload, so a short network drop no longer loses a file.\n\n" + STORY + CHART +
+            "*The upload goes on after a short drop.*\n\n"
+            "## To check it\n\n1. Upload a file with the network off for two seconds. The file arrives.\n\n"
+            "## How it was tested\n\nThe upload scenario drops the network for two seconds. Not tested on a phone.\n\n"
+            "## Open questions\n\n- Whether the limit should be a setting.\n" + extra)
 
 
 def night(home, at, env=None):
@@ -211,7 +217,8 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
         scripts = read(part_path(home, "check_body.py")) + read(part_path(home, "night.py"))
         folder = part_path(home, "text")
     with then("each text is quoted in the skill or read by a script, except the start-text rule lines"):
-        check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_not_tested.md"}
+        check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_not_tested.md",
+                       "check_missing_heading.md", "check_missing_story.md", "check_empty_part.md"}
         for name in sorted(os.listdir(folder)):
             if name == "rules.md" or name.startswith("rule_"):
                 continue
@@ -220,25 +227,33 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
             assert used, name
         assert "check_{finding['kind']}.md" in scripts
     with and_("the body shape in the skill is text/body.md word for word"):
-        assert "```markdown\n" + read(os.path.join(folder, "body.md")).strip() + "\n```" in skill
-        assert quoted(home, "body_no_env_changes.md") in skill
+        shape = read(os.path.join(folder, "body.md")).strip()
+        assert "````markdown\n" + shape + "\n````" in skill
+    with and_("the shape opens with the summary, the story, the picture and the chart, and names no decision or empty part"):
+        opening, *headings = re.split(r"(?m)^## ", shape)
+        assert out_of_order(opening, ["{What changed", "- As a {role}, when I {action}, I expect to see {result}.",
+                                      "{A GIF or screenshot", "```mermaid"]) == []
+        assert [part.split("\n")[0] for part in headings] \
+            == ["To check it", "How it was tested", "Env changes", "Open questions"]
+    with and_("the title rules and the body rules are one method, and the skill's description names the title"):
+        method = section_text(skill, "pr.instructions.body")
+        assert "Start with a verb" in method and "never write \"None\" or \"Nothing\" under a heading" in method
+        assert "a PR title or body" in skill.split("---\n")[1]
 
 
 # The body check
 
 
 def test_a_body_that_misses_the_shape_or_tags_a_person_fails_by_kind_and_line(home):
-    with given("hub is installed and a body with a mention, a bare PR number, an em dash and no open part"):
+    with given("hub is installed and a body with a mention, a bare PR number, an em dash and no steps to check it"):
         home.install()
-        body = ("## What it is\n\n"                                   # 1, 2
+        body = ("Adds a retry to the upload.\n\n"                     # 1, 2
                 "Thanks @sam for the idea in #12.\n"                  # 3: mention, bare reference
                 "It retries three times" + DASH + "then stops.\n"      # 4: em dash
                 "Mail sam@example.com, see [#13](https://github.com/acme/app/pull/13) "
                 "and `@types/node`.\n"                                # 5: none of these count
                 "```\n@sam #14\n```\n"                                # 6-8: code is not prose
-                "### To check it\n\nRun the tests.\n\n"
-                "### How it was tested\n\nThe retry scenario. Not tested on a phone.\n\n"
-                "## What is decided\n\nThree tries.\n\n## Env changes\n\nNo env changes.\n")
+                + STORY + "## How it was tested\n\nThe retry scenario. Not tested on a phone.\n")
     with when("the check runs on it"):
         done = pr_check(home, body)
         result = findings(home, body)
@@ -247,19 +262,95 @@ def test_a_body_that_misses_the_shape_or_tags_a_person_fails_by_kind_and_line(ho
         found = sorted((finding["kind"], finding["line"] or 0) for finding in result["findings"])
         assert found == [("bare_reference", 3), ("em_dash", 4), ("mention", 3), ("missing_heading", 0)]
         assert [finding["heading"] for finding in result["findings"] if finding["kind"] == "missing_heading"] \
-            == ["What is open"]
+            == ["To check it"]
     with and_("the sentences name the line, never the value it found"):
         assert "Line 3 tags a person" in done.stdout and "Line 4 has an em dash" in done.stdout
-        assert '"What is open"' in done.stdout
+        assert '"To check it"' in done.stdout
         assert "@sam" not in done.stdout and "#12" not in done.stdout and DASH not in done.stdout
     with and_("a clean body passes with the clean line"):
         clean = pr_check(home, good_body())
         assert clean.returncode == 0 and clean.stdout.strip() == quoted(home, "check_clean.md")
     with and_("a body that does not say how it was tested fails on that part alone"):
-        tested_part = good_body().split("### How it was tested")[1].split("## What is decided")[0]
-        untested = findings(home, good_body().replace("### How it was tested" + tested_part, ""))
+        tested_part = good_body().split("## How it was tested")[1].split("## Open questions")[0]
+        untested = findings(home, good_body().replace("## How it was tested" + tested_part, ""))
         assert [(finding["kind"], finding.get("heading")) for finding in untested["findings"]] \
             == [("missing_heading", "How it was tested")]
+
+
+def test_hubs_own_shape_needs_a_story_and_no_empty_part_and_a_body_without_a_picture_gets_a_notice(home):
+    def found(body):
+        return [(finding["kind"], finding.get("heading")) for finding in findings(home, body)["findings"]]
+
+    with given("hub is installed in a repo without a PR template, and a body has no env changes and no open questions"):
+        home.install()
+        short = good_body().split("## Open questions")[0]
+    with when("the check runs on it"):
+        done = pr_check(home, short)
+    with then("it passes with the clean line alone, because those two headings appear only when they hold something"):
+        assert done.returncode == 0 and done.stdout.strip() == quoted(home, "check_clean.md")
+    with when("the body says No env changes under Env changes"):
+        body = short + "## Env changes\n\nNo env changes.\n"
+        done = pr_check(home, body)
+    with then("it fails at that heading's line, and the sentence names the heading"):
+        line = body.split("\n").index("## Env changes") + 1
+        assert done.returncode == 1 and kinds(findings(home, body)) == [("empty_part", line)]
+        assert '"Env changes"' in done.stdout and f"line {line}" in done.stdout
+    with and_("so does every other way to fill a heading with nothing, under any heading"):
+        for nothing in ("None", "- None.", "**Nothing**", "N/A", "", "<!-- which keys? -->", "No open questions."):
+            assert found(short + f"## Open questions\n\n{nothing}\n") == [("empty_part", "Open questions")], nothing
+            assert found(short + f"## Risks\n\n{nothing}\n\n## Notes\n\nA slow network waits.\n") \
+                == [("empty_part", "Risks")], nothing
+    with and_("a part that only starts with None, holds only code or an image, or holds a smaller heading is not empty"):
+        for something in ("None of the keys has a default.", "```sh\nmake test\n```", "\u5fc5\u8981",
+                          "![The bar](https://example.com/bar.png)", "### Staging\n\n`RETRY_LIMIT` needs a value."):
+            assert found(short + f"## Env changes\n\n{something}\n") == [], something
+    with when("the body has no story, hides it in a details block, a comment or code, or leaves the template's words in"):
+        for instead in ("", f"<details>\n<summary>Stories</summary>\n\n{STORY}</details>\n\n", f"<!-- {STORY} -->\n\n",
+                        f"```\n{STORY}```\n\n", "- As a {role}, when I {action}, I expect to see {result}.\n\n",
+                        "- As a customer, I want uploads that work.\n\n",
+                        "The list flickers as a user scrolls, when I expect it to stay.\n\n",
+                        "- As a customer, I upload a file.\n- It waits when I expect it to go on.\n\n"):
+            with then("it fails on the story alone"):
+                assert found(short.replace(STORY, instead)) == [("missing_story", None)], instead
+        done = pr_check(home, short.replace(STORY, ""))
+        assert done.returncode == 1 and done.stdout.strip() == quoted(home, "check_missing_story.md")
+    with and_("a body of 60,000 characters that repeats as a and when, with no story, is read within seconds"):
+        started = time.monotonic()
+        assert ("missing_story", None) in found(short.replace(STORY, "as a user when\n" * 4000 + "\n"))
+        assert time.monotonic() - started < 30
+    with and_("a story passes in any case, in bold, without commas, over two lines and outside a list"):
+        for story in ("As an admin, when I open the page, I expect a list of the uploads.\n\n",
+                      "* **As a** customer, **when** the network drops, **I expect** the upload to finish.\n\n",
+                      "1. as a user when I click this I expect to see the file\n\n",
+                      "- As a customer, when the network drops\n  for two seconds, I expect to see\n  the file.\n\n"):
+            assert found(short.replace(STORY, story)) == [], story
+    with when("the body has no image and no chart"):
+        bare = short.replace(CHART, "")
+        done = pr_check(home, bare)
+    with then("it passes with a notice, which asks for one or for the reason in the chat and not in the body"):
+        assert done.returncode == 0
+        assert done.stdout.strip() == quoted(home, "check_clean.md") + "\n" + quoted(home, "check_no_picture.md")
+        assert "tell the user why" in done.stdout and "This is a notice, not a failure" in done.stdout
+    with and_("an image alone is enough, and one in a code block or a comment is none"):
+        tag = '<img width="800" alt="The bar" src="https://github.com/user-attachments/assets/00000000" />'
+        for image in ("![The bar](https://example.com/bar.gif)", tag):
+            assert findings(home, bare.replace(STORY, STORY + image + "\n\n"))["notice"] is None, image
+            for hidden in (f"```\n{image}\n```", f"<!-- {image} -->", f"`{image}`"):
+                assert findings(home, bare.replace(STORY, STORY + hidden + "\n\n"))["notice"], hidden
+    with and_("a long body without a picture gets both notices"):
+        both = findings(home, bare + "\n" + " ".join(["word"] * 380) + "\n")
+        assert both["findings"] == [] and len(both["notice"].split("\n")) == 2
+    with when("the repo has its own PR template"):
+        os.makedirs(os.path.join(home.work, ".github"))
+        with open(os.path.join(home.work, ".github", "pull_request_template.md"), "w") as handle:
+            handle.write("## Summary\n\n## Testing\n\n## Migrations\n")
+        own = ("## Summary\n\nAdds a retry.\n\n## Testing\n\nThe upload scenario. Not tested on a phone.\n\n"
+               "## Migrations\n\nNone\n")
+    with then("its headings stay, even with None under one, and hub asks for no story and no picture"):
+        result = findings(home, own)
+        assert result["findings"] == [] and result["notice"] is None
+        assert result["headings_from"] == os.path.join(".github", "pull_request_template.md")
+        assert found(own.split("## Migrations")[0]) == [("missing_heading", "Migrations")]
 
 
 def test_a_long_body_gets_a_notice_and_the_file_is_not_changed(home):
@@ -383,8 +474,8 @@ NEAR_MISSES = ["How it's tested", "How its tested", "How this was tested", "How 
 def test_a_tested_part_must_say_what_was_not_tested_near_misses_pass_and_the_test_gate_switch_drops_both(home):
     with given("hub is installed with the test gate method on, in a repo without a PR template"):
         home.install()
-        tested_words = good_body().split("### How it was tested\n\n")[1].split("\n")[0]
-        heading_line = good_body().split("\n").index("### How it was tested") + 1
+        tested_words = good_body().split("## How it was tested\n\n")[1].split("\n")[0]
+        heading_line = good_body().split("\n").index("## How it was tested") + 1
         only_passing = good_body().replace(tested_words, "All tests pass.")
     with when("the tested part only says that the tests pass"):
         done = pr_check(home, only_passing)
@@ -396,7 +487,7 @@ def test_a_tested_part_must_say_what_was_not_tested_near_misses_pass_and_the_tes
         assert result["tested"] == {"heading": "How it was tested", "near_miss": False}
     with and_("a not-tested line in another part, or under a heading of the same level, does not count"):
         elsewhere = only_passing.replace("Whether the limit should be a setting.", "Not tested on a phone.")
-        sibling = only_passing.replace("All tests pass.\n", "All tests pass.\n\n### Notes\n\nNot tested on a phone.\n")
+        sibling = only_passing.replace("All tests pass.\n", "All tests pass.\n\n## Notes\n\nNot tested on a phone.\n")
         for body in (elsewhere, sibling):
             assert kinds(findings(home, body)) == [("missing_not_tested", heading_line)]
     with and_("a not-tested line inside a code block or a comment in the part does not count either"):
@@ -405,7 +496,7 @@ def test_a_tested_part_must_say_what_was_not_tested_near_misses_pass_and_the_tes
         for body in (fenced, commented):
             assert kinds(findings(home, body)) == [("missing_not_tested", heading_line)]
     with and_("one under a deeper heading inside the part counts, and so does each way of saying it"):
-        deeper = only_passing.replace("All tests pass.\n", "All tests pass.\n\n#### Gaps\n\nThe phone app is untested.\n")
+        deeper = only_passing.replace("All tests pass.\n", "All tests pass.\n\n### Gaps\n\nThe phone app is untested.\n")
         assert findings(home, deeper)["findings"] == []
         for words in ("Un-tested on Windows.", "The phone app is left out.", "The migration was not run.",
                       "No BDD scenarios, because only texts changed.", "No smoke run, the repo has none.",
@@ -413,16 +504,16 @@ def test_a_tested_part_must_say_what_was_not_tested_near_misses_pass_and_the_tes
             assert findings(home, only_passing.replace("All tests pass.", words))["findings"] == [], words
     for near in NEAR_MISSES:
         with when(f"the tested part is headed {near}"):
-            result = findings(home, good_body().replace("### How it was tested", f"### {near}"))
+            result = findings(home, good_body().replace("## How it was tested", f"## {near}"))
         with then(f"{near} passes as the tested part, marked as a near miss"):
             assert result["findings"] == [], near
             assert result["tested"] == {"heading": near, "near_miss": True}, near
     with and_("a near miss is still the tested part, so it needs a not-tested line too"):
-        assert kinds(findings(home, only_passing.replace("### How it was tested", "### Testing"))) \
+        assert kinds(findings(home, only_passing.replace("## How it was tested", "## Testing"))) \
             == [("missing_not_tested", heading_line)]
     for miss in ("How to test", "Notes on testing", "QA"):
         with when(f"the part is headed {miss}, which neither hub's shape nor a template asks for"):
-            result = findings(home, good_body().replace("### How it was tested", f"### {miss}"))
+            result = findings(home, good_body().replace("## How it was tested", f"## {miss}"))
         with then("the body misses hub's tested heading, whatever the part says"):
             assert [(finding["kind"], finding.get("heading")) for finding in result["findings"]] \
                 == [("missing_heading", "How it was tested")], miss
@@ -444,7 +535,7 @@ def test_a_tested_part_must_say_what_was_not_tested_near_misses_pass_and_the_tes
         os.remove(os.path.join(home.work, ".github", "pull_request_template.md"))
         home.step("off", "pr.instructions.test_gate")
     with then("a tested part without a not-tested line passes, and so does a body with no tested part"):
-        tested_part = "### How it was tested\n\n" + tested_words + "\n\n"
+        tested_part = "## How it was tested\n\n" + tested_words + "\n\n"
         for body in (only_passing, good_body().replace(tested_part, "")):
             result = findings(home, body)
             assert result["findings"] == [] and result["tested"] == {"heading": None, "near_miss": False}

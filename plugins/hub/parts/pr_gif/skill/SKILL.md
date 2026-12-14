@@ -1,6 +1,6 @@
 ---
 name: hub-pr-gif
-description: Records a GIF or screenshot for a pull request body or review comment, checks every frame for private data, uploads it as a GitHub attachment and embeds it with a caption. Use it whenever a PR body or comment needs a GIF or an image, or has to say why none fits.
+description: Records a GIF or screenshot for a pull request body or review comment, checks every frame for private data, uploads it as a GitHub attachment and embeds it with a caption. Use it whenever a PR body or comment needs a GIF or an image.
 ---
 
 # A GIF in a pull request
@@ -62,5 +62,5 @@ Then click the button from a script, find the newest file input, and upload the 
 - Put the tag in the body or comment with a one-line caption under it that says what it shows, such as "*The status band counts down while a long job runs.*"
 - Never write a link to a file that was not uploaded. A made-up attachment link shows as a broken image.
 - A screenshot is fine when motion adds nothing.
-- When nothing fits, write "No GIF fits, because" and five or more words, such as "No GIF fits, because the change has no screen."
+- When nothing fits, leave it out and tell the user why.
 - Read the body back after the update and check that the image is there.

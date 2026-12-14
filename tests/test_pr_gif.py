@@ -28,8 +28,7 @@ OUTLINE = [
     "one-line caption",
     "Never write a link to a file that was not uploaded",
     "A screenshot is fine when motion adds nothing",
-    '"No GIF fits, because"',
-    "five or more words",
+    "When nothing fits, leave it out and tell the user why",
 ]
 # Words that tie a skill to one machine or one person's setup.
 NOT_GENERIC = ["~/.claude", "/Users/", "/home/", "/opt/homebrew", "chrome-lock", "scratchpad", "hubctl", "<!-- hub:"]
@@ -82,6 +81,8 @@ def test_a_new_install_lists_hub_pr_gif_and_its_text_walks_from_recording_to_the
     with and_("the skill listing holds hub-pr-gif, with a description that says when to use it"):
         description = listed_skills(home)[SKILL_NAME]
         assert "GIF" in description and "pull request" in description and "Use it" in description
+    with and_("it asks for no line in the body that says why none fits"):
+        assert "No GIF fits" not in read(os.path.join(skill_link(home), "SKILL.md")) and "why none" not in description
     with and_("its text loads through the link and walks each step of the outline in order"):
         text = read(os.path.join(skill_link(home), "SKILL.md"))
         words = " ".join(text.split())

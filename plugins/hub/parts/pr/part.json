@@ -27,7 +27,7 @@
         {"id": "slice_by_feature", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "One feature per PR, with its first real use, and a split proposed before a PR grows too large."},
         {"id": "body", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "A fixed body shape, written whole again on each update and checked with pr-check."},
+         "does": "A title in plain words and a fixed body shape with a user story, written whole again on each update and checked with pr-check."},
         {"id": "test_gate", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Before each push, a few fat behaviour scenarios and the repo's smoke run pass, and the body says how it was tested and what was not."},
         {"id": "writing_pass", "kind": "instruction", "default": "on", "cost": "per use",
