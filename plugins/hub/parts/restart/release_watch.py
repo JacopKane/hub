@@ -72,11 +72,14 @@ def read_state():
 
 
 def record_seen(version):
-    """Save version as seen, as a restart round does after its own upgrade, so returning chats raise nothing."""
+    """Save version as seen. A restart round saves the new one after its own upgrade, so returning chats raise nothing.
+
+    When the round left or held a chat, it saves the old version again at its end, so check() tells the user.
+    Never raises, since a restart must go on."""
     try:
         with files.locked(LOCK, wait=5):
             files.write_json(files.state_path(STATE), dict(read_state(), seen=version))
-    except TimeoutError:
+    except OSError:  # a lock that stayed taken too, as TimeoutError is an OSError
         pass
 
 

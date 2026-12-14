@@ -10,13 +10,21 @@ resume. A step runs only when all of these hold:
   - it names the stopped chat and that chat's session id
   - its id is in neither done/ nor revoked/
 Each command runs in its own process group with only the step's env, under a
-time limit. No step process outlives the run: a group left behind is killed,
-and every group is written to a groups file for the sweep. An armed step
+time limit. A group left behind is killed, and every group is written to a
+groups file for the sweep. A process that starts its own session or group,
+as a daemon does, is not seen: nothing kills or reports it, and the chat can
+come back while it still runs. So a step must not start one. An armed step
 whose file has a needs field that is not a map, or a time limit that is not
 a positive whole number, counts as not armed. Every command skips it and
 names it on stderr, so it never runs.
 
-  arm ID HASH         queue a step. Refused unless every check above passes
+A step with once: true runs one time. Any other step stays armed and runs at
+every restart of its chat until it is revoked. A time limit is at most CAP
+minus SLACK seconds, and a step whose limit no longer fits in the gap is not
+started and stays armed.
+
+  arm ID HASH         queue a step. Refused unless every check above passes,
+                      and as `rule` refuses it
   run --stopped NAME --session ID [--out DIR]
                       run the steps armed for NAME, in arm order. Writes
                       DIR/gap-result.json, prints one line and exits 0
@@ -24,7 +32,11 @@ names it on stderr, so it never runs.
                       edits a settings file. It prints the rule line that a
                       settings change should remove
   budget --stopped NAME   print the sum of the time limits of the steps armed for NAME
-  rule ID             print the exact allow rule line
+  rule ID             print the exact allow rule line. Refused when the step
+                      can not arm, or when a word of its commands is a file
+                      outside the system folders that `files` does not list.
+                      A folder, or a file that a command opens by itself, is
+                      not found that way
   list [--stopped NAME] [--json]   print the armed steps, one line each
   sweep --out DIR --since EPOCH [--runner PID]
                       kill what is left of the gap: the runner's group, then
@@ -36,8 +48,8 @@ names it on stderr, so it never runs.
 This file uses the standard library only and imports no hub file, so its
 hash pins every check above. restart.py loads it by path. It uses
 command_allowed for its own leftovers command, so that check has one copy,
-and armed and listed for the plan. The restart part's handler uses
-reminders.
+armed, listed, SLACK and CAP for the plan and the wait. The restart part's
+handler uses reminders.
 
 The state folder is restart/gap in hub's state folder. Claude Code's
 settings are settings.json in CLAUDE_CONFIG_DIR, or else ~/.claude.
@@ -57,6 +69,12 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(SELF)))
 CONFIG_NAME_FILE = os.path.join(PLUGIN_ROOT, "lib", "hub", "config_name")
 GRACE = float(os.environ.get("HUB_GAP_GRACE") or 5)
 REMIND_EVERY = 30 * 60  # a chat an armed step waits for is reminded once per arm, then at most this often
+SLACK = 60  # a gap waits for the armed steps' time limits plus this
+CAP = 900  # and never longer than this
+STOP_ROOM = 30  # a step must be due to end this long before CAP, so it can still be killed and reported in time
+# Programs here come with the system. /usr/local is left out, since a user can own it
+SYSTEM_FOLDERS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/libexec/", "/usr/share/", "/lib/",
+                  "/lib64/", "/System/Library/")
 
 
 class Refused(Exception):
@@ -188,9 +206,33 @@ def shape_problem(step):
         return "the step env is not a map of strings"
     if not limit_ok(step.get("limit_seconds")):
         return "the step has no time limit"
+    if step["limit_seconds"] > CAP - SLACK:
+        return (f"its time limit of {step['limit_seconds']} s is above {CAP - SLACK} s, the longest a gap step may "
+                f"take. A restart waits at most {CAP} s for its gap steps")
     if not isinstance(step.get("files"), dict) or SELF not in step["files"]:
         return (f"the step does not list this runner ({SELF}) in its files, so it was armed for another hub "
                 "version. Write it again for this version and arm it again")
+    return None
+
+
+def working_folder(env):
+    """The folder a step's commands run in."""
+    return env.get("HOME") or os.path.expanduser("~")
+
+
+def in_system_folder(path):
+    return path.startswith(SYSTEM_FOLDERS) and os.path.realpath(path).startswith(SYSTEM_FOLDERS)
+
+
+def unlisted_problem(step):
+    """Why the approval would not cover every file the commands name, or None. Looks at rule and arm only,
+    because a step may write a file that one of its words names."""
+    paths = [os.path.join(working_folder(step["env"]), word) for command in step["commands"] for word in command]
+    unlisted = [path for path in dict.fromkeys(paths)
+                if path not in step["files"] and os.path.isfile(path) and not in_system_folder(path)]
+    if unlisted:
+        return (f"its commands name files that the step does not list ({', '.join(unlisted)}), so they could change "
+                "after the approval. Add each one to files with its sha256")
     return None
 
 
@@ -213,9 +255,13 @@ def check(step, digest, name=None, session=None):
         raise Refused(f"step {step_id} is in {where}/ and never runs again")
     if step_hash(step) != digest:
         raise Refused("its step file does not match the approved hash")
+    # The shape before the rule: after a hub update the rule of this runner is missing too, but adding it would not help
+    problem = shape_problem(step)
+    if problem:
+        raise Refused(problem)
     if not command_allowed(arm_command(step_id, digest)):
         raise Refused(f"the exact allow rule is not in settings.json ({rule_for(step_id, digest)})")
-    problem = shape_problem(step) or files_problem(step["files"])
+    problem = files_problem(step["files"])
     if problem:
         raise Refused(problem)
     if name is not None and step["needs"]["name"] != name:
@@ -224,8 +270,26 @@ def check(step, digest, name=None, session=None):
         raise Refused(f"the step is for session {step['needs']['session']}, not {session}")
 
 
+def refusal(record, step, name=None, session=None):
+    """Why an armed step would be refused if it ran now, or None."""
+    if step is None:
+        return "its step file is gone"
+    try:
+        check(step, record.get("hash", ""), name, session)
+    except Refused as error:
+        return str(error)
+    return None
+
+
+def make_folder(path):
+    """Create path. restart/gap is open to this user only, since a step's log can hold private output."""
+    os.makedirs(state_folder(), mode=0o700, exist_ok=True)
+    os.chmod(state_folder(), 0o700)
+    os.makedirs(path, exist_ok=True)
+
+
 def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    make_folder(os.path.dirname(path))
     temporary = path + ".tmp"
     with open(temporary, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2, sort_keys=True)
@@ -381,13 +445,19 @@ def on_term(_signum, _frame):
 def run_command(command, step, env, log, groups, deadline):
     """Run one command in its own process group. Returns None when it went well, else why not."""
     try:
-        child = subprocess.Popen(command, cwd=env.get("HOME") or os.path.expanduser("~"), env=env,
+        child = subprocess.Popen(command, cwd=working_folder(env), env=env,
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=True, close_fds=True)
     except OSError as error:
         return f"could not start {command[0]} ({error})"
     group = child.pid
-    groups.add(group, time.time())
+    try:
+        groups.add(group, time.time())
+    except OSError:
+        # The sweep finds a group only in the groups file, so one that is not in it must end here
+        kill_group(group)
+        child.wait()
+        raise
     reason = None
     while child.poll() is None:
         if STOP["asked"]:
@@ -433,19 +503,20 @@ def run_step(step, run_dir, groups, name, session):
     return True, ""
 
 
-def run_one(record, step, run_dir, groups, args):
-    """One armed step: checked, run and filed. Returns its result."""
+def run_one(record, step, run_dir, groups, args, end):
+    """One armed step: checked, run and filed, or left armed when its limit goes past end. Returns its result."""
     step_id = record["id"]
     started = time.time()
     if STOP["asked"]:
         return {"id": step_id, "status": "not started", "reason": "the restart stopped the gap first"}
-    try:
-        if step is None:
-            raise Refused("its step file is gone")
-        check(step, record.get("hash", ""), args.stopped, args.session)
-    except Refused as error:
-        move(step_id, "failed", {"id": step_id, "refused": str(error), "at": time.time()})
-        return {"id": step_id, "status": "refused", "reason": str(error)}
+    why = refusal(record, step, args.stopped, args.session)
+    if why:
+        move(step_id, "failed", {"id": step_id, "refused": why, "at": time.time()})
+        return {"id": step_id, "status": "refused", "reason": why}
+    if started + step["limit_seconds"] > end:
+        return {"id": step_id, "status": "not started",
+                "reason": f"it was not started, because its limit of {step['limit_seconds']} s is more than the "
+                          f"{max(0, int(end - started))} s left. It stays armed for the next restart"}
     if step.get("once"):
         # Out of armed/ before it starts, so a runner cut off mid-step never starts it again without a new arm
         move(step_id, "failed", {"id": step_id, "status": "failed", "reason": "started, did not finish",
@@ -457,19 +528,23 @@ def run_one(record, step, run_dir, groups, args):
         move(step_id, "done" if ok else "failed", {**result, "at": time.time()})
         if ok:
             remove(os.path.join(folder("failed"), step_id + ".json"))
+    else:
+        write_json(os.path.join(folder("reminded"), step_id + ".json"),
+                   {"armed_at": record.get("armed_at"), "at": time.time(), "ran_ok": ok})
     return result
 
 
 def cmd_run(args):
     signal.signal(signal.SIGTERM, on_term)
+    end = time.time() + CAP - STOP_ROOM
     run_dir = os.path.join(folder("runs"), time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
-    os.makedirs(run_dir, exist_ok=True)
+    make_folder(run_dir)
     out = args.out or run_dir
     groups = Groups(os.path.join(out, "gap-groups"))
     queue = armed(args.stopped)
     results = []
     for record, step in queue:
-        results = [*results, run_one(record, step, run_dir, groups, args)]
+        results = [*results, run_one(record, step, run_dir, groups, args, end)]
         # Each result is on disk at once, so a gap cut off later still reports the steps that ended
         write_json(os.path.join(out, "gap-result.json"), {"stopped": args.stopped, "steps": results})
     write_json(os.path.join(out, "gap-result.json"), {"stopped": args.stopped, "steps": results})
@@ -541,22 +616,30 @@ def cmd_sweep(args):
 # the reminder
 
 def reminder_due(record, last, now):
-    """Whether a chat an armed step waits for gets a reminder: once per arm, then at most every REMIND_EVERY."""
+    """Whether a chat an armed step waits for gets a reminder: once per arm, then at most every REMIND_EVERY.
+
+    None is due after a run that went well. The step stays armed for the next restart, but no longer waits for one."""
     if not isinstance(last, dict) or last.get("armed_at") != record.get("armed_at"):
         return True
-    return now - float(last.get("at") or 0) >= REMIND_EVERY
+    return not last.get("ran_ok") and now - float(last.get("at") or 0) >= REMIND_EVERY
 
 
 def reminders(session, now=None):
-    """The ids of armed steps that wait for this session and are due a reminder. Records each reminder given."""
+    """(id, why) of each armed step that waits for this session and is due a reminder. Records each one.
+
+    why is None for a step that waits for a restart. For a step that would be refused it is the reason, given once."""
     now = time.time() if now is None else now
-    waiting = [record for record, step in armed() if step is not None and step["needs"].get("session") == session]
-    due = [record for record in waiting
-           if reminder_due(record, read_json(os.path.join(folder("reminded"), record["id"] + ".json")), now)]
-    for record in due:
-        write_json(os.path.join(folder("reminded"), record["id"] + ".json"),
-                   {"armed_at": record.get("armed_at"), "at": now})
-    return [record["id"] for record in due]
+    found = []
+    for record, step in armed():
+        path = os.path.join(folder("reminded"), record["id"] + ".json")
+        last = read_json(path)
+        if step is None or step["needs"].get("session") != session or not reminder_due(record, last, now):
+            continue
+        why = refusal(record, step)
+        write_json(path, {"armed_at": record.get("armed_at"), "at": now, "why": why})
+        if why is None or not isinstance(last, dict) or last.get("why") != why:
+            found.append((record["id"], why))
+    return found
 
 
 # the other commands
@@ -565,13 +648,17 @@ def cmd_arm(args):
     try:
         step = load_step(args.id)
         check(step, args.hash)
+        if unlisted_problem(step):
+            raise Refused(unlisted_problem(step))
     except Refused as error:
         print(f"Not armed, {error}", file=sys.stderr)
         return 1
     write_json(os.path.join(folder("armed"), args.id + ".json"),
                {"id": args.id, "hash": args.hash, "armed_at": time.time()})
     remove(os.path.join(folder("reminded"), args.id + ".json"))
-    print(f"Armed gap step {args.id} for {step['needs']['name']}")
+    name = step["needs"]["name"]
+    print(f"Armed gap step {args.id} for {name}"
+          + ("" if step.get("once") else f". It runs at every restart of {name} until it is revoked"))
     return 0
 
 
@@ -581,7 +668,7 @@ def cmd_revoke(args):
         return 2
     step = step_or_none(args.id)
     rule = rule_for(args.id, step_hash(step)) if step else f"Bash({arm_command(args.id, '<hash>')})"
-    os.makedirs(folder("revoked"), exist_ok=True)
+    make_folder(folder("revoked"))
     open(os.path.join(folder("revoked"), args.id), "a").close()
     remove(os.path.join(folder("armed"), args.id + ".json"))
     print(f"Revoked gap step {args.id}. It never runs again. settings.json was not changed. A settings change "
@@ -597,17 +684,22 @@ def cmd_budget(args):
 
 def cmd_rule(args):
     try:
-        print(rule_for(args.id, step_hash(load_step(args.id))))
+        step = load_step(args.id)
+        problem = shape_problem(step) or unlisted_problem(step)
+        if problem:
+            raise Refused(problem)
+        print(rule_for(args.id, step_hash(step)))
     except Refused as error:
-        print(error, file=sys.stderr)
+        print(f"No rule for gap step {args.id}, {error}", file=sys.stderr)
         return 1
     return 0
 
 
-def listed(record, step):
+def listed(record, step, name=None, session=None):
     return {"id": record["id"], "name": (step or {}).get("needs", {}).get("name"),
             "limit_seconds": (step or {}).get("limit_seconds", 0), "armed_at": record.get("armed_at", 0),
-            "step_file": step is not None}
+            "step_file": step is not None, "once": bool((step or {}).get("once")),
+            "refused": refusal(record, step, name, session)}
 
 
 def cmd_list(args):
@@ -618,6 +710,8 @@ def cmd_list(args):
     for row in rows:
         print(f"{row['id']} for {row['name']}, limit {row['limit_seconds']} s, armed "
               f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(row['armed_at']))}"
+              + ("" if row["once"] else ", runs at every restart")
+              + (f". It will not run, because {row['refused']}" if row["refused"] else "")
               if row["step_file"] else f"{row['id']} (its step file is gone)")
     return 0
 

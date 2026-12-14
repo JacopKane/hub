@@ -240,6 +240,35 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         assert "ORDERS is back" in out
 
 
+def test_two_resumes_of_one_chat_start_it_once_from_its_newest_transcript(home, chats):
+    with given("ORDERS closed an hour ago, and an older copy of its transcript sits in another project folder"):
+        lobby_coordinates(home, chats)
+        seeded = closed_chats(home, chats)
+        archive = folder_of(home, "archive")
+        seed(home, archive, ORDERS, [user(ORDERS, archive, mode="plan"), title(ORDERS, "OLD ORDERS")], 5 * DAY)
+        launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+        env = {name: value for name, value in home.env.items() if name not in ("TERM_PROGRAM", "TMUX")}
+    with when("two chats resume ORDERS at once, and it shows in the listing a while after its launch"):
+        resumes = [subprocess.Popen([sys.executable, step_path(home), "chats", "resume", ORDERS], cwd=home.work,
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                   for _ in range(2)]
+        end = time.time() + 30
+        while time.time() < end and not os.path.exists(launches):
+            time.sleep(0.1)
+        time.sleep(2)  # long enough for the other one to launch it too
+        chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP),
+                           chats.row("ORDERS", pid=os.getpid(), session=ORDERS)])
+        answers = [process.communicate(timeout=90) for process in resumes]
+    with then("one launch brings it back with the newest transcript's name, folder and mode"):
+        with open(launches) as handle:
+            [launch] = [json.loads(line) for line in handle]
+        assert launch == {"args": ["--bg", "--resume", ORDERS, "--permission-mode", "auto", "--model", MODEL],
+                          "cwd": seeded["shop"]}
+    with and_("one answer says it is back and the other that it already runs"):
+        assert [process.returncode for process in resumes] == [0, 0], answers
+        assert sorted(out.split(".")[0] for out, _ in answers) == ["ORDERS already runs", "ORDERS is back"]
+
+
 def test_a_chat_closed_inside_the_transcripts_folder_comes_back_in_home(home, chats):
     # A short project folder name, so the dashed name of the folder below stays within the file name limit
     transcripts = os.path.join(home.root, ".claude", "projects", "-w", ORDERS)

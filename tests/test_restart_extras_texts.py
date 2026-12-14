@@ -47,6 +47,7 @@ GAP = {
     "gap_not_back.md": ("NOT BACK, a gap step left processes running in process groups 4120, 4188. Check them, then "
                         f"resume it by hand: {RESUME}"),
     "gap_reminder.md": "Gap step redact waits for this chat to stop. Run hub-restart for it at a safe point.",
+    "gap_refused.md": "Gap step redact will not run, because exit 1.",
 }
 FIELDS = {
     "not_back_alert.md": ["name"], "not_back_tab.md": ["name", "report"], "popups_saved.md": ["path"],
@@ -55,6 +56,7 @@ FIELDS = {
     "leftovers_failed.md": ["code", "command"], "progress_kept.md": ["path"], "gap_tab.md": ["name", "time"],
     "gap_plan.md": ["name", "ids", "seconds"], "gap_skipped.md": ["ids", "name"], "gap_ok.md": ["id"],
     "gap_failed.md": ["id", "why"], "gap_not_back.md": ["groups", "command"], "gap_reminder.md": ["id"],
+    "gap_refused.md": ["id", "why"],
 }
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan

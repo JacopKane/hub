@@ -16,8 +16,10 @@ Code folders must hold no hub- entry they did not hold at the start, or the
 run fails.
 
 A run ends the private tmux servers it started when it finishes or gets
-SIGTERM or SIGINT. It starts by ending the servers that runs which have
-ended left behind (tests/tmux_servers.py).
+SIGTERM or SIGINT, and a watcher ends them when the run is killed. It starts
+by ending the servers that runs which have ended left behind
+(tests/tmux_servers.py). Fake chats end by themselves once the run named in
+$HUB_FAKE_RUN is gone.
 """
 import argparse
 import itertools
@@ -131,6 +133,7 @@ def pytest_ignore_collect(collection_path, config):
 def pytest_sessionstart(session):
     tmux_servers.end_stale_servers()
     tmux_servers.end_own_servers_on_signals()
+    session.config.hub_tmux_watcher = tmux_servers.end_own_servers_when_killed()
     session.config.hub_absent = [folder for folder in watched_folders() if not os.path.exists(folder)]
     session.config.hub_entries = hub_entries(real_home())
 
@@ -196,6 +199,7 @@ class Home:
             "HUB_REPLAY_DIR": os.path.join(FIXTURES, "claude_replay"),
             "HUB_FAKE_TOOLS": os.path.join(root, "fake-tools"),
             "HUB_FAKE_KEYCHAIN": root + "-keychain",
+            "HUB_FAKE_RUN": str(os.getpid()),
             "XDG_RUNTIME_DIR": os.path.join(root, "run"),
             **{name: os.path.join(root, folder) for name, folder in XDG_FOLDERS.items()},
             # tmux sockets stay where tmux_servers looks for them

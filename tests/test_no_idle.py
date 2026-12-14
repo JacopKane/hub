@@ -1307,6 +1307,12 @@ def test_a_launch_makes_a_chat_the_coordinators_only_when_it_ran_and_only_for_th
     with then("the user's MINE is still not HUB's chat"):
         assert MINE not in state(home)["chats"] and "MINE" not in older.context
         assert not held(turn_end(chats))
+    with when("HUB launches a chat with a quoted name of two words"):
+        launch_club = {"command": f"cd {home.work} && claude -n \"BOOK CLUB\" --permission-mode auto"}
+        chats.tool("HUB", "Bash", launch_club)
+        chats.send("HUB", "PostToolUse", "Bash", launch_club, tool_response={"stdout": "", "stderr": ""})
+    with then("hub waits for a chat with the whole name"):
+        assert "book-club" in state(home)["names"]
     with when("HUB launches PAIR, and two new live chats share that name"):
         launch_pair = {"command": f"cd {home.work} && claude -n PAIR"}
         chats.tool("HUB", "Bash", launch_pair)
@@ -1427,6 +1433,13 @@ def test_a_chat_started_outside_hub_that_hub_gave_work_to_is_disposed_by_its_nam
         assert own.returncode == 1 and "started, brought back or gave work to" in own.stderr
         assert nobody.returncode == 1 and len(nobody.stderr.strip().splitlines()) == 1
         assert nobody.stderr.strip() == "No live chat has the session id or name NOBODY, so there is nothing to close."
+    with when("an ended background chat with no process still shows under the name WALLET"):
+        listing(chats, idle(chats, "WALLET", session=WALLET),
+                chats.row("WALLET", session=WALLET_TWIN, kind="background"))
+        beside_ended = dispose(home, "WALLET")
+    with then("only the running WALLET counts, so dispose still asks it"):
+        assert (beside_ended.returncode, beside_ended.stderr) == (0, "")
+        assert beside_ended.stdout == by_name.stdout
     with when("a second live chat is also named WALLET, and HUB asks for WALLET by name"):
         listing(chats, idle(chats, "WALLET", session=WALLET), idle(chats, "WALLET", session=WALLET_TWIN))
         twins = dispose(home, "WALLET")

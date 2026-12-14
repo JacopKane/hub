@@ -58,6 +58,12 @@ of auto or at least 100000 tokens. --model keep resumes a chat with no
 --model, so it stays on the model its session is on. A chat that is left or
 held keeps its flags, and the calling chat is left out unless --only names it.
 
+A background chat is resumed without flags, so Claude Code wakes the same
+session with the options it saved for it. Only when --auto or a switch asks
+for something else does it get flags, its saved ones with the new values in
+place. Claude Code then starts a copy with a new session id, and the report
+says so.
+
 shutdown stops the chats the same safe way, the calling chat last, and
 resumes none. It never upgrades, so --upgrade, --no-upgrade and --auto are refused before
 anything is typed. Its run folder ends in -shutdown. After a chat exits on
@@ -116,8 +122,9 @@ Gap steps. With restart.gap_steps on, a restart that brings the calling
 chat back first runs the gap steps armed for it in gap_steps.py, while it
 is down. A caller that exited by hand still gets its gap, one resumed by
 hand does not, and none runs after an earlier step failed. The plan names
-the steps and the wait, which is their time limits plus GAP_SLACK, never
-more than GAP_CAP seconds. --no-gap-steps or the switch off skips them, and
+the steps and the wait, which is their time limits plus the runner's SLACK,
+never more than its CAP seconds, and each step that would be refused, with
+the reason. --no-gap-steps or the switch off skips them, and
 the plan and the report say so. While they run, the caller's tab shows a
 line with the time it comes back, when only a shell is in front there.
 After the wait, gap_steps.py sweep kills what is left. The report and the
@@ -131,11 +138,10 @@ The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
 HUB_RESTART_RESUME_WAIT, HUB_RESTART_STILL, HUB_RESTART_CALLER_WAIT,
 HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
-HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT.
+HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
 """
 import argparse
 import importlib.util
-import itertools
 import json
 import os
 import re
@@ -158,8 +164,6 @@ RETURN_FOCUS = "coordinator.return_focus"
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
 GAP_RUNNER = os.path.join(HERE, "gap_steps.py")
-GAP_SLACK = 60  # a gap waits for the armed steps' time limits plus this
-GAP_CAP = 900  # and never longer than this
 
 
 def load_gap_runner():
@@ -196,6 +200,7 @@ def timing(name, default):
 POLL = timing("HUB_RESTART_POLL", 2)
 EXIT_WAIT = timing("HUB_RESTART_EXIT_WAIT", 60)
 RESUME_WAIT = timing("HUB_RESTART_RESUME_WAIT", 90)
+LISTING_WAIT = timing("HUB_RESTART_LISTING_WAIT", 10)  # how long a failed chat listing is asked again before a resume
 STILL = timing("HUB_RESTART_STILL", 30)  # typed text that stays this long is not being typed
 CALLER_WAIT = timing("HUB_RESTART_CALLER_WAIT", 600)
 RENAME_WAIT = timing("HUB_RESTART_RENAME_WAIT", 10)  # how long a chat that came back may take to reach its prompt
@@ -211,6 +216,7 @@ ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that
 TYPED = "text is typed in its input box"
 TYPING = "text is being typed in its input box"
 KEPT = "its input box still holds the text that was there at the last try"
+NO_LISTING = "the chat listing (claude agents --json) failed, so it could not be checked"
 DIALOG_OPEN = "a question dialog is open"
 DIALOG_SCREEN = "a dialog is open"
 JOBS_RUN = "background work is running and the chat did not say it may stop"
@@ -218,29 +224,65 @@ NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be r
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 TAB_GONE = "nothing was typed because its tab is gone"
+NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not tell whether it already runs again, and "
+               "started nothing. Check that it is not running first")
 CHAT_OPEN = "somebody has it open, and a stop would lose text typed there but not sent"
 MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one, and a stop would lose text " \
              "typed there but not sent"
 # Reasons that end a wait at once, because waiting longer can not make them go.
 FINAL = ("its process changed", "its tab changed", NOT_SHELL)
+USER_TYPED = "the user typed in it again, so it is still in use"
 # Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN)
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED)
 
-VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--add-dir", "--settings", "--mcp-config",
-               "--autocompact"}
+# The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
+# come back with the chat.
+VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--agent", "--agents", "--settings", "--setting-sources",
+               "--autocompact", "--fallback-model", "--system-prompt", "--system-prompt-file",
+               "--append-system-prompt", "--append-system-prompt-file", "--system-prompt-snapshot", "--plugin-dir",
+               "--plugin-url", "--debug-file", "--remote-control-session-name-prefix"}
+MANY_VALUE_FLAGS = {"--add-dir", "--mcp-config", "--allowedTools", "--allowed-tools", "--disallowedTools",
+                    "--disallowed-tools", "--tools", "--betas"}  # every word up to the next flag
+OPTIONAL_VALUE_FLAGS = {"--debug", "-d", "--remote-control", "--prompt-suggestions"}
 BOOL_FLAGS = {"--chrome", "--no-chrome", "--dangerously-skip-permissions",
-              "--allow-dangerously-skip-permissions", "--brief"}
+              "--allow-dangerously-skip-permissions", "--brief", "--strict-mcp-config", "--restricted", "--safe-mode",
+              "--bare", "--disable-slash-commands", "--ide", "--verbose", "--ax-screen-reader",
+              "--exclude-dynamic-system-prompt-sections"}
+# These never come back, by their count of words too. They say which session to open or where, and the resume does
+# that itself, or they act once at the start, or they work only with --print.
+START_VALUE_FLAGS = {"--session-id", "-n", "--name", "--environment", "--input-format", "--output-format",
+                     "--json-schema", "--max-budget-usd", "--permission-prompts"}
+START_MANY_VALUE_FLAGS = {"--file"}
+START_OPTIONAL_VALUE_FLAGS = {"--resume", "-r", "--from-pr", "--teleport", "--cloud", "--worktree", "-w"}
+START_BOOL_FLAGS = {"--print", "-p", "--continue", "-c", "--fork-session", "--bg", "--background", "--desktop",
+                    "--tmux", "--allow-account-switch", "--no-session-persistence", "--include-hook-events",
+                    "--include-partial-messages", "--forward-subagent-text", "--replay-user-messages"}
+START_FLAGS = START_VALUE_FLAGS | START_MANY_VALUE_FLAGS | START_OPTIONAL_VALUE_FLAGS | START_BOOL_FLAGS
+KNOWN_FLAGS = VALUE_FLAGS | MANY_VALUE_FLAGS | OPTIONAL_VALUE_FLAGS | BOOL_FLAGS | START_FLAGS
+# A word in the name of a flag hub does not know that says the flag limits what the chat may do.
+LIMIT_WORD = re.compile(r"(?:^|-)(?:no|not|deny|denied|disallow\w*|disable\w*|block\w*|forbid\w*|prevent\w*|"
+                        r"restrict\w*|strict|read|readonly|only|safe|sandbox\w*|limit\w*|max|without|exclude\w*|"
+                        r"isolat\w*|lock\w*|require\w*|allow\w*|managed|permission\w*)(?=-|$)", re.I)
+TYPED_MOST = 8000  # a longer line of flags may not fit in one tmux command
 SHELLS = sessions.SHELLS | {"tcsh", "csh"}
-COMMAND_OPTION = re.compile(r"-[a-z]{0,2}c")  # -c, also joined with one or two other options, as in -lc
-# A command that ends by starting a shell, such as `claude; exec zsh` or `claude; "$SHELL" -l`
-ENDS_IN_SHELL = re.compile(r"(?:;|&&)\s*(?:exec\s+)?(?:\"?\$\{?SHELL\}?\"?|(?:[^\s;&|]*/)?(?:"
-                           + "|".join(sorted(SHELLS)) + r"))(?:\s+-\S+)*\s*;?\s*$")
+COMMAND_OPTION = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, also joined with other options, as in -lc or -euxc
+# A shell option that takes the next word as its value, such as -o pipefail or --rcfile x
+VALUE_OPTION = r"(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file)"
+SHELL_PATH = r"(?:[^\s;&|]*/)?(?:" + "|".join(sorted(SHELLS)) + ")"
+# A command that ends by starting a shell, such as `claude; exec zsh`, `claude; "${SHELL:-zsh}" -l`,
+# `claude; exec env zsh` or `claude; bash --rcfile x`
+ENDS_IN_SHELL = re.compile(r"(?:;|&&)\s*(?:exec\s+)?(?:(?:/\S*/)?env\s+(?:(?:-i|-|\w+=[^\s;&|]*)\s+)*)?"
+                           r"(?:\"?\$(?:SHELL|\{SHELL(?::?-" + SHELL_PATH + r")?\})\"?|" + SHELL_PATH + ")"
+                           r"(?:\s+(?:" + VALUE_OPTION + r"\s+[^\s;&|]+|-\S+))*\s*;?\s*$")
+JSON_VALUE = re.compile(r"^(--[\w-]+=)?\s*[{\[].*", re.S)  # a flag's value, alone or after --flag=
+COPY_NOTE = re.compile(r"started a copy as ([\w-]+)")  # what claude --bg --resume prints when it was given flags
 AUTO = ["--permission-mode", "auto"]
 # The flags --auto replaces. It never gives a chat bypassPermissions, dontAsk or a skip-permissions flag.
 MODE_FLAGS = {"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
 # A switch may set these three flags and nothing else, so it can never widen what a chat may do.
 SWITCH = ("model", "effort", "autocompact")
-MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\[1m\])?")  # opus[1m] asks for the 1M window
+# opus[1m] asks for the 1M window. Bedrock and Vertex ids also hold :, / and @, as in us.anthropic.<model>-v1:0.
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}(\[1m\])?")
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultracode")
 COMPACT = re.compile(r"([0-9]{1,7})([kKmM]?)")
 COMPACT_FLOOR = 100000  # Claude Code takes auto or a window of at least this many tokens
@@ -423,7 +465,8 @@ def turn_over(screen):
     which Claude Code draws after the Stop hooks and which names the work. The
     footer counts the work and shows FOOTER_END, so a narrow terminal did not
     cut "esc to interrupt" off it. Once /exit is typed its menu covers the
-    footer, so the done line decides alone.
+    footer, so the done line decides alone. A band title with another kind of
+    mark under it is an old one, and a ● line under that is a reply.
     """
     lines = tail(screen, 200)
     start = box_start(lines)
@@ -431,6 +474,8 @@ def turn_over(screen):
         return False
     above = lines[:start]
     band = max((index for index, line in enumerate(above) if BAND_TITLE.match(line)), default=start)
+    if any(MARK.match(line) and not line.startswith(BAND_BUSY) for line in above[band + 1:]):
+        band = start
     marks = [line for index, line in enumerate(above)
              if MARK.match(line) and not (index > band and line.startswith(BAND_BUSY))]
     if not marks or not TURN_DONE.match(marks[-1]):
@@ -490,23 +535,96 @@ def clear_pending(session):
 
 # the plan
 
-def kept_flags(args):
-    """The flags worth keeping from a chat's command line, such as --model opus --effort high."""
-    words, keep, index = list(args or []), [], 1
-    while index < len(words):
-        word = words[index]
-        if word in VALUE_FLAGS and index + 1 < len(words):
-            keep += [word, words[index + 1]]
-            index += 2
-            continue
-        if word in BOOL_FLAGS or ("=" in word and word.split("=", 1)[0] in VALUE_FLAGS):
-            keep.append(word)
+def split_flags(args):
+    """(the flags a chat comes back with, with their values, and the names of the flags hub does not know).
+
+    The words are read as Claude Code reads them. --flag=value takes that one value and no word after it. A flag
+    with one value takes the next word, whatever it is. One with many values takes every word up to the next flag.
+    Words that belong to no flag are the prompt the chat was started with, as is everything after --, and a
+    prompt is never sent again.
+    """
+    words, keep, unknown, index = list(args or []), [], [], 1
+    while index < len(words) and words[index] != "--":
+        word, start = words[index], index
         index += 1
-    return keep
+        if len(word) < 2 or not word.startswith("-"):
+            continue
+        name, joined, _ = word.partition("=")
+        if not joined and name in VALUE_FLAGS | START_VALUE_FLAGS:
+            index += 1
+        elif not joined and name in MANY_VALUE_FLAGS | START_MANY_VALUE_FLAGS:
+            index += 1
+            while index < len(words) and not is_flag(words[index]):
+                index += 1
+        elif not joined and name in OPTIONAL_VALUE_FLAGS | START_OPTIONAL_VALUE_FLAGS:
+            index += index < len(words) and not is_flag(words[index])
+        if name not in KNOWN_FLAGS:
+            unknown.append(name)
+        elif name not in START_FLAGS:
+            keep += words[start:index]
+    return keep, unknown
+
+
+def is_flag(word):
+    return len(word) > 1 and word.startswith("-")
+
+
+def flags_problem(flags, unknown):
+    """Why a chat with these flags can not come back as it was, so it is left running, or None."""
+    if unknown is None:
+        return "the options Claude Code saved for it could not be read, and with new flags it would lose them"
+    limits = [name for name in unknown if LIMIT_WORD.search(name.lstrip("-"))]
+    if limits:
+        return f"it was started with {', '.join(limits)}, a limit hub does not know and would lose in a restart"
+    if any(ord(character) < 32 and character != "\n" for word in flags for character in word):
+        return "a value of one of its flags holds a tab or another control key, which can not be typed in its tab"
+    if len(shlex.join(flags).encode()) > TYPED_MOST:
+        return "its flags are too long to type in its tab"
+    return None
+
+
+def without_json(flags):
+    """The flags with {...} in place of each value in JSON, because such a value can hold a key."""
+    return [JSON_VALUE.sub(r"\1{...}", word) for word in flags]
+
+
+def shown_flags(flags):
+    """The flags for the plan, each value on one line and none in JSON."""
+    return " ".join(shlex.quote(" ".join(word.split())[:200]) for word in without_json(flags))
+
+
+def saved_flags(background_id):
+    """What split_flags says about the options Claude Code saved for this background chat.
+
+    When they are missing or can not be read, the unknown flags are None, since a limit may be among them."""
+    try:
+        state = files.read_json(os.path.join(links.claude_dir(), "jobs", background_id, "state.json"))
+    except (OSError, ValueError):
+        return [], None
+    saved = state.get("respawnFlags") or [] if isinstance(state, dict) else None
+    if not isinstance(saved, list) or not all(isinstance(word, str) for word in saved):
+        return [], None
+    return split_flags(["claude", *saved])
+
+
+def background_flags(saved, auto, switch):
+    """The flags a background chat is resumed with, or none when the run asks for nothing it does not have.
+
+    Without flags Claude Code wakes the same session with the options it saved for it. With any flag it starts
+    a copy with a new session id, which has only the flags on the line, so that line carries the saved ones too.
+    """
+    flags = auto_flags(saved) if auto else saved
+    asked = {key: value for key, value in (switch or {}).items() if value != "keep"}
+    return [] if sorted(set_flags(flags, asked)) == sorted(saved) else set_flags(flags, switch or {})
 
 
 def auto_flags(flags):
     """The flags with any permission mode or skip-permissions flag swapped for --permission-mode auto."""
+    return without_mode(flags) + AUTO
+
+
+def without_mode(flags):
+    """The flags without any permission mode or skip-permissions flag."""
     words, keep, index = list(flags), [], 0
     while index < len(words):
         if words[index] == "--permission-mode":
@@ -515,7 +633,7 @@ def auto_flags(flags):
         if words[index].split("=", 1)[0] not in MODE_FLAGS:
             keep.append(words[index])
         index += 1
-    return keep + AUTO
+    return keep
 
 
 def switch_of(options):
@@ -594,8 +712,15 @@ def is_shell(info):
 
 def runs_one_command(info):
     """Whether a shell was started with -c for one command that leaves no shell behind when it ends."""
-    options = itertools.takewhile(lambda word: word.startswith("-"), info["args"][1:])
-    return any(map(COMMAND_OPTION.fullmatch, options)) and not ENDS_IN_SHELL.search(" ".join(info["args"]))
+    words = iter(info["args"][1:])
+    for word in words:
+        if COMMAND_OPTION.fullmatch(word):
+            return not ENDS_IN_SHELL.search(" ".join(info["args"]))
+        if re.fullmatch(VALUE_OPTION, word):
+            next(words, None)
+        elif not word.startswith(("-", "+")):
+            break
+    return False
 
 
 def started_from_shell(pid):
@@ -634,6 +759,7 @@ one_row_per_chat = sessions.one_row_per_chat
 
 def plan(options, values, rows=None):
     """Every chat with what a restart does to it and why. rows is the listing, read fresh when not given."""
+    planned_at = time.time()
     rows = one_row_per_chat((sessions.listing(max_age=0) if rows is None else rows) or [])
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
@@ -658,16 +784,24 @@ def plan(options, values, rows=None):
                  "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
         if kind == "interactive":
-            entry["flags"] = kept_flags((data or {}).get("args"))
+            # An older hub kept the words of ps in the record, so the process itself is asked first.
+            process = sessions.process_info(entry["pid"]) if data else None
+            entry["flags"], entry["flags_dropped"] = split_flags((process or data or {}).get("args"))
             entry["tty"] = (data or {}).get("tty", "")
             entry["coordinator"] = bool((data or {}).get("coordinator"))
             entry["location"] = terminal.locate(data, server, kinds) if data else None
             entry["terminal"] = entry["location"]["kind"] if entry["location"] else "plain"
             entry["shell"] = started_from_shell(entry["pid"])
-        if auto:
-            entry["flags"] = auto_flags(entry["flags"])  # a background chat gets the mode too
+            if auto:
+                entry["flags"] = auto_flags(entry["flags"])
+        elif not shutdown:
+            saved, unknown = saved_flags(entry["background_id"])
+            entry["flags"] = background_flags(saved, auto, switch)
+            entry["flags_dropped"] = unknown if entry["flags"] else []  # a chat resumed without flags loses none
         answered = given.get(session)
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
+        entry["answered_at"] = answered.get("time") if answered else None
+        entry["planned_at"] = planned_at
         if entry["caller"] and (options.leave_caller or (only and not selected(entry["name"], only))):
             entry["action"], entry["why"] = "leave", "the calling chat, not selected"
         elif entry["caller"] and switch and not only:
@@ -683,13 +817,18 @@ def plan(options, values, rows=None):
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:
             entry["action"], entry["why"] = "leave", NOT_TYPABLE
+        elif not shutdown and (problem := flags_problem(entry["flags"] if kind == "interactive" else [],
+                                                        entry.get("flags_dropped", []))):
+            entry["action"], entry["why"] = "leave", problem
         else:
             entry["action"] = "stop" if shutdown else "restart"
             entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
         if entry["caller"] and entry["action"] == "restart":
-            entry["gap_steps"] = armed_for(entry["name"])
+            entry["gap_steps"] = armed_for(entry["name"], entry["session"])
             entry["gap_on"] = gap_on(values, options)
-        if switch and entry["action"] == "restart":  # a chat that is left or held keeps its flags
+        if kind == "background" and entry["action"] != "restart":
+            entry["flags"] = []
+        elif kind == "interactive" and switch and entry["action"] == "restart":  # a chat that is left keeps its flags
             entry["flags"] = set_flags(entry["flags"], switch)
         plan_rows.append(entry)
     plan_rows.sort(key=lambda entry: (entry["caller"], entry["name"].lower()))
@@ -706,7 +845,11 @@ def print_plan(rows, options):
         if switch_of(options):
             log("  " + switch_line(switch_of(options)).replace("Switch", "switch", 1))
     for row in rows:
-        flags = f", flags {' '.join(row['flags'])}" if row["flags"] else ""
+        flags = f", flags {shown_flags(row['flags'])}" if row["flags"] else ""
+        if row.get("flags_dropped"):
+            flags += f", does not come back with {', '.join(row['flags_dropped'])}, which hub does not know"
+        if row["kind"] == "background" and row["flags"]:
+            flags += ", comes back as a copy with a new session id"
         last = ", the calling chat (last)" if row["caller"] else ""
         why = f" ({row['why']})" if row.get("why") else ""
         log(f"  {row['name']}: {row['action']}, {row['terminal']}, now {row['status']}{last}{flags}{why}")
@@ -775,13 +918,13 @@ def leftover_lines(command, allowed, ran):
     return [text("leftovers_heading.md"), *listed] if listed else []
 
 
-def armed_for(name):
+def armed_for(name, session=None):
     """The gap steps armed for a chat, oldest arm first, as gap_steps.py list gives them.
 
     [] when none can be read, for any reason, so no step runs and the plan still works.
     """
     try:
-        return [GAP.listed(record, step) for record, step in GAP.armed(name, on_skip=log)]
+        return [GAP.listed(record, step, name, session) for record, step in GAP.armed(name, on_skip=log)]
     except Exception as error:  # noqa: BLE001  a step that can not be read never runs
         log(f"gap steps for {name} could not be read ({error})")
         return []
@@ -793,21 +936,27 @@ def gap_on(values, options):
 
 
 def gap_wait(budget):
-    """How long a gap waits for its steps: their time limits plus GAP_SLACK, never more than GAP_CAP."""
-    return min(budget + GAP_SLACK, GAP_CAP)
+    """How long a gap waits for its steps: their time limits plus SLACK, never more than CAP."""
+    return min(budget + GAP.SLACK, GAP.CAP)
 
 
 def gap_budget(steps):
-    """The sum of the steps' time limits. A limit that is not a positive whole number adds nothing."""
-    return sum(step["limit_seconds"] for step in steps if GAP.limit_ok(step.get("limit_seconds")))
+    """The sum of the steps' time limits. A refused step, or a limit that is not a positive whole number, adds 0."""
+    return sum(step["limit_seconds"] for step in steps
+               if GAP.limit_ok(step.get("limit_seconds")) and not step.get("refused"))
 
 
 def gap_plan_line(row):
-    """The plan's line for the calling chat's armed gap steps: when they run, or that they are skipped."""
-    ids = ", ".join(step["id"] for step in row["gap_steps"])
-    if row["gap_on"]:
-        return text("gap_plan.md", name=row["name"], ids=ids, seconds=int(gap_wait(gap_budget(row["gap_steps"]))))
-    return text("gap_skipped.md", ids=ids, name=row["name"])
+    """The plan's line for the calling chat's armed gap steps: when they run and which would be refused, or that
+    they are skipped."""
+    steps = row["gap_steps"]
+    if not row["gap_on"]:
+        return text("gap_skipped.md", ids=", ".join(step["id"] for step in steps), name=row["name"])
+    ids = ", ".join(step["id"] + ("" if step["once"] else " (runs at every restart)")
+                    for step in steps if not step["refused"])
+    planned = [text("gap_plan.md", name=row["name"], ids=ids, seconds=int(gap_wait(gap_budget(steps))))] if ids else []
+    return " ".join([*planned, *(text("gap_refused.md", id=step["id"], why=step["refused"])
+                                 for step in steps if step["refused"])])
 
 
 def gap_result_line(step_id, result):
@@ -873,6 +1022,29 @@ def shell_job_in_tab(row):
     return next((words for pid, parent, words in listed
                  if parent in shells and pid != row["pid"]
                  and os.path.basename(words[0]).lstrip("-") not in SHELLS), None)
+
+
+def lasting_shell_job(row):
+    """The command line of a job that shell_job_in_tab still finds after a short wait, or None.
+
+    A shell's prompt runs short commands of its own, such as hostname or git. So a job that is seen is looked
+    for again, and None comes only once no job was seen for a whole second, or half of a shorter CLOSE_WAIT.
+    A job that starts one short command after another is never gone that long.
+    """
+    job = shell_job_in_tab(row)
+    quiet, end = None, time.time() + CLOSE_WAIT
+    while job:
+        time.sleep(min(0.2, POLL))
+        seen, now = shell_job_in_tab(row), time.time()
+        if seen:
+            job, quiet = seen, None
+        else:
+            quiet = quiet or now
+            if now - quiet >= min(1, CLOSE_WAIT / 2):
+                return None
+        if now >= end:
+            break
+    return job
 
 
 def other_chat_in_tab(row):
@@ -1024,8 +1196,10 @@ class Run:
         self.stopped = {}
         self.problems = []
         self.upgrade_line = ""
+        self.upgraded_from = ""  # the version before this run's upgrade, once there was a newer one
         self.server = os.environ.get("HUB_TMUX_SERVER") or None
         self.rows = []
+        self.listing_failed = False
         self.started = time.time()
         self.watched = time.time()
 
@@ -1034,19 +1208,40 @@ class Run:
 
     def journal(self):
         files.write_json(self.path("stopped.json"),
-                         {row["name"]: resume_command(row) for row in self.stopped.values()})
+                         {self.key(row): resume_command(row) for row in self.stopped.values()})
+
+    def key(self, row):
+        """The chat's name in the results, the saved files and the report. Two chats can have the same name, so each
+        of them gets the start of its session id too."""
+        twice = len([other for other in self.rows if other["name"] == row["name"]]) > 1
+        return f"{row['name']}-{row['session'][:8]}" if twice else row["name"]
 
     def row_now(self, row):
         """The chat's row in the listing now, with its terminal row first. A chat planned in its terminal is
         found only by a terminal row. Its background row stays listed after it exits and must not look like the
-        chat coming back."""
-        rows = sessions.listing(max_age=0) or []
+        chat coming back. A chat that came back as a copy is found by the id Claude Code gave the copy."""
+        rows = sessions.listing(max_age=0)
+        self.listing_failed = rows is None  # then no row does not mean that the chat is gone
+        rows = rows or []
+        if row.get("copy"):
+            return sessions.copy_row(rows, row["copy"])
         return sessions.row_for([other for other in rows if row["kind"] == "background" or in_terminal(other)],
                                 row["session"], prefer=in_terminal)
+
+    def running_again(self, row):
+        """The chat's row when it runs under a new process, else None. A background chat that ended keeps a row with
+        no pid, and that is not the chat coming back."""
+        now = self.row_now(row)
+        return now if now and now.get("pid") and now["pid"] != row["pid"] else None
 
     def where_now(self, row):
         """The chat's location found again by its tty, so a closed or reused tab shows."""
         return terminal.locate({"tty": row.get("tty")}, self.server, (row["location"]["kind"],))
+
+    def tab_closed(self, row):
+        """Whether the chat's tab is gone. A new tab can get a closed one's tty, so what runs on that tty then says
+        nothing about this chat. The tab must be missing at its tty and its screen must give nothing."""
+        return self.where_now(row) != row["location"] and not (terminal.screen(row["location"]) or "").strip()
 
     def needs_its_shell(self, row):
         """True when a restart has to hold the chat, because it has no shell around it to come back in.
@@ -1056,21 +1251,44 @@ class Run:
         """
         return not self.shutdown and not row.get("shell")
 
+    def check_release(self, row):
+        """A ready with --jobs-may-stop covers the jobs the chat had then. A prompt after it can start another one,
+        so from then on a running job holds the chat. The calling chat gets replies of other chats while the run
+        goes on, so for that one only the user's own prompt counts."""
+        if not row["jobs_may_stop"] or not row.get("answered_at"):
+            return
+        prompted = (sessions.record(row["session"]) or {}).get("user_prompted" if row["caller"] else "prompted")
+        if prompted and prompted > row["answered_at"]:
+            row["jobs_may_stop"] = False
+            log(f"{row['name']}: it got a new prompt after its ready, so a job that runs now may not stop")
+
+    def user_came_back(self, row):
+        """Whether the user typed in a chat after its ready, or after the plan when it gave none. A shutdown would
+        not bring it back. The calling chat is the one the user asked for the shutdown in."""
+        if not self.shutdown or row["caller"]:
+            return False
+        typed_at = (sessions.record(row["session"]) or {}).get("user_prompted") or 0
+        return typed_at > (row["answered_at"] or row["planned_at"])
+
     def why_not_safe(self, row):
         """None when the chat may be stopped now, else the reason."""
+        self.check_release(row)
         now = self.row_now(row)
         if not now:
-            return "gone"
+            return NO_LISTING if self.listing_failed else "gone"
         if now.get("pid") != row["pid"]:
             return "its process changed since the plan"
+        if self.user_came_back(row):
+            return USER_TYPED
         status = now.get("status")
         if status == "waiting":
             return DIALOG_OPEN
         if status == "busy" and not self.only_released_work(row):
             return "busy"
         if row["kind"] == "background":
-            return background_why(now, row["jobs_may_stop"]) or \
-                (None if row["caller"] else held_open(row, sessions.listing(max_age=0) or []))
+            rows = [] if row["caller"] else sessions.listing(max_age=0)
+            return background_why(now, row["jobs_may_stop"]) or (NO_LISTING if rows is None else None) or \
+                (None if row["caller"] else held_open(row, rows))
         if self.needs_its_shell(row):
             return NOT_SHELL
         if self.where_now(row) != row["location"]:
@@ -1130,11 +1348,11 @@ class Run:
             _code, saved = call(["claude", "logs", row["background_id"]])
         else:
             saved = terminal.screen(row["location"]) or ""
-        row["screen_file"] = self.path(f"{row['name']}-screen.txt")
+        row["screen_file"] = self.path(f"{self.key(row)}-screen.txt")
         files.write_text(row["screen_file"], saved)
         found = popup_lines(saved)
         if found:
-            self.popups[row["name"]] = found
+            self.popups[self.key(row)] = found
             files.write_text(self.path("popups.txt"), popups_text(self.popups))
 
     def progress_target(self):
@@ -1151,7 +1369,7 @@ class Run:
         """Write the progress record, unless the file holds something else. A failed write never stops the run."""
         if not self.progress_file or self.progress_kept:
             return
-        done = len([row for row in self.todo if row["name"] in self.results])
+        done = len([row for row in self.todo if self.key(row) in self.results])
         try:
             existing = None if os.path.isdir(self.progress_file) else files.read_text(self.progress_file)
             if os.path.isdir(self.progress_file) or (existing is not None and not is_progress_record(existing)):
@@ -1353,6 +1571,18 @@ class Run:
             return f"it changed just before the stop ({why}); its input box still holds {left!r}, check it by hand"
         return f"it changed just before the stop ({why}); /exit was taken back"
 
+    def by_hand(self, row):
+        """The command that resumes the chat by hand, for the log and the reports.
+
+        A flag's value in JSON can hold a key. The command of such a chat is only in stopped.json, which only the
+        user can read, and the text names that file."""
+        if without_json(row["flags"]) == row["flags"]:
+            return resume_command(row)
+        if row["session"] not in self.stopped:
+            self.stopped[row["session"]] = row
+            self.journal()
+        return f"the command under {self.key(row)} in {self.path('stopped.json')}"
+
     def forget(self, row):
         self.stopped.pop(row["session"], None)
         self.journal()
@@ -1364,11 +1594,11 @@ class Run:
         row["by_hand"] = True
         self.stopped[row["session"]] = row
         self.journal()
-        self.results[row["name"]] = (f"it exited by hand before its stop, so nothing was typed{self.kept_tab(row)}. "
-                                     f"Resume it with: {resume_command(row)}")
-        log(f"{row['name']}: exited by hand. Resume it with: {resume_command(row)}")
+        self.results[self.key(row)] = (f"it exited by hand before its stop, so nothing was typed{self.kept_tab(row)}. "
+                                       f"Resume it with: {self.by_hand(row)}")
+        log(f"{row['name']}: exited by hand. Resume it with: {self.by_hand(row)}")
         self.report(self.rows)
-        return self.results[row["name"]]
+        return self.results[self.key(row)]
 
     def missed_switch(self, result):
         """The result of a chat that came back without this run's resume line, so on its old flags. With a
@@ -1384,16 +1614,15 @@ class Run:
                 and not row.get("resume_failed") and not runs(row["pid"])]
         changed = False
         for row in down:
-            now = self.row_now(row)
-            if now and now.get("pid") != row["pid"]:
+            if self.running_again(row):
                 self.forget(row)
-                self.results[row["name"]] = self.missed_switch("back, resumed by hand")
+                self.results[self.key(row)] = self.missed_switch("back, resumed by hand")
                 log(f"{row['name']}: back, resumed by hand")
                 changed = True
             elif self.where_now(row) is None:
                 # a failed lookup (osascript error or timeout) looks like a closed tab, so only note it
-                log(f"{row['name']}: its tab was not found this time. Resume by hand if needed: {resume_command(row)}")
-                self.results[row["name"]] = f"its tab was not found at the last look. Resume it by hand if it stays down: {resume_command(row)}"
+                log(f"{row['name']}: its tab was not found this time. Resume by hand if needed: {self.by_hand(row)}")
+                self.results[self.key(row)] = f"its tab was not found at the last look. Resume it by hand if it stays down: {self.by_hand(row)}"
                 changed = True
         if changed:
             self.report(self.rows)
@@ -1446,7 +1675,7 @@ class Run:
         closed_itself = "its tab closed with it, or could not be found again"  # no answer looks like a closed tab
         if busy:
             note = f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
-        elif job := shell_job_in_tab(row):
+        elif job := lasting_shell_job(row):
             note = ("its tab was left open, because a job started from its shell still runs there "
                     f"({os.path.basename(job[0])})")
         elif not (found := self.where_now(row)) and not row.get("shell"):
@@ -1582,6 +1811,18 @@ class Run:
             return self.not_back(row, f"its resume failed ({type(error).__name__})")
 
     def resume_once(self, row, note):
+        # The user may have resumed it in another tab, so its old tab shows nothing. A listing that failed does not
+        # say that it is down, so hub looks again for a short time.
+        again, end = self.running_again(row), time.time() + LISTING_WAIT
+        while self.listing_failed and time.time() < end:
+            time.sleep(POLL)
+            again = self.running_again(row)
+        if again:
+            self.forget(row)
+            log(f"{row['name']}: back, resumed by hand")
+            return self.missed_switch("back, resumed by hand")
+        if self.listing_failed and row["kind"] == "background":
+            return self.not_back(row, NOT_STARTED)
         prompt = self.prompt(row, note)
         log(f"{row['name']}: resuming")
         seconds = self.resume_wait()
@@ -1598,7 +1839,8 @@ class Run:
                     # The caller exited by hand and its own tab is gone, so it can not be typed into. Bring it
                     # back in the background instead of leaving it NOT BACK; see caller_background_fallback.
                     return self.caller_background_fallback(row, prompt, seconds)
-                return self.not_back(row, typed)  # nothing was typed, so a retry would type nothing either
+                tried = f"it did not come back within {seconds:.0f} s, and then " if attempt == 2 else ""
+                return self.not_back(row, tried + typed)  # a retry would type nothing either
             back = self.wait_resumed(row, seconds)
             if back is not None:
                 return back
@@ -1607,13 +1849,24 @@ class Run:
         return self.resume_failed(row, f"it did not come back within {seconds:.0f} s, after one retry")
 
     def resume_background(self, row, prompt, seconds):
-        """Resume the chat in the background with its kept flags and cwd, and wait for it to come back."""
-        code, output = call(["claude", "--bg", "--resume", row["session"], *row.get("flags", []), prompt],
+        """Resume the chat in the background with its planned flags and cwd, and wait for it to come back.
+
+        Claude Code starts a copy when it gets flags for a chat that ran in the background before, and prints the
+        id of the copy. The chat is back when that copy runs."""
+        code, output = call(["claude", "--bg", "--resume", row["session"], *row.get("flags", []), "--", prompt],
                             cwd=row.get("cwd"))
         if code != 0:
             log(f"{row['name']}: the background resume exited {code}: {output.strip()[:200]}")
+        copied = COPY_NOTE.search(output)
+        said = next((line.strip() for line in output.splitlines() if COPY_NOTE.search(line)), "")
+        row["copy"] = copied.group(1) if copied else None
         back = self.wait_resumed(row, seconds)
-        return back if back is not None else self.not_back(row, f"it did not come back within {seconds:.0f} s")
+        if back is None:
+            return self.not_back(row, f"it did not come back within {seconds:.0f} s")
+        if copied:
+            back += (f" as a copy with a new session id ({row['copy']}). Claude Code said \"{said[:300]}\" Its old "
+                     f"entry ({row['background_id']}) stays in the list")
+        return back
 
     def caller_background_fallback(self, row, prompt, seconds):
         """The caller exited by hand and its own tab is gone, so the resume can not be typed anywhere. Bring
@@ -1628,9 +1881,7 @@ class Run:
         row["tab_gone"] = True  # so the NOT BACK alert never types a line where the tab was
         listed = sessions.listing(max_age=0)
         if listed is None:
-            return self.not_back(row, "its tab is gone and the chat listing (claude agents --json) failed, so hub "
-                                      "could not tell whether it already runs again, and started nothing. Check "
-                                      "that it is not running first")
+            return self.not_back(row, f"its tab is gone and {NOT_STARTED}")
         running = sessions.live_rows_of(row["session"], listed) or sessions.live_chats(row["name"], listed)
         if running:
             where = running[0]
@@ -1659,11 +1910,25 @@ class Run:
 
     def type_resume(self, row, command):
         """Type the resume command into the chat's own tab, once it is idle. Returns True when it was typed,
-        else the reason nothing was typed (another chat holds the tab, or the tab is gone)."""
+        else the reason nothing was typed: another chat or program holds the tab, or the tab is gone."""
+        if row.get("tab_gone"):
+            return TAB_GONE
         self.wait_idle(row)
         other = other_chat_in_tab(row)
+        if other and self.tab_closed(row):
+            return TAB_GONE
         if other:
             return f"nothing was typed because another chat runs in its tab ({other.get('title') or other['session'][:8]})"
+        # The user may have started an editor or ssh there while the chat was down, and it would take the line.
+        # A short command of the shell's own prompt ends within the wait.
+        end = time.time() + CLOSE_WAIT
+        while (program := program_in_front(row)) and time.time() < end:
+            time.sleep(min(0.2, POLL))
+        if program:
+            if self.tab_closed(row):
+                return TAB_GONE
+            return f"nothing was typed because another program runs in its tab ({os.path.basename(program[0])})"
+        terminal.press(row["location"], "clear-line")  # text left at the prompt would become part of the command
         if not terminal.type_into(row["location"], command):
             return TAB_GONE
         return True
@@ -1673,8 +1938,8 @@ class Run:
         back (renamed if it came back under another name), else None."""
         end = time.time() + seconds
         while time.time() < end:
-            now = self.row_now(row)
-            if now and now.get("pid") != row["pid"]:
+            now = self.running_again(row)
+            if now:
                 self.forget(row)
                 if row["kind"] == "interactive" and (now.get("name") or "") != row["name"]:
                     return self.rename(row)
@@ -1708,7 +1973,7 @@ class Run:
             time.sleep(min(0.5, POLL))
         if coming_up := self.coming_up(row):
             return "; " + coming_up
-        if job := shell_job_in_tab(row):
+        if job := lasting_shell_job(row):
             note = ("its tab was left open, because a job started from its shell still runs there "
                     f"({os.path.basename(job[0])})")
         elif self.where_now(row) != row["location"]:
@@ -1745,7 +2010,7 @@ class Run:
         row["resume_failed"] = True
         self.problems.append(row["name"])
         log(f"{row['name']}: not back, {why}")
-        return f"NOT BACK, {why}. Resume it by hand: {resume_command(row)}"
+        return f"NOT BACK, {why}. Resume it by hand: {self.by_hand(row)}"
 
     def upgrade(self):
         """Upgrade Claude Code only. Returns the note for the resume prompts."""
@@ -1767,6 +2032,7 @@ class Run:
             self.upgrade_line = f"Claude Code upgrade: no new version ({after})"
             return ""
         self.upgrade_line = f"Claude Code upgrade: {before} -> {after}"
+        self.upgraded_from = before
         watch.record_seen(after)  # the chats this round brings back run it, so the watch raises nothing for them
         return f" on Claude Code {after}"
 
@@ -1788,25 +2054,25 @@ class Run:
             if runs(row["pid"]):
                 self.problems.append(row["name"])  # it got /exit and still runs, so the caller stays up
             else:
-                self.results[row["name"]] = "exited late, " + self.resume(row, note)
+                self.results[self.key(row)] = "exited late, " + self.resume(row, note)
 
     def name_unreported_stops(self):
         """Shutdown: a chat that got /exit before an error ended the loop has no result yet. Name it, tab left open.
 
         A chat that still runs is not marked HELD, so stop_late does not close its tab outside the error's reach.
         """
-        for row in [row for row in self.stopped.values() if not row["caller"] and row["name"] not in self.results]:
+        for row in [row for row in self.stopped.values() if not row["caller"] and self.key(row) not in self.results]:
             if runs(row["pid"]):
-                self.results[row["name"]] = ("it got the stop, but the run hit an error before it exited, so it may "
-                                             "still run; its tab was left open")
+                self.results[self.key(row)] = ("it got the stop, but the run hit an error before it exited, so it may "
+                                               "still run; its tab was left open")
             else:
-                self.results[row["name"]] = f"stopped{self.kept_tab(row)}{self.remove_entry(row)}"
-            log(f"{row['name']}: {self.results[row['name']]}")
+                self.results[self.key(row)] = f"stopped{self.kept_tab(row)}{self.remove_entry(row)}"
+            log(f"{row['name']}: {self.results[self.key(row)]}")
 
     def stop_late(self):
         """Shutdown: a chat that exited after its exit wait is marked stopped, and its tab is closed."""
         late = [row for row in self.stopped.values() if not row["caller"] and not row.get("by_hand")
-                and self.results.get(row["name"], "").startswith("HELD")]
+                and self.results.get(self.key(row), "").startswith("HELD")]
         end = time.time() + EXIT_WAIT
         while late and any(runs(row["pid"]) for row in late) and time.time() < end:
             time.sleep(min(1, POLL))
@@ -1814,7 +2080,7 @@ class Run:
             if runs(row["pid"]):
                 self.problems.append(row["name"])  # it got /exit and still runs, so the caller stays up
             else:
-                self.results[row["name"]] = "stopped (it exited late), not resumed" + self.close_down(row)
+                self.results[self.key(row)] = "stopped (it exited late), not resumed" + self.close_down(row)
 
     def report(self, rows):
         lines = [f"# {'Shutdown' if self.shutdown else 'Restart'} {os.path.basename(self.folder)}", ""]
@@ -1825,15 +2091,15 @@ class Run:
         if switch_of(self.options):
             lines.append(switch_line(switch_of(self.options)))
         for row in rows:
-            lines.append(f"- {row['name']} ({row['kind']}): {self.results.get(row['name'], row.get('why') or 'left alone')}")
+            lines.append(f"- {self.key(row)} ({row['kind']}): {self.results.get(self.key(row), row.get('why') or 'left alone')}")
         if self.stopped and self.shutdown:
             lines.append(f"\nThese chats got the stop ({self.path('stopped.json')}). "
                          "To bring one back after it has exited, run its command:")
-            lines += [f"- {row['name']}: {resume_command(row)}" for row in self.stopped.values()]
+            lines += [f"- {row['name']}: {self.by_hand(row)}" for row in self.stopped.values()]
         elif self.stopped:
             lines.append(f"\nThese chats were stopped and are not back yet ({self.path('stopped.json')}). "
                          "Once one has exited, resume it with its command:")
-            lines += [f"- {row['name']}: {resume_command(row)}" for row in self.stopped.values()]
+            lines += [f"- {row['name']}: {self.by_hand(row)}" for row in self.stopped.values()]
         if os.path.exists(self.path("popups.txt")):
             lines.append("\n" + text("popups_saved.md", path=self.path("popups.txt")))
         if self.progress_kept:
@@ -1849,7 +2115,7 @@ class Run:
         todo = self.todo = [row for row in rows if row["action"] in TO_DO]
         for row in rows:
             if row["action"] not in TO_DO:
-                self.results[row["name"]] = row["why"]
+                self.results[self.key(row)] = row["why"]
         note = ""
         self.progress("running", "starting")
         try:
@@ -1859,13 +2125,13 @@ class Run:
                 if row.get("by_hand"):
                     continue
                 if why:
-                    self.results[row["name"]] = f"HELD, not {self.verb}: {why}"
+                    self.results[self.key(row)] = f"HELD, not {self.verb}: {why}"
                     log(f"{row['name']}: held, {why}")
                 elif self.shutdown:
                     log(f"{row['name']}: stopped, not resumed")
-                    self.results[row["name"]] = "stopped, not resumed" + self.close_down(row)
+                    self.results[self.key(row)] = "stopped, not resumed" + self.close_down(row)
                 elif not self.options.upgrade:
-                    self.results[row["name"]] = self.resume(row, note)
+                    self.results[self.key(row)] = self.resume(row, note)
             if self.options.upgrade:
                 self.progress("running", "upgrading Claude Code")
                 note = self.upgrade()
@@ -1876,7 +2142,7 @@ class Run:
             # Each chat on its own: resume() never raises, and a failed one is named NOT BACK in the report.
             for row in [row for row in self.stopped.values() if not self.shutdown and not row["caller"]
                         and not row.get("resume_failed") and not row.get("by_hand") and not runs(row["pid"])]:
-                self.results[row["name"]] = self.resume(row, note)
+                self.results[self.key(row)] = self.resume(row, note)
         if self.shutdown:
             self.name_unreported_stops()
             self.stop_late()
@@ -1888,12 +2154,16 @@ class Run:
 
     def finish(self, rows):
         """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
+        if self.upgraded_from and any(row["action"] not in TO_DO or
+                                      self.results.get(self.key(row), "").startswith("HELD") for row in rows):
+            # A chat was left or held on the old version, so the release watch may tell the user after this run
+            load_release_watch().record_seen(self.upgraded_from)
         self.run_leftovers()
         self.report(rows)
         self.progress_end()
 
     def stop_caller(self, row, note):
-        name = row["name"]
+        name = self.key(row)
         if runs(row["pid"]):
             if self.problems:
                 self.results[name] = (f"HELD, not {self.verb}: an earlier step failed ({', '.join(self.problems)}), "
@@ -1919,27 +2189,28 @@ class Run:
             self.caller_down(row)
             return
         if row["session"] not in self.stopped:  # it exited by hand
-            now = self.row_now(row)
-            if now and now.get("pid") != row["pid"]:
+            if self.running_again(row):
                 self.results[name] = self.missed_switch("back, resumed by hand (the calling chat)")
                 log(f"{name}: back, resumed by hand")
                 return
             busy = program_in_front(row)
+            if busy and self.tab_closed(row):
+                row["tab_gone"], busy = True, None  # so nothing is typed, and it comes back in the background
             if busy:
-                log(f"{name}: exited by hand, not typed, {' '.join(busy)[:80]} runs in its tab. "
-                    f"Resume by hand: {resume_command(row)}")
+                log(f"{name}: exited by hand, not typed, {os.path.basename(busy[0])} runs in its tab. "
+                    f"Resume by hand: {self.by_hand(row)}")
                 self.results[name] = ("NOT RESUMED, it exited by hand and something else runs in its tab, "
-                                      f"so nothing was typed. Resume it by hand: {resume_command(row)}")
+                                      f"so nothing was typed. Resume it by hand: {self.by_hand(row)}")
                 self.problems.append(name)
                 self.alert_not_back(row)
                 return
-            log(f"{name}: exited by hand, so it is resumed in its tab")
+            log(f"{name}: exited by hand, so it is resumed" + ("" if row.get("tab_gone") else " in its tab"))
             self.stopped[row["session"]] = row
             self.journal()
         # The gap runs only on a clean run: after a failed step the chat comes back at once to deal with it
         lines, left = ([], []) if self.problems else self.gap(row)
         if left:
-            self.results[name] = text("gap_not_back.md", groups=", ".join(left), command=resume_command(row))
+            self.results[name] = text("gap_not_back.md", groups=", ".join(left), command=self.by_hand(row))
             self.problems.append(name)
             log(f"{name}: not resumed, a gap step left processes running")
             self.alert_not_back(row)
@@ -1950,13 +2221,12 @@ class Run:
 
     def caller_down(self, row):
         """Shutdown: the calling chat has exited. Its tab is closed only when the run's own /exit stopped it."""
-        name = row["name"]
+        name = self.key(row)
         if row["session"] in self.stopped:
             log(f"{name}: stopped last, not resumed")
             self.results[name] = "stopped last (the calling chat), not resumed" + self.close_down(row)
             return
-        now = self.row_now(row)
-        if now and now.get("pid") != row["pid"]:
+        if self.running_again(row):
             self.results[name] = "running again, resumed by hand (the calling chat), so it was left alone"
             log(f"{name}: running again, resumed by hand")
             return
@@ -1965,7 +2235,7 @@ class Run:
         self.journal()
         log(f"{name}: exited by hand{self.kept_tab(row)}")
         self.results[name] = (f"stopped (the calling chat exited by hand){self.kept_tab(row)}. "
-                              f"To bring it back: {resume_command(row)}")
+                              f"To bring it back: {self.by_hand(row)}")
 
     def caller_turns(self, row):
         """Stop the calling chat at a safe turn end. None when it exited, else why it was held, or "gone".
@@ -2163,13 +2433,32 @@ def detach(log_file):
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 
 
+def running_now():
+    """The pid of the restart or shutdown that runs now, or None.
+
+    A run that was killed leaves its lock behind, and another program can get its pid later. So the run writes its
+    start time to lock-start, and a process with another start time is not the run. A lock without one, from an
+    older hub, counts as long as its pid runs.
+    """
+    lock = files.state_path(os.path.join(FOLDER, "lock"))
+    pid = (files.read_text(lock) or "").strip()
+    if not pid.isdigit() or not runs(int(pid)):
+        return None
+    wrote = files.read_json(lock + "-start")
+    if isinstance(wrote, dict) and wrote.get("pid") == int(pid) and wrote.get("start"):
+        info = sessions.process_info(int(pid))
+        if info and info["start"] != wrote["start"]:
+            return None
+    return int(pid)
+
+
 def run(options, values, rows):
     folder = files.state_path(FOLDER)
     os.makedirs(folder, exist_ok=True)
     lock = os.path.join(folder, "lock")
-    other = files.read_text(lock)
-    if other and other.strip().isdigit() and int(other) != os.getpid() and runs(int(other)):
-        print(f"Another restart is running (pid {other.strip()}), so nothing was done.", file=sys.stderr)
+    other = running_now()
+    if other and other != os.getpid():
+        print(f"Another restart is running (pid {other}), so nothing was done.", file=sys.stderr)
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     picked = picked_sessions(options, rows)
@@ -2182,6 +2471,8 @@ def run(options, values, rows):
     print(f"The {'shutdown' if shutdown else 'restart'} runs on its own now. Log: {log_file}  "
           f"Report: {os.path.join(run_folder, 'report.md')}", flush=True)
     detach(log_file)
+    files.write_json(lock + "-start", {"pid": os.getpid(),
+                                       "start": (sessions.process_info(os.getpid()) or {}).get("start")})
     files.write_text(lock, str(os.getpid()))
     if shutil.which("caffeinate"):  # keeps a Mac awake until this run ends
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
@@ -2237,18 +2528,19 @@ def doctor_lines(values):
 
 def last_run_lines(rows):
     folder = files.state_path(FOLDER)
-    lock = (files.read_text(os.path.join(folder, "lock")) or "").strip()
     run_folders = [name for name in sorted(os.listdir(folder)) if name[:1].isdigit()] if os.path.isdir(folder) else []
     if not run_folders:
         return []
     newest = os.path.join(folder, run_folders[-1])
     kind = "shutdown" if newest.endswith("-shutdown") else "restart"
-    if lock.isdigit() and runs(int(lock)):
-        return [("note", f"a {kind} runs now (pid {lock}). Its report goes to {os.path.join(newest, 'report.md')}.")]
+    if pid := running_now():
+        return [("note", f"a {kind} runs now (pid {pid}). Its report goes to {os.path.join(newest, 'report.md')}.")]
     if kind == "shutdown":  # a shutdown leaves its chats down on purpose
         ended = "ended" if os.path.exists(os.path.join(newest, "result.json")) else "was cut off before its end"
         return [("note", f"the last shutdown {ended}. Its report is {os.path.join(newest, 'report.md')}.")]
-    live = {row.get("name") for row in rows if isinstance(row, dict) and runs(row.get("pid"))}
+    running = [row for row in rows if isinstance(row, dict) and runs(row.get("pid"))]
+    live = {row.get("name") for row in running} | {
+        f"{row.get('name')}-{str(row.get('sessionId'))[:8]}" for row in running}  # as Run.key names a double
     stopped = files.read_json(os.path.join(newest, "stopped.json"))
     down = sorted(name for name in stopped if name not in live) if isinstance(stopped, dict) else []
     if down:
@@ -2347,7 +2639,7 @@ def main(argv):
     rows = plan(options, values)
     if options.verb == "plan":
         if options.json:
-            print(json.dumps(rows, indent=1))
+            print(json.dumps([{**row, "flags": without_json(row["flags"])} for row in rows], indent=1))
         else:
             print_plan(rows, options)
         return 0

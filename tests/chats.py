@@ -143,9 +143,14 @@ class Chats:
             row.update(pid=pid, status=status)
         return row
 
-    def set_listing(self, rows, delay=0, exit_code=0, raw=None):
-        """What the fake `claude agents --json` prints: the rows, or the raw text when it is given."""
-        listing = {"rows": rows, "delay": delay, "exit": exit_code}
+    def set_listing(self, rows, delay=0, exit_code=0, raw=None, background=()):
+        """What the fake `claude agents --json` prints: the rows, or the raw text when it is given.
+
+        background holds (name, session, pid) for each chat that ran in the background before. A background resume
+        of it shows it live under that pid (fakes/claude_listing.py)."""
+        listing = {"rows": rows, "delay": delay, "exit": exit_code,
+                   "background": {session: pid for _, session, pid in background},
+                   "names": {session: name for name, session, _ in background}}
         if raw is not None:
             listing["raw"] = raw
         with open(self.listing_file, "w") as handle:

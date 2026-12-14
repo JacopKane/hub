@@ -261,22 +261,22 @@ def closed_chats(projects, now, words=(), live_names=(), days=DAYS, own_name=Non
 def chat_by_session(projects, session):
     """The named chat with this session id, with its folder, mode and model, or None.
 
-    None also when no transcript line names its working folder, since it could not resume there."""
+    When two project folders hold the session, the transcript written last counts. None also when no transcript line
+    names its working folder, since it could not resume there."""
     if not isinstance(session, str) or not session or sessions.SAFE_ID.search(session):
         return None
-    for folder in listed(projects):
-        chat = named_chat(projects, folder, session + ".jsonl")
-        if not chat:
-            continue
-        try:
-            facts = chat_facts(tail_records(chat["path"], FACTS), folder)
-            if None in facts.values():
-                first = chat_facts(head_records(chat["path"], FACTS), folder)
-                facts = {key: value or first[key] for key, value in facts.items()}
-        except OSError:
-            return None
-        return dict(chat, **facts) if facts["cwd"] else None
-    return None
+    found = filter(None, (named_chat(projects, folder, session + ".jsonl") for folder in listed(projects)))
+    chat = max(found, key=lambda each: each["active"], default=None)
+    if chat is None:
+        return None
+    try:
+        facts = chat_facts(tail_records(chat["path"], FACTS), chat["folder"])
+        if None in facts.values():
+            first = chat_facts(head_records(chat["path"], FACTS), chat["folder"])
+            facts = {key: value or first[key] for key, value in facts.items()}
+    except OSError:
+        return None
+    return dict(chat, **facts) if facts["cwd"] else None
 
 
 def launch_folder(session, projects=None):

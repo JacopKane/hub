@@ -16,7 +16,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import alarms, clock, closed_chats, files, mail, resolve, restart_answers, schedule, sessions  # noqa: E402
+from hub import (alarms, clock, closed_chats, files, idle_chats, mail, resolve, restart_answers,  # noqa: E402
+                 schedule, sessions)
 
 PART = "schedule"
 FLAG = "coordinator.schedule"
@@ -60,14 +61,6 @@ def started_detached(command, log):
     return process.pid
 
 
-def pid_runs(pid):
-    try:
-        os.kill(pid, 0)
-    except (OSError, ValueError, TypeError):
-        return False
-    return True
-
-
 def is_coordinator(session, flags):
     record = sessions.record(session) or {}
     return mail.runs(flags, FLAG) and sessions.same_name(record.get("title"), mail.coordinator_name(flags))
@@ -94,30 +87,37 @@ def claim_all(events, fires, now, hours):
 
 
 def live_session(event, rows):
-    """The session of the target's live chat, preferring the one the job names, or None."""
-    found = sessions.live_chats(event["target"], rows)
-    preferred = [chat for chat in found if chat["session"] == event.get("session")]
-    return (preferred or found or [{}])[0].get("session")
+    """The session of the target's live chat: the one the job names, under any name and in the background too, else
+    a chat with the target's name, or None."""
+    own = sessions.live_rows_of(event["session"], rows) if event.get("session") else []
+    return (own or sessions.live_chats(event["target"], rows) or [{}])[0].get("session")
 
 
 def resumed(fire, event, now):
-    """The fire with a detached worker that reopens its closed chat, or unreachable when no chat is known."""
+    """The fire with a detached worker that reopens its closed chat, or unreachable when no chat is known.
+
+    Only the worker marks the fire as reopened, once it has launched the chat."""
     if not event.get("session"):
         return dict(fire, state="unreachable", reason="not_found", noted=False)
     command = [sys.executable, "-I", files.STEP, "schedule", "resume-worker", fire["id"]]
     log = schedule.log_path(fire["id"])
     pid = started_detached(command, log)
-    return dict(fire, state="resuming", resuming_since=now, reopened=True, worker={"pid": pid, "log": log})
+    return dict(fire, state="resuming", resuming_since=now, reopened=False, worker={"pid": pid, "log": log})
 
 
 def settled(fires, events, caller, now):
-    """Expire stale resumes, then hand out or reopen every fire that is due. Returns the fires and the sends."""
+    """Expire stale resumes, then hand out or reopen every fire that is due. Returns the fires and the sends.
+
+    When the chat listing fails, hub can not tell which chats run, so every due fire waits for the next take. A
+    fire whose chat is closed also waits while a restart runs, since that restart may bring the chat back."""
     expired = {fire_id: schedule.resume_expired(fire, now) for fire_id, fire in fires.items()}
     due = [fire for fire in expired.values() if fire["event"] in events and not events[fire["event"]].get("paused")
            and schedule.ready_to_hand_out(fire, now)]
     if not due:
         return expired, []
     rows = sessions.listing(max_age=0)
+    if rows is None:
+        return expired, []
     changed, sends = {}, []
     for fire in due:
         event = events[fire["event"]]
@@ -126,7 +126,7 @@ def settled(fires, events, caller, now):
             record, send = schedule.handed_out(fire, event, session, caller, now)
             changed[fire["id"]] = record
             sends.append(send)
-        else:
+        elif not restart_busy():
             changed[fire["id"]] = resumed(fire, event, now)
     return dict(expired, **changed), sends
 
@@ -138,7 +138,7 @@ def noted(fires, events, flags, now):
         note = mail.new_note("hub", True, mail.COORDINATOR, title, body, now)
         mail.create(note)
         try:
-            mail.deliver(note, flags, None, now)
+            mail.deliver(note, flags, sessions.listing(), now)
         except Exception as error:  # noqa: BLE001, the note is stored; a notice that fails is logged
             log_error("note", error)
         return dict(fire, noted=True)
@@ -147,29 +147,74 @@ def noted(fires, events, flags, now):
 
 
 def restart_busy():
-    lock = (files.read_text(files.state_path(os.path.join("restart", "lock"))) or "").strip()
-    return lock.isdigit() and pid_runs(int(lock))
+    return restart_module()[0].running_now() is not None
 
 
-def closing(fire, event, flags, caller, now):
+def answered_hold(fire):
+    """Whether the reopened chat answered hold after hub reopened it for this job."""
+    held_at = restart_answers.hold_times().get(fire.get("session"))
+    return mail.is_time(held_at) and held_at >= (fire.get("resuming_since") or 0)
+
+
+def close_name(session, rows):
+    """The chat's present name when restart's shutdown, which picks chats by name and splits names at commas, reaches
+    only this chat by it, else None."""
+    named = [row for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row)]
+    name = (sessions.row_for(named, session) or {}).get("name")
+    shared = [row for row in named if sessions.same_name(row["name"], name)]
+    return name if len(shared) == 1 and "," not in name else None
+
+
+def hubs_copy(fire, pid):
+    """Whether the chat still runs in the process hub launched, not in one the user opened since."""
+    return pid is not None and pid == fire.get("reopened_pid")
+
+
+def user_typed(fire):
+    """Whether the user typed in the chat after hub reopened it for this job."""
+    typed_at = (sessions.record(fire.get("session")) or {}).get("user_prompted")
+    return mail.is_time(typed_at) and typed_at > (fire.get("resuming_since") or 0)
+
+
+def closing(fire, flags, caller, now):
     """The close record for a reopened chat whose job is done: restart's shutdown started, or kept open."""
-    if mail.runs(flags, "restart") and not restart_busy():
-        _, restart_path = restart_module()
-        command = [sys.executable, "-I", restart_path, "shutdown", "--only", event["target"], "--caller", caller]
-        pid = started_detached(command, schedule.log_path(fire["id"] + "-close"))
-        return {"state": "started", "pid": pid, "command": command}
-    if now - fire["done_at"] > schedule.CLOSE_KEEP:
-        reason = "restart is off" if not mail.runs(flags, "restart") else "a restart kept running"
-        return {"state": "kept", "reason": reason}
-    return None
+    if answered_hold(fire):
+        return {"state": "kept", "reason": "it answered hold"}
+    if user_typed(fire):
+        return {"state": "kept", "reason": "the user has used it since"}
+    rows = None
+    if not mail.runs(flags, "restart"):
+        reason = "restart is off"
+    elif restart_busy():
+        reason = "a restart kept running"
+    else:
+        rows, reason = sessions.listing(max_age=0), "the chat listing kept failing"
+    if rows is None:  # tried again at the next take until CLOSE_KEEP is over
+        return {"state": "kept", "reason": reason} if now - fire["done_at"] > schedule.CLOSE_KEEP else None
+    row = sessions.row_for(sessions.one_row_per_chat(rows), fire["session"]) or {}
+    if row and not hubs_copy(fire, row.get("pid")):
+        return {"state": "kept", "reason": "hub did not start this copy"}
+    name = close_name(fire["session"], rows)
+    if name is None:
+        return {"state": "kept", "reason": "no name that only it has"}
+    _, restart_path = restart_module()
+    command = [sys.executable, "-I", restart_path, "shutdown", "--only", name, "--caller", caller]
+    pid = started_detached(command, schedule.log_path(fire["id"] + "-close"))
+    return {"state": "started", "pid": pid, "command": command}
 
 
 def closed(fires, events, flags, caller, now):
+    """The fires with at most one new shutdown, since a second one would be refused while the first runs."""
     def due(fire):
         return fire["state"] == "done" and fire.get("reopened") and not fire.get("close") and \
             fire["event"] in events and now - fire["done_at"] < schedule.ALARM_DAYS * 86400
-    changed = {fire["id"]: dict(fire, close=found) for fire in fires.values() if due(fire)
-               for found in [closing(fire, events[fire["event"]], flags, caller, now)] if found}
+    changed = {}
+    for fire in filter(due, fires.values()):
+        found = closing(fire, flags, caller, now)
+        if found:
+            changed[fire["id"]] = dict(fire, close=found)
+            if found["state"] == "started":
+                break
     return dict(fires, **changed)
 
 
@@ -191,8 +236,10 @@ def dialog(events):
                                                           ZONE)[0], ZONE)
     except ValueError:
         upcoming = "-"
-    text = schedule.say("schedule_confirm", title=event["title"], target=event["target"], cron=event["cron"],
-                        next=upcoming, work=event["work"])
+    values = {"title": event["title"], "target": event["target"], "cron": event["cron"], "next": upcoming,
+              "work": event["work"]}
+    text = schedule.say("schedule_confirm_deadline", deadline=event["deadline"], **values) if event.get("deadline") \
+        else schedule.say("schedule_confirm", **values)
     return {"id": event["id"], "text": text,
             "buttons": [schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")]}
 
@@ -204,14 +251,16 @@ def take(session):
     with files.locked(schedule.LOCK):
         now = clock.epoch()
         events, before = schedule.read_events(), schedule.read_fires()
-        moved, fires = claim_all(events, before, now, catch_up_hours(flags))
+        moved, claimed_fires = claim_all(events, before, now, catch_up_hours(flags))
+        # The new fires go first. A take that stops here is safe, since a claim skips a slot that has its fire.
+        write_changed(before, claimed_fires, now)
         by_id = {event["id"]: event for event in moved}
         for old, new in zip(events, moved):
             if old != new:
                 schedule.write_event(new)
-        fires, sends = settled(fires, by_id, session, now)
+        fires, sends = settled(claimed_fires, by_id, session, now)
         fires = closed(noted(fires, by_id, flags, now), by_id, flags, session, now)
-        write_changed(before, fires, now)
+        write_changed(claimed_fires, fires, now)
         alarms_set(fires, by_id, flags, now)
         return {"coordinator": True, "sends": sends, "dialog": dialog(moved)}
 
@@ -235,9 +284,12 @@ def changed_fire(fire_id, change):
 
 
 def target_session(target):
-    """The session of the target chat: a live chat by that name, else a closed named chat. None when unknown."""
+    """The session of the target chat: a live chat by that name, in a terminal first, else a closed named chat. None
+    when unknown."""
     rows = sessions.listing(max_age=0)
-    live = sessions.live_chats(target, rows)
+    live = sessions.live_chats(target, rows) or \
+        [chat for row in rows or [] if isinstance(row, dict) and sessions.same_name(row.get("name"), target)
+         for chat in [sessions.live_chat(row)] if chat]
     if live:
         return live[0]["session"]
     live_names = [row.get("name") for row in rows or [] if isinstance(row, dict) and row.get("name")]
@@ -247,8 +299,9 @@ def target_session(target):
 
 
 def add(args):
-    title, target, work = (files.one_line(value) for value in (args.title, args.target, args.work))
-    problem = schedule.job_problem(title, target, work)
+    title, target, work, deadline = (files.one_line(value) for value in
+                                     (args.title, args.target, args.work, args.deadline or ""))
+    problem = schedule.job_problem(title, target, work, deadline)
     if problem:
         print(f"The job was not added, because {problem}.", file=sys.stderr)
         return 1
@@ -263,7 +316,7 @@ def add(args):
         print(f"No live or closed chat named {target} was found, so the job was not added.", file=sys.stderr)
         return 1
     event = schedule.new_event(title, target, session, work, " ".join(args.cron.split()),
-                               args.deadline, clock.epoch())
+                               deadline or None, clock.epoch())
     with files.locked(schedule.LOCK):
         schedule.write_event(event)
     print(schedule.say("schedule_proposed", event=event["id"]))
@@ -312,22 +365,23 @@ def start(fire_id):
     return changed_fire(fire_id, change)
 
 
-def ready_to_close(session):
-    """Tell restart's shutdown that this chat, reopened for its job, may close now."""
-    path = restart_answers.path_for(session)
-    if path:
+def ready_to_close(fire):
+    """Tell restart's shutdown that this chat, reopened for its job, may close now. A hold it gave stays, and a chat
+    the user opened or typed in gets no answer."""
+    path = restart_answers.path_for(fire.get("session"))
+    recorded_pid = (sessions.record(fire.get("session")) or {}).get("pid")
+    if path and not answered_hold(fire) and not user_typed(fire) and \
+            (recorded_pid is None or hubs_copy(fire, recorded_pid)):
         files.write_json(path, {"answer": "ready", "for": "shutdown", "jobs_may_stop": False, "time": time.time()})
 
 
 def done(fire_id, result, line):
     def change(fire, now):
+        if fire.get("reopened"):  # under the lock, so no take starts the shutdown before the answer is there
+            ready_to_close(fire)
         record = dict(fire, state="done", result=result, line=files.one_line(line), done_at=now)
         return record, 0, f"Scheduled job {fire_id} is saved as {result}."
-    code = changed_fire(fire_id, change)
-    fire = schedule.read_fires().get(fire_id) or {}
-    if code == 0 and fire.get("reopened") and fire.get("session"):
-        ready_to_close(fire["session"])
-    return code
+    return changed_fire(fire_id, change)
 
 
 def decide(fire_id, choice):
@@ -342,20 +396,27 @@ def decide(fire_id, choice):
 
 
 def resume_worker(fire_id):
-    """Reopen the fire's closed chat, then record live or unreachable, only while the fire still waits on it."""
-    fire = schedule.read_fires().get(fire_id)
+    """Reopen the fire's closed chat, then record how it went, only while the fire still waits on it."""
+    with files.locked(schedule.LOCK):  # the take that started this worker holds it until the fire is saved
+        fire = schedule.read_fires().get(fire_id)
     if fire is None or not fire.get("session"):
         return 1
     try:
         result = subprocess.run([sys.executable, "-I", files.STEP, "chats", "resume", fire["session"]],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=RESUME_SECONDS)
-        outcome = schedule.worker_result(result.returncode, result.stderr)
+        outcome = schedule.worker_result(result.returncode, result.stderr, result.stdout)
     except (OSError, subprocess.SubprocessError):
         outcome = schedule.worker_result(1, "")
+    if outcome.get("reopened"):  # the listing in which `chats resume` saw the chat is still cached
+        live = sessions.live_rows_of(outcome.get("session") or fire["session"], sessions.listing())
+        outcome["reopened_pid"] = live[0]["pid"] if live else None
 
     def change(current, now):
         if current["state"] != "resuming":
             return None, 0, None
+        event = schedule.read_event(current["event"])
+        if event and outcome.get("session"):  # the copy has the whole chat, so later runs go to it too
+            schedule.write_event(dict(event, session=outcome["session"]))
         return dict(current, **outcome), 0, None
     return changed_fire(fire_id, change)
 

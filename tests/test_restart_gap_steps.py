@@ -18,16 +18,22 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 import time
+
+import pytest
 
 from chats import SESSIONS
 from conftest import PLUGIN
 from dialogs import prompt
 from steps import and_, given, then, when
 from test_restart import run_log, set_busy, wait_for
-from test_restart_extras import allow, notifications, run_folder, script, world  # noqa: F401 (world is a fixture)
+from test_restart_extras import (allow, notifications, processes_mentioning, run_folder, script,  # noqa: F401
+                                 world)  # (world is a fixture)
 
 STEP_ENV = {"PATH": "/usr/bin:/bin"}
 
@@ -51,15 +57,20 @@ def sha256_of(path):
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-def write_step(world, step_id, commands, limit, chat="HUB", once=True):
-    """Write steps/<id>.json the way a chat writes it, and return its exact allow rule from the runner."""
+def write_step(world, step_id, commands, limit, chat="HUB", once=True, rule=True, only_runner=False, **env):
+    """Write steps/<id>.json the way a chat writes it, and return its exact allow rule from the runner.
+
+    Its files are the runner and every file its commands name, or only the runner. With rule=False no rule is asked."""
     runner = runner_path(world)
+    env = {**STEP_ENV, **env}
+    paths = [] if only_runner else [os.path.join(env.get("HOME", ""), word) for command in commands for word in command]
     step = {"id": step_id, "needs": {"name": chat, "session": SESSIONS[chat]}, "commands": commands,
-            "env": STEP_ENV, "limit_seconds": limit, "files": {runner: sha256_of(runner)}, "once": once}
+            "env": env, "limit_seconds": limit,
+            "files": {path: sha256_of(path) for path in [runner, *filter(os.path.isfile, paths)]}, "once": once}
     os.makedirs(gap_folder(world, "steps"), exist_ok=True)
     with open(gap_folder(world, "steps", step_id + ".json"), "w") as handle:
         json.dump(step, handle)
-    return gap_tool(world, "rule", step_id).stdout.strip()
+    return gap_tool(world, "rule", step_id).stdout.strip() if rule else None
 
 
 def digest_in(rule):
@@ -161,9 +172,11 @@ def test_an_armed_step_runs_while_the_calling_chat_is_down_and_one_without_its_r
         arm(world, rules)
     with and_("a later settings change drops tidy's rule"):
         allow(world, rules["backup"], rules["web-step"])
-    with then("the plan says which steps run after HUB stops and for how long"):
+    with then("the plan says which step runs after HUB stops, for how long, and why tidy will not run"):
         planned = world.restart("plan", "--caller", SESSIONS["HUB"]).stdout
-        assert "After HUB stops, gap steps backup, tidy run for up to 75 s before it comes back." in planned, planned
+        refused = f"the exact allow rule is not in settings.json ({rules['tidy']})"
+        assert ("After HUB stops, gap steps backup run for up to 70 s before it comes back. Gap step tidy will not "
+                f"run, because {refused}.") in planned, planned
         assert "web-step" not in planned
     with when("the restart runs"):
         begun = world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3")
@@ -406,6 +419,195 @@ def test_arming_needs_the_exact_rule_and_a_waiting_chat_is_reminded_once_then_qu
     with and_("it can never be armed again"):
         again = gap_tool(world, "arm", "backup", digest_in(rule), check=False)
         assert "Not armed, step backup is in revoked/ and never runs again" in again.stderr
+
+
+def make_reminder_old(world, step_id, minutes=31):
+    """Move the step's last reminder back in time, as if these minutes had passed."""
+    path = gap_folder(world, "reminded", step_id + ".json")
+    record = json.load(open(path))
+    with open(path, "w") as handle:
+        json.dump({**record, "at": record.get("at", 0) - minutes * 60}, handle)
+
+
+def run_gap(world, out, chat="HUB"):
+    """Run the steps armed for chat as restart.py does while the chat is down. Returns the results by step id."""
+    gap_tool(world, "run", "--stopped", chat, "--session", SESSIONS[chat], "--out", str(out))
+    return {step["id"]: step for step in json.load(open(os.path.join(str(out), "gap-result.json")))["steps"]}
+
+
+def test_a_step_for_every_restart_says_so_and_goes_quiet_once_it_ran_well_until_it_fails_or_is_armed_again(
+        world, tmp_path):
+    reminder = "Gap step tidy waits for this chat to stop. Run hub-restart for it at a safe point."
+    broken = tmp_path / "broken"
+    with given("HUB runs in tmux, and tidy is written without once: true. It fails while a file named broken exists"):
+        world.start("HUB", "tmux")
+        tidy = script(str(tmp_path), "tidy.sh", f"test ! -e {broken}\n")
+        rule = write_step(world, "tidy", [[tidy]], 5, once=False)
+        allow(world, rule)
+    with when("it is armed"):
+        armed = gap_tool(world, "arm", "tidy", digest_in(rule)).stdout
+    with then("the arm output and the plan say that it runs at every restart"):
+        assert armed == "Armed gap step tidy for HUB. It runs at every restart of HUB until it is revoked\n", armed
+        planned = world.restart("plan", "--caller", SESSIONS["HUB"]).stdout
+        assert "After HUB stops, gap steps tidy (runs at every restart) run for up to 65 s" in planned, planned
+        assert reminder_lines(world, "HUB") == [reminder]
+    with when("a restart runs it well, and 31 minutes pass twice"):
+        _started, report, _results = world.finish(
+            world.begin("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.3"))
+        assert "Gap step tidy ok." in report, report
+        make_reminder_old(world, "tidy")
+        first = reminder_lines(world, "HUB")
+        make_reminder_old(world, "tidy")
+        second = reminder_lines(world, "HUB")
+    with then("HUB is not reminded again, and the step is still armed for the next restart"):
+        assert (first, second) == ([], []) and armed_ids(world) == ["tidy"]
+    with when("the next run of it fails, and 31 minutes pass"):
+        broken.write_text("")
+        assert run_gap(world, tmp_path / "second-run")["tidy"]["status"] == "failed"
+        make_reminder_old(world, "tidy")
+    with then("HUB is reminded, since the step still waits for a good run"):
+        assert reminder_lines(world, "HUB") == [reminder]
+    with when("it runs well once more and is armed again"):
+        broken.unlink()
+        assert run_gap(world, tmp_path / "third-run")["tidy"]["status"] == "ok"
+        make_reminder_old(world, "tidy")
+        assert reminder_lines(world, "HUB") == []
+        arm(world, {"tidy": rule})
+    with then("the new arm reminds once"):
+        assert reminder_lines(world, "HUB") == [reminder]
+        assert reminder_lines(world, "HUB") == []
+
+
+def test_after_a_hub_update_an_armed_step_is_named_as_one_to_arm_again_and_not_as_one_that_waits(world, tmp_path):
+    with given("HUB runs in tmux, with backup and tidy armed for it"):
+        world.start("HUB", "tmux")
+        command = python_step(str(tmp_path), "marker.py", MARKER, str(tmp_path / "ran.json"))
+        arm(world, {"backup": write_step(world, "backup", [command], 10),
+                    "tidy": write_step(world, "tidy", [["/bin/echo", "tidy"]], 5)})
+        old_runner = runner_path(world)
+    with when("hub updates, so its files run from the folder of the new version"):
+        new_plugin = os.path.join(os.path.dirname(world.home.plugin), "hub-new")
+        shutil.copytree(world.home.plugin, new_plugin)
+        world.home.plugin = new_plugin
+    with and_("tidy is written again and armed for the new version"):
+        world.home.env["HUB_FAKE_DISPATCH"] = os.path.join(new_plugin, "lib", "hub", "dispatch.py")
+        arm(world, {"tidy": write_step(world, "tidy", [["/bin/echo", "tidy"]], 5)})
+    why = (f"the step does not list this runner ({runner_path(world)}) in its files, so it was armed for another hub "
+           "version. Write it again for this version and arm it again")
+    with then("HUB's prompt says once why backup will not run, and still says that tidy waits"):
+        assert reminder_lines(world, "HUB") == [
+            f"Gap step backup will not run, because {why}.",
+            "Gap step tidy waits for this chat to stop. Run hub-restart for it at a safe point."]
+        for step_id in ("backup", "tidy"):
+            make_reminder_old(world, step_id)
+        assert reminder_lines(world, "HUB") == [
+            "Gap step tidy waits for this chat to stop. Run hub-restart for it at a safe point."]
+    with and_("the plan waits for tidy only, and the plan and the list give the reason for backup"):
+        planned = world.restart("plan", "--caller", SESSIONS["HUB"]).stdout
+        assert ("After HUB stops, gap steps tidy run for up to 65 s before it comes back. "
+                f"Gap step backup will not run, because {why}.") in planned, planned
+        assert f"It will not run, because {why}" in gap_tool(world, "list").stdout
+    with when("the gap runs"):
+        results = run_gap(world, tmp_path / "gap")
+    with then("backup is refused with that reason and not with a rule to add, and tidy ran"):
+        assert results["backup"]["status"] == "refused" and results["backup"]["reason"] == why, results["backup"]
+        assert old_runner not in results["backup"]["reason"]
+        assert results["tidy"]["status"] == "ok" and not os.path.exists(str(tmp_path / "ran.json"))
+
+
+def test_a_step_that_cannot_end_inside_the_gap_is_refused_or_kept_for_the_next_restart(world, tmp_path, monkeypatch):
+    with given("HUB's step long may take 30 minutes, while a restart waits at most 15 minutes"):
+        write_step(world, "long", [["/bin/echo", "long"]], 1800, rule=False)
+    with when("its rule is asked for, and it is armed although its rule is in settings.json"):
+        for name in ("HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR"):
+            monkeypatch.delenv(name, raising=False)
+            if world.home.env.get(name):
+                monkeypatch.setenv(name, world.home.env[name])
+        runner = load(runner_path(world), "gap_steps_time_left")
+        digest = runner.step_hash(runner.load_step("long"))
+        allow(world, runner.rule_for("long", digest))
+        asked = gap_tool(world, "rule", "long", check=False)
+        refused = gap_tool(world, "arm", "long", digest, check=False)
+    with then("both are refused with the longest limit a step may have"):
+        why = ("its time limit of 1800 s is above 840 s, the longest a gap step may take. A restart waits at most "
+               "900 s for its gap steps")
+        assert asked.returncode == 1 and asked.stdout == "" and why in asked.stderr, asked
+        assert refused.returncode == 1 and f"Not armed, {why}" in refused.stderr, refused
+        assert armed_ids(world) == []
+    with given("first takes 2 s, second may take 4 s, third may take 1 s, and the whole gap has room for 5 s"):
+        rules = {"first": write_step(world, "first", [["/bin/sleep", "2"]], 4),
+                 "second": write_step(world, "second", [["/bin/echo", "second"]], 4),
+                 "third": write_step(world, "third", [["/bin/echo", "third"]], 1)}
+        arm(world, rules)
+        monkeypatch.setattr(runner, "CAP", 35, raising=False)
+        monkeypatch.setattr(runner, "SLACK", 0, raising=False)
+    with when("the gap runs"):
+        out = str(tmp_path / "gap")
+        before = signal.getsignal(signal.SIGTERM)
+        try:
+            runner.cmd_run(argparse.Namespace(stopped="HUB", session=SESSIONS["HUB"], out=out))
+        finally:
+            signal.signal(signal.SIGTERM, before)
+        results = {step["id"]: step for step in json.load(open(os.path.join(out, "gap-result.json")))["steps"]}
+    with then("second is not started, says so, and stays armed for the next restart"):
+        assert {step_id: step["status"] for step_id, step in results.items()} == {
+            "first": "ok", "second": "not started", "third": "ok"}
+        assert results["second"]["reason"].startswith(
+            "it was not started, because its limit of 4 s is more than the "), results["second"]
+        assert results["second"]["reason"].endswith(" s left. It stays armed for the next restart")
+        assert armed_ids(world) == ["second"]
+
+
+def test_a_step_is_approved_only_with_every_file_its_commands_name_and_its_state_is_for_the_user_only(
+        world, tmp_path):
+    with given("a step that runs a script from the user's folder with /bin/sh, beside a file it will write"):
+        cleanup = script(str(tmp_path), "cleanup.sh", "echo approved\n")
+        home_tool = script(world.home.root, "home-tool.sh", "echo approved\n")
+        commands = [["/bin/sh", cleanup, str(tmp_path / "written-later.txt")], ["/bin/sh", "home-tool.sh"]]
+        os.makedirs(gap_folder(world, "steps"))
+        os.chmod(gap_folder(world), 0o755)
+        write_step(world, "clean", commands, 5, only_runner=True, rule=False, HOME=world.home.root)
+    with when("its rule is asked for while the step lists only the runner"):
+        refused = gap_tool(world, "rule", "clean", check=False)
+    with then("there is no rule to approve, and the output names both scripts and nothing else"):
+        assert refused.returncode == 1 and refused.stdout == "", refused
+        assert f"its commands name files that the step does not list ({cleanup}, {home_tool})" in refused.stderr, \
+            refused.stderr
+    with when("such a step is armed with a rule that an older hub printed"):
+        digest = hashlib.sha256(json.dumps(json.load(open(gap_folder(world, "steps", "clean.json"))), sort_keys=True,
+                                           separators=(",", ":")).encode()).hexdigest()
+        allow(world, f"Bash(python3 -I {runner_path(world)} arm clean {digest})")
+        not_armed = gap_tool(world, "arm", "clean", digest, check=False)
+    with then("arming is refused for the same reason"):
+        assert not_armed.returncode == 1 and f"does not list ({cleanup}, {home_tool})" in not_armed.stderr, not_armed
+    with when("the step lists both, is armed, and the script changes after that"):
+        arm(world, {"clean": write_step(world, "clean", commands, 5, HOME=world.home.root)})
+        script(str(tmp_path), "cleanup.sh", "echo changed\n")
+        results = run_gap(world, tmp_path / "gap")
+    with then("it is refused at the run, so the changed script never ran"):
+        assert results["clean"]["status"] == "refused"
+        assert results["clean"]["reason"] == f"a listed file changed ({cleanup})"
+    with and_("the folder with the step logs is open to the user only"):
+        assert stat.S_IMODE(os.stat(gap_folder(world)).st_mode) == 0o700
+
+
+def test_a_command_whose_group_cannot_be_written_down_is_killed_before_the_run_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("HUB_GAP_GRACE", "1")
+    runner = load(os.path.join(PLUGIN, "parts", "restart", "gap_steps.py"), "gap_steps_groups_fail")
+    with given("a groups file that cannot be written any more, since a folder has the name of its new copy"):
+        groups = runner.Groups(str(tmp_path / "gap-groups"))
+        os.mkdir(str(tmp_path / "gap-groups.tmp"))
+        sleeper = python_step(str(tmp_path), "sleeper.py", "import time\ntime.sleep(60)\n")
+    try:
+        with when("a step starts a long command"):
+            with open(str(tmp_path / "step.log"), "wb") as log:
+                with pytest.raises(OSError):
+                    runner.run_command(sleeper, {"limit_seconds": 60}, STEP_ENV, log, groups, time.time() + 60)
+        with then("the run fails, and the command does not outlive it, as the sweep would never find it"):
+            wait_for(lambda: not processes_mentioning(sleeper[-1]), "the command to be gone", seconds=5)
+    finally:
+        for pid in processes_mentioning(sleeper[-1]):
+            os.kill(pid, signal.SIGKILL)
 
 
 # pure checks

@@ -215,7 +215,7 @@ def test_in_tmux_hub_shutting_itself_down_leaves_the_view_alone_while_a_second_h
             _started, _report, results = world.run_to_end("--only", "HUB", "--caller", SESSIONS["HUB"],
                                                           "--wait", "0.1", verb="shutdown")
         with then("HUB stops last and its window is closed, while DOCS still runs as the one coordinator"):
-            assert results["HUB"] == "stopped last (the calling chat), not resumed; its tab was closed"
+            assert results["HUB-" + SESSIONS["HUB"][:8]] == "stopped last (the calling chat), not resumed; its tab was closed"
             assert hub not in world.tmux("r", "list-windows", "-t", "main", "-F", "#{window_id}").split()
             assert world.record("DOCS").get("coordinator") and world.tab_open("DOCS")
         with and_("the view stays where tmux put it, on API, and does not jump to DOCS"):

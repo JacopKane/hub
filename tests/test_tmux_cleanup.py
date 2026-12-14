@@ -3,7 +3,8 @@
 Tests start private tmux servers named zzt, then the pid of the pytest run,
 then a few letters, such as zzt4242r. A run ends its own servers when it
 finishes and when it gets SIGTERM or SIGINT. A run killed with SIGKILL cannot
-do that, so each run starts by ending the servers whose run is gone. A server
+do that, so a watcher process ends them then, and the fake chats end by
+themselves. Each run also starts by ending the servers whose run is gone. A server
 whose run still lives, such as a parallel run, is left alone, and so is every
 name that does not have the suite's shape.
 
@@ -11,6 +12,7 @@ Each scenario starts a real pytest run on tests/fixtures/tmux_child_run.py
 with TMUX_TMPDIR set to a folder of its own, so it sees only the servers the
 scenario made. tmux is real.
 """
+import json
 import os
 import shutil
 import signal
@@ -23,6 +25,7 @@ import pytest
 
 from conftest import REPO
 from steps import and_, given, then, when
+from test_restart import has_ended
 from tmux_servers import alive
 
 REAL_TMUX = shutil.which("tmux")
@@ -203,6 +206,33 @@ def test_a_run_that_is_stopped_or_ends_leaves_no_server(sockets, tmp_path, endin
     with and_("its server has ended, and its socket file is gone"):
         assert not sockets.running(server), output
         assert sockets.names() == [], output
+
+
+def test_a_run_that_is_killed_leaves_no_server_and_no_fake_chat(sockets, tmp_path):
+    with given("a run whose test holds a private tmux server, a background chat, a window and a chat process"):
+        process = sockets.child("hold-chats", tmp_path)
+        pids = []
+        try:
+            server = the_childs_server(process, tmp_path)
+            pids = json.load(open(tmp_path / "pids"))
+            assert sockets.running(server) and len(pids) == 3 and all(alive(pid) for pid in pids)
+            with and_("this run, which goes on, has a server of its own"):
+                own = f"zzt{os.getpid()}r"
+                sockets.start(own)
+            with when("the run gets SIGKILL, and no other run starts"):
+                process.kill()
+                process.wait()
+            with then("its server ends, its socket file goes, and each fake chat ends"):
+                wait_for(lambda: sockets.names() == [own], "the killed run's server to end", seconds=15)
+                assert not sockets.running(server)
+                wait_for(lambda: all(has_ended(pid) for pid in pids), "the fake chats to end", seconds=15)
+            with and_("the server of the run that goes on still runs"):
+                assert sockets.running(own)
+        finally:
+            stop(process)
+            for pid in pids:
+                if alive(pid):
+                    os.kill(pid, signal.SIGKILL)
 
 
 def test_a_name_with_a_number_too_large_for_a_pid_is_left_alone_and_the_run_goes_on(sockets, tmp_path):
