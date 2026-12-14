@@ -46,7 +46,7 @@ The commit check looks at each commit on its own:
 - The message, trailers included, passes the same shape scan. GitHub noreply addresses are allowed there.
 - A commit that changes `.hub/maintainers` or `.hub/revoked` changes nothing else.
 - A commit that changes a file named in `.hub/checker-files` changes only those files, that list and the version in `plugins/hub/.claude-plugin/plugin.json`.
-- No commit may add a symlink.
+- No commit may add or change a symlink.
 - A merge commit is checked only on the changes it makes itself, not on what it brings in from its parents.
 - `main` takes squash merges, so the whole PR lands as one commit. The two rules about `.hub/` files therefore also hold for the PR as a whole. Put a change to `.hub/maintainers`, `.hub/revoked` or the checker's files in a PR of its own. `--squash` runs this part of the check.
 

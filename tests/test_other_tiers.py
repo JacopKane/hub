@@ -430,6 +430,33 @@ def test_an_agent_is_reminded_once_each_time_its_context_crosses_a_point(home):
         assert not tool_call(home).context
 
 
+def test_a_reminder_that_fails_names_itself_in_the_log_and_a_damaged_state_file_starts_over(home):
+    with given("the context budget is on, and an agent made its first call at 60k context"):
+        home.install()
+        transcript = agent_transcript(home)
+        transcript.step(60000)
+        tool_call(home)
+        [name] = [name for name in os.listdir(os.path.join(home.state, "context_budget")) if name.endswith(".json")]
+    with when("what hub keeps for the agent loses its end, and the agent grows to 135k"):
+        with open(os.path.join(home.state, "context_budget", name), "w") as handle:
+            handle.write('{"offset": 12')
+        transcript.step(135000)
+        result = tool_call(home)
+    with then("the count starts over, and the agent gets its reminder with no error"):
+        assert "135k context after 2 steps" in result.context and home.errors() == ""
+    with when("the transcript holds a token count in a shape hub does not know"):
+        transcript.write({"type": "assistant", "requestId": "req_new", "message": {
+            "id": "msg_new", "model": "claude-sonnet-4-6", "usage": {"input_tokens": {"text": 10}}}})
+        data = load_fixture("claude_code", "PreToolUse.SubagentHandback.json")
+        data.update(cwd=home.work, transcript_path=main_transcript(home), agent_id="a0000000000000001",
+                    agent_transcript_path=agent_transcript_path(home, "a0000000000000001"), tool_name="Read",
+                    tool_input={"file_path": os.path.join(home.work, "notes.md")}, tool_use_id="toolu_read_unknown_shape")
+        failed = home.send("claude_code", "PreToolUse", data, errors_expected=True)
+    with then("the call runs, and errors.log names the part and the error"):
+        assert failed.ran and not failed.context
+        assert "dispatch context_budget\n" in home.errors() and "TypeError" in home.errors()
+
+
 def test_a_brief_can_move_the_first_reminder_up_to_a_cap(home):
     with given("the budget is on and an agent's brief sets its hand-back point to 180k"):
         home.install()

@@ -21,15 +21,16 @@ Use it for any PR body or comment that needs a GIF or an image. A reviewer takes
 
 ## 3. Check every frame before upload
 
-An upload is permanent. Clearing the comment box does not delete the file, and it stays online under its URL. So check one frame per second, plus the first and the last.
+An upload is permanent. Clearing the comment box does not delete the file, and it stays online under its URL. So check every frame that differs from the one before. Only exact repeats are left out.
 
 ```bash
 mkdir <scratch folder>/frames
-ffmpeg -loglevel error -i <scratch folder>/demo.gif -vf fps=1 <scratch folder>/frames/second-%04d.png
-ffmpeg -loglevel error -i <scratch folder>/demo.gif -frames:v 1 <scratch folder>/frames/first.png
-ffmpeg -loglevel error -i <scratch folder>/demo.gif -vf reverse -frames:v 1 <scratch folder>/frames/last.png
+ffmpeg -loglevel error -i <scratch folder>/demo.gif -vf "pad=iw+32:ih+16:16:8,mpdecimate=hi=0:lo=0:frac=0" -fps_mode passthrough <scratch folder>/frames/frame-%04d.png
 ```
 
+- Keep the filter as it is. With its usual limits, `mpdecimate` drops a frame with a small or pale change, and without the border it misses a change at the edge.
+- A warning about "non monotonically increasing dts" is harmless, and ffmpeg before 5.1 names the option `-vsync` instead of `-fps_mode`.
+- A busy recording gives many pictures. Record a shorter flow or fewer frames per second, and never skip some of the pictures.
 - Open each frame and look for secrets and tokens, real names, email addresses, private paths such as a home folder, other tabs, notifications and pop-ups.
 - If any of them shows, fix the setup, record again and check again. Never upload a frame you have not looked at.
 - Delete the frames after the check.

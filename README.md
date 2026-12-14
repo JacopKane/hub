@@ -52,11 +52,13 @@ API is ready to push the fix and open a draft pull request, and DOCS is ready to
 
 hub's pull request rules are on by default. They tell Claude to hold pushes, new pull requests, comments and reviews until you order them. They are instructions that Claude follows, not a lock. New pull requests open as drafts. By default these steps also wait from 22:00 to 07:00. You can change the hours or turn the wait off.
 
-The coordinator also names where a state comes from. When it asks you to merge, push or delete because of a state, such as "CI passes on #12, merge it?", it adds its check, such as "Checked: gh pr view 12". If hub has no record of that check since the owning chat last started or merged, the question comes with a "Not checked" notice. The notice blocks nothing. A stricter switch makes the coordinator check once and ask again instead. It starts off.
+The coordinator also names where a state comes from. When it asks you to merge, push or delete because of a state, such as "CI passes on #12, merge it?", it adds its check, such as "Checked: gh pr view 12". If hub has no record of that check since the owning chat last started, merged or pushed, the question comes with a "Not checked" notice. The notice blocks nothing. A stricter switch makes the coordinator check once and ask again instead. It starts off.
 
 ### A closed chat still gets its message
 
 SHOP needs to know about the fix, but it is closed. API leaves a note, and SHOP hears about it when it starts. A running chat gets a notice and finishes its current step first. Scripts can leave notes too, such as a nightly check. A note never counts as your yes.
+
+HUB can also send a chat a recurring job, such as a check every Monday morning. A job starts only after you pick Add in a dialog, and it goes out only while HUB runs. If the chat is closed when the job is due, hub opens it and closes it again when the job is done, unless you typed in it or it asked to stay open. Say "turn off coordinator.schedule" to stop all recurring jobs.
 
 ### One status covers every job
 
@@ -72,9 +74,9 @@ HUB also looks at jobs that have been open for a day or more, and tells you abou
 
 ### Your other chats stay in view
 
-The status band is a few rows above the prompt. It shows your unread notes, the newest change or offer, and your other chats with their questions and tasks. Say "turn off the chat board" to leave your other chats out.
+The status band is a few rows above the prompt. It shows how many unread notes wait for this chat, the newest change or offer, and your other chats with their questions and tasks. In the coordinator chat, the number also counts the notes for you. Say "turn off the chat board" to leave your other chats out.
 
-The rows below the top one fold away after three minutes, but they stay while you are away.
+The rows below the top one fold away after three minutes. Alarms stay, and all rows stay while you are away.
 
 ![Above the prompt, the top row lists the chats SHOP, DOCS and API and one unread note. The two rows below say that DOCS is updating the help page and API is fixing the currency in order emails.](docs/media/band.png)
 
@@ -110,7 +112,7 @@ A feature that waits to be found and switched on does not help the people it was
 
 Only the hub style starts off, because it would replace the output style you picked in Claude Code. Two smaller switches start off too. One is the stricter check described above, which holds a question back. The other saves your replies as drafts on other platforms, which sends the text out of hub.
 
-On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. When your own rules name your field and experience, setup notes them so that questions fit you. An engineer reads which process holds the data and how it can fail. Anyone else reads plain words. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner may turn off what you keep going past, but it never turns a part on.
+On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. When your own rules name your field and experience, setup notes them so that questions fit you. An engineer reads which process holds the data and how it can fail. Anyone else reads plain words. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner can turn off a check whose warnings you keep going past, but no part that comes with hub uses this yet. It never turns a part on.
 
 Two parts keep a chat's context small. This helps because each step of a chat reads its whole context again.
 
@@ -119,7 +121,7 @@ Two parts keep a chat's context small. This helps because each step of a chat re
 
 ## Install
 
-You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319 and 2.1.346. On another version, or on an older Python, its setup check shows a warning.
+You need Claude Code and Python 3.11 or newer, on macOS or Linux. hub is tested with Claude Code 2.1.319 and 2.1.346. On another version its setup check adds a note, and on an older Python it shows a warning.
 
 1. Install the plugin.
 
@@ -162,13 +164,14 @@ Tell Claude what to change in plain words.
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. While no coordinator chat runs, the chat you type in can do it the same way. A background chat can not. Setup and the tuner never lower a protection or change a hub value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. A repo can bring its own settings in `.hub/hub.json`. Inside that repo they win over yours, even for a part you turned off. They can not turn off the state files guard or the setup guard, or add exceptions to them. Your own settings for one repo go in `.hub/hub.local.json`, which wins over both. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. While no coordinator chat runs, the chat you type in can do it the same way. A background chat that is not the coordinator can not. This is a check and not a lock. Setup and the tuner never lower a protection or change a hub value you set yourself.
 
 ## Known limits
 
 - Permission prompts still need you in their own window.
+- hub supports one Claude Code settings folder. If you use `CLAUDE_CONFIG_DIR` for a second one, hub's agents and skills move to the folder whose chat ran last, and hub's settings stay in the first.
 - The status band and the `/hub` menu need a Claude Code that loads plugin mods, which are add-ons that can change its screen. Without them, plain words still switch parts and uninstall hub.
-- Restarting chats from hub needs iTerm2 or tmux.
+- hub can restart an open chat only in iTerm2 or tmux. A background chat needs neither.
 - In auto mode, no part may change a message or an agent call, because auto mode may then give no verdict. If one does, hub refuses the call and names the part to turn off.
 
 ## How hub compares
@@ -192,11 +195,11 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
-| core | Holds the settings, the dispatcher and the private words list | on | Always on |
-| tuner | Sets hub up on the first run and may offer a part that is off. After that, it turns off what you keep ignoring | on | "turn off the tuner" |
+| core | Holds the settings, the dispatcher and the private words list. The PR body check, `pr-check`, looks for those words and names the line. Nothing checks commits, PR titles, comments or files for them | on | Always on |
+| tuner | Sets hub up on the first run and may offer a part that is off. After that, it can turn off a warning you keep going past, though no part that comes with hub uses this yet | on | "turn off the tuner" |
 | hub_style | An output style with a status block, short replies and linked sources. It starts off because it would replace the output style you picked in Claude Code | off | "turn on the hub style" |
 | humanize | Hands writing work to your own writing skill, or says how to add one | on | "turn off humanize" |
-| pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks each frame for private data, uploads the file as a GitHub attachment and embeds it with a caption | on | "turn off pr_gif" |
+| pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks every frame that differs from the one before for private data, uploads the file as a GitHub attachment after you order it, and embeds it with a caption | on | "turn off pr_gif" |
 | path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | on | "turn off the path rules" |
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery. Its rule to save your replies as drafts on other platforms starts off, because that sends the text out of hub. Say "turn on save reply drafts" to use it | on | "turn off the working rules" |
 | main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` unless you set another path. Subagents never get it, so rules that only the main chat needs stay out of their context. While the default path holds no file, it adds nothing and the doctor stays quiet. Teammates in split panes are not tested | on | "turn off the main chat file" |
@@ -221,11 +224,11 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets a notice, and a closed chat sees its notes when it starts | on | "turn off mail" |
 | sweep | Reads your sources in one step and brings back only what needs you, through read-only reader agents. Nothing in any source is written, posted or marked read. On demand | off | Planned |
 | chat_names | Sends a message by chat name to the live chat of that name | on | "turn off chat names" |
-| task_list | Lists each chat's agents, background jobs, questions, waits and timers, with their state and cost so far | on | "turn off the task list" |
+| task_list | Lists each chat's agents, background jobs, questions, waits and timers with their state, and what each agent has cost so far | on | "turn off the task list" |
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | on | "turn off the permission relay" |
 | restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down. A restart of only some chats upgrades only when you ask for it, and any restart can skip the upgrade. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back. When a newer Claude Code is on disk and older chats still run, it tells you once per version, in the coordinator chat or in every chat when none runs | on | "turn off restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers | on | "turn off the status band" |
-| chat_colors | Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors. hub runs `/color` once per chat, while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, so it can match a newer chat. A chat after `/clear` or `/branch` is a new one, so hub runs `/color` again with the tab's color | on | "turn off chat colors" |
+| chat_colors | Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors. hub runs `/color` once per chat, while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, unless hub gave it that color and another running chat has it now. Then hub gives it a free one. A chat after `/clear` or `/branch` is a new one, so hub runs `/color` again with the tab's color | on | "turn off chat colors" |
 | remote_control | Starts every new Claude Code chat with Remote Control on, so you can follow it from claude.ai or the Claude app, and keeps the claude.ai chat link out of your commits and pull requests. It needs a Pro, Max, Ultra, Team or Enterprise plan. Setup asks about it, with On first. After setup, an update keeps it off if you set it to false yourself, and DO_NOT_TRACK or DISABLE_TELEMETRY keeps it off. In a terminal chat you named, hub also runs `/rename` with that name once per connection, so your phone shows it and not a device label. "turn off phone names" stops that. See Help and privacy | on | "turn off remote control" |
 | brew_update | Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings. Setup does not ask about it. DISABLE_AUTOUPDATER or DISABLE_UPDATES keeps it off | on | "turn off brew_update" |
 | self_update | Updates hub by itself through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings. Setup does not ask about it. If you set autoUpdate to false yourself, your value stays and the part is off. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC keeps it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say "turn on self_update". Those plugins then update by themselves too. A hub that runs from a local folder is left alone. See Install | on | "turn off self_update" |

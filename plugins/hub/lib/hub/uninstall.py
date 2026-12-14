@@ -9,6 +9,7 @@ state in ~/.local/state/claude-hub/ (resolved.json, the slots, the built copies,
 the records, offers, signals and history). Before the history goes, it moves
 each agent file of the user's that hub held back to its place. It keeps the user's settings in
 ~/.config/claude-hub/, each held file it could not move back,
+keys.json and self_update.json while a value in them could not be put back,
 each folder of the state that a part names under keeps_on_uninstall, and the
 state folder of an earlier hub that was still there beside the new one. It
 removes the link the state folder move left under the old name.
@@ -125,10 +126,13 @@ def remove_plugins(lines):
 
 
 def restore_keys(lines):
+    """Put back the user's settings. Returns the names of the records that still hold a value hub could not put back."""
     from . import keys, self_update
-    keys.restore_all(lines)
+    kept = {keys.RECORD} if keys.restore_all(lines) else set()
     lines += keys.record_problems()
-    self_update.restore(lines)
+    if self_update.restore(lines):
+        kept.add(self_update.RECORD)
+    return kept
 
 
 def key_lines():
@@ -147,7 +151,7 @@ def give_back_held(lines):
     """Move each agent file hub still holds back to its place, the newest first. A line names each one that can not go."""
     from . import history, links
     every = history.lines()
-    undone = {line.get("undoes") for line in every}
+    undone = {line["undoes"] for line in every if isinstance(line.get("undoes"), str)}
     for line in reversed(every):
         if line.get("action") != "take_offer" or line.get("id") in undone:
             continue
@@ -163,8 +167,8 @@ def give_back_held(lines):
 
 
 def kept_names():
-    from . import keys, tree as tree_module
-    names = {HELD, MARK, *map(os.path.basename, keys.damaged_records())}
+    from . import keys, links, tree as tree_module
+    names = {HELD, MARK, *map(os.path.basename, keys.damaged_records() + links.damaged_records())}
     try:
         tree = tree_module.load(files.PARTS_DIR)
     except tree_module.TreeError:
@@ -181,15 +185,19 @@ def run():
     lines = []
     with files.locked():
         files.write_json(files.state_path(MARK), {"copy": copy_stamp(), "time": resolve.now()})
+        lines += links.record_problems()
         for entry in links.repair():
             if links.is_own(entry):
-                links.remove(entry, lines)
+                try:
+                    links.remove(entry, lines)
+                except OSError as error:
+                    lines.append(f"hub could not remove {entry['path']} ({error.strerror}). Delete it by hand.")
             elif os.path.lexists(entry["path"]):
                 lines.append(f"hub left {entry['path']} as it is, because it changed since hub made it.")
         give_back_held(lines)
-        restore_keys(lines)
+        not_put_back = restore_keys(lines)
         lines += old_jobs.remove(give_back=False)  # the chat notices go with the state, so held messages are kept
-        running = switched.running_parts(files.read_json(files.state_path(resolve.RESOLVED)))
+        running = switched.running_parts(files.read_state(resolve.RESOLVED))
         try:
             parts = tree_module.load(files.PARTS_DIR).parts
         except tree_module.TreeError:
@@ -198,7 +206,7 @@ def run():
             if part.id in running and part.data.get("when_switched"):
                 lines += switched.run(part, "off")
         stored_keys = key_lines()
-        keep = kept_names()
+        keep = kept_names() | not_put_back
         state = files.state_dir()
         for name in sorted(os.listdir(state)):
             if name in keep:

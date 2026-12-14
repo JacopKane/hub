@@ -86,38 +86,74 @@ def claim_all(events, fires, now, hours):
     return moved, dict(fires, **new)
 
 
+def live_named(target, rows):
+    """The live chats with this name: the ones in a terminal, else the ones in the background."""
+    return sessions.live_chats(target, rows) or \
+        [chat for row in rows or [] if isinstance(row, dict) and sessions.same_name(row.get("name"), target)
+         for chat in [sessions.live_chat(row)] if chat]
+
+
 def live_session(event, rows):
     """The session of the target's live chat: the one the job names, under any name and in the background too, else
-    a chat with the target's name, or None."""
+    a chat in a terminal with the target's name, or None. A background chat found only by its name may be another
+    folder's, so it never takes the job."""
     own = sessions.live_rows_of(event["session"], rows) if event.get("session") else []
     return (own or sessions.live_chats(event["target"], rows) or [{}])[0].get("session")
 
 
-def resumed(fire, event, now):
+def closed_chat(target, rows, project_folder=None):
+    """The newest closed chat with exactly this name, or None. With a project folder, only a chat of that one counts."""
+    projects = closed_chats.projects_folder()
+    live_names = closed_chats.live_names(rows)
+    named = [chat for chat in closed_chats.named_chats(projects) if sessions.same_name(chat["name"], target)
+             and project_folder in (None, chat["folder"])]
+    return next((chat for chat in closed_chats.ranked(named, (), live_names, clock.epoch())
+                 if closed_chats.working_folder(chat)), None)
+
+
+def session_to_reopen(event, rows):
+    """The session of the job's closed chat that was used last: the one the job holds, under any name, or a chat with
+    the target's name that the user started fresh since in the same folder. When the transcript of the job's own chat
+    is gone, its folder is not known, so no other chat takes the job."""
+    held = closed_chats.chat_by_session(closed_chats.projects_folder(), event.get("session"))
+    if event.get("session") and held is None:
+        return event["session"]
+    fresh = closed_chat(event["target"], rows, held and held["folder"])
+    newest = max(filter(None, (held, fresh)), key=lambda chat: chat["active"], default={})
+    return newest.get("session") or event.get("session")
+
+
+def resumed(fire, event, rows, now):
     """The fire with a detached worker that reopens its closed chat, or unreachable when no chat is known.
 
-    Only the worker marks the fire as reopened, once it has launched the chat."""
-    if not event.get("session"):
+    The job moves to that chat, so its next runs find it in the background too. Only the worker marks the fire as
+    reopened, once it has launched the chat."""
+    session = session_to_reopen(event, rows)
+    if not session:
         return dict(fire, state="unreachable", reason="not_found", noted=False)
+    if session != event.get("session"):
+        schedule.write_event(dict(event, session=session))
     command = [sys.executable, "-I", files.STEP, "schedule", "resume-worker", fire["id"]]
     log = schedule.log_path(fire["id"])
     pid = started_detached(command, log)
-    return dict(fire, state="resuming", resuming_since=now, reopened=False, worker={"pid": pid, "log": log})
+    return dict(fire, state="resuming", session=session, resuming_since=now, resuming_awake=clock.awake(),
+                reopened=False, worker={"pid": pid, "log": log})
 
 
-def settled(fires, events, caller, now):
-    """Expire stale resumes, then hand out or reopen every fire that is due. Returns the fires and the sends.
+def settled(fires, events, caller, now, hours):
+    """Expire stale resumes, then hand out or reopen each job's due run. Returns the fires and the sends.
 
     When the chat listing fails, hub can not tell which chats run, so every due fire waits for the next take. A
-    fire whose chat is closed also waits while a restart runs, since that restart may bring the chat back."""
-    expired = {fire_id: schedule.resume_expired(fire, now) for fire_id, fire in fires.items()}
-    due = [fire for fire in expired.values() if fire["event"] in events and not events[fire["event"]].get("paused")
-           and schedule.ready_to_hand_out(fire, now)]
+    fire whose chat is closed also waits while a restart runs, since that restart may bring the chat back. A fire
+    that waited too long this way is skipped or waits for the owner, so its lateness is checked first."""
+    awake = clock.awake()
+    expired = {fire_id: schedule.resume_expired(fire, now, awake) for fire_id, fire in fires.items()}
+    checked, due = schedule.ready_runs(expired, events, now, hours)
     if not due:
-        return expired, []
+        return checked, []
     rows = sessions.listing(max_age=0)
     if rows is None:
-        return expired, []
+        return checked, []
     changed, sends = {}, []
     for fire in due:
         event = events[fire["event"]]
@@ -127,8 +163,8 @@ def settled(fires, events, caller, now):
             changed[fire["id"]] = record
             sends.append(send)
         elif not restart_busy():
-            changed[fire["id"]] = resumed(fire, event, now)
-    return dict(expired, **changed), sends
+            changed[fire["id"]] = resumed(fire, event, rows, now)
+    return dict(checked, **changed), sends
 
 
 def noted(fires, events, flags, now):
@@ -258,7 +294,7 @@ def take(session):
         for old, new in zip(events, moved):
             if old != new:
                 schedule.write_event(new)
-        fires, sends = settled(claimed_fires, by_id, session, now)
+        fires, sends = settled(claimed_fires, by_id, session, now, catch_up_hours(flags))
         fires = closed(noted(fires, by_id, flags, now), by_id, flags, session, now)
         write_changed(claimed_fires, fires, now)
         alarms_set(fires, by_id, flags, now)
@@ -287,15 +323,10 @@ def target_session(target):
     """The session of the target chat: a live chat by that name, in a terminal first, else a closed named chat. None
     when unknown."""
     rows = sessions.listing(max_age=0)
-    live = sessions.live_chats(target, rows) or \
-        [chat for row in rows or [] if isinstance(row, dict) and sessions.same_name(row.get("name"), target)
-         for chat in [sessions.live_chat(row)] if chat]
+    live = live_named(target, rows)
     if live:
         return live[0]["session"]
-    live_names = [row.get("name") for row in rows or [] if isinstance(row, dict) and row.get("name")]
-    found = closed_chats.closed_chats(closed_chats.projects_folder(), clock.epoch(), closed_chats.call_words(target),
-                                      live_names)
-    return next((chat["session"] for chat in found if sessions.same_name(chat.get("name"), target)), None)
+    return (closed_chat(target, rows) or {}).get("session")
 
 
 def add(args):
@@ -398,7 +429,9 @@ def decide(fire_id, choice):
 
 
 def resume_worker(fire_id):
-    """Reopen the fire's closed chat, then record how it went, only while the fire still waits on it."""
+    """Reopen the fire's closed chat, then record how it went, only while the fire still waits on it.
+
+    A chat that came back after the take stopped waiting still gets its job, unless the owner answered already."""
     with files.locked(schedule.LOCK):  # the take that started this worker holds it until the fire is saved
         fire = schedule.read_fires().get(fire_id)
     if fire is None or not fire.get("session"):
@@ -414,12 +447,13 @@ def resume_worker(fire_id):
         outcome["reopened_pid"] = live[0]["pid"] if live else None
 
     def change(current, now):
-        if current["state"] != "resuming":
+        late = current["state"] == "unreachable" and current.get("reason") == "never_showed"
+        if current["state"] != "resuming" and not (late and outcome["state"] == "live"):
             return None, 0, None
         event = schedule.read_event(current["event"])
         if event and outcome.get("session"):  # the copy has the whole chat, so later runs go to it too
             schedule.write_event(dict(event, session=outcome["session"]))
-        return dict(current, **outcome), 0, None
+        return dict(current, **{"reason": None, **outcome}), 0, None
     return changed_fire(fire_id, change)
 
 

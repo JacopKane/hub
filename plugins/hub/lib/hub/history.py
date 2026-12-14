@@ -58,7 +58,7 @@ def lines():
 def last_undoable():
     """The newest change that is not an undo and has not been undone."""
     every = lines()
-    undone = {line.get("undoes") for line in every}
+    undone = {line["undoes"] for line in every if isinstance(line.get("undoes"), str)}
     for line in reversed(every):
         if "undoes" not in line and line["id"] not in undone:
             return line
@@ -70,7 +70,7 @@ RECENT = 20
 
 def recent(every, count=RECENT):
     """The newest changes first, at most count, each marked undone or not. An undo is not listed, since it can not be undone."""
-    undone = {line.get("undoes") for line in every}
+    undone = {line["undoes"] for line in every if isinstance(line.get("undoes"), str)}
     changes = [line for line in every if "undoes" not in line]
     return [{**line, "undone": line["id"] in undone} for line in reversed(changes)][:count]
 

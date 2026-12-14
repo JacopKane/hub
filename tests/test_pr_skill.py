@@ -218,7 +218,8 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
         folder = part_path(home, "text")
     with then("each text is quoted in the skill or read by a script, except the start-text rule lines"):
         check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_not_tested.md",
-                       "check_missing_heading.md", "check_missing_story.md", "check_empty_part.md"}
+                       "check_missing_heading.md", "check_missing_story.md", "check_empty_part.md",
+                       "check_private_word.md"}
         for name in sorted(os.listdir(folder)):
             if name == "rules.md" or name.startswith("rule_"):
                 continue
@@ -275,6 +276,80 @@ def test_a_body_that_misses_the_shape_or_tags_a_person_fails_by_kind_and_line(ho
         untested = findings(home, good_body().replace("## How it was tested" + tested_part, ""))
         assert [(finding["kind"], finding.get("heading")) for finding in untested["findings"]] \
             == [("missing_heading", "How it was tested")]
+
+
+# Each body hides its last line from a check that misreads the marks before it. GitHub shows that line as text.
+HIDES_THE_REST = [
+    "The check skips `<!--` in a template.",
+    "The check skips ``<!-- and ` `` in a template.",
+    "```make test``` runs the scenarios.",
+    "```\na block\n```js\nstill the block\n```",
+    "It shows \\`<!-- a note -->\\` as text.",
+]
+TAGGED = ["_@alex_ asked for it.", "...@alex asked for it.", "-@alex asked for it.", "\\`@alex\\` asked for it.",
+          "**_@alex_** asked for it."]
+NOT_TAGGED = ["Mail sam@example.com, sam_@example.com or _@example.com.", "It needs node_modules/@types/node.",
+              "It needs ...@types/node and _@types/node_.", "Use `_@alex_` and ``a ` and @alex``.",
+              "The name snake_@alex is no tag."]
+
+
+def test_a_mention_after_comment_marks_and_backticks_is_found_and_code_mail_and_packages_are_not(home):
+    with given("hub is installed"):
+        home.install()
+        start = good_body().count("\n") + 1
+    for marks in HIDES_THE_REST:
+        with when("a line with marks in inline code stands above a line that tags a person and names a bare issue"):
+            result = findings(home, good_body(f"\n{marks}\n\nThanks @alex, this closes #12.\n"))
+        with then("both are found at their own line, and nothing else"):
+            line = start + marks.count("\n") + 3
+            assert kinds(result) == [("bare_reference", line), ("mention", line)], marks
+    with when("a name is tagged behind marks, one line each, above mail addresses, packages and code"):
+        result = findings(home, good_body("\n".join(TAGGED + NOT_TAGGED) + "\n"))
+    with then("each tag is found, and no address, package or code is"):
+        assert kinds(result) == [("mention", start + number) for number in range(len(TAGGED))]
+    with and_("a real comment and a real block still hide their lines"):
+        for hidden in ("<!-- `\n@alex #12\n-->", "```js\n@alex #12\n```", "~~~\n```\n@alex #12\n~~~"):
+            assert kinds(findings(home, good_body(f"\n{hidden}\n"))) == [], hidden
+
+
+def test_a_private_word_in_a_body_is_named_by_its_line_and_never_printed(home):
+    with given("the user lists one private word in hub and two in a file, and names a second file that is not here"):
+        home.install()
+        listed = os.path.join(home.root, "private-words.txt")
+        with open(listed, "w", encoding="utf-8") as handle:
+            handle.write("Fern Hollow\n\nMu\u0308nzel\n")
+        home.step("set", "core.private_words", "Quillbrook", "C++Bot")
+        home.step("set", "core.private_words_files", listed, os.path.join(home.root, "not-here.txt"))
+        start = good_body().count("\n") + 1
+    with when("a body holds them as text, in a link, in code, in a comment, over two lines and inside longer words"):
+        body = good_body("Made for quillbrook.\n"                                    # 0
+                         "[The notes](https://example.com/notes_Quillbrook.txt)\n"   # 1
+                         "`c++bot` runs it.\n"                                      # 2
+                         "<!-- M\u00fcnzel asked -->\n"                             # 3
+                         "It opened in Fern\nHollow.\n"                            # 4, 5
+                         "Quillbrooks and afern hollow are other words.\n")        # 6
+        done = pr_check(home, body)
+        result = findings(home, body)
+    with then("it exits 1 and names each line, and no output holds a word"):
+        assert done.returncode == 1
+        assert kinds(result) == [("private_word", start + number) for number in range(5)]
+        assert f"Line {start} holds a word from the user's private words list" in done.stdout
+        output = (done.stdout + done.stderr + json.dumps(result)).lower()
+        assert not [word for word in ("quillbrook", "c++bot", "hollow", "nzel") if word in output]
+    with and_("a clean body passes with the clean line alone, also with one file missing"):
+        assert pr_check(home, good_body()).stdout.strip() == quoted(home, "check_clean.md")
+    with when("one of the files can not be read as a list"):
+        home.step("set", "core.private_words_files", listed, home.work)
+        done = pr_check(home, good_body())
+    with then("the check still runs, and a notice says that it may have missed a word"):
+        assert done.returncode == 0
+        assert done.stdout.strip() == quoted(home, "check_clean.md") + "\n" + quoted(home, "check_words_not_read.md")
+    with and_("the option's text and the README say what is checked and what is not"):
+        core = json.loads(read(os.path.join(home.plugin, "parts", "core", "part.json")))
+        row = next(line for line in read(os.path.join(os.path.dirname(os.path.dirname(PLUGIN)), "README.md")).split("\n")
+                   if line.startswith("| core |"))
+        for words in (core["children"][0]["does"], row):
+            assert "pr-check" in words and "Nothing checks commits, PR titles, comments or files" in words
 
 
 def test_hubs_own_shape_needs_a_story_and_no_empty_part_and_a_body_without_a_picture_gets_a_notice(home):
@@ -547,6 +622,7 @@ REFERENCE_LINES = [
     "https://github.com/acme/app/pull/6", "`#8` in code", "a&#9;b", "Plain words only.", "issue #10 and #11",
     "The fix is in #5395.", "The notes are in `~/notes/fix.md` and ./run.sh.", "See shot.png and Desktop/a.pdf.",
     "The choice is kept in `~/.config/app/profile.json`, under names that start with `hub-`.",
+    "GPT-5 wrote the COVID-19 page, and the header follows RFC-7231.",
 ]
 # The lines above that name a bare PR, issue or ticket, or a path outside backticks that starts with ~/ or ./.
 FLAGGED_LINES = {0, 1, 2, 3, 11, 12, 13}
@@ -645,6 +721,72 @@ def test_a_new_install_holds_steps_from_22_to_7(home):
         held = {at: night(home, f"2026-03-02T{at}:00Z", {"TZ": "UTC"})["held"]
                 for at in ("21:59", "22:00", "06:59", "07:00")}
         assert held == {"21:59": False, "22:00": True, "06:59": True, "07:00": False}
+
+
+UNREADABLE_HOURS = ["22-7", "10pm-7am", "22:00\u201307:00", "22:00 to 07:00", "25:00-07:00", "07:00-07:00"]
+
+
+def test_quiet_hours_hub_can_not_read_are_refused_and_a_stored_one_gets_a_message(home):
+    with given("hub is installed with the defaults and the system time zone is UTC"):
+        home.install()
+    for flag in ("pr.quiet_hours", "away_guard.quiet_hours"):
+        with when("the user sets hours in another spelling"):
+            refused = [home.step("set", flag, hours, check=False) for hours in UNREADABLE_HOURS]
+        with then("hub refuses each one, names the right shape and stores nothing"):
+            for hours, done in zip(UNREADABLE_HOURS, refused, strict=True):
+                assert done.returncode == 1 and f"{flag} takes hours" in done.stderr, hours
+                assert "22:00-07:00" in done.stderr and "Traceback" not in done.stderr, hours
+            stored = home.settings()["flags"] if os.path.exists(home.user_file) else {}
+            assert flag not in stored
+        with and_("hours in the right shape are stored, with or without spaces, and so is an empty text"):
+            for hours in ("21:00 - 6:30", "", "22:00-07:00"):
+                assert home.step("set", flag, hours, check=False).returncode == 0, hours
+    with when("an earlier hub stored hours it can not read, and the steps run at 02:00"):
+        data = home.settings()
+        for flag in ("pr.quiet_hours", "away_guard.quiet_hours"):
+            data["flags"][flag] = {"by": "user", "value": "10pm-7am"}
+        home.write_json(home.user_file, data)
+        state = night(home, "2026-03-02T02:00:00Z", {"TZ": "UTC"})
+        away = home.step("away", "status")
+    with then("nothing waits, and each says that it can not read the hours and names the right shape"):
+        assert not state["held"] and state["until"] is None
+        assert state["line"] == quoted(home, "night_unreadable.md") and "22:00-07:00" in state["line"]
+        assert away.stdout.startswith("not away\n")
+        assert "can not read the hours in away_guard.quiet_hours" in away.stdout and "23:30-06:30" in away.stdout
+    with and_("the skill tells Claude to show that line"):
+        assert "can not read the quiet hours, show it and ask before you run" in section_text(shipped_skill(home), "pr.instructions.night_hold")
+
+
+def test_the_night_of_a_clock_change_ends_at_the_hour_the_user_set(home):
+    with given("hub is installed, and clocks in Paris go forward on 29 March 2026 and back on 25 October 2026"):
+        home.install()
+        home.step_from_mod("set", "away_guard.time_zone", "Europe/Paris")
+    with when("the step asks before and after each change, with away_guard's zone and with the system's"):
+        times = ["2026-03-28T22:30:00Z", "2026-03-29T04:30:00Z", "2026-10-24T21:30:00Z", "2026-10-25T05:30:00Z"]
+        with_zone = [night(home, at, {"TZ": "UTC"}) for at in times]
+        home.step_from_mod("set", "away_guard.time_zone", "")
+        with_system = [night(home, at, {"TZ": "Europe/Paris"}) for at in times]
+    with then("every one waits until 07:00 and says so"):
+        assert [(state["held"], state["until"]) for state in with_zone + with_system] == [(True, "07:00")] * 8
+        assert all("07:00" in state["line"] for state in with_zone + with_system)
+    with and_("it lets go at 07:00 on the changed clock"):
+        assert not night(home, "2026-03-29T05:00:00Z", {"TZ": "Europe/Paris"})["held"]
+        assert not night(home, "2026-10-25T06:00:00Z", {"TZ": "Europe/Paris"})["held"]
+    with when("the hours end at 02:30, a time that comes twice in autumn, and the step asks the second time at 02:10"):
+        home.step_from_mod("set", "pr.quiet_hours", "22:00-02:30")
+        again = night(home, "2026-10-25T01:10:00Z", {"TZ": "Europe/Paris"})
+    with then("it waits until 02:30"):
+        assert again["held"] and again["until"] == "02:30"
+
+
+def test_the_utc_commit_method_names_every_command_that_writes_commits(home):
+    with given("a public repo, a zone that is not UTC, and the method's text"):
+        home.install()
+        method = section_text(shipped_skill(home), "pr.instructions.utc_commits")
+    with then("it asks for TZ=UTC before each command that writes a commit, not only before git commit"):
+        for command in ("rebase", "cherry-pick", "revert", "merge", "pull", "am", "commit"):
+            assert f"git {command}`" in method or f"git {command} " in method, command
+        assert "TZ=UTC git commit" in method and "`--continue`" in method
 
 
 # The skill's commands as Claude runs them, in a real repo. Only GitHub is a fake.
@@ -909,3 +1051,28 @@ def test_the_body_check_and_the_night_hold_read_settings_and_write_nothing_on_a_
         assert held.returncode == 0 and not json.loads(held.stdout)["held"], held.stderr
         assert not os.path.lexists(tuner_link)
         assert home_tree(home) == set_up
+
+
+# the step with a count of how often it opens pr's part.json, as a last line
+COUNTED_STEP = ("import runpy, sys; opened = []; sys.argv = sys.argv[1:]\n"
+                "sys.addaudithook(lambda event, values: event == 'open' and str(values[0]).endswith('/pr/part.json') "
+                "and opened.append(1))\n"
+                "try: runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                "except SystemExit as end: print(len(opened)); raise\n")
+
+
+def test_an_apply_does_not_read_every_part_again_for_each_section(home):
+    step = os.path.join(home.plugin, "lib", "hub_switch.py")
+    with given("an installed hub, whose skills and agents hold about a hundred sections"):
+        home.install()
+    with when("hub applies again"):
+        opened = int(home.run([sys.executable, "-c", COUNTED_STEP, step, "apply"]).stdout.splitlines()[-1])
+    with then("it reads a part's manifest a few times, not once for each section"):
+        assert 1 <= opened <= 10, opened
+    with when("a section names a value its option does not take"):
+        changed = shipped_skill(home).replace("pr.open_as=draft", "pr.open_as=sideways")
+        with open(part_path(home, "skill", "SKILL.md"), "w", encoding="utf-8") as handle:
+            handle.write(changed)
+        result = home.step("apply", check=False)
+    with then("hub still names the section and the values that exist"):
+        assert "pr.open_as has no value 'sideways'. It takes one of" in result.stdout + result.stderr

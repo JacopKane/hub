@@ -15,6 +15,7 @@ Every time is hub's clock at the hook. A time written in the text is ignored.
 
 Everything here is pure, with no file and no clock.
 """
+import io
 import os
 import re
 import shlex
@@ -32,7 +33,6 @@ UNVERIFIED = re.compile(r"\bunverified\b", re.I)
 SOURCE_CHARS = 2  # a shorter source would match almost any call
 KEY_CHARS = 300  # of a Bash command, as the plan measured
 CHECKS_KEPT = 50
-SEPARATORS = frozenset([";", ";;", "&", "&&", "|", "||", "|&", "(", ")"])
 GIT_OPTIONS_WITH_VALUE = frozenset(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 WITH_KEY = frozenset(["with-key", "with_key.py"])  # the key store's program, which runs the command after its --
@@ -156,20 +156,49 @@ def command_lines(command):
     return lines
 
 
-def simple_commands(line):
-    """The words of each simple command on a line, split at ;, &&, ||, | and parentheses."""
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+class ShellText(io.StringIO):
+    """Shell text whose comments end before their line break. shlex drops a comment with readline, and the break
+    still has to end the command."""
+
+    def readline(self, *size):
+        line = super().readline(*size)
+        if line.endswith("\n"):
+            self.seek(self.tell() - 1)
+        return line
+
+
+def simple_commands(text):
+    """The words of each simple command, split at ;, &&, ||, |, parentheses and the line breaks outside quotes."""
+    lexer = shlex.shlex(ShellText(text.replace("\\\n", "")), posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = "#"
     commands, words = [], []
     for token in lexer:
-        if token in SEPARATORS or set(token) <= set(";&|()"):
+        if token and set(token) <= set(";&|()\n"):
             commands.append(words)
             words = []
         else:
             words.append(token)
     commands.append(words)
     return [words for words in commands if words]
+
+
+def commands_in(command):
+    """Every simple command of a Bash call. When the text as a whole does not parse, such as for a quote form only
+    the shell knows, the lines that parse on their own count."""
+    lines = command_lines(command)
+    try:
+        return simple_commands("\n".join(lines))
+    except ValueError:
+        pass
+    found = []
+    for line in lines:
+        try:
+            found += simple_commands(line)
+        except ValueError:
+            continue
+    return found
 
 
 def git_subcommand(words):
@@ -185,14 +214,9 @@ def git_subcommand(words):
 def change_kind(command):
     """"merge" or "push" when the command runs git merge, git push or gh pr merge, also behind with-key, else None.
 
-    git merge-base, an echo of the words and a heredoc body do not count. A command that does not parse
-    counts as nothing, since the shell would refuse it too.
+    git merge-base, an echo of the words, a quoted text and a heredoc body do not count.
     """
-    try:
-        commands = [words for line in command_lines(command) for words in simple_commands(line)]
-    except ValueError:
-        return None
-    for words in commands:
+    for words in commands_in(command):
         while words and ASSIGNMENT.match(words[0]):
             words = words[1:]
         if words and os.path.basename(words[0]) in WITH_KEY:

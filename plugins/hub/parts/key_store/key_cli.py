@@ -60,12 +60,15 @@ def list_keys():
         print(problem)
 
 
-def asked_keys(message, names):
-    """The names that the user's message asks to remove, each in a whole sentence that asks nothing else."""
+def asked_keys(message, names, only_whole_names=False):
+    """The names that the user's message asks to remove, each in a whole sentence that asks nothing else.
+
+    With only_whole_names, words that fit one name do not count, because another key they fit may be on no list."""
     from hub import prompts
     message = prompts.typed_part(message)
     if TAKES_BACK.search(message):
         return set()
+    message = message.split(prompts.MESSAGE_LEAD, 1)[0]  # here also in the middle of a line, since a removal is final
     quoted = QUOTED.search(message)
     asked = set()
     for sentence in SENTENCE_END.split(message[:quoted.end()] if quoted else message):
@@ -74,7 +77,8 @@ def asked_keys(message, names):
             continue
         key = request[1]
         words = set(re.split(r"[ _-]+", key.lower()))
-        fitting = [name for name in names if words - KIND_WORDS and words <= set(name.lower().split("_"))]
+        fitting = [name for name in names if not only_whole_names
+                   and words - KIND_WORDS and words <= set(name.lower().split("_"))]
         asked.update([key] if key in names else fitting if len(fitting) == 1 else [])
     return asked
 
@@ -95,7 +99,8 @@ def check_words(name, quoted):
         newest = ""
     if not quoted.strip() or " ".join(quoted.split()) not in " ".join(newest.split()):
         raise KeyStoreError(f"The words after --words are not in the user's newest message here, so nothing was removed. {ask}")
-    if name not in asked_keys(newest, {*key_items.stored_names(), name}):
+    listed = key_items.stored_names()
+    if name not in asked_keys(newest, {*listed, name}, name not in listed or key_items.may_lack_names()):
         raise KeyStoreError(f"The user's newest message does not plainly ask to remove {name} and nothing else, so nothing "
                             f"was removed. {ask}")
 
@@ -105,11 +110,14 @@ def remove_key(name, quoted):
         raise KeyStoreError("That is not the name of a key, so nothing was removed. key list shows the names.")
     if key_items.load_files().in_tool_call() or not sys.stdin.isatty():
         check_words(name, quoted)
-    if key_items.remove(name):
+    held, damaged_list = key_items.remove(name)
+    if held:
         print(f"Removed {name} from the {key_items.STORE.called} and from hub's list. hub has no copy of it. The key still works "
               "at the service it is for until someone deletes it there.")
     else:
         print(f"{name} was already gone from the {key_items.STORE.called}, so hub took its name off the list.")
+    if damaged_list:
+        print(damaged_list)
 
 
 def main(words):

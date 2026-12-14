@@ -338,15 +338,18 @@ export function refresh($: EngineInterface): Promise<void> {
 // every chat as fast. A tick costs one file stat, with no step run and no model call. The first tick only notes
 // the time, and a missing file counts as time 0.
 // Chats that wait on the coordinator also check its heartbeat file. When a heartbeat is more than
-// HEARTBEAT_STALE old, they run `alarm coordinator-check` once for that heartbeat and show what it prints.
-// The coordinator chat stamps the heartbeat every HEARTBEAT_EVERY, and runs the check once at its start to
-// clear a stale alarm. The state lives in the module, like the band's other timers, and session.end resets it.
+// HEARTBEAT_STALE old, they run `alarm coordinator-check` and show what it prints. They run it again every
+// CHECK_AGAIN while the heartbeat stays the same, because one check can fail and an alarm ends after a day.
+// The coordinator chat stamps the heartbeat every HEARTBEAT_EVERY, and runs the check at its start and
+// every CHECK_AGAIN to clear a false alarm. The state lives in the module, like the band's other timers, and session.end resets it.
 const ALARM_TICK = 5000
 const HEARTBEAT_STALE = 90000
+const CHECK_AGAIN = 10 * MINUTE
 const HEARTBEAT_EVERY = 30000
 const NO_WATCH = {
   fileTime: null as number | null,
   heartbeatChecked: null as number | null,
+  checkedAt: 0,
   heartbeatStamped: null as number | null,
   coordinatorCleared: false,
 }
@@ -379,8 +382,10 @@ const fileChanged = (seen: number | null, time: number) => seen !== null && seen
 
 const alarmEnded = (ends: number | null, time: number) => ends !== null && time >= ends * 1000
 
-const heartbeatStale = (beat: number | null, checked: number | null, time: number) =>
-  beat !== null && beat !== checked && time - beat > HEARTBEAT_STALE
+const checkDue = (beat: number | null, time: number) =>
+  beat !== null &&
+  time - beat > HEARTBEAT_STALE &&
+  (beat !== alarmWatch.heartbeatChecked || time - alarmWatch.checkedAt >= CHECK_AGAIN)
 
 const stampDue = (stamped: number | null, time: number) => stamped === null || time - stamped >= HEARTBEAT_EVERY
 
@@ -426,8 +431,8 @@ async function followCoordinator($: EngineInterface) {
     return
   }
   const beat = await modifiedAt($, alarms.heartbeat)
-  if (heartbeatStale(beat, alarmWatch.heartbeatChecked, time)) {
-    alarmWatch = { ...alarmWatch, heartbeatChecked: beat }
+  if (checkDue(beat, time)) {
+    alarmWatch = { ...alarmWatch, heartbeatChecked: beat, checkedAt: time }
     await checkCoordinator($)
   }
 }
@@ -441,8 +446,8 @@ async function keepCoordinatorAlive($: EngineInterface, heartbeat: string, time:
       // The next due stamp tries again. Until then other chats see the older heartbeat.
     }
   }
-  if (!alarmWatch.coordinatorCleared) {
-    alarmWatch = { ...alarmWatch, coordinatorCleared: true }
+  if (!alarmWatch.coordinatorCleared || time - alarmWatch.checkedAt >= CHECK_AGAIN) {
+    alarmWatch = { ...alarmWatch, coordinatorCleared: true, checkedAt: time }
     await checkCoordinator($)
   }
 }
@@ -456,7 +461,7 @@ async function checkCoordinator($: EngineInterface) {
       $.ui.toast(text)
     }
   } catch {
-    // The step did not run. The next stale heartbeat or the next start tries again.
+    // The step did not run. The next check, after CHECK_AGAIN, tries again.
   }
 }
 
@@ -464,6 +469,10 @@ async function tick($: EngineInterface) {
   const time = await $.clock.now()
   await update($, now, () => time)
   await noteHeld($, time)
+  // A failed read leaves no alarm block to watch, so an idle chat would keep the failure until its next turn.
+  if ((await read($, band)).failure !== null) {
+    await refresh($)
+  }
 }
 
 // A row that was not there at the last note, such as a new or changed task, question or change line.
@@ -942,7 +951,8 @@ async function sendChatColor($: EngineInterface) {
     return
   }
   coloredSession = wanted.session
-  void $.command.run({ command: 'color', args: wanted.color }).catch((error: unknown) => {
+  // The read after it tells the step that hub's color is in place, so a color the user picks next counts as theirs.
+  void $.command.run({ command: 'color', args: wanted.color }).then(() => refresh($)).catch((error: unknown) => {
     coloredSession = keptAfterFailure(coloredSession, wanted.session, String(error))
   })
 }
@@ -985,6 +995,8 @@ function noteDialogs($: EngineInterface) {
 // /btw opens no other conversation. It stays here because names and the relay should wait while its side
 // panel is open. /teleport resumes a cloud session in this one.
 const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw', 'teleport']
+// The commands that give the tab a new conversation.
+const NEW_CONVERSATION_COMMANDS = ['clear', 'branch']
 let swapsOpen = 0
 
 // Asks the step what waits, when the last screen read says the relay runs here.
@@ -1286,10 +1298,10 @@ async function offerAlarm($: EngineInterface) {
 
 // /hub relay shows again what the user put off, with Later or in this session, and lifts every Keep it
 // blocked hold. It answers with only a count, because Claude Code may show the command's text to the model.
-async function relayAgain($: EngineInterface): Promise<{ text: string }> {
+async function relayAgain($: EngineInterface, typed: string): Promise<{ text: string }> {
   const { screen } = await read($, band)
   if (screen !== null && !screen.relay) {
-    return { text: 'The permission relay is off. Switch it on with /hub on permission_relay.' }
+    return { text: `The permission relay is off. Switch it on with /${typed} on permission_relay.` }
   }
   skipped.clear()
   const done = await runStep($, ['relay', 'again', '--session', await $.session.id()])
@@ -1327,7 +1339,7 @@ async function run($: EngineInterface, e: CommandRunInput, typed: string): Promi
     }
   }
   if (asked[0] === 'relay') {
-    return relayAgain($)
+    return relayAgain($, typed)
   }
   let text: string
   try {
@@ -1336,7 +1348,8 @@ async function run($: EngineInterface, e: CommandRunInput, typed: string): Promi
   } catch (error) {
     text = `hub did not run: ${error instanceof Error ? error.message : String(error)}`
   }
-  if (changing) {
+  // The doctor changes no flag, but the band shows its count of failed checks.
+  if (changing || asked[0] === 'doctor') {
     await refresh($)
   }
   return { text }
@@ -1386,6 +1399,12 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      // The process goes on with another conversation, and no session.start comes for it. So the timers stay.
+      // No file has the time -1, so the next tick reads the screen for that conversation.
+      alarmWatch = { ...NO_WATCH, fileTime: -1 }
+      return next(e)
+    }
     stopSchedule()
     stopAlarmWatch()
     return next(e)
@@ -1451,6 +1470,12 @@ export const register: Register = on => {
       return await next(e)
     } finally {
       close()
+      // The new conversation has no color of its own yet, so the tab's color goes out now and not only after a turn.
+      if (NEW_CONVERSATION_COMMANDS.includes(e.command)) {
+        $.clock.after(0, () => {
+          void refresh($).then(() => keepChatColor($))
+        })
+      }
     }
   })
 

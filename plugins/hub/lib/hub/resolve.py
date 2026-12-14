@@ -8,7 +8,8 @@ on follows the part. Relevance only hides a flag, it never turns it off.
 A project file comes with every clone, and so does a local file that git
 tracks, so neither may lower a privacy flag: its value is skipped when it is
 weaker than the scopes below it. A guarded
-list, such as the private words, adds up over every scope.
+list, such as the private words, adds up over every scope. A list whose items
+loosen a guard adds up too, but only over the user's own files.
 
 Apply also keeps seen.json. A part that starts on runs in every hub that
 updates, unless the user turned it off, and apply drops an open offer for
@@ -101,6 +102,8 @@ def strength(node, value):
 def lowers(node, new, old):
     """Whether new is a weaker setting than old for a privacy flag."""
     if node.privacy == "loosens":
+        if node.type == "list":
+            return any(item not in old for item in new)
         return new != "off" and old == "off"
     if node.privacy != "guard" or new == old:
         return False
@@ -153,7 +156,9 @@ def resolve(tree, layer_list, profile, offers=()):
                 stored = settings.entry(data, node.id)
                 if stored is None:
                     continue
-                if node.type == "list" and node.privacy == "guard":
+                if node.type == "list" and node.privacy == "loosens" and name in shared:
+                    continue
+                if node.type == "list" and node.privacy != "none":
                     value = merged(value, stored["value"])
                 elif name in shared and lowers(node, stored["value"], value):
                     continue
@@ -227,8 +232,8 @@ def in_memory(cwd=None):
     their folder from its old name (files.config_dir), as every hub step does.
     """
     tree = tree_module.load(files.PARTS_DIR)
-    recorded = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})["offers"]}
-    offered = recorded | set(new_offers(tree, files.read_json(files.state_path("seen.json")), recorded))
+    recorded = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})["offers"]}
+    offered = recorded | set(new_offers(tree, files.read_state("seen.json"), recorded))
     return resolve(tree, settings.layers(cwd), load_profile(), offered)
 
 
@@ -360,11 +365,9 @@ def apply(tree=None, write=True):
     half-built set.
     """
     tree = tree or tree_module.load(files.PARTS_DIR)
-    seen_path, offers_path = files.state_path("seen.json"), files.state_path("offers.json")
-    summary_path = files.state_path("update-summary.json")
-    seen = files.read_json(seen_path)
-    offers = files.read_json(offers_path, {"offers": []})
-    previous, profile = files.read_json(files.state_path(RESOLVED)), load_profile()
+    seen = files.read_state("seen.json")
+    offers = files.read_state("offers.json", {"offers": []})
+    previous, profile = files.read_state(RESOLVED), load_profile()
     changes = history.lines()  # read once, so a change another chat makes during this apply is not marked as seen
     waiting_offs = keep_earlier_offs(tree, previous, profile, changes)
     user = [(scope, path, data) for scope, path, data in settings.layers() if scope == "user"]
@@ -374,7 +377,7 @@ def apply(tree=None, write=True):
     # An offer for a part that no longer ships is dropped too, since its Turn on button would fail.
     offers = {"offers": [offer for offer in offers["offers"] if offer["id"] in tree.nodes
                          and (offer["id"] in stored or not starts_on(tree, offer["id"]))]}
-    summary = files.read_json(summary_path, {"changes": []})
+    summary = files.read_state("update-summary.json", {"changes": []})
     part_ids = [part.id for part in tree.parts]
     child_ids = [node.id for node in tree.nodes.values() if node.parent is not None]
     new_flags = []
@@ -407,10 +410,11 @@ def apply(tree=None, write=True):
             LAST_CHANGE: changes[-1].get("id") if changes else None}
     if write:
         files.write_json(files.state_path(RESOLVED), data)
-    files.write_json(offers_path, offers)
-    files.write_json(summary_path, summary)
-    files.write_json(seen_path, {"parts": sorted(set(part_ids) | set((seen or {}).get("parts", []))),
-                                 "nodes": sorted(set(child_ids) | set((seen or {}).get("nodes", [])))})
+    files.write_json(files.state_path("offers.json"), offers)
+    files.write_json(files.state_path("update-summary.json"), summary)
+    files.write_json(files.state_path("seen.json"),
+                     {"parts": sorted(set(part_ids) | set((seen or {}).get("parts", []))),
+                      "nodes": sorted(set(child_ids) | set((seen or {}).get("nodes", [])))})
     return data
 
 
@@ -431,5 +435,5 @@ def current(cwd=None, session=None):
     if not any(scope != "user" for scope, _path, _data in layer_list):
         return data
     tree = tree_module.load(files.PARTS_DIR)
-    offers = {offer["id"] for offer in files.read_json(files.state_path("offers.json"), {"offers": []})["offers"]}
+    offers = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})["offers"]}
     return dict(data, tools=resolve(tree, layer_list, load_profile(), offers))

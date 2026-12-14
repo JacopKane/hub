@@ -6,7 +6,7 @@
   "default": "on",
   "runs_in": ["claude_code"],
   "commands": {
-    "pr-check": {"script": "check_body.py", "does": "Check a PR body file, or - for stdin, for its shape, mentions, bare references and em dashes, with pr-check <file> [--json]."},
+    "pr-check": {"script": "check_body.py", "does": "Check a PR body file, or - for stdin, for its shape, mentions, bare references, em dashes and your private words, with pr-check <file> [--json]."},
     "pr-night": {"script": "night.py", "does": "Say as JSON whether steps that notify people wait for the morning."}
   },
   "does": "Opens and updates pull requests the way each repo's guide asks. Steps that notify people wait for the user's order.",

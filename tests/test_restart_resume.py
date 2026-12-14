@@ -217,6 +217,27 @@ def test_a_background_chat_is_not_started_twice_while_the_chat_listing_fails(wor
         assert started_by_hub == []
 
 
+def test_a_chat_resumed_by_hand_in_another_tab_gets_no_second_copy_while_the_chat_listing_fails(world):
+    with given("DOCS is stopped in its tmux pane, the restart waits on busy WEB, and the listing starts to fail"):
+        world.home.env.update(HUB_RESTART_LISTING_WAIT="1", HUB_RESTART_RESUME_WAIT="4")
+        for name in ("DOCS", "WEB"):
+            world.start(name, "tmux")
+            world.answer(name, "ready")
+        set_busy(world, "WEB")
+        begun = world.begin("--upgrade", "--wait", "0.2")
+        wait_for(lambda: "WEB: waiting, busy" in run_log(begun) and not world.row("DOCS"), "DOCS to be stopped")
+        open(os.path.join(world.chats, "listing-fails"), "w").close()
+    with when("the user resumes DOCS by hand in another tab, and then its turn to be resumed comes"):
+        world.open_pane("another tab", "tmux")
+        world.type("another tab", f"cd {world.home.work} && claude --resume {SESSIONS['DOCS']} -n DOCS")
+        wait_for(lambda: world.record("DOCS"), "DOCS to run again")
+        started, report, results = world.finish(begun)
+    with then("DOCS is left where it runs, and nothing is typed in its old tab"):
+        assert results["DOCS"] == "back, resumed by hand", results
+        assert [line["event"] for line in world.events(started) if line.get("name") == "DOCS"
+                and line["event"] in ("stop", "resume")] == ["stop", "resume"]
+
+
 def test_a_flag_value_in_json_is_written_only_to_the_file_the_user_alone_can_read(world):
     hooks = json.dumps({"env": {"MADE_UP_VALUE": "only-in-one-file"}})
     with given("WEB was started with settings in JSON, its resume will fail, and it answered ready"):
@@ -265,7 +286,8 @@ def test_flags_are_read_as_claude_code_reads_them():
     for flag, held in {"--shiny": False, "--theme": False, "--max-hosts": True, "--no-network": True,
                        "--read-only": True, "--sandbox-mode": True}.items():
         assert bool(restart.flags_problem([], [flag])) is held, flag
-    assert "can not be typed" in restart.flags_problem(["--append-system-prompt", "a\tb"], [])
+    for control_key in "\t", "\x7f":
+        assert "can not be typed" in restart.flags_problem(["--append-system-prompt", f"a{control_key}b"], [])
     assert "too long" in restart.flags_problem(["--append-system-prompt", "a" * 9000], [])
     assert restart.flags_problem(["--append-system-prompt", "a\nb"], []) is None
 
@@ -338,6 +360,15 @@ class StubTerminal:
         return True
 
     def press(self, _location, _key):
+        return True
+
+    def gone(self, _location):
+        return False
+
+    def processes_on(self, _tty):
+        return [["sh"]]
+
+    def notify(self, _title, _text):
         return True
 
     def close(self, location, tty):
@@ -438,6 +469,164 @@ def test_a_resume_that_misses_the_first_time_is_typed_once_more_and_comes_back(m
         assert result == "back"
         assert terminal.typed == ["claude --resume " + SESSIONS["WEB"]] * 2
         assert terminal.closed == []
+
+
+class BusyTerminal(StubTerminal):
+    """A terminal that gives no answer while silent. A line typed then may arrive later or never."""
+
+    def __init__(self, screens=IDLE):
+        super().__init__(screens)
+        self.silent = False
+        self.silent_when_typed = False  # whether it stops answering when the first line is typed
+        self.pressed = []
+
+    def screen(self, location):
+        return None if self.silent else super().screen(location)
+
+    def type_into(self, location, text, enter=True):
+        if self.silent_when_typed:
+            self.silent, self.silent_when_typed = True, False
+        super().type_into(location, text, enter)
+        return not self.silent
+
+    def press(self, _location, key):
+        self.pressed.append(key)
+        return not self.silent
+
+
+def test_a_resume_line_whose_typing_failed_is_never_typed_again_unless_the_first_can_not_arrive_any_more(
+        monkeypatch, tmp_path):
+    line = "claude --resume " + SESSIONS["WEB"]
+
+    def resume(after_typing, caller=False):
+        """Resume WEB in a tab that stops answering at the typed line. after_typing(terminal) is its row since then."""
+        terminal = BusyTerminal()
+        terminal.silent_when_typed = True
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal,
+                                row_now=lambda row: after_typing(terminal) if terminal.typed else None)
+        run.where_now = lambda row: None if terminal.silent else row["location"]
+        in_background = []
+        monkeypatch.setattr(restart, "call", lambda words, cwd=None: in_background.append(words) or (0, ""))
+        row = a_row(caller=caller)
+        result = run.resume_once(row, "")
+        run.alert_not_back(row)
+        assert in_background == [], "a second copy was started in the background"
+        return terminal, result
+
+    with when("the line arrives late and the chat comes back"):
+        terminal, result = resume(lambda _terminal: {"pid": 222, "name": "WEB"})
+    with then("it was typed once and the chat is back"):
+        assert (terminal.typed, result) == ([line], "back")
+    for caller in (False, True):
+        with when("the tab goes on giving no answer"):
+            terminal, result = resume(lambda _terminal: None, caller=caller)
+        with then("nothing more is typed in it or started, it stays open, and the reason is the true one"):
+            assert terminal.typed == [line] and terminal.closed == []
+            assert "its tab did not answer when the resume line was typed" in result, result
+            assert "its tab is gone" not in result and "--resume " + SESSIONS["WEB"] in result, result
+
+    def answers_again(terminal):
+        terminal.silent = False
+        return {"pid": 222, "name": "WEB"} if len(terminal.typed) > 1 else None
+
+    with when("the tab answers again, at an idle prompt with no chat in it"):
+        terminal, result = resume(answers_again)
+    with then("the prompt is cleared, the line is typed once more and the chat is back"):
+        assert (terminal.typed, result) == ([line, line], "back")
+        assert terminal.pressed[-1] == "clear-line"
+
+
+def test_a_failed_look_for_the_tab_is_made_again_and_a_failed_return_never_leaves_exit_behind_in_silence(
+        monkeypatch, tmp_path):
+    with given("a chat that is safe to stop, in a tab that one look can not find"):
+        terminal = BusyTerminal()
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal,
+                                row_now=lambda row: {"pid": 111, "name": "WEB", "status": "idle"})
+        monkeypatch.setattr(restart, "runs", lambda _pid: True)
+        monkeypatch.setattr(restart, "EXIT_WAIT", 0.1)
+        run.check_release = lambda row: None
+        run.needs_its_shell = lambda row: False
+        row = a_row(cwd=str(tmp_path), answered_at=None, planned_at=0, jobs_may_stop=False)
+        found = run.where_now
+        run.where_now = lambda row: None
+    with then("the reason is not one that ends a wait, while a tab that moved still is"):
+        why = run.why_not_safe(row)
+        assert why == "its tab could not be found at the last look" and not why.startswith(restart.FINAL)
+        run.where_now = lambda row: {"kind": "tmux", "pane": "%9"}
+        assert run.why_not_safe(row).startswith(restart.FINAL)
+
+    def stop(backspace_works):
+        """Type /exit in a tab that takes the text but not the Return. Returns why the chat was held."""
+        box = {"text": ""}
+        terminal.screens = lambda: IDLE.replace("-" * 30, "─" * 30).replace("❯ ", "❯ " + box["text"])
+
+        def type_into(_location, text, enter=True):
+            box["text"] = text
+            return True
+
+        def press(_location, key):
+            if key == "backspace" and backspace_works:
+                box["text"] = box["text"][:-1]
+                return True
+            return False
+
+        terminal.type_into, terminal.press = type_into, press
+        run.where_now = found
+        why = run.type_exit(row) or run.wait_exit(row)
+        return why, box["text"]
+
+    with when("/exit is typed and the Return fails"):
+        why, left = stop(backspace_works=True)
+    with then("/exit is out of the box again, and the reason lets the calling chat try again"):
+        assert left == "" and why == "its tab did not take the Return after /exit; /exit was taken back"
+    with when("it can not be taken back either"):
+        why, left = stop(backspace_works=False)
+    with then("the report says that it may still be there"):
+        assert left == "/exit" and why.endswith("/exit may still be in its input box, check it by hand"), why
+
+
+def test_a_return_that_arrives_late_still_counts_as_a_stop_so_the_chat_is_resumed(monkeypatch, tmp_path):
+    with given("a tab that stalls on the Return after /exit, so the Return arrives late, empties the box and the "
+               "chat ends a moment after that"):
+        terminal = StubTerminal()
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: {
+            "pid": 222 if len(terminal.typed) > 1 else 111, "name": "WEB", "status": "idle"})
+        looks_before_the_end = {"left": 5}
+
+        def runs(_pid):
+            """Runs while /exit is in the box, and for some looks after the box is empty."""
+            if "backspace" in pressed:
+                looks_before_the_end["left"] -= 1
+            return looks_before_the_end["left"] > 0
+
+        pressed = []
+        terminal.press = lambda _location, key: pressed.append(key) or key != "enter"
+        box = IDLE.replace("-" * 30, "─" * 30)
+        terminal.screens = lambda: box.replace("❯ ", "❯ /exit") if terminal.typed and "backspace" not in pressed \
+            else box
+        monkeypatch.setattr(restart, "runs", runs)
+        monkeypatch.setattr(restart, "EXIT_WAIT", 2)
+        monkeypatch.setattr(restart.sessions, "record", lambda _session: None)
+        run.check_release = lambda row: None
+        run.needs_its_shell = lambda row: False
+        row = a_row(cwd=str(tmp_path), answered_at=None, planned_at=0, jobs_may_stop=False)
+    with when("the chat is stopped"):
+        held = run.stop_now(row)
+    with then("it counts as stopped, and not as a chat that /exit was taken back from"):
+        assert held is None and run.stopped == {row["session"]: row} and "enter" in pressed, held
+    with and_("it is resumed in its tab"):
+        assert run.resume_once(row, "") == "back"
+        assert terminal.typed == ["/exit", "claude --resume " + SESSIONS["WEB"]]
+    with given("the chat changes while /exit is typed, and its screen can not be read after the backspaces"):
+        terminal.typed.clear()
+        pressed.clear()
+        looks_before_the_end["left"] = 1000
+        drawn = terminal.screens
+        terminal.screens = lambda: None if "backspace" in pressed else drawn()
+        run.why_not_safe = lambda row: "busy"
+    with then("the reason says that /exit may still be there, and not that it was taken back"):
+        why = run.type_exit(row)
+        assert why.endswith("/exit may still be in its input box, check it by hand"), why
 
 
 def test_a_resume_that_never_comes_back_closes_the_tab_the_safe_way(monkeypatch, tmp_path):

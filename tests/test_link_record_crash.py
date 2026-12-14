@@ -1,7 +1,8 @@
 """Slice 2: an apply that stops partway leaves a record that the next apply and uninstall follow.
 
-The stop is real. ~/.claude/skills is the user's plain file, so the first
-skill link fails after hub made its agent links.
+The stop is real. The process ends where hub makes the folder for its first
+skill link, after it made its agent links. A folder hub can only not write to
+is no stop. hub then goes on without the links in it.
 """
 import hashlib
 import json
@@ -30,7 +31,7 @@ def first_skill(home):
 
 
 def install_with_a_blocked_skills_folder(home):
-    """Install while ~/.claude/skills is the user's plain file. Returns the failed apply."""
+    """Install while ~/.claude/skills is the user's plain file, and the apply ends there. Returns the ended apply."""
     blocker = skills_folder(home)
     os.makedirs(os.path.dirname(blocker))
     with open(blocker, "w") as handle:
@@ -41,7 +42,22 @@ def install_with_a_blocked_skills_folder(home):
     home.write_json(home.user_file, {"version": 1, "flags": {"tuner": {"value": "off", "by": "user"},
                                                             "builder": {"value": "on", "by": "user"}}})
     shutil.copytree(PLUGIN, home.plugin, ignore=shutil.ignore_patterns("__pycache__"))
-    return home.step("apply", check=False)
+    stop = os.path.join(home.root, "stop-at-skills")
+    os.makedirs(stop)
+    with open(os.path.join(stop, "sitecustomize.py"), "w") as handle:
+        handle.write(
+            "import os\n"
+            "real_makedirs = os.makedirs\n"
+            "def makedirs(path, *args, **kwargs):\n"
+            f"    if str(path) == {blocker!r}:\n"
+            "        os._exit(1)\n"
+            "    return real_makedirs(path, *args, **kwargs)\n"
+            "os.makedirs = makedirs\n")
+    home.env["PYTHONPATH"] = stop
+    try:
+        return home.step("apply", check=False)
+    finally:
+        del home.env["PYTHONPATH"]
 
 
 def recorded(home):
@@ -191,7 +207,7 @@ def test_the_record_marks_a_step_before_a_stop_can_leave_it_half_done(home):
                 "def unlink(path, *args, **kwargs):\n"
                 f"    if str(path).endswith('hub-scout.md') and os.path.islink(path):\n"
                 f"        shutil.copy({os.path.join(home.state, 'links.json')!r}, {side!r})\n"
-                "        raise OSError('stopped')\n"
+                "        os._exit(1)\n"
                 "    return real_unlink(path, *args, **kwargs)\n"
                 "os.unlink = unlink\n")
         home.env["PYTHONPATH"] = crash
@@ -207,3 +223,74 @@ def test_the_record_marks_a_step_before_a_stop_can_leave_it_half_done(home):
     with then("scout's link is gone and the record holds no half done step"):
         assert not os.path.lexists(agent_link(home, "scout"))
         assert not [entry for entry in home.state_file("links.json")["links"] if "state" in entry]
+
+
+def test_a_folder_hub_can_not_write_to_stops_only_the_links_in_it(home):
+    folder = skills_folder(home)
+
+    def two_calls():
+        """Send two calls, and return whether the guard refused both and how many applies they started."""
+        applies = os.path.join(home.state, "applies.jsonl")
+        before = len(read(applies).splitlines()) if os.path.exists(applies) else 0
+        refused = [home.hook("claude_code", "PreToolUse", "echo REFUSE_ME").refused for _call in range(2)]
+        return refused, len(read(applies).splitlines()) - before
+
+    def doctor_lines(path):
+        return [problem["text"] for problem in json.loads(home.step("doctor", "--json").stdout)["problems"]
+                if path in problem["text"]]
+
+    with given("a ~/.claude/skills that hub can not write to, and the user's settings from before"):
+        os.makedirs(folder)
+        os.chmod(folder, 0o555)
+        home.write_json(home.user_file, {"version": 1, "flags": {}})
+    try:
+        with when("hub installs"):
+            home.install(demo_refusal=True)
+        with then("the agents are there, the guard refuses, and no later call applies again"):
+            assert os.path.islink(agent_link(home, "scout"))
+            assert two_calls() == ([True, True], 0)
+            assert first_skill(home) not in recorded(home)
+        with and_("the doctor and an apply name the link hub could not make, and what to do"):
+            for lines in (doctor_lines(first_skill(home)),
+                          [line for line in home.step("apply").stdout.splitlines() if first_skill(home) in line]):
+                assert len(lines) == 1 and "could not write" in lines[0] and "apply hub's settings" in lines[0], lines
+        with when("the folder is fixed and hub applies"):
+            os.chmod(folder, 0o755)
+            home.step("apply")
+        with then("the skill links are there and the doctor no longer names them"):
+            assert os.path.islink(first_skill(home)) and doctor_lines(first_skill(home)) == []
+        with when("the folder is read-only again, and an update moves the plugin"):
+            plain = next(path for path in hub_entries(home) if os.path.dirname(path) == folder
+                         and os.readlink(path).startswith(home.plugin + os.sep))
+            old_target = os.readlink(plain)
+            os.chmod(folder, 0o555)
+            updated = os.path.join(home.root, "plugin-copy", "hub-updated")
+            os.rename(home.plugin, updated)
+            home.plugin = updated
+        with then("the first call applies once, the guard still refuses, and the old link stays in the record"):
+            assert two_calls() == ([True, True], 1)
+            assert os.readlink(plain) == old_target and plain in recorded(home)
+            assert os.readlink(agent_link(home, "scout")).startswith(updated + os.sep)
+            assert len([line for line in doctor_lines(plain) if "could not write" in line]) == 1
+        with when("the user turns the coordinator off there"):
+            printed = home.step("off", "coordinator").stdout
+        with then("the answer says which link stays, and no later call applies again"):
+            assert f"could not remove {first_skill(home)}" in printed, printed
+            assert os.path.islink(first_skill(home)) and two_calls() == ([True, True], 0)
+        with when("the folder is fixed and hub applies"):
+            os.chmod(folder, 0o755)
+            home.step("apply")
+        with then("the coordinator's link is gone, and the others point at the new copy"):
+            assert not os.path.lexists(first_skill(home))
+            assert os.readlink(plain).startswith(updated + os.sep)
+            assert not [entry for entry in home.state_file("links.json")["links"] if "not_written_by" in entry]
+        with when("the folder is read-only once more, and the user uninstalls hub"):
+            os.chmod(folder, 0o555)
+            printed = home.step("uninstall").stdout
+        with then("the uninstall goes through and names each link that stays"):
+            assert not os.path.lexists(agent_link(home, "scout"))
+            left = hub_entries(home)
+            assert plain in left and all(f"hub could not remove {path}" in printed for path in left), printed
+            assert os.listdir(home.state) == ["uninstalled.json"]
+    finally:
+        os.chmod(folder, 0o755)

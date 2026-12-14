@@ -116,6 +116,90 @@ def test_add_queues_a_row_kept_for_later_and_leaves_a_running_or_waiting_row_as_
             "needs_you": ["deck order"], "working": ["fix the login"], "queued": ["ship it", "tidy the notes"]}
 
 
+def ledger_rows(home, name):
+    with open(os.path.join(home.state, "board", "tasks", SESSIONS[name] + ".json"), encoding="utf-8") as handle:
+        return [(task["text"], task["state"]) for task in json.load(handle)["tasks"]]
+
+
+def approval_row(home):
+    with open(os.path.join(home.state, "board", "tasks", SESSIONS["WEB"] + ".json"), encoding="utf-8") as handle:
+        return next(task for task in json.load(handle)["tasks"] if task.get("question"))
+
+
+def test_one_name_is_one_open_row_however_the_chat_spells_it(home, chats):
+    with given("WEB works on a row, and a second row waits for it"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "fix the login test")
+        in_chat(home, web, "board", "task", "add", "ship it", "--after", "WEB: fix the login test")
+    with when("WEB sets and clears a wait on its row and then ends it, each time in another spelling"):
+        in_chat(home, web, "board", "task", "add", "Fix the login test.", "--waits-for", "the key")
+        in_chat(home, web, "board", "task", "add", "FIX the login test", "--waits-for", "none")
+        printed = in_chat(home, web, "board", "task", "done", "Fix the login test")
+    with then("the one row is done, and the step after it is free"):
+        assert ledger_rows(home, "WEB") == [("fix the login test", "done"), ("ship it", "queued")]
+        assert '"ship it" (WEB)' in printed and "no open row" not in printed
+    with when("WEB ends a row it never had, while another one is open"):
+        printed = in_chat(home, web, "board", "task", "done", "ship them")
+    with then("it is added as done, as before, and one line names the open row"):
+        assert ledger_rows(home, "WEB")[-1] == ("ship them", "done")
+        assert 'no open row named "ship them"' in printed and '"ship it" (WEB)' in printed
+    with when("WEB adds the ended name once more, and then reopens the ended row too"):
+        in_chat(home, web, "board", "task", "add", "fix the login test")
+        before = ledger_rows(home, "WEB")
+        code, _, err = web.run(step_args(home, "board", "task", "reopen", "Fix the login test"))
+    with then("the reopen is refused, so the chat never has two open rows of one name"):
+        assert code == 1 and "already has an open row" in err and ledger_rows(home, "WEB") == before
+    with when("that row ends"):
+        in_chat(home, web, "board", "task", "done", "fix the login test")
+    with then("no open row of that name is left"):
+        assert ("fix the login test", "queued") not in ledger_rows(home, "WEB")
+    with given("WEB waits for a yes on publish notes, a wrong yes is recorded, and WEB starts work of that name"):
+        in_chat(home, web, "board", "task", "ask", "publish notes", "--question", "Publish them?", "--approval",
+                "--option", "yes", "they go out", "--option", "no", "they stay")
+        in_chat(home, web, "board", "task", "answer", "publish notes", "yes")
+        in_chat(home, web, "board", "task", "now", "publish notes")
+    with when("the yes is undone, and WEB sets a wait on its work and ends it"):
+        in_chat(home, web, "board", "task", "reopen", "publish notes")
+        in_chat(home, web, "board", "task", "add", "publish notes", "--waits-for", "the painter")
+        in_chat(home, web, "board", "task", "done", "publish notes")
+    with then("the work is done, and the approval waits on the user again, without that wait"):
+        assert ledger_rows(home, "WEB")[-2:] == [("publish notes", "needs_you"), ("publish notes", "done")]
+        assert "waits" not in approval_row(home)
+    for verb, state, *wait in (("now", "working"), ("later", "later"), ("now", "working"), ("done", "done"),
+                               ("add", "queued", "--waits-for", "the painter"), ("add", "queued", "--waits-for", "none")):
+        with when(f"WEB runs {verb} on its own work, spelled Publish notes"):
+            in_chat(home, web, "board", "task", verb, "Publish notes", *wait)
+        with then("only the work row changes, and the approval still waits on the user"):
+            assert ledger_rows(home, "WEB")[-1] == ("Publish notes", state)
+            assert approval_row(home)["state"] == "needs_you" and "waits" not in approval_row(home)
+    with when("a wrong yes is recorded later and undone, after work of that name ended"):
+        home.env["HUB_NOW"] = str(T + 60)
+        in_chat(home, web, "board", "task", "answer", "publish notes", "yes")
+        in_chat(home, web, "board", "task", "reopen", "publish notes")
+    with then("the approval waits on the user again"):
+        assert approval_row(home)["state"] == "needs_you" and home.errors() == ""
+
+
+def test_a_row_for_a_chat_by_name_goes_to_the_chat_that_runs_and_not_to_a_dead_one(home, chats):
+    with given("WEB died, its card still shows as offline, and a new chat named WEB runs"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        dead = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, dead, "board", "task", "add", "old row")
+        dead.end()
+        home.step("board")
+        chats.start("API", title="WEB", live=True, commands=True)
+    with when("a row is added for the chat named WEB"):
+        home.step("board", "task", "add", "write the post", "--chat", "WEB")
+    with then("the running chat has it, and the dead chat keeps only its own row"):
+        assert ledger_rows(home, "API") == [("write the post", "queued")]
+        assert ledger_rows(home, "WEB") == [("old row", "queued")]
+
+
 def chat_board_handler():
     """The chat_board hook's own module, run in this process so a test can set the machine's name."""
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
@@ -183,3 +267,34 @@ def test_a_task_list_hub_cannot_read_is_kept_under_another_name_before_a_new_one
     with and_("the copies older than 30 days are gone, and the others stay"):
         copies = sorted(name.rpartition("-")[2] for name in os.listdir(folder) if ".broken-" in name)
         assert copies == [str(T - days * 86400) for days in (20, 10, 5, 0)]
+
+
+def test_a_new_host_name_hides_no_waiting_row_of_a_chat_of_this_machine(home, monkeypatch):
+    session = "00000000-0000-4000-8000-0000000000a1"
+    with given("WEB is idle on the machine laptop, with a question open, and its card names that machine"):
+        home.install()
+        home.step("on", "chat_board")
+        for name, value in home.env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("HUB_NOW", str(T))
+        monkeypatch.setattr(socket, "gethostname", lambda: "laptop.example")
+        handler = chat_board_handler()
+        board = handler.board
+        board.keep_listing([])
+        record = {"session": session, "title": "WEB", "pid": os.getpid(),
+                  "start": board.sessions.process_info(os.getpid())["start"]}
+        home.write_json(os.path.join(home.state, "sessions", session + ".json"), record)
+        handler.set_state({"session_id": session, "session_title": "WEB", "cwd": home.work}, "idle")
+        board.write_ledger(session, [board.needs_you.waiting_row(
+            "deck order", "Which order?", [board.needs_you.option_of("swap it", "B comes first")], T)])
+    with when("the machine joins a network that gives it another name"):
+        monkeypatch.setattr(socket, "gethostname", lambda: "guest-12.example")
+        data = board.load(at=T, notice=False)
+    with then("the band and the board still show the question"):
+        assert [line["state"] for line in board.band_tasks(data)["rows"]] == ["needs_you"]
+        assert "tasks show only" not in board.render(data) and "deck order" in board.render(data)
+    with when("the chat dies, and the board is read again"):
+        home.write_json(os.path.join(home.state, "sessions", session + ".json"), dict(record, start="another"))
+        data = board.load(at=T, notice=False)
+    with then("the question of the offline chat shows too"):
+        assert data["cards"][0]["state"] == "offline" and "deck order" in board.render(data)

@@ -19,6 +19,7 @@ SCHEDULED = "hub_scheduled"  # true in the hook input of a prompt that came from
 NOT_TYPED = (
     "<task-notification",  # with no ">", so a tag with attributes counts too
     "<agent-message",
+    "<teammate-message",
     "<cross-session-message",
     "[Cross-session idle notice]",
     "[Cross-session delivery notice]",
@@ -29,25 +30,56 @@ NOT_TYPED = (
 
 # Where a typed message ends. Claude Code puts a whole sentence on a line of its own before a chat's message. So the
 # words "Another Claude session" cut at the start of a line. In the middle of one, where the user may type them too,
-# only the sentence cuts.
+# only the sentence cuts. It ends with a colon or at the end of its line, so "sent this" with more words and no colon
+# after it is the user's.
 MESSAGE_LEAD = "Another Claude session"
 CUTS = re.compile("|".join([re.escape(mark) for mark in NOT_TYPED if mark != MESSAGE_LEAD]
-                           + [r"^[^\S\n]*" + MESSAGE_LEAD, MESSAGE_LEAD + r"\s+sent\s+(?:a\s+message|this)\b"]),
+                           + [r"^[^\S\n]*" + MESSAGE_LEAD,
+                              MESSAGE_LEAD + r"\s+sent\s+(?:a\s+message\b|this\b(?:[^\n]*:|(?:\s+message)?[^\w\n]*$))"]),
                   re.MULTILINE)
 
 # The start of a round of a /loop with no prompt, which Claude Code lists by a short name such as <<autonomous-loop>>.
 # Not in NOT_TYPED, because key removal cuts a typed message at those marks wherever they stand.
 LOOP_ROUNDS = ("# Autonomous loop check", "# Autonomous loop tick", "# /loop tick ")
 
+# The start of what Claude Code writes in a transcript for a ! command, for a command of its own such as /model, for
+# the output of both, and for a turn the user stopped. Each has the same record as a typed prompt. A skill the user
+# starts with words behind it begins with <command-message> and is not here, since those words are the user's.
+# Not in NOT_TYPED either, for the same reason as LOOP_ROUNDS.
+COMMANDS_AND_INTERRUPTS = ("<bash-input>", "<bash-stdout>", "<bash-stderr>", "<local-command-", "<command-name>",
+                           "[Request interrupted")
+SKILL_START = "<command-message>"
+COMMAND_NAME = re.compile(r"<command-name>/?([^<]*)</command-name>")
+COMMAND_WORDS = re.compile(r"<command-args>(.*)</command-args>", re.DOTALL)
+
 
 def typed(prompt):
-    return not (isinstance(prompt, str) and prompt.lstrip().startswith(NOT_TYPED + LOOP_ROUNDS))
+    return not (isinstance(prompt, str) and prompt.lstrip().startswith(
+        NOT_TYPED + LOOP_ROUNDS + COMMANDS_AND_INTERRUPTS))
 
 
 def typed_part(prompt):
     """The text before the first mark of CUTS, so a message of another chat that stands behind the user's words
     is never read as theirs."""
     return CUTS.split(prompt, maxsplit=1)[0]
+
+
+def words_in_record(text):
+    """The user's words in the text of a user's record in a transcript, or None when it came from a chat or a notice.
+
+    A command, its output and an interrupt are an empty text. The user did something there, so an older message is not
+    their newest one any more, but none of it is an order to hub."""
+    if text.lstrip().startswith(COMMANDS_AND_INTERRUPTS):
+        return ""
+    return typed_part(text) if typed(text) else None
+
+
+def command_line(text):
+    """The line that started a skill, such as "/review the docs", from its record in a transcript, or "" for any other
+    text. A schedule lists the line, and the record holds it in tags."""
+    name = COMMAND_NAME.search(text) if text.lstrip().startswith(SKILL_START) else None
+    words = COMMAND_WORDS.search(text)
+    return f"/{name[1].strip()} {words[1] if words else ''}".strip() if name else ""
 
 
 def from_user(hook_input):

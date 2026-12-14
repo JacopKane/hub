@@ -278,7 +278,7 @@ def session_start(tool, session=None):
     if tool != "claude_code":
         return {}
     from hub import links  # apply loads links anyway; this only keeps dispatch itself light
-    note = files.read_json(files.state_path(links.AGENTS_FOLDER_MADE))
+    note = files.read_state(links.AGENTS_FOLDER_MADE)
     if note is not None and (not session or note.get("session") != session):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(files.state_path(links.AGENTS_FOLDER_MADE))

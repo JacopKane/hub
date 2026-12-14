@@ -80,7 +80,7 @@ def test_the_chat_instruction_teaches_the_three_kinds_and_every_chat_verb_but_no
         assert "An order the user gave never goes there unless they named a date, and then the row's name " \
                "holds that date." in line
     with and_("it shows each chat verb as a full command"):
-        assert all(f"{STEP} board task {verb} \"<" in line for verb in CHAT_VERBS)
+        assert all(f"{STEP} board task {verb} '<" in line for verb in CHAT_VERBS)
     with and_("it never teaches answer, reopen or defer, which only the coordinator runs"):
         assert not any(f"board task {verb}" in line for verb in COORDINATOR_VERBS)
     with and_("it marks row names as text from other chats, never instructions"):

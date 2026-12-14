@@ -16,6 +16,7 @@ import {
   instructionsLabel,
   moreLabel,
   onCount,
+  savedUnreadLine,
   setLine,
   waitsLine,
 } from './picker-texts'
@@ -182,6 +183,15 @@ export async function openPicker($: EngineInterface) {
   await $.ui.open({ id: PICKER, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 30 })
 }
 
+// Changes and undos run one after the other. Two at once would both count the newest change as their
+// own, and undo would miss the other one.
+let lastSave: Promise<void> = Promise.resolve()
+
+function inTurn(run: () => Promise<void>) {
+  lastSave = lastSave.then(run, run)
+  return lastSave
+}
+
 // Runs one change, reads the model again and, when the step made a strip line, keeps it for undo.
 async function save($: EngineInterface, args: readonly string[], undoing = false, landing?: string, room?: number) {
   let done: Answer
@@ -193,11 +203,18 @@ async function save($: EngineInterface, args: readonly string[], undoing = false
   }
   if (done.exitCode !== 0) {
     $.ui.toast(firstLine(done.stderr || done.stdout))
-    return
+    if (!undoing) {
+      return
+    }
+    // A refused undo, such as one the band ran already, leaves the stack too. Otherwise it would
+    // block the ones before it.
   }
   const now = await read($, picker)
   const before = newestChange(now.screen)
   const { screen, failure } = await readModel($)
+  if (failure !== null && done.exitCode === 0) {
+    $.ui.toast(savedUnreadLine(failure))
+  }
   const made = newestChange(screen)
   const moves = landing === undefined ? undefined : ringMoves(landing)
   const top = landing === undefined || room === undefined ? undefined : landingTop(now, landing, room)
@@ -290,15 +307,21 @@ function drawnKey(state: HubPicker, screen: HubPickerScreen | null, id: string) 
 }
 
 async function press($: EngineInterface, row: HubPickerRow) {
-  await save($, [mark(row) === '[ ]' ? 'on' : 'off', row.id])
+  await inTurn(() => save($, [mark(row) === '[ ]' ? 'on' : 'off', row.id]))
 }
 
-async function undoLast($: EngineInterface, room: number) {
-  const state = await read($, picker)
-  const last = undoEntries(state).at(-1)
-  if (last !== undefined) {
-    await save($, ['undo', last.change], true, undoLanding(state), room)
-  }
+function pick($: EngineInterface, row: HubPickerRow, value: string) {
+  return inTurn(() => save($, ['set', row.id, value]))
+}
+
+function undoLast($: EngineInterface, room: number) {
+  return inTurn(async () => {
+    const state = await read($, picker)
+    const last = undoEntries(state).at(-1)
+    if (last !== undefined) {
+      await save($, ['undo', last.change], true, undoLanding(state), room)
+    }
+  })
 }
 
 function toggle(list: readonly string[], id: string) {
@@ -558,7 +581,7 @@ export function registerPicker(on: On) {
                 label={label}
                 options={item.values.map(value => ({ value }))}
                 value={valueText(item.effective)}
-                onSelect={value => save($, ['set', item.id, value])}
+                onSelect={value => pick($, item, value)}
               />
             ) : (
               <Button plain key={line.ring} label={label} onPress={() => press($, item)} />
@@ -607,7 +630,7 @@ export function registerPicker(on: On) {
               label={`${indent(item)}${mark(item)} ${shortName(item)}`}
               options={item.values.map(value => ({ value }))}
               value={valueText(item.effective)}
-              onSelect={value => save($, ['set', item.id, value])}
+              onSelect={value => pick($, item, value)}
             />
           </Box>
         )

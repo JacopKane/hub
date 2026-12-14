@@ -14,8 +14,8 @@
     band_problem()         one line for the doctor when hub can not read what the band showed
 
 The filter never picks a flag the user pinned, a flag a project or local
-file sets, a flag that is off already, or a protected flag (see protect.py). Each rule is a named constant, so
-its test can name it.
+file sets, a flag that is off already, a change the user took back in a chat, or a protected flag (see
+protect.py). Each rule is a named constant, so its test can name it.
 """
 import json
 import os
@@ -35,7 +35,7 @@ SIDE_CALL_FRESH_DAYS = 14
 BAND = os.path.join(FOLDER, "band.json")
 BAND_KEEP = 200
 AGENT_TUNING = "## Tuning"
-NOTICE_TRIES = 5  # the chat starts a notice that fails gets before hub drops it
+NOTICE_TRIES = 5  # the chat starts a notice that fails by itself gets before hub drops it
 
 # A check the user went past often enough is turned off.
 WENT_PAST_MIN_WARNINGS = 10
@@ -116,7 +116,7 @@ def candidates(cwd, tool="claude_code"):
             continue
         if flags.get("tuner.tune.turn_off", {}).get("runs"):
             picked = went_past(flag_id, signal_counts)
-            if picked:
+            if picked and not changes.taken_back(flag_id, picked["value"]):
                 found.append(picked)
     return found
 
@@ -228,7 +228,8 @@ def make_picked(picked, cwd):
     made = []
     for candidate in pending["candidates"]:
         record = flags.get(candidate["flag"])
-        if candidate["flag"] not in picked or record is None or not may_change(record, tree.get(candidate["flag"])):
+        if candidate["flag"] not in picked or record is None or not may_change(record, tree.get(candidate["flag"])) \
+                or changes.taken_back(candidate["flag"], candidate["value"]):
             continue
         line = changes.set_flag(candidate["flag"], candidate["value"], by="tuner", door="tuner", cwd=cwd,
                                 reason=candidate["reason"])
@@ -261,11 +262,14 @@ def notices_of(notices, tool):
     return [notice for notice in found if isinstance(notice, dict)] if isinstance(found, list) else []
 
 
+def tries(notice):
+    """The chat starts at which this notice failed by itself."""
+    return notice["tries"] if isinstance(notice.get("tries"), int) else 0
+
+
 def put_back(failed, tool):
     """Put notices that failed back on the list for the next chat. One that failed NOTICE_TRIES times is dropped."""
-    again = [{**notice, "tries": notice["tries"] + 1 if isinstance(notice.get("tries"), int) else 1}
-             for notice in failed]
-    again = [notice for notice in again if notice["tries"] < NOTICE_TRIES]
+    again = [notice for notice in failed if tries(notice) < NOTICE_TRIES]
     with files.locked("tuner.lock"):
         notices = stored(NOTICES)
         files.write_json(files.state_path(NOTICES), {**notices, tool: again + notices_of(notices, tool)})
@@ -274,7 +278,8 @@ def put_back(failed, tool):
 def take_notices(tool):
     """The notices this tool has not shown yet, whose change still holds. They are shown once.
 
-    When the look at them fails, they go back on the list for the next chat. When only one fails, the others show.
+    When the look at them fails, as when hub can not read the history, they all wait for the next chat, and that counts
+    as no try of theirs. When only one fails, the others show.
     """
     with files.locked("tuner.lock"):
         notices = stored(NOTICES)
@@ -295,7 +300,7 @@ def notice_lines(waiting, tool):
     tree = tree_module.load(files.PARTS_DIR)
     every = history.lines()
     lines = {line["id"]: line for line in every if "flag" in line and isinstance(line.get("id"), str)}
-    undone = {line.get("undoes") for line in every}
+    undone = {line["undoes"] for line in every if isinstance(line.get("undoes"), str)}
 
     def still_true(notice):
         line = lines.get(notice.get("id"))
@@ -308,6 +313,7 @@ def notice_lines(waiting, tool):
         except (KeyError, TypeError):
             continue  # its line in the history lost a part for good, so nothing is left to show or undo
         except (OSError, ValueError) as error:
+            notice["tries"] = tries(notice) + 1
             failed.append(notice)
             problem = error
     if failed and len(failed) == len(waiting):

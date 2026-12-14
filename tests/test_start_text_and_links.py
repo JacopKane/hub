@@ -499,7 +499,7 @@ def test_an_apply_that_stops_after_it_rebuilt_a_skill_still_asks_for_a_reload(ho
                 "real_replace = os.replace\n"
                 "def replace(source, target, *args, **kwargs):\n"
                 "    if str(target).endswith('hub-notes'):\n"
-                "        raise OSError('stopped')\n"
+                "        os._exit(1)\n"
                 "    return real_replace(source, target, *args, **kwargs)\n"
                 "os.replace = replace\n")
         home.env["PYTHONPATH"] = stop
@@ -540,7 +540,7 @@ def test_turning_off_a_skill_that_stops_while_its_link_goes_still_asks_for_a_rel
                 "real_unlink = os.unlink\n"
                 "def unlink(path, *args, **kwargs):\n"
                 "    if str(path).endswith('hub-notes') and os.path.islink(path):\n"
-                "        raise OSError('stopped')\n"
+                "        os._exit(1)\n"
                 "    return real_unlink(path, *args, **kwargs)\n"
                 "os.unlink = unlink\n")
         home.env["PYTHONPATH"] = stop
@@ -774,3 +774,70 @@ def test_a_users_agent_of_the_same_name_is_named_by_apply_and_by_the_doctor(home
         doctor = [line for line in home.step("doctor").stdout.splitlines() if line.startswith("warning:")]
         scout_lines = [line for line in doctor if mine in line and "scout" in line]
         assert len(scout_lines) == 1 and "in Claude Code" in scout_lines[0]
+
+
+def test_hub_leaves_the_users_output_style_while_it_can_not_write_its_own_style_file(home):
+    settings_path = os.path.join(home.root, ".claude", "settings.json")
+    folder = os.path.join(home.root, ".claude", "output-styles")
+    style = os.path.join(folder, "hub-style.md")
+    with given("the user has an output style of their own, in a folder hub can not write to"):
+        home.write_json(settings_path, {"outputStyle": "My Own Style"})
+        home.install()
+        os.makedirs(folder, exist_ok=True)
+        os.chmod(folder, 0o555)
+    try:
+        with when("the user turns hub_style on"):
+            printed = home.step("on", "hub_style").stdout
+        with then("their style stays, and hub names the file it could not write"):
+            assert json.loads(read(settings_path))["outputStyle"] == "My Own Style"
+            assert f"could not write {style}" in printed and not os.path.lexists(style), printed
+        with when("the folder is fixed and hub applies"):
+            os.chmod(folder, 0o755)
+            home.step("apply")
+        with then("hub's style is on"):
+            assert json.loads(read(settings_path))["outputStyle"] == "hub-style" and os.path.isfile(style)
+        with when("the user turns hub_style off"):
+            home.step("off", "hub_style")
+        with then("their own style is back"):
+            assert json.loads(read(settings_path))["outputStyle"] == "My Own Style"
+    finally:
+        os.chmod(folder, 0o755)
+
+
+def test_uninstall_keeps_the_users_earlier_values_while_it_can_not_put_them_back(home):
+    settings_path = os.path.join(home.root, ".claude", "settings.json")
+    record = os.path.join(home.state, "keys.json")
+    with given("the user had an output style of their own, and hub's style took its place"):
+        home.write_json(settings_path, {"outputStyle": "My Own Style"})
+        home.install()
+        home.step("on", "hub_style")
+        assert json.loads(read(settings_path))["outputStyle"] == "hub-style"
+    with and_("settings.json then gets a stray comma"):
+        broken = read(settings_path).rstrip()[:-1].rstrip() + ",\n}\n"
+        with open(settings_path, "w") as handle:
+            handle.write(broken)
+    with when("the user uninstalls hub"):
+        lines = home.step("uninstall").stdout.splitlines()
+    with then("hub leaves the file alone, and says what to set back by hand and where the record is"):
+        assert read(settings_path) == broken
+        style = [line for line in lines if "outputStyle" in line]
+        assert len(style) == 1 and '"My Own Style"' in style[0] and settings_path in style[0], lines
+        added = [line for line in lines if "remoteControlAtStartup" in line]
+        assert len(added) == 1 and "take remoteControlAtStartup out" in added[0], lines
+        assert any("hub kept" in line and record in line for line in lines), lines
+        kept = {entry["key"]: entry["earlier"] for entry in json.loads(read(record))["keys"]}
+        assert kept["outputStyle"] == "My Own Style"
+        assert hub_entries(home) == []
+    with when("the user fixes the comma, installs hub again and turns the style off"):
+        with open(settings_path, "w") as handle:
+            handle.write(broken.replace(",\n}\n", "\n}\n"))
+        shutil.rmtree(home.plugin)
+        home.install()
+        home.step("off", "hub_style")
+    with then("their own style is back"):
+        assert json.loads(read(settings_path))["outputStyle"] == "My Own Style"
+    with when("the user uninstalls hub with a settings file it can read"):
+        home.step("uninstall")
+    with then("the record is gone with the rest of hub's state, and the user's style stays"):
+        assert not os.path.exists(record)
+        assert json.loads(read(settings_path)) == {"outputStyle": "My Own Style"}

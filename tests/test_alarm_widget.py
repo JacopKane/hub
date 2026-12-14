@@ -4,6 +4,7 @@ The plan is hub-alarm-widget-plan.md (sections 2 to 5, appendices A and B). Each
 real store file through alarms.py, reads `screen --json --band` as the mod does, and presses the buttons the block
 hands out, with HUB_TEST_NOW as the clock.
 """
+import calendar
 import json
 import os
 import sys
@@ -11,10 +12,14 @@ import time
 
 from conftest import PLUGIN
 from steps import and_, given, then, when
-from test_schedule import MONDAY_EVENING, ZONE, added, chats, started  # noqa: F401  (chats is a fixture)
+from test_schedule import MONDAY_EVENING, ZONE, added, chats, started, tool_call  # noqa: F401  (chats is a fixture)
 
 FOUR_HOURS_LATER = "2026-12-07T23:16:00Z"
 LIB = os.path.join(PLUGIN, "lib")
+
+
+def epoch_of(stamp):
+    return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
 
 
 def raise_alarm(home, **fields):
@@ -37,6 +42,11 @@ def cells(text):
     sys.path.insert(0, LIB) if LIB not in sys.path else None
     from hub import board
     return board.cells(text)
+
+
+def clock_after(hours):
+    """The test clock's time this many hours after MONDAY_EVENING."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch_of(MONDAY_EVENING) + hours * 3600))
 
 
 def set_up(home):
@@ -66,7 +76,8 @@ def test_mixed_alarms_show_worst_first_in_three_rows_and_every_button_runs_only_
     with given("hub with the coordinator's schedule on, five alarms of three levels and two failed setup checks"):
         set_up(home)
         five_alarms(home)
-        home.write_json(os.path.join(home.state, "doctor-last.json"), {"failed": 2})
+        home.write_json(os.path.join(home.state, "doctor-last.json"),
+                        {"time": epoch_of("2026-12-07T13:15:00Z"), "failed": 2})
     with when("a chat reads the screen as its band does"):
         shown = block(home)
     with then("it gets three rows, the blocked one first, then the errors newest first, and the rest as +N more"):
@@ -116,7 +127,9 @@ def test_mixed_alarms_show_worst_first_in_three_rows_and_every_button_runs_only_
     with when("the owner presses Later on the blocked alarm"):
         home.step_from_mod(*blocked["buttons"][2]["args"])
     with then("it is hidden in every chat for four hours and then shows again"):
-        assert "schedule:blocked-report" not in [row["id"] for row in block(home)["rows"]]
+        put_off = block(home)
+        assert "schedule:blocked-report" not in [row["id"] for row in put_off["rows"]]
+        assert put_off["ends"] == epoch_of(clock_after(4)), "an idle chat reads again when Later ends"
         home.env["HUB_TEST_NOW"] = FOUR_HOURS_LATER
         assert block(home)["rows"][0]["id"] == "schedule:blocked-report"
 
@@ -127,6 +140,14 @@ def test_mixed_alarms_show_worst_first_in_three_rows_and_every_button_runs_only_
         assert [row["id"] for row in shown["rows"]] == ["checks:failed"]
         assert shown["rows"][0]["text"] == "✗ 2 setup checks failed. /hub doctor shows them."
         assert shown["rows"][0]["buttons"] == []
+    with and_("the block names the end of that row, a day after the checks ran, so an idle chat reads again then"):
+        assert shown["ends"] == epoch_of("2026-12-08T13:15:00Z")
+    with when("that day is over and the doctor did not run again"):
+        home.env["HUB_TEST_NOW"] = "2026-12-08T13:15:00Z"
+    with then("the old result no longer counts, on the band or in /hub alarms"):
+        shown = block(home)
+        assert shown["rows"] == [] and shown["counts"]["error"] == 0 and shown["ends"] is None
+        assert home.step_from_mod("alarms").stdout.strip() == "No alarms are open."
 
 
 def test_the_block_names_its_files_and_hands_the_coordinator_each_new_alarm_once(home):
@@ -169,7 +190,7 @@ def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_
     with given("the coordinator HUB and the chat WEB run, and the owner added a daily job for WEB"):
         hub, others = started(home, chats, "WEB")
         home.step("on", "coordinator.schedule")
-        added(home, hub, "Daily read", "WEB", "4 10 * * *", "Run the daily read.")
+        job = added(home, hub, "Daily read", "WEB", "4 10 * * *", "Run the daily read.")
     with then("WEB's block says to check the coordinator when its heartbeat is stale, and HUB's says it is the one"):
         assert block(home)["check_coordinator"] is True
     with when("a chat runs the coordinator check while HUB still runs"):
@@ -197,7 +218,40 @@ def test_a_missing_coordinator_raises_one_alarm_only_while_jobs_wait_and_clears_
         home.step_from_mod("alarm", "coordinator-check")
     with then("the alarm stays"):
         assert [row["id"] for row in block(home)["rows"]] == ["coordinator:down"]
-    with when("HUB is back and its chat runs the check"):
+    with when("the user dismisses it, HUB stays away for two days, and a chat runs the check every 10 minutes"):
+        chats.set_listing([chats.row("WEB", pid=others["WEB"].pid)])
+        home.step_from_mod("alarm", "dismiss", "coordinator:down")
+        seen, printed, written = [], "", set()
+        for hours in (10, 20, 30, 40, 48):
+            home.env["HUB_TEST_NOW"] = clock_after(hours)
+            for _ in range(2):
+                printed += home.step_from_mod("alarm", "coordinator-check").stdout
+                written.add(os.stat(store_path(home)).st_mtime_ns)
+            seen += [row["id"] for row in block(home)["rows"]]
+    with then("it stays dismissed and says nothing, and most checks write nothing, so no chat reads again for them"):
+        assert seen == [] and printed == ""
+        assert len(written) <= 4
+    with when("the alarm was not dismissed, and HUB stays away for two more days"):
+        home.step_from_mod("alarm", "clear", "coordinator:down")
+        home.step_from_mod("alarm", "coordinator-check")
+        for hours in (60, 70, 80, 90, 96):
+            home.env["HUB_TEST_NOW"] = clock_after(hours)
+            home.step_from_mod("alarm", "coordinator-check")
+            seen += [row["id"] for row in block(home)["rows"]]
+    with then("it shows the whole time, past the 24 hours an alarm lasts on its own"):
+        assert seen == ["coordinator:down"] * 5
+    with when("the last job is paused while the alarm shows"):
+        tool_call(home, "schedule", "pause", job)
+    with then("a chat still checks, and its next check takes the alarm away, after which no chat checks"):
+        assert block(home)["check_coordinator"] is True
+        home.step_from_mod("alarm", "coordinator-check")
+        shown = block(home)
+        assert shown["rows"] == [] and shown["check_coordinator"] is False
+    with when("the job runs again, so the alarm is back"):
+        tool_call(home, "schedule", "pause", job, "--off")
+        home.step_from_mod("alarm", "coordinator-check")
+        assert [row["id"] for row in block(home)["rows"]] == ["coordinator:down"]
+    with and_("HUB is back and its chat runs the check"):
         chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=others["WEB"].pid)])
         home.step_from_mod("alarm", "coordinator-check")
     with then("the alarm is gone in every chat"):

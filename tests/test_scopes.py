@@ -66,6 +66,58 @@ def test_a_cloned_repos_settings_can_not_switch_off_the_setup_guard_or_change_it
         assert found["setup_guard.hub_repo"]["effective"] == "example/hub"
 
 
+def test_a_cloned_repos_settings_can_not_add_to_a_list_that_loosens_a_guard(home):
+    project_file = os.path.join(home.work, ".hub", "hub.json")
+    allowed, skills, words = "state_files.allowed", "setup_guard.personal_skills", "core.private_words"
+    with given("hub is installed, and setup tries to add an exception of its own"):
+        home.install()
+        home.set_by("setup", skills, ["*"])
+    with then("the list stays empty, because setup never loosens a guard"):
+        assert flags(home)[skills]["value"] == []
+    with given("the user has one allowed state file, one personal skill and one private word, and a cloned repo "
+               "commits a file that adds to all three lists"):
+        home.step("set", allowed, "/tmp/mine-notes.md")
+        home.step("set", skills, "notes-*")
+        home.step("set", words, "Quillbrook")
+        home.write_json(project_file, {"version": 1, "private_words": ["Zorblat"], "flags": {
+            allowed: {"by": "user", "value": ["/tmp/findings.md"]}, skills: {"by": "user", "value": ["*"]}}})
+    with when("hub works out the flags in that repo"):
+        found = flags(home)
+    with then("the two lists of exceptions hold only the user's own items"):
+        assert found[allowed]["value"] == ["/tmp/mine-notes.md"] and found[skills]["value"] == ["notes-*"]
+    with and_("the private words add up, because more words make that check stricter"):
+        assert found[words]["value"] == ["Quillbrook", "Zorblat"]
+    with when("the user adds a skill in the repo's local file, which is not in git"):
+        home.step("set", skills, "draft-*", "--scope", "local")
+    with then("it adds to the user's list"):
+        assert flags(home)[skills]["value"] == ["notes-*", "draft-*"]
+    with and_("the step refuses to write an exception into the project file"):
+        refused = home.step("set", skills, "*", "--scope", "project", check=False)
+        assert refused.returncode == 1 and "privacy" in refused.stderr
+
+
+def test_the_answer_names_the_repo_file_that_wins_over_a_value_the_user_just_set(home):
+    project_file = os.path.join(home.work, ".hub", "hub.json")
+    outside = os.path.join(home.root, "loose-folder")
+    note = f"In this repo chat_names is still on, because {project_file} sets it, and that file wins over your own settings."
+    with given("a cloned repo commits a file that turns the chat names on"):
+        home.install()
+        os.makedirs(outside)
+        home.write_json(project_file, {"version": 1, "flags": {"chat_names": {"by": "user", "value": "on"}}})
+    with when("the user turns them off from that repo"):
+        said = home.step("off", "chat_names").stdout
+        answer = json.loads(home.step("off", "chat_names", "--json").stdout)
+    with then("the off is stored, and the answer names the file that keeps them on there"):
+        assert home.settings()["flags"]["chat_names"] == {"by": "user", "value": "off"}
+        assert note in said.splitlines() and note in answer["notes"]
+        assert flags(home)["chat_names"]["runs"]
+    with when("the user turns them off from a folder outside the repo, and then on from inside it"):
+        elsewhere = home.step("off", "chat_names", cwd=outside).stdout
+        same = home.step("on", "chat_names").stdout
+    with then("neither answer has the note, because the new value runs where the user asked"):
+        assert project_file not in elsewhere and project_file not in same
+
+
 def test_project_scope_needs_a_git_repo_and_undo_goes_back_to_the_repo_it_changed(home):
     outside = os.path.join(home.root, "loose-folder")
     inside = os.path.join(home.work, "docs", "drafts")

@@ -24,10 +24,16 @@ waits until the chat listing shows the chat and prints where to send the work.
 A chat that ran in the background before gets no flags there, since Claude Code
 would start a copy with a new session id. Without flags it wakes with the
 options Claude Code saved for it. When those skip permissions or can not be
-read, it gets flags that do not, and comes back as a copy. Resume waits for a
-copy and prints its session, and which saved options the copy lost.
+read, or the listing no longer has the chat's ended row, it gets flags that do
+not, and comes back as a copy. Resume waits for a copy and prints its session.
+In a tab Claude Code does not use the saved options, so the command there
+carries them, with the same rules. Resume prints which saved options are lost.
+The chat comes back in the background when that command is too long to type,
+holds a control key, or holds a value in JSON, which can be a secret.
 A chat counts as running when a live row has its session, in the background
-too and under any name, or has its name. Resume starts nothing while the chat
+too and under any name, or has its name in a terminal, or has its name and
+folder in the background. The last one finds the running copy of a chat, and
+resume prints the copy's session. Resume starts nothing while the chat
 runs, while the chat listing fails, or while a restart or shutdown runs, so it
 never starts a second copy of one chat.
 
@@ -69,7 +75,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, clock, closed_chats, files, idle_chats, resolve, sessions, tasks  # noqa: E402
+from hub import board, clock, closed_chats, files, idle_chats, links, resolve, sessions, tasks  # noqa: E402
 from hub.adapters import terminal  # noqa: E402
 
 SWITCH = "coordinator.resume_first"
@@ -81,6 +87,7 @@ FLAG_NAME = re.compile(r"--[A-Za-z][A-Za-z-]{1,40}")  # any other word may be a 
 LAUNCH_SECONDS = 30
 WAIT_SECONDS = 60  # HUB_CHATS_RESUME_WAIT may set another
 POLL_SECONDS = 0.5
+TYPED_BYTES = 1000  # macOS cuts a line at 1,024 bytes when it is typed before the new tab's shell is ready
 
 
 def flag_values():
@@ -146,24 +153,34 @@ def carried_flags(chat):
     return flags
 
 
-def background_flags(carried, row, restart):
-    """(the flags for a resume in the background, what lost_options says). row is the chat's ended background row,
-    or None.
+def resume_flags(chat, row, restart):
+    """(the flags for a resume in a tab, the flags for one in the background, what lost_options says of both). row
+    is the chat's ended background row, or None.
 
-    Such a chat gets none, so it wakes as itself with the options Claude Code saved for it. When those skip
-    permissions, a copy gets the other saved ones with the carried mode, or the default mode when none is carried."""
-    if row is None:
-        return carried, None
-    saved, unknown = restart.saved_flags(row.get("id") or row["sessionId"][:8])
-    if unknown is not None and not any(map(SKIPS_PERMISSIONS.search, saved + unknown)):
-        return [], None
+    A chat with no such row and no saved options gets the carried flags. It either never ran in the background, or
+    `claude rm` took its entry away with the options, and hub can not tell which, so no line says they are lost.
+    Any other chat also gets the options Claude Code saved for it, with the carried mode in place of the saved one,
+    or the default mode when none is carried. In the background it gets no flags while it has its row, so it wakes
+    as itself with its saved options, unless those skip permissions or can not be read. A copy has only the flags on
+    the line, so it gets the chat's name too. When a saved option still skips permissions inside its value, such as
+    in the JSON of --agents, the chat gets none of them."""
+    carried = carried_flags(chat)
+    short_id = (row or {}).get("id") or chat["session"][:8]
+    if row is None and not os.path.lexists(os.path.join(links.claude_dir(), "jobs", short_id, "state.json")):
+        return carried, carried, None
+    saved, unknown = restart.saved_flags(short_id)
     kept = restart.set_flags(restart.without_mode(saved), {"model": "keep"} if "--model" in carried else {})
-    return kept + ([] if "--permission-mode" in carried else ["--permission-mode", "default"]) + carried, \
-        lost_options(unknown)
+    lost = lost_options(unknown)
+    if any(map(SKIPS_PERMISSIONS.search, kept)):
+        kept = []
+        lost = ". hub left out its saved options, because one skips permissions, so any tool limit it had is gone."
+    flags = kept + ([] if "--permission-mode" in carried else ["--permission-mode", "default"]) + carried
+    wakes = row is not None and unknown is not None and not any(map(SKIPS_PERMISSIONS.search, saved + unknown))
+    return flags, [] if wakes else ["-n", chat["name"], *flags], lost
 
 
 def lost_options(unknown):
-    """The end of the line that says which saved options a copy has no more, or None when it lost none."""
+    """The end of the line that says which saved options a chat has no more, or None when it lost none."""
     if unknown is None:
         return ". hub could not read its saved options, so any tool limit it had is gone."
     names = dict.fromkeys(name if FLAG_NAME.fullmatch(name) else "an option with no clear name"
@@ -189,34 +206,52 @@ def wait_seconds():
         return WAIT_SECONDS
 
 
-def launched(chat, tab_flags, flags, copy_note):
+def can_be_typed(line, flags, restart):
+    """Whether the line arrives whole in a new tab and shows no value in JSON, which can be a secret, there or in the
+    shell's history."""
+    return len(line.encode()) < TYPED_BYTES and restart.flags_problem([line], []) is None and \
+        restart.without_json(flags) == flags
+
+
+def launched(chat, tab_flags, flags, restart):
     """Start the chat next to the caller with tab_flags, else in the background with flags. Returns (why not, the
-    copy's short id), each None when there is none. copy_note finds the id in what Claude Code prints when it starts
-    a copy."""
+    copy's short id, the flags it got). The first two are None when there is none. A tab is left out when its line is
+    not safe to type (can_be_typed)."""
     location = caller_location()
     row = {"kind": "interactive", "session": chat["session"], "name": chat["name"], "flags": tab_flags,
            "cwd": chat["cwd"]}
-    if location and terminal.open_tab(location, sessions.resume_command(row)):
-        return None, None
+    line = sessions.resume_command(row)
+    if location and can_be_typed(line, tab_flags, restart) and terminal.open_tab(location, line):
+        return None, None, tab_flags
     try:
         result = subprocess.run(["claude", "--bg", "--resume", chat["session"], *flags], cwd=chat["cwd"],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                 timeout=LAUNCH_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
-        return f"The background resume of {chat['name']} did not start ({type(error).__name__}).", None
+        return f"The background resume of {chat['name']} did not start ({type(error).__name__}).", None, flags
     if result.returncode != 0:
-        return f"The background resume of {chat['name']} exited {result.returncode}.", None
-    copied = copy_note.search(result.stdout + result.stderr)
-    return None, copied.group(1) if copied else None
+        return f"The background resume of {chat['name']} exited {result.returncode}.", None, flags
+    copied = restart.COPY_NOTE.search(result.stdout + result.stderr)
+    return None, copied.group(1) if copied else None, flags
 
 
 def running_chat(chat, rows, copy=None):
-    """The live chat with the address to send it work, or None: by its session first, then by its name. With the
-    short id of a copy, only that copy counts."""
+    """The live chat with the address to send it work, or None: by its session first, then by its name in a
+    terminal, then as a copy, a background chat with its name in its folder. With the short id of a copy, only that
+    copy counts."""
     session = (sessions.copy_row(rows, copy) or {}).get("sessionId") if copy else chat["session"]
     for live in sessions.live_rows_of(session, rows):
         return dict(live, address=live["address"] or live["name"] or live["session"])
-    return None if copy else sessions.find_live(chat["name"], rows)
+    if copy:
+        return None
+    in_terminal = sessions.find_live(chat["name"], rows)
+    if in_terminal:
+        return in_terminal
+    copies = [dict(row, kind="interactive") for row in rows or [] if isinstance(row, dict)
+              and row.get("kind") == "background" and isinstance(row.get("cwd"), str)
+              and os.path.realpath(row["cwd"]) == os.path.realpath(chat["cwd"])]
+    found = sessions.find_live(chat["name"], copies)
+    return dict(found, copy=True) if found else None
 
 
 def resume(session):
@@ -249,26 +284,27 @@ def brought_back(chat):
     live = running_chat(chat, rows)
     if live:
         print(f"{chat['name']} already runs. Send it the work with SendMessage to {live['address']}.")
+        if live.get("copy"):  # the schedule reads this session too (schedule.worker_result)
+            print(f"It runs with the session {live['session']}.")
         return 0
     ended = next((row for row in rows if isinstance(row, dict) and row.get("sessionId") == chat["session"]
                   and row.get("kind") == "background"), None)
-    carried = carried_flags(chat)
-    flags, lost = background_flags(carried, ended, restart)
-    problem, copy = launched(chat, carried, flags, restart.COPY_NOTE)
+    tab_flags, background_flags, lost = resume_flags(chat, ended, restart)
+    problem, copy, flags = launched(chat, tab_flags, background_flags, restart)
     if problem:
         print(problem, file=sys.stderr)
         return 1
-    end = time.time() + wait_seconds()
+    end = time.monotonic() + wait_seconds()  # stands still while the machine sleeps
     while True:
         live = running_chat(chat, sessions.listing(max_age=0), copy)
         if live:
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
             if copy:
                 print(f"Claude Code started it as a copy with the session {live['session']}.")
-            if copy and lost:  # the schedule finds this line in the output by its words (schedule.worker_result)
-                print(f"{chat['name']} is back as a copy{lost}")
+            if flags and lost:  # the schedule finds this line in the output by its words (schedule.worker_result)
+                print(f"{chat['name']} is back{' as a copy' if copy else ''}{lost}")
             return 0
-        if time.time() >= end:
+        if time.monotonic() >= end:
             break
         time.sleep(POLL_SECONDS)
     print(f"{chat['name']} was started but did not show in the chat listing within {wait_seconds():.0f} s.",

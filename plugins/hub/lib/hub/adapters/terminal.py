@@ -5,6 +5,7 @@
     type_into(location, text)   types text and Enter there (enter=False: no Enter)
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
+    gone(location)              whether the terminal answers that it has no such pane or tab
     open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there,
                                 and keeps the tab that was in front there
     focus(location)             brings that pane or tab to the front of its terminal
@@ -319,6 +320,16 @@ def screen(location):
             return None
         return result.stdout
     return None
+
+
+def gone(location):
+    """Whether the terminal answered that it has no such pane or session. No answer, as from a busy terminal, is
+    False. tmux answers with an error when its server has ended, and then the pane is gone too."""
+    if location["kind"] == "tmux":
+        result = _tmux(location.get("server"), "list-panes", "-a", "-F", "#{pane_id}")
+        return result is not None and (result.returncode != 0 or location["pane"] not in result.stdout.split())
+    result = _run(["osascript", "-e", _iterm_script(location["session"], 'return "OK"')])
+    return result is not None and result.returncode == 0 and result.stdout.strip() == "NONE"
 
 
 def focus(location):

@@ -51,10 +51,10 @@ def write_claude_settings(home, data, indent=4):
         handle.write(json.dumps(data, indent=indent) + "\n")
 
 
-def file_read(home, path, session):
+def file_read(home, path, session, **extra):
     """A PostToolUse for a read of path. Returns the context the hook added."""
     data = load_fixture("claude_code", "PostToolUse.Read.json")
-    data.update(cwd=home.work, session_id=session, tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}")
+    data.update(cwd=home.work, session_id=session, tool_use_id=f"toolu_{session}_{os.urandom(3).hex()}", **extra)
     data["tool_input"] = {"file_path": path}
     return hook_context(home, "PostToolUse", data)
 
@@ -365,6 +365,11 @@ def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):
         again = file_read(home, path, "s2")
     with then("the text comes once more"):
         assert tests_text in again
+    with when("two agents of a third session read it before the chat does, the first one twice"):
+        by_readers = [file_read(home, path, "s4", **agent) for agent in
+                      ({"agent_id": "a1"}, {"agent_id": "a1"}, {"agent_id": "a2"}, {})]
+    with then("each agent and the chat get the text once, since none of them sees what another one read"):
+        assert [tests_text in text for text in by_readers] == [True, False, True, True]
     with when("path_rules.tests is off"):
         home.step("off", "path_rules.tests")
     with then("nothing comes"):
@@ -478,6 +483,61 @@ def test_a_damaged_record_of_the_users_earlier_settings_is_kept_and_named_until_
         printed = home.step("uninstall").stdout
     with then("uninstall leaves that file and says where it is"):
         assert read(aside) == broken and f"hub could not read {aside}," in printed
+
+
+def test_an_entry_that_lost_the_value_hub_wrote_is_kept_and_named_and_the_whole_entries_still_work(home):
+    record = os.path.join(home.state, "keys.json")
+    with given("hub turned Remote Control on over the user's false, and that entry lost the value hub wrote"):
+        write_claude_settings(home, {REMOTE_KEY: False}, indent=2)
+        install_printing(home)
+        run_setup(home)
+        entries = home.state_file("keys.json")["keys"]
+        whole = [entry for entry in entries if entry["key"] != REMOTE_KEY]
+        assert whole and len(whole) == len(entries) - 1
+        for entry in entries:
+            if entry["key"] == REMOTE_KEY:
+                del entry["hub_value"]
+        home.write_json(record, {"keys": entries})
+        damaged = read(record)
+    with when("hub applies its settings"):
+        home.step("apply")
+    with then("the record with the user's earlier value is kept under another name, and the doctor names it"):
+        [name] = [name for name in os.listdir(home.state) if name.startswith("keys.json.broken-")]
+        aside = os.path.join(home.state, name)
+        assert read(aside) == damaged
+        assert f"hub could not read {aside}," in home.step("doctor", check=False).stdout
+    with and_("the entries that were whole are still in hub's record"):
+        kept = home.state_file("keys.json")["keys"]
+        assert all(entry in kept for entry in whole)
+
+
+def test_a_reinstall_after_an_uninstall_with_one_damaged_entry_keeps_remote_control_on(home):
+    with given("hub turned Remote Control on, and the entry of the session link lost the value hub wrote"):
+        write_claude_settings(home, {"theme": "dark"})
+        install_printing(home)
+        run_setup(home)
+        entries = home.state_file("keys.json")["keys"]
+        for entry in entries:
+            if entry["key"] != REMOTE_KEY:
+                del entry["hub_value"]
+        assert [entry["key"] for entry in entries if "hub_value" in entry] == [REMOTE_KEY] and len(entries) == 2
+        home.write_json(os.path.join(home.state, "keys.json"), {"keys": entries})
+        damaged = read(os.path.join(home.state, "keys.json"))
+    with when("the user uninstalls hub"):
+        printed = home.step("uninstall").stdout
+    with then("the user's own value is back, and the damaged record is kept under another name that uninstall gives"):
+        assert REMOTE_KEY not in json.loads(read(claude_settings(home)))
+        [name] = [name for name in os.listdir(home.state) if name.startswith("keys.json")]
+        aside = os.path.join(home.state, name)
+        assert name.startswith("keys.json.broken-") and read(aside) == damaged
+        assert f"hub could not read {aside}," in printed and f"to delete {name}: rm -rf" in printed
+    with when("the user installs hub again"):
+        shutil.rmtree(home.plugin)
+        output = install_printing(home)
+    with then("remote_control runs and Remote Control is on, with no word of a change by the user"):
+        assert turned_off_lines(output) == [] and REMOTE_PART not in home.settings()["flags"]
+        assert home.show()["flags"][REMOTE_PART]["runs"]
+        assert json.loads(read(claude_settings(home)))[REMOTE_KEY] is True
 
 
 def test_an_install_that_ran_the_link_check_loads_clean_and_a_reply_with_bare_references_ends(home):

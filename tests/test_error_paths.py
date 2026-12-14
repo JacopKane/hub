@@ -8,6 +8,7 @@ or a push too, runs and that errors.log records the error.
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ import time
 from conftest import PLUGIN, commit, load_fixture
 from steps import and_, given, then, when
 
+TRACEBACK = "Traceback (most recent call last):\n  File \"made_up.py\", line 1, in step"
 CONFLICT = '<<<<<<< HEAD\n{"version": 1, "flags": {}}\n=======\n{"version": 1}\n>>>>>>> other\n'
 
 
@@ -84,6 +86,20 @@ def test_a_part_that_crashes_logs_the_error_and_lets_a_push_run(home):
         assert push.ran and push.output == {}
         assert status.ran and status.output == {}
         assert "planted failure" in home.errors()
+    with given("errors.log also holds an error of two days ago, and one line of the coordinator and one of hub itself"):
+        failed = home.errors().count("dispatch demo_refusal\n")
+        stamps = [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age)) for age in (2 * 86400, 60)]
+        with open(os.path.join(home.state, "errors.log"), "a") as handle:
+            handle.write(f"{stamps[0]} mail\n{TRACEBACK}\nOSError: an old one\n\n"
+                         f"{stamps[1]} coordinator.idle_handover KeyError\n"
+                         f"{stamps[1]} dispatch\n{TRACEBACK}\nmade_up.PlanError: hidden words\n{stamps[1]} hidden\n\n")
+    with when("the user runs hub doctor"):
+        lines = [line for line in home.step("doctor").stdout.splitlines() if "in the last day" in line]
+    with then("one warning counts the errors of the last day for each part, with their types and none of their text"):
+        assert len(lines) == 1 and lines[0].startswith("warning: "), lines
+        assert (f"hub's parts failed {failed + 3} times in the last day: coordinator 1 (KeyError), demo_refusal {failed} "
+                "(RuntimeError), hub itself 2 (PlanError, unknown error).") in lines[0], lines
+        assert "planted" not in lines[0] and "hidden" not in lines[0]
 
 
 # A made-up chat part. The chats family runs before the gates, so demo_refusal answers after it.
@@ -463,3 +479,94 @@ def test_a_python_older_than_hub_needs_is_named_where_hub_fails_and_in_the_docto
         plant(home, lambda code: code.replace("NEEDED = (99, 0)", "NEEDED = (3, 0)"), name=old_python)
     with then("the doctor leaves it out"):
         assert "hub needs Python" not in home.step("doctor").stdout
+
+
+REBUILT_STATE = ("resolved.json", "seen.json", "offers.json", "update-summary.json", "clashes.json",
+                 "switch-offers.json", "cost.json", "agents-folder-made.json")
+WRITTEN_NEW = ("clashes.json", "switch-offers.json", "cost.json")  # each apply writes these whole and reads nothing from the old one
+
+
+def test_an_empty_or_damaged_state_file_of_hubs_own_stops_nothing_and_a_copy_stays(home):
+    damaged = '{"links": [{"path"'
+    record = os.path.join(home.state, "links.json")
+
+    def links():
+        return {entry["path"]: entry["target"] for entry in home.state_file("links.json")["links"]}
+
+    with given("hub runs with a gate that refuses"):
+        home.install(demo_refusal=True)
+        home.switch_on("scout")
+        home.step("apply")
+        before = links()
+    keep_days = 8
+    for text in ("", damaged):
+        for name in REBUILT_STATE:
+            with when(f"{name} holds {text!r} and the settings changed, and Claude calls the gate"):
+                write_text(os.path.join(home.state, name), text)
+                flags = dict(home.settings()["flags"], **{"mail.keep_days": {"value": keep_days, "by": "user"}})
+                home.write_json(home.user_file, dict(home.settings(), flags=flags))
+                keep_days += 1
+                refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME").refused
+            with then("the gate refuses with no error, and the step and the doctor work"):
+                assert refused and home.errors() == ""
+                home.step("show", "--json")
+                home.step("doctor")
+            with and_("a damaged file with text in it has a copy, unless every apply writes it new"):
+                copies = [entry for entry in os.listdir(home.state) if entry.startswith(name + ".broken-")]
+                assert len(copies) == (1 if text and name not in WRITTEN_NEW else 0), (name, copies)
+        with when(f"hub's list of its links holds {text!r}, and Claude calls the gate"):
+            write_text(record, text)
+            refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME").refused
+        with then("the gate refuses, and hub made the same list again from its links"):
+            assert refused and home.errors() == "" and links() == before
+    with and_("the doctor names the copy of the damaged list"):
+        copy, = [name for name in os.listdir(home.state) if name.startswith("links.json.broken-")]
+        assert read_all(os.path.join(home.state, copy)) == damaged
+        assert os.path.join(home.state, copy) in home.step("doctor").stdout
+    claude = os.path.join(home.root, ".claude")
+    for text, folder in (("", "hub-second"), (damaged, "hub-third")):
+        with when(f"an update moves hub to a new folder beside the old one, and the list holds {text!r}"):
+            earlier, updated = home.plugin, os.path.join(home.root, "plugin-copy", folder)
+            # the old copy stays, and it had one agent the new copy no longer has
+            gone = os.path.join(claude, "agents", "hub-gone_helper.md")
+            shutil.copytree(earlier, updated, symlinks=True)
+            write_text(os.path.join(earlier, "parts", "gone_helper", "agent.md"), "Gone.")
+            os.symlink(os.path.join(earlier, "parts", "gone_helper", "agent.md"), gone)
+            # links that only look like hub's: one in a copy elsewhere, one to another part's file
+            elsewhere = os.path.join(home.root, "elsewhere", "hub", "parts", "far_helper", "agent.md")
+            write_text(elsewhere, "Far.")
+            theirs = {os.path.join(claude, "agents", "hub-far_helper.md"): elsewhere,
+                      os.path.join(claude, "agents", "hub-my_helper.md"):
+                          os.path.join(earlier, "parts", "scout", "agent.md")}
+            for path, target in theirs.items():
+                os.symlink(target, path)
+            in_earlier = [path for path, target in links().items() if target.startswith(earlier + os.sep)
+                          and os.path.dirname(path) != home.state]
+            assert os.path.join(claude, "agents", "hub-scout.md") in in_earlier
+            home.plugin = updated
+            write_text(record, text)
+            refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME").refused
+        with then("every link of hub's points into the new copy and is in the list, and the removed agent's is gone"):
+            assert refused and home.errors() == ""
+            assert all(links()[path].startswith(updated + os.sep) and os.readlink(path) == links()[path]
+                       for path in in_earlier), links()
+            assert not os.path.lexists(gone)
+        with and_("the links that only look like hub's stay, outside the list"):
+            for path, target in theirs.items():
+                assert os.readlink(path) == target and path not in links()
+                os.unlink(path)
+        before = links()
+    with when("the list is damaged again, the user has a hub- link of their own, and uninstalls hub"):
+        mine, agents = os.path.join(home.root, "mine.md"), os.path.join(home.root, ".claude", "agents")
+        write_text(mine, "Mine.")
+        os.symlink(mine, os.path.join(agents, "hub-mine.md"))
+        write_text(record, "")
+        home.step("uninstall")
+    with then("every link of hub's is gone, and the user's link stays"):
+        assert not [path for path in before if os.path.lexists(path)]
+        assert os.listdir(agents) == ["hub-mine.md"] and read_all(mine) == "Mine."
+
+
+def read_all(path):
+    with open(path) as handle:
+        return handle.read()

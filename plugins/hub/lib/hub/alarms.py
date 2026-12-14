@@ -14,7 +14,8 @@ The rules the store keeps:
   writes the labels. A button holds only ["alarm", "act", <id>, <action>]. act checks the action again under the
   lock, lets go of the lock, and only then runs the step.
 - Every alarm has an end time. An alarm that has ended, whose source part is off or whose run is gone leaves the
-  view at once and the file at the next write. The view names its next end, so an idle chat rereads it then.
+  view at once and the file at the next write. The view names when the next alarm ends or a Later runs out, so an
+  idle chat rereads it then.
 - A broken file is copied aside at the next write, the store starts over, and one error alarm names the copy.
 """
 import calendar
@@ -460,6 +461,10 @@ def coordinator_down_text(jobs):
             f"The coordinator chat is not running, so {jobs} scheduled jobs wait.")
 
 
+def coordinator_down_stored():
+    return find(read_store()[0], COORDINATOR_DOWN_ID) is not None
+
+
 def coordinator_check(flags):
     """Raise the no-coordinator alarm when the coordinator part runs, no coordinator chat does and jobs wait, and
     clear it otherwise. Returns the alarm's text when this call raised it anew, so the calling chat tells the owner
@@ -476,9 +481,14 @@ def coordinator_check(flags):
         clear_alarm(COORDINATOR_DOWN_ID)
         return None
     text = coordinator_down_text(jobs)
-    had = find(read_store()[0], COORDINATOR_DOWN_ID) is not None
-    changed = raise_alarm(COORDINATOR_DOWN_ID, COORDINATOR_SOURCE, "no_coordinator", "error", text)
-    return text if changed and not had else None
+    had = find(read_store()[0], COORDINATOR_DOWN_ID)
+    # While the coordinator stays away its alarm stays too, dismissed or not. Its end moves only once half its time
+    # is over, so most checks write nothing and no chat rereads for them.
+    now = clock.epoch()
+    half_over = had is not None and seconds_of(had["ends_at"]) - now < LIFETIME_HOURS * 3600 / 2
+    changed = raise_alarm(COORDINATOR_DOWN_ID, COORDINATOR_SOURCE, "no_coordinator", "error", text,
+                          ends_at=now + LIFETIME_HOURS * 3600 if half_over else None)
+    return text if changed and had is None else None
 
 
 # the band's view: the screen block every chat draws
@@ -497,8 +507,8 @@ def checks_text(failed):
 
 
 def checks_alarm(failed, now):
-    """The failed setup checks as one error alarm the view adds. It is not stored: it leaves when the checks
-    pass, so it has no buttons."""
+    """The failed setup checks as one error alarm the view adds. It is not stored and has no buttons. It leaves when
+    the doctor runs again and finds no problem, or a day after the doctor's last run."""
     alarm = store_alarm(CHECKS_ID, "failed_checks", checks_text(failed), now)
     return dict(alarm, source="checks", buttons=[])
 
@@ -529,10 +539,19 @@ def short_line(shown_alarms, counts):
     return board.cut_cells(f"{counts_text(counts)} · {shown_alarms[0]['text']}", LINE_CELLS)
 
 
-def band_view(failed_checks=0, now=None):
+def later_ends(now):
+    """When each Later that hides an alarm now runs out, in epoch seconds. An alarm that ends before its Later does
+    not come back, so it is left out."""
+    return [seconds_of(alarm["later_until"]) for alarm in read_store()[0]
+            if alarm["dismissed_at"] is None and alarm["later_until"]
+            and now < seconds_of(alarm["later_until"]) < seconds_of(alarm["ends_at"])]
+
+
+def band_view(failed_checks=0, now=None, checks_end=None):
     """What a chat draws: up to ROWS_SHOWN rows worst first, the rest as "+N more", the counts, the short line, the
-    blocked and error alarms the owner was not told about yet (warnings are never pushed), and when the next alarm
-    ends, in epoch seconds. Never writes."""
+    blocked and error alarms the owner was not told about yet (warnings are never pushed), and when the rows next
+    change on their own, in epoch seconds: an alarm ends, a Later runs out, or the failed checks stop counting at
+    checks_end. Never writes."""
     from . import board
 
     now = clock.epoch() if now is None else now
@@ -541,6 +560,8 @@ def band_view(failed_checks=0, now=None):
     shown_alarms = sorted(stored + checks, key=lambda alarm: RANK[alarm["level"]])
     counts = counts_of(shown_alarms)
     hidden = len(shown_alarms) - ROWS_SHOWN
+    ends = [seconds_of(alarm["ends_at"]) for alarm in stored if alarm["id"] != UNREADABLE_ID] + later_ends(now) + \
+        ([checks_end] if checks else [])
     return {
         "rows": [view_row(alarm) for alarm in shown_alarms[:ROWS_SHOWN]],
         "more": MORE_TEXT.format(count=hidden) if hidden > 0 else None,
@@ -550,7 +571,7 @@ def band_view(failed_checks=0, now=None):
         "line": short_line(shown_alarms, counts),
         "new": [{"id": alarm["id"], "text": alarm["text"]} for alarm in stored
                 if alarm["level"] != "warning" and alarm["notified_at"] is None],
-        "ends": min((seconds_of(alarm["ends_at"]) for alarm in stored if alarm["id"] != UNREADABLE_ID), default=None),
+        "ends": min((end for end in ends if end is not None), default=None),
         "file": path(),
         "heartbeat": heartbeat_path(),
     }

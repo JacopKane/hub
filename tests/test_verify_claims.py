@@ -138,7 +138,8 @@ def test_a_check_older_than_a_restart_a_push_or_the_coordinators_own_start_is_st
         chats.tool("LOBBY", "SendMessage", {"to": "API", "message": "Is the worktree still needed?"})
         at(home, "14:30")
         for command in ("git merge-base main fix", 'echo "git push"', "with-key WORK -- echo git push", "with-key WORK",
-                        "cat <<EOF > notes.md\ngit push\nEOF"):
+                        "cat <<EOF > notes.md\ngit push\nEOF", 'git commit -m "Notes\ngit push\nlater"',
+                        'echo ""\necho "first\ngit push"', "ls  # then\n# git push"):
             chats.tool("API", "Bash", {"command": command})
         messaged = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: API"))
     with then("the message to API counts as the check, since API has not started, merged or pushed since"):
@@ -149,6 +150,25 @@ def test_a_check_older_than_a_restart_a_push_or_the_coordinators_own_start_is_st
         compacted = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: API"))
     with then("its own checks from before the compaction no longer count"):
         assert shown(compacted) == notice(home, DELETE_CLAIM, "this chat started at 14:40")
+    heredoc_commit = "git commit -m \"$(cat <<'EOF'\nKeep the cart\n\nIt doesn't empty.\nEOF\n)\""
+    commands = (('git commit -m "Keep the cart\n\nIt stays full." && git push origin fix', "push"),
+                (heredoc_commit + " && git push origin fix", "push"),
+                (heredoc_commit + "\ngit push origin fix", "push"),
+                ('gh pr merge 12 --squash --body "Keep the cart\nIt stays full."', "merge"),
+                ("git add cart.py \\\n  && git push origin fix", "push"),
+                ("git commit -m $'It doesn\\'t empty'\ngit push origin fix", "push"),
+                ("git status  # what's left\ngit push origin fix", "push"))
+    for minute, (command, kind) in enumerate(commands):
+        with when(f"LOBBY checks again, then API runs a command over several lines: {command!r}"):
+            at(home, f"15:{2 * minute:02d}")
+            chats.tool("LOBBY", "Bash", {"command": "gh pr view 12"})
+            at(home, f"15:{2 * minute + 1:02d}")
+            fresh = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: gh pr view 12"))
+            chats.tool("API", "Bash", {"command": command})
+            changed = chats.tool("LOBBY", "AskUserQuestion", dialog(DELETE_CLAIM + " Checked: gh pr view 12"))
+        with then("hub sees the push or merge in it, so the fresh check goes stale"):
+            assert shown(fresh) == ""
+            assert shown(changed) == notice(home, DELETE_CLAIM, f"API ran a {kind} at 15:{2 * minute + 1:02d}"), command
 
 
 def test_a_message_to_a_chat_by_its_socket_address_counts_as_a_check_on_that_chat(home, chats):

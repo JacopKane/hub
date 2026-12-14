@@ -628,6 +628,7 @@ def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_an
         lobby, shop = start(home, chats, "SHOP")
         ask(home, shop, "push page", "Yes, push", "Hold", extra=("--approval",))
         task(home, shop, "add", "push", "--after", "SHOP: push page")
+        task(home, shop, "add", "shelf")
         ask(home, shop, "page colour", "Blue", "Red", extra=("--after", "SHOP: push page"))
         source = os.path.join(home.plugin, "lib", "hub", "roadmap.py")
         with open(source, encoding="utf-8") as handle:

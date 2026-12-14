@@ -725,6 +725,70 @@ def test_a_reply_no_prompt_hook_saw_closes_the_wait_from_the_transcript(tasks_on
         assert by_key(home)[sent["tool_use_id"]]["outcome"] == "ok"
 
 
+def test_a_second_wait_on_a_chat_stays_open_until_that_chat_says_something_new(tasks_on):
+    home = tasks_on
+    with given("a chat waits on another chat, whose reply closes the wait and then stands in the transcript"):
+        first = payload(home, "PostToolUse.SendMessage.notify.json")
+        send(home, first)
+        reply = payload(home, "UserPromptSubmit.cross_session.reply.json")
+        send(home, reply)
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": reply["prompt"]}}) + "\n"
+        write(first["transcript_path"], line)
+    with when("in the turn of that reply the chat sends a second message, and then stops"):
+        second = dict(first, tool_use_id="toolu_second")
+        send(home, second)
+        stop = payload(home, "Stop.session_crons.json", session_id=first["session_id"], background_tasks=[],
+                       session_crons=[], transcript_path=first["transcript_path"])
+        send(home, stop)
+    with then("the first wait is done, and the second one still waits"):
+        assert by_key(home)[first["tool_use_id"]]["outcome"] == "ok"
+        assert by_key(home)["toolu_second"]["state"] == "waiting_on_chat"
+    with when("the other chat replies once more"):
+        with open(first["transcript_path"], "a", encoding="utf-8") as handle:
+            handle.write(line)
+    with then("the second wait is done too"):
+        assert by_key(home)["toolu_second"]["outcome"] == "ok"
+
+
+def test_the_open_tasks_of_a_killed_chat_close_and_a_chat_hub_has_no_record_of_keeps_its_own(tasks_on):
+    home = tasks_on
+    running = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    ids = {name: f"00000000-0000-4000-8000-0000000000{number}" for name, number in
+           (("killed", "c1"), ("running", "c2"), ("unknown", "c3"), ("damaged", "c4"))}
+    try:
+        with given("four chats each with a permission prompt, a background shell and a wait on another chat"):
+            for name, session in ids.items():
+                send(home, payload(home, "PermissionRequest.Bash.denied.json", session_id=session))
+                send(home, payload(home, "PostToolUse.Bash.background.json", session_id=session,
+                                   tool_response={"backgroundTaskId": "shell-" + name}))
+                send(home, payload(home, "PostToolUse.SendMessage.notify.json", session_id=session,
+                                   tool_use_id="wait-" + name))
+        with and_("hub holds a record of a process that is gone, of one that runs, none, and one with no process"):
+            sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+            from hub import sessions
+            alive = {"pid": running.pid, "start": sessions.process_info(running.pid)["start"]}
+            for name, process in (("killed", dict(alive, start="us:1.000000")), ("running", alive),
+                                  ("unknown", None), ("damaged", {"pid": None, "start": None})):
+                path = os.path.join(home.state, "sessions", ids[name] + ".json")
+                if process:
+                    home.write_json(path, {"session": ids[name], **process})
+                elif os.path.exists(path):
+                    os.unlink(path)
+        with when("the list is read 60 days later, with no event of any of them in between"):
+            home.env["HUB_NOW"] = str(NOON + 60 * 86400)
+            found = listed(home)
+        with then("the killed chat's three tasks are gone, and every other chat's are still open"):
+            states = {name: sorted(task["state"] for task in found if task["owner"]["session"] == session)
+                      for name, session in ids.items()}
+            still_open = ["running", "waiting_on_chat", "waiting_on_you"]
+            assert states == {"killed": ["done"] * 3, "running": still_open, "unknown": still_open,
+                              "damaged": still_open}
+            assert {task["outcome"] for task in found if task["owner"]["session"] == ids["killed"]} == {"gone"}
+    finally:
+        running.stdin.close()
+        running.wait(timeout=10)
+
+
 def test_timers_follow_the_stop_list(tasks_on):
     home = tasks_on
     with when("a Stop lists a one-shot and a recurring timer"):

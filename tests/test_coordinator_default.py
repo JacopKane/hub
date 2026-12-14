@@ -137,6 +137,13 @@ def test_the_coordinator_is_on_by_default_and_costs_nothing_until_a_chat_has_its
             with open(record_path(home, "WEB")) as handle:
                 assert json.load(handle)["session"] == SESSIONS["WEB"]
 
+        with when("a second window of HUB's session closes"):
+            assert home.send("claude_code", "SessionEnd", chats.input("HUB", "SessionEnd", reason="other")).ran
+        with then("hub keeps the record and the mark of the window that still runs"):
+            with open(record_path(home, "HUB")) as handle:
+                assert json.load(handle)["pid"] == hub.pid
+            assert marks(home) == [hub.session]
+
         with when("HUB's process ends without a SessionEnd, as a crash does"):
             hub.end()
             starts = groups.python_starts()

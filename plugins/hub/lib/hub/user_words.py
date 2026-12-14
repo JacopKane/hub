@@ -9,7 +9,7 @@ this is a hint, not a boundary.
 import importlib.util
 import os
 
-from . import closed_chats, files, prompts
+from . import closed_chats, files, prompts, scheduled_prompts
 
 TRANSCRIPT_TAIL = 8 * 1024 * 1024  # the user's words are looked for this far back in the transcript
 DIALOG = "AskUserQuestion"
@@ -62,8 +62,17 @@ def user_texts(transcript):
     A prompt typed while the chat works counts too. It has a record of its own kind, which names its origin.
     A record Claude Code marks as meta or as a compaction summary, a prompt with a chat's or hub's mark,
     and a dialog's questions, which the assistant wrote, are left out. A dialog the user closed, or that closed while
-    the user was away, is an empty text, so an older message does not become the newest again."""
+    the user was away, is an empty text, so an older message does not become the newest again. So are a command, its
+    output, an interrupt and a prompt from the chat's own schedule."""
     asked, texts = set(), []
+    scheduled = scheduled_prompts.noted_for(os.path.splitext(os.path.basename(transcript))[0])
+
+    def add(text):
+        words = prompts.words_in_record(text)
+        if words is not None:
+            was_sent = any(scheduled_prompts.is_any(scheduled, sent) for sent in (text, prompts.command_line(text)))
+            texts.append("" if was_sent else words)
+
     for record in closed_chats.tail_records(transcript, [b'"user"', DIALOG.encode(), QUEUED.encode()], TRANSCRIPT_TAIL):
         content = (record.get("message") or {}).get("content")
         if record.get("type") == "assistant" and isinstance(content, list):
@@ -78,8 +87,7 @@ def user_texts(transcript):
                 or record.get("isSidechain"):
             continue
         if isinstance(content, str):
-            if prompts.typed(content):
-                texts.append(prompts.typed_part(content))
+            add(content)
             continue
         if not isinstance(content, list):
             continue
@@ -93,6 +101,6 @@ def user_texts(transcript):
             continue
         typed = "".join(item.get("text", "") for item in content if isinstance(item, dict)
                         and item.get("type") == "text" and isinstance(item.get("text"), str))
-        if typed and prompts.typed(typed):
-            texts.append(prompts.typed_part(typed))
+        if typed:
+            add(typed)
     return texts

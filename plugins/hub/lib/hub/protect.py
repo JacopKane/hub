@@ -35,7 +35,7 @@ def lowers(node, new, old):
     """
     if new == old:
         return False
-    if node.privacy == "loosens":
+    if node.privacy == "loosens" and node.type != "list":
         return resolve.lowers(node, new, old)
     if node.type == "list":
         if node.privacy == "guard":

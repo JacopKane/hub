@@ -5,15 +5,19 @@ the background. Each `claude` is the stand-in from tests/fakes/claude_restart.py
 which also serves the chat listing and can make it fail. No real chat,
 terminal or tmux session is touched.
 """
+import json
 import os
+import signal
 import subprocess
 import sys
+
+import pytest
 
 from chats import SESSIONS
 from conftest import load_fixture
 from steps import and_, given, then, when
 from test_no_idle import seed_transcript
-from test_restart import World, wait_for
+from test_restart import World, has_ended, wait_for
 
 WORKER = {"description": "[sonnet] Write the API docs", "subagent_type": "worker",
           "prompt": "Write the docs for the API and report."}
@@ -110,5 +114,103 @@ def test_resume_refuses_when_the_listing_fails_and_finds_a_running_chat_by_sessi
             assert "WEB is back" in back.stdout and f"SendMessage to {SESSIONS['WEB'][-8:]}" in back.stdout
             assert starts(world) == [*before, ("resume", SESSIONS["WEB"][-8:], SESSIONS["WEB"])]
             assert home.errors() == ""
+    finally:
+        world.close()
+
+
+JOB = "0000d0c5"  # the short id of DOCS in the background
+
+
+def ended_in_background(home, world, saved, short_id=JOB, listed=True):
+    """DOCS ended in the background with this text as its saved options. Claude Code may no longer list it."""
+    folder = os.path.join(home.root, ".claude", "jobs", short_id)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "state.json"), "w") as handle:
+        handle.write(saved)
+    row_file = os.path.join(world.chats, "rows", SESSIONS["DOCS"] + "-background.json")
+    if listed:
+        with open(row_file, "w") as handle:
+            json.dump({"cwd": home.work, "kind": "background", "id": short_id, "sessionId": SESSIONS["DOCS"],
+                       "name": "DOCS", "state": "done"}, handle)
+    elif os.path.exists(row_file):
+        os.unlink(row_file)
+
+
+def resumed_docs(home, world):
+    """(interactive for a tab or background, the words DOCS started with after its session, what hub printed). DOCS
+    is closed again after it."""
+    done = resume_from_hub(home, world, SESSIONS["DOCS"])
+    assert done.returncode == 0 and "DOCS is back. Send it the work" in done.stdout, done.stdout + done.stderr
+    start = world.events()[-1]
+    assert start["event"] == "resume" and start["args"][:2] == ["--resume", SESSIONS["DOCS"]]
+    with open(os.path.join(world.chats, "rows", start["session"] + ".json")) as handle:
+        kind = json.load(handle)["kind"]
+    os.kill(start["pid"], signal.SIGTERM)
+    wait_for(lambda: has_ended(start["pid"]), "DOCS to close")
+    assert "made-up" not in done.stdout
+    return kind, start["args"][2:], done.stdout
+
+
+def test_a_chat_that_ran_in_the_background_keeps_its_limits_in_a_tab_or_hub_says_what_is_missing(home, tmp_path):
+    world = World(home, tmp_path)
+    limits = ["--disallowedTools", "WebFetch", "Bash(git push *)", "Read(./it's $HOME/\"x\")", "--effort", "high"]
+    in_auto_mode = ["-n", "DOCS", *limits, "--permission-mode", "auto"]
+    try:
+        with given("HUB runs in a tmux pane, and DOCS ended in the background with three banned tools"):
+            world.start("HUB", "tmux")
+            seed_transcript(home, SESSIONS["DOCS"], "DOCS")
+            ended_in_background(home, world, json.dumps({"respawnFlags": [*limits, "--permission-mode", "plan"]}))
+        with when("HUB resumes DOCS"):
+            kind, words, printed = resumed_docs(home, world)
+        with then("it opens in a tab with every saved option word for word, in the mode it last ran in, and lost none"):
+            assert (kind, words) == ("interactive", in_auto_mode)
+            assert "DOCS is back without" not in printed and "tool limit" not in printed
+        with when("its ended row is no longer in the listing, and its saved options skip permissions and hold a new limit"):
+            ended_in_background(home, world, json.dumps({"respawnFlags": [
+                *limits, "--dangerously-skip-permissions", "--deny-network=made-up"]}),
+                short_id=SESSIONS["DOCS"][:8], listed=False)
+            kind, words, printed = resumed_docs(home, world)
+        with then("it keeps the limits hub knows, skips no permissions, and hub names the one it lost"):
+            assert (kind, words) == ("interactive", in_auto_mode)
+            assert "DOCS is back without --deny-network, which hub does not know." in printed
+        with when("its saved options can not be read"):
+            ended_in_background(home, world, "{")
+            kind, words, printed = resumed_docs(home, world)
+        with then("hub says that any tool limit is gone"):
+            assert (kind, words) == ("interactive", ["-n", "DOCS", "--permission-mode", "auto"])
+            assert "DOCS is back. hub could not read its saved options, so any tool limit it had is gone." in printed
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+SAFE_LIMIT = ["--disallowedTools", "WebFetch"]
+JSON_SETTINGS = ["--settings", json.dumps({"env": {"KEY": "made-up"}})]
+SKIPPING_AGENTS = ["--agents", json.dumps({"helper": {"permissionMode": "bypassPermissions", "prompt": "made-up"}})]
+
+
+@pytest.mark.parametrize("saved, kind, kept, said", [
+    pytest.param(JSON_SETTINGS, "background", JSON_SETTINGS, None, id="a_value_in_json"),
+    pytest.param(["--append-system-prompt", "x" * 1100], "background", ["--append-system-prompt", "x" * 1100], None,
+                 id="a_line_over_1024_bytes"),
+    pytest.param(["--append-system-prompt", "\x7f; echo made-up #"], "background",
+                 ["--append-system-prompt", "\x7f; echo made-up #"], None, id="a_backspace_character"),
+    pytest.param(SKIPPING_AGENTS, "interactive", None,
+                 "DOCS is back. hub left out its saved options, because one skips permissions, so any tool limit it "
+                 "had is gone.", id="a_permission_skip_in_json")])
+def test_saved_options_that_are_not_safe_to_type_or_to_keep(home, tmp_path, saved, kind, kept, said):
+    world = World(home, tmp_path)
+    try:
+        with given("HUB runs in a tmux pane, and DOCS ended in the background with this option and a banned tool"):
+            world.start("HUB", "tmux")
+            seed_transcript(home, SESSIONS["DOCS"], "DOCS")
+            ended_in_background(home, world, json.dumps({"respawnFlags": [
+                *SAFE_LIMIT, *saved, "--dangerously-skip-permissions"]}))
+        with when("HUB resumes DOCS"):
+            came_back, words, printed = resumed_docs(home, world)
+        with then("an option not safe to type brings it back in the background, and one that skips permissions is gone"):
+            options = [] if kept is None else [*SAFE_LIMIT, *kept]
+            assert (came_back, words) == (kind, ["-n", "DOCS", *options, "--permission-mode", "auto"])
+            assert (said in printed) if said else "tool limit" not in printed
     finally:
         world.close()

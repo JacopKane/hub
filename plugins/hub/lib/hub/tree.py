@@ -19,6 +19,7 @@ TOOLS = ["claude_code"]
 COSTS = {"none", "listing", "start text", "per use"}
 # guard: a project file may raise it, never lower it, and a guarded list adds up over the scopes.
 # loosens: on makes the checks weaker, so a project file may only set it off. Children take guard.
+# A list that loosens holds exceptions to a guard, so a project file adds none.
 PRIVACY = {"guard", "loosens", "none"}
 # Every event a part may handle, in the order the hooks file lists them.
 EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "SubagentStop",

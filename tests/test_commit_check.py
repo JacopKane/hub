@@ -419,13 +419,17 @@ def test_the_privacy_job_scans_every_changed_file_as_a_path(tmp_path):
         assert "--staged:1: home_path" in output and "zorblat" not in output
 
 
-def ci_jobs():
-    """{the check name GitHub reports: the job's text} for each job of ci.yml.
+def ci_workflow():
+    with open(os.path.join(REPO, ".github", "workflows", "ci.yml")) as handle:
+        return handle.read()
+
+
+def ci_jobs(workflow=None):
+    """{the check name GitHub reports: the job's text} for each job of ci.yml, or of a changed copy of its text.
 
     That is the job's name key when it has one, and its id otherwise.
     """
-    with open(os.path.join(REPO, ".github", "workflows", "ci.yml")) as handle:
-        jobs = re.split(r"^  ([A-Za-z0-9_-]+):\n", handle.read().split("\njobs:\n", 1)[1], flags=re.M)[1:]
+    jobs = re.split(r"^  ([A-Za-z0-9_-]+):\n", (workflow or ci_workflow()).split("\njobs:\n", 1)[1], flags=re.M)[1:]
     checks = {}
     for job_id, body in zip(jobs[::2], jobs[1::2]):
         named = re.search(r"^    name: *(.+?) *$", body, re.M)
@@ -436,6 +440,53 @@ def ci_jobs():
 def runs_in_parts(body):
     """Whether the job is a matrix job. It reports one check per part under other names, so no rule can ask for it."""
     return re.search(r"^    strategy:", body, re.M) is not None
+
+
+# Each step that can turn a check red, and the only lines it may have besides its name, its env and its script.
+# A step with another if could be skipped, and a job still passes when one of its steps is skipped.
+PART_ONE, STOPS_AFTER = "if: matrix.part == 1", "timeout-minutes: 5"
+IN_IMAGE = 'docker run --rm -v "$PWD:/src" -w /src hub-test '
+PART_OPTION = "--part ${{ matrix.part }}/${{ strategy.job-total }}"
+CHECK_STEPS = {
+    "linux": {"Every part passed": ['run: test "$PARTS" = success']},
+    "macos": {"Every part passed": ['run: test "$PARTS" = success']},
+    "linux-parts": {
+        "Run the scenarios": [f"run: {IN_IMAGE}python3 -m pytest -q {PART_OPTION}"],
+        "Run the shape scan": [PART_ONE, f"run: {IN_IMAGE}python3 -I tests/scrub_scan.py ."],
+        "Store, use and delete a key in the real keyring": [PART_ONE, STOPS_AFTER, "run: |"]},
+    "macos-parts": {
+        "Run the scenarios": [f"run: python -m pytest -q -p no:cacheprovider {PART_OPTION}"],
+        "Store, use and delete a key in the real keychain": [
+            PART_ONE, STOPS_AFTER, "run: python tests/keychain_smoke.py /usr/bin/python3"]},
+    "privacy": {
+        "Find the commits to check": ["run: |"], "Take the checks from the base": ["run: |"],
+        "Run the shape scan on the changed files": ["run: |"], "Run the commit check": ["run: |"]}}
+
+
+def job_steps(body):
+    """{the step's name, or what it uses: its own lines without the indent} for each step of a job's text."""
+    steps = {}
+    for step in re.split(r"^      - ", body.split("    steps:\n", 1)[1], flags=re.M)[1:]:
+        lines = [step.splitlines()[0]] + re.findall(r"^        (\S.*)$", step, re.M)
+        steps[lines[0].removeprefix("name: ")] = [line for line in lines[1:] if line != "env:" and line[0] != "#"]
+    return steps
+
+
+def weakened_checks(workflow):
+    """What lets a run of this workflow text pass with a check that failed or never ran."""
+    found = []
+    for job, steps in CHECK_STEPS.items():
+        body = ci_jobs(workflow)[job]
+        there = job_steps(body)
+        found += [f"{job}: {step}" for step, lines in steps.items() if there.get(step) != lines]
+        if job not in ("linux", "macos") and re.search(r"^    needs:", body, re.M):
+            found.append(f"{job}: needs")  # a job whose needed job fails is skipped, and a skipped check passes
+        allowed = ["    if: always()"] if job in ("linux", "macos") else []
+        if re.findall(r"^    if:.*$", body, re.M) != allowed:
+            found.append(f"{job}: if")
+        if re.search(r"continue-on-error|\|\| *(true|:)|set \+e", body):
+            found.append(f"{job}: a failure that does not count")
+    return found
 
 
 def test_the_parts_of_the_suite_hold_every_scenario_once():
@@ -475,6 +526,42 @@ def test_the_linux_and_macos_checks_pass_only_when_every_part_passed():
             assert f"\n    needs: {name}\n    if: always()\n" in "\n" + gate
             assert f"PARTS: ${{{{ needs.{name}.result }}}}\n        run: test \"$PARTS\" = success\n" in gate
             assert "continue-on-error" not in gate
+    with and_("no check step may be skipped, and none may fail and still pass"):
+        workflow = ci_workflow()
+        assert weakened_checks(workflow) == []
+    scenarios = "${{ matrix.part }}/${{ strategy.job-total }}\n"
+    scan = workflow[workflow.index("      - name: Run the shape scan\n"):workflow.index("      # One made-up key")]
+    changed_copies = [
+        (scenarios, scenarios.replace("\n", " || true\n"),
+         ["linux-parts: Run the scenarios", "macos-parts: Run the scenarios"]),
+        ('run: test "$PARTS" = success\n', 'run: test "$PARTS" = success || true\n',
+         ["linux: Every part passed", "macos: Every part passed"]),
+        ("- name: Run the scenarios\n", "- name: Run the scenarios\n        if: github.event_name == 'push'\n",
+         ["linux-parts: Run the scenarios", "macos-parts: Run the scenarios"]),
+        ("- name: Every part passed\n", "- name: Every part passed\n        if: success()\n",
+         ["linux: Every part passed", "macos: Every part passed"]),
+        (scan, "", ["linux-parts: Run the shape scan"]),
+        ("scrub_scan.py .\n", "scrub_scan.py . || true\n", ["linux-parts: Run the shape scan"]),
+        ("smoke.py python3'", "smoke.py python3 || true'", ["linux-parts: a failure that does not count"]),
+        ("  privacy:\n", "  privacy:\n    if: github.event_name == 'push'\n", ["privacy: if"]),
+        ("  privacy:\n", "  privacy:\n    needs: macos-parts\n", ["privacy: needs"]),
+        ('$BASE..$HEAD_SHA"\n          else', '$BASE..$HEAD_SHA" || true\n          else',
+         ["privacy: a failure that does not count"])]
+    for before, after, expected in changed_copies:
+        with and_(f"a copy of the workflow with {after.strip() or 'no shape scan'!r} is noticed"):
+            assert before in workflow and set(expected) <= set(weakened_checks(workflow.replace(before, after)))
+
+
+def test_a_new_push_cancels_only_the_older_run_of_the_same_pull_request():
+    with given("the CI workflow"):
+        head, _, jobs = ci_workflow().partition("\njobs:\n")
+    with then("the runs of one pull request share a group, and every other run has a group of its own"):
+        assert ("\nconcurrency:\n  group: tests-${{ github.event.pull_request.number || github.run_id }}\n"
+                "  cancel-in-progress: ") in head
+    with and_("only a run of a pull request cancels an older one, and no job has a rule of its own"):
+        assert "\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in head
+        assert head.count("concurrency:") == 1
+        assert "concurrency:" not in jobs
 
 
 def ruleset(name):

@@ -1,1 +1,1 @@
-The user has {count} unread notes, and no coordinator chat is running to show them. `{{step}} mail list user` lists them.
+The user has {count} unread notes, and no coordinator chat runs in a terminal to show them. `{{step}} mail list user` lists them.

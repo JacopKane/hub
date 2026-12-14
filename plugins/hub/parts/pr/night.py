@@ -4,7 +4,8 @@
 
 It prints JSON: "held" (true or false), "line" (what to tell the user, or
 ""), "time_zone" (the zone it used) and "until" (the end of the quiet hours
-as HH:MM, or null). Steps wait only while pr.instructions.night_hold runs and
+as HH:MM, or null). Hours hub can not read hold nothing. The line says so,
+and the hub-pr skill then asks the user first. Steps wait only while pr.instructions.night_hold runs and
 pr.quiet_hours, such as 22:00-07:00, holds the time now. The time zone is
 away_guard's time_zone when away_guard runs and sets one, else the system's,
 so a user sets one time zone for both.
@@ -49,9 +50,11 @@ def state(flags, now):
     hours = running_value(flags, "pr.quiet_hours") if (flags.get("pr.instructions.night_hold") or {}).get("runs") else ""
     options = away.Options(time_zone=zone, quiet_hours=hours)
     shown_zone = zone or zoned_time(now).tzname() or "the system time zone"
-    match = away.WINDOW.match(hours)
-    if not match or away.quiet_stretch(now, options) is None:
-        until = f"{int(match.group(3)):02d}:{match.group(4)}" if match else None
+    window = clock.hours_window(hours)
+    if hours and window is None:
+        return {"held": False, "line": text("night_unreadable.md"), "time_zone": shown_zone, "until": None}
+    if window is None or away.quiet_stretch(now, options) is None:
+        until = f"{window[1] // 60:02d}:{window[1] % 60:02d}" if window else None
         line = text("night_release.md", until=until) if until else ""
         return {"held": False, "line": line, "time_zone": shown_zone, "until": until}
     _start, end = away.quiet_stretch(now, options)

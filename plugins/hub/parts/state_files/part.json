@@ -12,7 +12,7 @@
   "children": [
     {"id": "check", "kind": "behavior", "default": "on", "signals": ["refused"], "cost": "per use",
      "does": "A Write, an Edit that makes a file, or a plain shell form (>, >>, tee, touch, cp, mv) with a literal path is refused when it would make a new .md file in the folder of the chat's transcript whose name has a state word, such as notes, findings, progress, log or todo. The ledger, memory/, existing files and paths on the allowed list pass. A chat's set on the allowed list is refused, and so is allow-file without the user's own words for the path. A chat's off, set to off or undo that would lower the guard is refused too, unless the user's newest message in that chat names the guard. Only the coordinator makes these changes, or a main chat the user types in while no coordinator runs, and never an agent or another background chat."},
-    {"id": "allowed", "kind": "option", "type": "list", "default": [],
+    {"id": "allowed", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
      "does": "Full paths of state files that may be made anyway. The user sets it outside a chat, or the coordinator adds a path with allow-file and the user's words. While no coordinator runs, any main chat the user types in can."},
     {"id": "refusal", "kind": "instruction", "default": "on", "text": "text/refusal.md", "cost": "per use",
      "does": "The refusal names the new file, the ledger, the memory folder and the coordinator chat."},

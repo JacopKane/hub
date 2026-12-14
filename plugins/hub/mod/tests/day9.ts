@@ -17,7 +17,7 @@ export const DAY9: HubScreen = /* json */ {
     "use": "",
     "parts_on": 33,
     "parts_total": 35,
-    "start_text": 12565
+    "start_text": 12712
   },
   "strip": [
     {
@@ -669,7 +669,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "chat_colors",
           "name": "chat_colors",
           "depth": 0,
-          "does": "Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors, and a ninth shares the color that the fewest chats wear. It runs /color once per chat, only while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, so it can match a newer chat. Turning it off keeps the colors the chats already have.",
+          "does": "Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors, and a ninth shares the color that the fewest chats wear. It runs /color once per chat, only while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, unless hub gave it that color and another running chat has it now. Then hub gives it a free one. Turning it off keeps the colors the chats already have.",
           "value": "on",
           "effective": "on",
           "runs": true,

@@ -10,7 +10,8 @@ Parts that read chats call note() for SessionStart, UserPromptSubmit and
 SessionEnd. At SessionStart it writes one record per chat in
 <state>/sessions/<session id>.json, with the pid of the chat's own process
 (the hook's parent, past any shell), that process's start time, its tty and
-its arguments. SessionEnd removes it. alive(pid, start) is the one liveness
+its arguments. SessionEnd removes it, unless it names another window of the
+same chat that still runs. alive(pid, start) is the one liveness
 test, so a reused pid never counts as alive.
 
 A listing that is slow or fails returns None and writes one line to the
@@ -248,6 +249,8 @@ def note(event, hook_input):
     if path is None or hook_input.get("agent_id"):
         return None
     if event == "SessionEnd":
+        if names_other_window(read_record(path)):
+            return None
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -269,6 +272,12 @@ def note(event, hook_input):
     data["cwd"] = hook_input.get("cwd") or data.get("cwd")
     files.write_json(path, data)
     return data
+
+
+def names_other_window(data):
+    """Whether the record belongs to another window that still runs. That happens when one session is open in two
+    terminals and the window this hook runs for closes."""
+    return is_alive(data) and chat_process()[0] not in (None, data["pid"])
 
 
 def update(session, **values):
@@ -325,11 +334,16 @@ def listing(max_age=LISTING_SECONDS):
     """The rows of `claude agents --json`, or None when the call failed.
 
     A cached listing answers while it is younger than max_age seconds, so
-    max_age=0 always asks again, as a restart does before each stop.
+    max_age=0 always asks again, as a restart does before each stop. A
+    listing from the future, after the clock moved back, has no known age.
     """
     path = files.state_path(LISTING)
-    cached = files.read_json(path)
-    if isinstance(cached, dict) and time.time() - cached.get("time", 0) < max_age:
+    try:
+        cached = files.read_json(path)
+    except ValueError:  # an empty or cut-off file is no cache, and the new listing replaces it
+        cached = None
+    if isinstance(cached, dict) and isinstance(cached.get("time"), (int, float)) \
+            and 0 <= time.time() - cached["time"] < max_age:
         return cached.get("rows")
     rows, problem = run_listing()
     if problem:

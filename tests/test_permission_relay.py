@@ -991,6 +991,32 @@ def test_only_the_live_coordinator_that_holds_the_lock_gets_dialogs(home, relay)
         assert relay.next("NOBODY") == {"hub": False}
 
 
+def test_a_damaged_relay_file_never_stops_the_relay_or_counts_as_a_yes(home, relay):
+    def damage(text):
+        for name in ("marks.json", "owner.json"):
+            with open(os.path.join(relay.folder, name), "wb") as handle:
+                handle.write(text)
+
+    with given("the relay is on, HUB and WEB run, and WEB waits on a prompt"):
+        relay.on()
+        relay.start("HUB", "WEB")
+        relay.ask("WEB", "Bash", {"command": "make release"})
+        waiting = relay.next()["dialog"]["id"]
+    for text in (b"", b"{", b"[]", b"\xff\xfe"):
+        with when(f"hub's two files hold {text!r}, as after a power cut, and WEB and then HUB ask what waits"):
+            damage(text)
+            other, shown = relay.next("WEB"), relay.next()
+        with then("only HUB gets the dialog, and the prompt still waits for the user"):
+            assert other == {"hub": False}
+            assert shown["hub"] is True and shown["dialog"]["id"] == waiting and shown["waiting"] == 1
+        with when("the files are damaged again, and HUB puts the dialog off"):
+            damage(text)
+            assert relay.pick(waiting, LATER).returncode == 0
+        with then("it stays away and still counts"):
+            hidden = relay.next()
+            assert hidden["dialog"] is None and hidden["waiting"] == 1
+
+
 def test_picks_take_exact_labels_and_later_waits_until_asked_again(home, relay):
     with given("the relay is on, and WEB and DOCS each wait on a prompt"):
         relay.on()

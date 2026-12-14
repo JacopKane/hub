@@ -111,7 +111,7 @@ def test_rows_of_every_kind_stay_open_30_days_and_only_done_drop_and_an_answer_e
             ("deck order", "needs_you", T)]
         assert not any("closed" in task for task in tasks_of(home, "DOCS"))
     with when("DOCS comes back, so its card is on the board again"):
-        chats.start("DOCS", title="DOCS")
+        docs = chats.start("DOCS", title="DOCS", live=True, commands=True)
         shown = columns(home)
     with then("each row shows under its own kind, and the waiting row carries its question and options"):
         assert list(shown) == ["needs_you", "working", "queued", "later", "done", "closed"]
@@ -180,8 +180,10 @@ def test_a_gone_chats_file_stays_while_any_row_is_open_and_goes_7_days_after_its
         assert os.path.exists(ledger_path(home, "API")) and os.path.exists(ledger_path(home, "WEB"))
         assert not os.path.exists(os.path.join(folder, "old.json"))
         assert os.path.exists(os.path.join(folder, "half.json"))
-    with when("API finishes its row on day 8, and the board is read on day 15"):
+    with when("API comes back, finishes its row on day 8 and exits, and the board is read on day 15"):
+        api = chats.start("API", title="API", live=True, commands=True)
         in_chat(home, api, "board", "task", "done", "check the export", "--session", SESSIONS["API"])
+        chats.send("API", "SessionEnd", reason="exit")
         at(home, T + 15 * DAY)
         home.step("board", "--json")
     with then("API's ledger stays, since its last row ended under 7 days ago"):

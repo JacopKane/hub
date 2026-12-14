@@ -386,7 +386,7 @@ def test_with_no_chat_listing_a_user_note_stays_unread_and_the_sender_hears_that
             assert stored(home, note_id)["read_at"] is None
             assert notices(home, SESSIONS["HUB"]) == notices(home, SESSIONS["WEB"]) == []
         with and_("no start text says that no coordinator chat runs"):
-            assert "no coordinator chat is running" not in start
+            assert "no coordinator chat runs in a terminal" not in start
         with when("the listing works again, and HUB opens the note"):
             chats.set_listing(rows)
             in_chat(home, hub, "mail", "read", note_id)
@@ -470,6 +470,132 @@ def test_a_script_sends_a_note_body_from_standard_input(home):
         assert too_long.returncode != 0
         assert part_text(home, "body_too_long.md") in too_long.stderr + too_long.stdout
         assert len(all_notes(home)) == 1
+    with when("it sends output that is not UTF-8, once with --body and once piped in"):
+        as_word = home.run([*command, "--body", "Gr\udcfcn"], check=False)
+        piped = home.run(["sh", "-c", 'printf "Gr\\374n" | "$@"', "sh", *command], check=False)
+    with then("both notes are kept, with a mark in place of the byte that is no text"):
+        assert (as_word.returncode, piped.returncode) == (0, 0), as_word.stderr + piped.stderr
+        assert [stored(home, sent_id(sent.stdout))["body"] for sent in (as_word, piped)] == ["Gr\ufffdn"] * 2
+        assert len(os.listdir(os.path.join(home.state, "mail"))) == len(all_notes(home)) == 3
+
+
+def test_a_note_sent_as_the_start_text_says_keeps_a_quoted_command_as_text(home):
+    chats = Chats(home)
+    try:
+        with given("WEB runs, and its start text says how to leave a note"):
+            home.install()
+            set_clock(home, T)
+            web = chats.start("WEB", title="WEB", live=True, commands=True)
+            chats.set_listing([chats.row("WEB", pid=web.pid)])
+            [command] = re.findall(r"`(python3 -I \S+ mail send [^`]+)`", part_text(home, "how_to_mail.md"))
+        with when("WEB fills it in with a body that holds a command in backticks, a price and an apostrophe"):
+            body = "Don't run `echo RAN` yet, it costs $5."
+            filled = command.replace("<chat name, coordinator or user>", "user").replace("<title>", "Wait")
+            filled = filled.replace("<text>", body.replace("'", "'\\''"))
+            code, out, err = web.run(["env", f"HUB_NOW={T}", "sh", "-c", filled])
+        with then("the note holds the body as written, and the command in it did not run"):
+            assert code == 0, err
+            assert stored(home, sent_id(out))["body"] == body
+    finally:
+        chats.close()
+
+
+def test_a_background_chat_gets_its_notice_once_and_the_users_notes_go_to_chats_in_a_terminal(home):
+    chats = Chats(home)
+    try:
+        with given("HUB and API run in the background, and WEB in a terminal"):
+            home.install()
+            set_clock(home, T)
+            hub, api, web = (chats.start(name, title=name, live=True, commands=True) for name in ("HUB", "API", "WEB"))
+            in_background = [chats.row(chat.name, pid=chat.pid, kind="background") for chat in (hub, api)]
+            terminal = chats.row("WEB", pid=web.pid)
+            chats.set_listing([*in_background, terminal])
+        with when("WEB leaves a note for API and one for the coordinator"):
+            for_api = sent_id(in_chat(home, web, "mail", "send", "API", "Schema changed", "--body", "See main."))
+            for_hub = sent_id(in_chat(home, web, "mail", "send", "coordinator", "Deploy done", "--body", "2.4 is out."))
+        with then("each gets its notice"):
+            assert [notice["text"] for notice in notices(home, SESSIONS["API"])] == [
+                part_text(home, "notice.md", sender="WEB", title="Schema changed", id=for_api)]
+            assert [notice["text"] for notice in notices(home, SESSIONS["HUB"])] == [
+                part_text(home, "notice.md", sender="WEB", title="Deploy done", id=for_hub)]
+        with when("API is open in a terminal too, so the listing shows its session twice, and WEB leaves it a note"):
+            chats.set_listing([*in_background, terminal, chats.row("API", pid=api.pid)])
+            time.sleep(3.1)  # the cached listing answers for three seconds
+            in_chat(home, web, "mail", "send", "API", "Schema is final", "--body", "No more changes.")
+        with then("API gets one notice of it"):
+            assert len(notices(home, SESSIONS["API"])) == 2
+        with when("API runs only in the background again, WEB leaves a note for the user, and HUB opens it and its own"):
+            chats.set_listing([*in_background, terminal])
+            time.sleep(3.1)  # the cached listing answers for three seconds
+            for_user = sent_id(in_chat(home, web, "mail", "send", "user", "Deck is ready", "--body", "Slide 3 is new."))
+            for note_id in (for_user, for_hub):
+                in_chat(home, hub, "mail", "read", note_id)
+        with then("only WEB is told to show the user's note, and it stays unread, since nobody may see HUB's reply"):
+            assert [notice["text"] for notice in notices(home, SESSIONS["WEB"])] == [
+                part_text(home, "notice_no_coordinator.md", sender="WEB", title="Deck is ready", id=for_user)]
+            assert len(notices(home, SESSIONS["HUB"])) == 1 and len(notices(home, SESSIONS["API"])) == 2
+            assert stored(home, for_user)["read_at"] is None
+            assert stored(home, for_hub)["read_by"] == "HUB"
+        with and_("HUB's start text does not count the user's note, and WEB's does"):
+            assert part_text(home, "user_count_one.md") not in hook_in_chat(home, chats, hub, "SessionStart",
+                                                                            source="compact")
+            assert part_text(home, "user_count_one.md") in hook_in_chat(home, chats, web, "SessionStart",
+                                                                        source="compact")
+        with when("WEB opens the user's note"):
+            opened = in_chat(home, web, "mail", "read", for_user)
+        with then("WEB shows it and marks it read"):
+            assert "Slide 3 is new." in opened and "already showed" not in opened
+            assert stored(home, for_user)["read_by"] == "WEB"
+            assert home.errors() == ""
+    finally:
+        chats.close()
+
+
+def test_a_coordinator_in_a_terminal_gets_the_notes_before_one_in_the_background(home):
+    chats = Chats(home)
+    try:
+        with given("two chats named HUB run, one in a terminal and one in the background, and WEB runs"):
+            home.install()
+            set_clock(home, T)
+            hub = chats.start("HUB", title="HUB", live=True, commands=True)
+            background_hub = chats.start("MAIL", title="HUB", live=True, commands=True)
+            web = chats.start("WEB", title="WEB", live=True, commands=True)
+            background_row = chats.row("HUB", pid=background_hub.pid, kind="background", session=background_hub.session)
+            web_row = chats.row("WEB", pid=web.pid)
+            chats.set_listing([background_row, chats.row("HUB", pid=hub.pid), web_row])
+        with when("WEB leaves a note for the coordinator and one for the user, and the background HUB opens both"):
+            for_hub = sent_id(in_chat(home, web, "mail", "send", "coordinator", "Deploy done", "--body", "2.4 is out."))
+            for_user = sent_id(in_chat(home, web, "mail", "send", "user", "Deck is ready", "--body", "Slide 3 is new."))
+            for note_id in (for_hub, for_user):
+                in_chat(home, background_hub, "mail", "read", note_id)
+            start = hook_in_chat(home, chats, background_hub, "SessionStart", source="compact")
+        with then("only the HUB in the terminal was told of them, and both stay unread"):
+            assert [notice["text"] for notice in notices(home, hub.session)] == [
+                part_text(home, "notice.md", sender="WEB", title="Deploy done", id=for_hub),
+                part_text(home, "notice_coordinator.md", sender="WEB", title="Deck is ready", id=for_user)]
+            assert notices(home, background_hub.session) == notices(home, web.session) == []
+            assert [stored(home, note_id)["read_at"] for note_id in (for_hub, for_user)] == [None, None]
+        with and_("the background HUB's start text counts neither"):
+            assert part_text(home, "start_count_one.md") not in start
+            assert part_text(home, "user_count_one.md") not in start
+        with when("the HUB in the terminal opens both"):
+            opened = [in_chat(home, hub, "mail", "read", note_id) for note_id in (for_hub, for_user)]
+        with then("it shows the user's note as new, and both are read"):
+            assert "Slide 3 is new." in opened[1] and "already showed" not in opened[1]
+            assert all(stored(home, note_id)["read_at"] for note_id in (for_hub, for_user))
+        with when("that HUB closes, and WEB leaves the coordinator another note"):
+            hub.end()
+            chats.set_listing([background_row, web_row])
+            time.sleep(3.1)  # the cached listing answers for three seconds
+            later = sent_id(in_chat(home, web, "mail", "send", "coordinator", "Build is red", "--body", "Two fail."))
+            in_chat(home, background_hub, "mail", "read", later)
+        with then("the background HUB gets that one and marks it read"):
+            assert [notice["text"] for notice in notices(home, background_hub.session)] == [
+                part_text(home, "notice.md", sender="WEB", title="Build is red", id=later)]
+            assert stored(home, later)["read_by"] == "HUB"
+            assert home.errors() == ""
+    finally:
+        chats.close()
 
 
 def test_a_script_outside_any_chat_leaves_a_note_for_the_user(home):

@@ -328,6 +328,32 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
         "a login shell": (f"bash -lc 'cd {config} && {commit.replace(chr(39), chr(34))}'", other),
         "a shell with pipefail": (f"/bin/bash -o pipefail -c 'git -C {config} commit -m new'", other),
         "a time limit": (f"timeout -k 5 60 {commit}", config),
+        "timed with an option": (f"time -p {commit}", config),
+        "timed by the program": (f"/usr/bin/time -o spent.txt {commit}", config),
+        "in a timed group": (f"time -p {{ cd {config}; {commit}; }}", other),
+        "in a group after a lone { argument": (f"echo {{ ; {{ cd {config}; {commit}; }}", other),
+        "in a group after a piped one with a lone { argument": (
+            f"{{ cd {other}; echo {{ ; }} | cat; {{ {commit}; }}", config),
+        "in zsh's repeat": (f"repeat 1 {{ {commit}; }}", config),
+        "in zsh's while": (f"while [[ -d x ]] {{ {commit}; }}", config),
+        "in a function": (f"function save {{ {commit}; }}; save", config),
+        "in zsh's group with no ; at its end": (f"{{ {commit} }}", config),
+        "timed": (f"time {commit}", config),
+        "through command": (f"command {commit}", config),
+        "through command with an option": (f"command -p {commit}", config),
+        "with a variable from env": (f"env NAME=value {commit}", config),
+        "with a variable env takes away": (f"/usr/bin/env -u NAME {commit}", config),
+        "with a low priority": (f"nice {commit}", config),
+        "with a given priority": (f"nice -n 10 {commit}", config),
+        "after a cd that nice runs on its own": (f"nice cd {other}; {commit}", config),
+        "after a cd that env runs on its own": (f"env -u NAME cd {other}; {commit}", config),
+        "after a cd that env runs by its path": (f"/usr/bin/env cd {other}; {commit}", config),
+        "after a popd that nice runs on its own": (f"nice popd; {commit}", config),
+        "after a cd behind a variable whose path ends in env": (f"PLACE=/app/env cd {config} && {commit}", other),
+        "with a priority in a time limit": (f"timeout 60 nice -10 git -C {config} commit -m new", other),
+        "under another name": (f"exec -a save {commit}", config),
+        "turned around": (f"! {commit}", config),
+        "through git -C": (f"git -C {config} commit -m new", other),
         "only the added path": ("git add hooks/new_hook.sh && git commit -m 'Add it' -- hooks/new_hook.sh", config),
         "only the added folder": ("cd hooks && git add new_hook.sh && git commit -m 'Add it' .", config),
     }
@@ -346,6 +372,14 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
         "a heredoc for a script file": (f"bash run.sh <<'END'\ncd {config}\n{commit}\nEND", other),
         "a login shell in another repo": (f"bash -lc '{commit.replace(chr(39), chr(34))}'", other),
         "a time limit in another repo": (f"timeout 60 {commit}", other),
+        "after a cd to another repo": (f"cd {other} && git add -A && {commit}", config),
+        "timed in another repo": (f"cd {other} && time -p {commit}", config),
+        "with a priority in another repo": (f"nice -n 10 git -C {other} commit -m new", config),
+        "in a group after a piped one with a lone { argument, in another repo": (
+            f"{{ cd {config}; echo {{ ; }} | cat; {{ {commit}; }}", other),
+        "in a function in another repo": (f"function save {{ {commit}; }}; save", other),
+        "a question where git is": ("command -v git commit", config),
+        "words that only name a commit": (f"echo time -p {commit}; echo {{ {commit}", config),
         "only another path": ("git add notes.txt hooks/new_hook.sh && git commit -m 'Add a note' -- notes.txt", config),
         "the reason in a variable": (
             f'M="Personal-because: it reads my photo folder"; git commit -m "Add it" -m "$M"', config),
@@ -363,10 +397,14 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
         "a variable set after ||": f'true || W={other}; cd "$W"; git commit -m "Add it"',
         "a variable set in an if": f'if false; then\nW={other}\nfi\ngit -C "$W" commit -m "Add it"',
         "a heredoc for a shell with a variable": 'bash <<END\ncd "$FOLDER"\ngit commit -m new\nEND',
+        "env with a folder of its own": f"env -C {config} {commit}",
+        "env with the command in an option": "env -S 'git commit -m new'",
         "an array": f'repos=({config} {other}); cd "$repos"; git commit -m "Add it"',
         "a variable a loop sets": f'for W in a b; do git -C "$W" commit -m "Add it"; done',
         "a message file the call writes": f"echo 'Personal-because: mine' > ~/message.txt && cd {config} "
                                           "&& git commit -F ~/message.txt",
+        "a message file written behind env with a folder": f"cd {config}; env -C . echo 'Personal-because: mine' "
+                                                           "> ~/message.txt; git commit -F ~/message.txt",
         "a message file tee writes": f"echo 'Personal-because: mine' | tee ~/message.txt; cd {config} "
                                      "&& git commit -F ~/message.txt",
     }
@@ -375,3 +413,69 @@ def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same
     with then("each one passes with the unreadable signal"):
         assert results == {name: True for name in unknown}
         assert repos.signals()[before:] == ["unreadable"] * len(unknown) and not home.errors()
+
+
+def test_a_command_too_deep_or_too_long_to_check_may_not_commit_and_a_long_everyday_one_still_passes(home):
+    with given("a maintainer's setup with a staged new hook, and another repo"):
+        home.install()
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+        repos = SetupRepos(home)
+        config, other = repos.second, home.work
+        repos.write(config, "hooks/staged_hook.sh", "echo staged\n")
+        home.git("add", "hooks/staged_hook.sh", cwd=config)
+    commit = "git commit -m 'Add it'"
+
+    def in_heredocs(command, levels):
+        for level in range(levels):
+            command = f"bash <<'END{level}'\n{command}\nEND{level}"
+        return command
+
+    doubling = "A0=0123456789\n" + "".join(f'A{step + 1}="$A{step}$A{step}"\n' for step in range(24))
+    long_script = "A0='echo one; echo two; echo three; '\n" + "".join(
+        f'A{step + 1}="$A{step}$A{step}"\n' for step in range(11))
+    deep = "{ " * 3000 + "ls; " + "} | cat; " * 3000
+    too_much = {
+        "3,000 groups in pipes": deep + commit,
+        "3,000 open subshells": "( ls; " * 3000 + commit,
+        "600 heredocs in each other": in_heredocs(commit, 600),
+        "600 $( ) in each other": "echo " + "$(echo " * 600 + "x" + ")" * 600 + f"; {commit}",
+        "20,000 commands": "ls\n" * 20000 + commit,
+        "a variable that doubles 24 times": doubling + commit,
+        "a push": deep + "git push origin HEAD:main",
+        "a commit with quotes in its name": deep + "git 'comm'it -m x",
+        "a pull request over two lines": deep + "gh pr \\\n  create --fill",
+        "a script of 6,000 commands that runs 400 times": long_script + 'bash -c "$A11"\n' * 400 + commit,
+    }
+    with when("a chat commits or pushes in a command that is nested too deep or is too long for the guard"):
+        results = {name: repos.checked(command, config) for name, command in too_much.items()}
+    with then("each one is refused, and the text says to run git in a call of its own"):
+        assert {name: result.refused and "in a call of its own" in result.reason
+                and '"turn off the setup guard"' in result.reason
+                for name, result in results.items()} == {name: True for name in too_much}
+        assert repos.signals() == ["refused"] * len(too_much) and not home.errors()
+    with and_("in another repo the same shape is refused too, and the commit alone then lands"):
+        SetupRepos.write(other, "notes.txt", "x\n")
+        home.git("add", "notes.txt", cwd=other)
+        assert repos.checked(too_much["600 heredocs in each other"], other).refused
+        assert repos.chat_runs(commit, other).ran and repos.subjects(other, "-1") == ["Add it"]
+
+    before = len(repos.signals())
+    with when("a command as deep only reads the history"):
+        result = repos.checked(in_heredocs("git log -1", 600), config)
+    with then("it passes with the unreadable signal"):
+        assert result.ran and repos.signals()[before:] == ["unreadable"] and not home.errors()
+
+    script = "".join(f"if [ -f file{number} ]; then\n  echo {number} | cat\nfi\n" for number in range(500))
+    message = "".join(f"Line {number} says what changed, for $5 or `less`.\n" for number in range(3000))
+    everyday = {
+        "a long script": script + commit,
+        "a long message": f"git commit -F - <<'EOF'\n{message}EOF",
+        "20 heredocs in each other": in_heredocs(commit, 20),
+        "20 groups in pipes": "{ " * 20 + "ls; " + "} | cat; " * 20 + commit,
+    }
+    with when("a long script, a long message or a few levels commit in another repo"):
+        results = {name: repos.checked(command, other).ran for name, command in everyday.items()}
+    with then("each one passes with no signal"):
+        assert results == {name: True for name in everyday} and len(repos.signals()) == before + 1
+    with and_("in the config repo the guard still reads them, and names the hook"):
+        assert all("hooks/staged_hook.sh" in repos.checked(command, config).reason for command in everyday.values())

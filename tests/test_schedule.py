@@ -13,6 +13,7 @@ reads. The schedule draws no band line and sends no notification of its own.
 """
 import calendar
 import fcntl
+import glob
 import importlib
 import json
 import os
@@ -528,9 +529,36 @@ def test_a_job_follows_its_chat_when_it_is_renamed_or_runs_in_the_background(hom
     with when("a chat adds a job for a chat that runs in the background"):
         chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("API", pid=api.pid, kind="background")])
         added(home, hub, "API check", "API", MONDAYS, "Check the API.")
-    with then("the job names that chat's session"):
+    with then("the job names that chat's session, and the job that went to it by name still names its own chat"):
         assert {event["title"]: event["session"] for event in events(home)} == {
             "Daily check": web.session, "API check": api.session}
+
+
+def test_a_daily_job_runs_once_on_the_night_the_clocks_go_back(home, chats):
+    with given("WEB has an approved job for 2:30 each night, in a time zone where 2:30 comes twice on 31 October 2027"):
+        hub, _ = started(home, chats, "WEB")
+        home.env["TZ"] = "Europe/Paris"
+        at(home, "2027-10-30T10:00:00Z")
+        nightly = added(home, hub, "Night check", "WEB", "30 2 * * *", "Check the shop orders.")
+
+    def sent_at(*stamps):
+        """The runs sent at these times, each time by a take in a process of its own."""
+        runs = []
+        for stamp in stamps:
+            at(home, stamp)
+            for send in take(home, hub.session)["sends"]:
+                runs.append(send["fire"])
+                finished(home, send["fire"])
+        return runs
+
+    with when("the coordinator takes before, at and after both 2:30s of that night"):
+        runs = sent_at("2027-10-31T00:29:50Z", "2027-10-31T00:30:10Z", "2027-10-31T00:30:40Z",
+                       "2027-10-31T01:29:50Z", "2027-10-31T01:30:10Z", "2027-10-31T01:30:40Z", "2027-10-31T09:00:00Z")
+    with then("the job runs once, at the first 2:30"):
+        assert runs == [f"{nightly}-202710310030"]
+    with and_("it runs once the next night, when 2:30 comes once"):
+        assert sent_at("2027-11-01T00:30:10Z", "2027-11-01T01:30:10Z", "2027-11-01T01:30:40Z") == \
+            [f"{nightly}-202711010130"]
 
 
 def test_a_take_killed_halfway_loses_no_run_and_runs_no_slot_twice(home, chats):
@@ -771,7 +799,9 @@ def test_a_chat_that_ran_in_the_background_comes_back_once_for_its_job(home, cha
         with when("the next day the listing no longer has its ended row, so hub sends flags and Claude Code starts a copy"):
             second, sends = due_at("2026-12-09T09:04:10Z")
         with then("hub finds the copy by the id Claude Code printed, and the copy gets the job"):
-            assert len(launches()) == 2 and "--permission-mode" in launches()[1]
+            assert len(launches()) == 2 and launches()[1] == [
+                "--bg", "--resume", DOCS_SESSION, "-n", "DOCS", "--effort", "high", "--permission-mode", "auto",
+                "--model", "claude-opus-4-5"]
             [copy] = running_docs()
             assert copy != DOCS_SESSION and [send["session"] for send in sends] == [copy]
             assert (fire(home, second)["reopened"], fire(home, second)["reopened_pid"]) == (True, dummy.pid)
@@ -781,6 +811,82 @@ def test_a_chat_that_ran_in_the_background_comes_back_once_for_its_job(home, cha
         with then("the job follows the copy, and nothing new starts"):
             assert [send["session"] for send in sends] == [copy] == [job["session"] for job in events(home)]
             assert len(launches()) == 2 and running_docs() == [copy]
+        with when("somebody resumes DOCS by its old session while the copy runs"):
+            again = home.step("chats", "resume", DOCS_SESSION).stdout
+        with then("hub finds the copy and starts nothing"):
+            assert "DOCS already runs. Send it the work" in again and f"with the session {copy}." in again
+            assert len(launches()) == 2 and running_docs() == [copy]
+        with when("a job that still names the old session is due while the copy runs"):
+            [job] = events(home)
+            with open(state_file(home, "schedule", "events", job["id"] + ".json"), "w") as handle:
+                json.dump(dict(job, session=DOCS_SESSION), handle)
+            fourth, sends = due_at("2026-12-11T09:04:10Z", chats.row("DOCS", pid=dummy.pid, session=copy,
+                                                                    kind="background"))
+        with then("the copy gets the job and stays open after it, since this run did not start it"):
+            assert [send["session"] for send in sends] == [copy] == [job["session"] for job in events(home)]
+            assert len(launches()) == 2 and fire(home, fourth)["reopened"] is False
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_a_background_chat_of_the_same_name_in_another_folder_never_takes_the_job(home, chats):
+    with given("DOCS has ended in the background, and another DOCS runs in the background in another folder"):
+        hub, _ = started(home, chats)
+        home.env["HUB_CHATS_RESUME_WAIT"] = "3"
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        added(home, hub, "Docs check", "DOCS", DAILY, "Check the docs.")
+        saved_options(home, DOCS_SESSION, json.dumps({"respawnFlags": ["--effort", "high"]}))
+        dummy = subprocess.Popen(["sleep", "600"])
+        stranger = "00000000-0000-4000-8000-0000000000e9"
+        chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("DOCS", session=DOCS_SESSION, kind="background"),
+                           dict(chats.row("DOCS", pid=dummy.pid, session=stranger, kind="background"),
+                                cwd=home.root)], background=[("DOCS", DOCS_SESSION, dummy.pid)])
+    try:
+        with when("the job of DOCS is due"):
+            at(home, "2026-12-08T09:04:10Z")
+            take(home, hub.session)
+            [job] = fires(home)
+            wait_for(lambda: fire(home, job)["state"] != "resuming")
+            sends = take(home, hub.session)["sends"]
+        with then("DOCS itself comes back and gets it, and the job stays with DOCS"):
+            assert [send["session"] for send in sends] == [DOCS_SESSION] == [each["session"] for each in events(home)]
+            assert fire(home, job)["reopened"] is True
+        with when("both have ended, the other DOCS a minute ago, and the job is due again"):
+            finished(home, job)
+            at(home, "2026-12-09T09:04:10Z")
+            seed_closed_chat(home, "DOCS", stranger, home.root, 60)
+            chats.set_listing([chats.row("HUB", pid=hub.pid)])
+            launches = chats.listing_file + ".launches"
+            if os.path.exists(launches):
+                os.unlink(launches)
+            take(home, hub.session)
+            launched = wait_for(lambda: os.path.exists(launches) and open(launches).read())
+        with then("hub reopens the job's own DOCS, not the newer one of the other folder"):
+            assert DOCS_SESSION in launched and stranger not in launched
+            assert [each["session"] for each in events(home)] == [DOCS_SESSION]
+        with when("the other DOCS is open in a terminal the next day, and the job's own DOCS is closed"):
+            at(home, "2026-12-10T09:04:10Z")
+            chats.set_listing([chats.row("HUB", pid=hub.pid),
+                               dict(chats.row("DOCS", pid=dummy.pid, session=stranger), cwd=home.root)])
+            sends = take(home, hub.session)["sends"]
+        with then("the open chat does this one run, and the job still belongs to its own DOCS"):
+            assert [send["session"] for send in sends] == [stranger]
+            assert [each["session"] for each in events(home)] == [DOCS_SESSION]
+        with when("the transcript of the job's own DOCS is gone, and the other DOCS is closed too"):
+            finished(home, sends[0]["fire"])
+            [transcript] = glob.glob(os.path.join(home.root, ".claude", "projects", "*", DOCS_SESSION + ".jsonl"))
+            os.unlink(transcript)
+            at(home, "2026-12-11T09:04:10Z")
+            chats.set_listing([chats.row("HUB", pid=hub.pid)])
+            take(home, hub.session)
+            newest = max(fires(home))
+            wait_for(lambda: fire(home, newest)["state"] != "resuming")
+        with then("the run says that its chat was not found, the other DOCS is not opened, and the job still "
+                  "belongs to its own DOCS"):
+            assert (fire(home, newest)["state"], fire(home, newest)["reason"]) == ("unreachable", "not_found")
+            assert stranger not in open(launches).read()
+            assert [each["session"] for each in events(home)] == [DOCS_SESSION]
     finally:
         dummy.terminate()
         dummy.wait(timeout=10)
@@ -830,7 +936,7 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
             wait_for(lambda: fire(home, job)["state"] != "resuming")
             [send] = take(home, hub.session)["sends"]
         with then("a copy starts in auto mode with the tool limit, and gets the job"):
-            assert flags_sent() == ["--disallowedTools", "WebFetch", "--permission-mode", "auto", *model]
+            assert flags_sent() == ["-n", "DOCS", "--disallowedTools", "WebFetch", "--permission-mode", "auto", *model]
             assert send["session"] != DOCS_SESSION
         with when("the job ends"):
             unknown_flag = "DOCS is back as a copy without --deny-network, which hub does not know."
@@ -845,9 +951,9 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
             unreadable = resumed_with("{")
             resumed_with(json.dumps({"respawnFlags": [
                 "--dangerously-skip-permissions", "--deny-network", "made-up-host", "--new-key", "-made-up-key"]}))
-        with then("each comes back in auto mode, without them"):
-            assert asked == [["--permission-mode", "auto", *model]] * 4
-            assert unreadable == ["--permission-mode", "auto", *model]
+        with then("each comes back in auto mode, without them, and under its name"):
+            assert asked == [["-n", "DOCS", "--permission-mode", "auto", *model]] * 4
+            assert unreadable == ["-n", "DOCS", "--permission-mode", "auto", *model]
         with and_("hub says what a copy lost, and nothing when it lost nothing"):
             assert lost == [[]] * 4 + [
                 ["DOCS is back as a copy. hub could not read its saved options, so any tool limit it had is gone."],
@@ -866,7 +972,7 @@ def test_a_background_chat_never_wakes_with_permissions_hub_may_not_give(home, c
                 handle.write(text.replace('"permissionMode": "auto"', '"permissionMode": "bypassPermissions"'))
             bypassed = resumed_with(json.dumps({"respawnFlags": ["--dangerously-skip-permissions"]}))
         with then("it comes back in the default mode"):
-            assert bypassed == ["--permission-mode", "default", *model]
+            assert bypassed == ["-n", "DOCS", "--permission-mode", "default", *model]
     finally:
         dummy.terminate()
         dummy.wait(timeout=10)
@@ -1048,6 +1154,163 @@ def test_missed_slots_run_once_when_recent_are_skipped_when_old_and_wait_for_the
         assert alarm["check"] == {"fire": f"{daily}-202612170904"}
 
 
+def test_a_run_that_could_not_go_out_in_time_is_checked_again_and_one_take_sends_a_job_once(home, chats):
+    with given("WEB runs, with a Monday report that has a deadline, an undated daily read and a check every 30 minutes"):
+        hub, others = started(home, chats, "WEB")
+        rows = [chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=others["WEB"].pid)]
+        report = added(home, hub, "Monday report", "WEB", MONDAYS, "Send the Monday report.", "--deadline", "before 9:30")
+        at(home, "2026-12-14T07:46:00Z")  # every slot before the Monday report's is left out
+        often = added(home, hub, "Shop check", "WEB", "*/30 * * * *", "Check the shop orders.")
+    with when("the report goes out at 8:47 and is refused, and the machine then sleeps 8 hours"):
+        at(home, "2026-12-14T07:47:10Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused")
+        at(home, "2026-12-14T15:47:10Z")
+        sends = take(home, hub.session)["sends"]
+    with then("the late report waits for the owner, told once, and only the undated check goes out"):
+        assert send["fire"] == f"{report}-202612140747"
+        assert [each["fire"] for each in sends] == [f"{often}-202612141530"]
+        finished(home, sends[0]["fire"])
+        assert fire(home, send["fire"])["state"] == "decision"
+        [note] = notes_to_coordinator(home)
+        assert "missed the job Monday report for WEB at Mon 14 Dec 08:47" in note["body"]
+    with and_("the owner's yes sends it again, and a lease that ran out in another long sleep asks once more"):
+        tool_call(home, "schedule", "decide", send["fire"], "run")
+        [again] = take(home, hub.session)["sends"]
+        assert (again["fire"], again["attempt"]) == (send["fire"], 2)
+        at(home, "2026-12-14T17:50:00Z")
+        assert [each["fire"] for each in take(home, hub.session)["sends"]] == [f"{often}-202612141730"]
+        assert fire(home, send["fire"])["state"] == "decision"
+        tool_call(home, "schedule", "decide", send["fire"], "skip")
+        finished(home, f"{often}-202612141730")
+    with when("the chat listing fails at four slots of the check in a row and then works"):
+        chats.set_listing(rows, exit_code=1)
+        for stamp in ("18:00:05", "18:30:05", "19:00:05", "19:30:05"):
+            at(home, f"2026-12-14T{stamp}Z")
+            assert take(home, hub.session) == EMPTY_TAKE
+        chats.set_listing(rows)
+        sends = take(home, hub.session)["sends"]
+    with then("one take sends the check once, for its newest slot, and the older ones are skipped with no alarm"):
+        assert [each["fire"] for each in sends] == [f"{often}-202612141930"]
+        older = [fire(home, f"{often}-20261214{slot}") for slot in ("1800", "1830", "1900")]
+        assert {(record["state"], record["reason"]) for record in older} == {("skipped", "folded")}
+        assert alarms(home) == []
+        finished(home, sends[0]["fire"])
+        tool_call(home, "schedule", "remove", often)
+    with when("an undated daily read is claimed on time, and the listing fails for 13 hours"):
+        daily = added(home, hub, "Daily read", "WEB", DAILY, "Read the new followers.")
+        chats.set_listing(rows, exit_code=1)
+        at(home, "2026-12-15T09:04:10Z")
+        take(home, hub.session)
+        chats.set_listing(rows)
+        at(home, "2026-12-15T22:04:20Z")
+        sends = take(home, hub.session)["sends"]
+    with then("it is skipped and told like any run over 12 hours late"):
+        assert sends == []
+        record = fire(home, f"{daily}-202612150904")
+        assert (record["state"], record["reason"]) == ("skipped", "late")
+        assert "by more than 12 hours, so it was skipped." in alarm_of(home, "skipped")[0]["text"]
+
+
+def test_a_job_goes_on_in_the_newest_closed_chat_of_its_name(home, chats):
+    with given("DOCS ran in the background, has ended and has an approved job, and the user closed a fresh DOCS since"):
+        hub, _ = started(home, chats)
+        seed_closed_chat(home, "DOCS", DOCS_SESSION, home.work, 3600)
+        home.env["HUB_CHATS_RESUME_WAIT"] = "60"
+        added(home, hub, "Docs check", "DOCS", "*/30 * * * *", "Check the docs.")
+        at(home, "2026-12-07T19:30:10Z")
+        seed_closed_chat(home, "DOCS", GUIDE_SESSION, home.work, 60)
+        chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("DOCS", session=DOCS_SESSION, kind="background")])
+        dummy = subprocess.Popen(["sleep", "600"])
+    try:
+        with when("the slot comes"):
+            assert take(home, hub.session) == EMPTY_TAKE
+            [fire_id] = list(fires(home))
+            launches = wait_for(lambda: os.path.exists(chats.listing_file + ".launches")
+                                and open(chats.listing_file + ".launches").read())
+        with then("hub reopens the fresh DOCS, and the job holds it from now on"):
+            assert GUIDE_SESSION in launches and DOCS_SESSION not in launches
+            assert [event["session"] for event in events(home)] == [GUIDE_SESSION]
+        with when("the machine sleeps an hour before DOCS shows, and the coordinator takes right after it wakes"):
+            at(home, "2026-12-07T20:31:00Z")
+            home.env["HUB_TEST_SLEPT"] = "3600"
+            woken = take(home, hub.session)
+            waiting = fire(home, fire_id)["state"]
+            chats.set_listing([chats.row("HUB", pid=hub.pid),
+                               chats.row("DOCS", pid=dummy.pid, session=GUIDE_SESSION, kind="background")])
+            wait_for(lambda: fire(home, fire_id)["state"] != "resuming")
+            sends = take(home, hub.session)["sends"]
+        with then("the sleep is no waiting time, the owner is asked nothing, and one run goes out for both slots"):
+            assert woken == EMPTY_TAKE and waiting == "resuming"
+            assert notes_to_coordinator(home) == []
+            [newest] = sends
+            assert newest["session"] == GUIDE_SESSION and newest["fire"].endswith("-202612072030")
+            assert (fire(home, fire_id)["state"], fire(home, fire_id)["reason"]) == ("skipped", "folded")
+        with and_("the run that went out holds the chat hub reopened, so hub can close it afterwards"):
+            record = fire(home, newest["fire"])
+            assert (record["reopened"], record["reopened_pid"]) == (True, dummy.pid)
+            finished(home, newest["fire"])
+            assert take(home, hub.session) == EMPTY_TAKE
+        with when("DOCS is closed, and a worker finds it back only after the take gave up on it"):
+            chats.set_listing([chats.row("HUB", pid=hub.pid)])
+            at(home, "2026-12-07T21:00:10Z")
+            assert take(home, hub.session) == EMPTY_TAKE
+            slow_id = max(fires(home))
+            at(home, "2026-12-07T21:04:00Z")
+            take(home, hub.session)
+            gave_up = (fire(home, slow_id)["state"], fire(home, slow_id)["reason"])
+            chats.set_listing([chats.row("HUB", pid=hub.pid),
+                               chats.row("DOCS", pid=dummy.pid, session=GUIDE_SESSION, kind="background")])
+            wait_for(lambda: fire(home, slow_id)["state"] == "live")
+            sends = take(home, hub.session)["sends"]
+        with then("the run still goes out once"):
+            assert gave_up == ("unreachable", "never_showed")
+            assert [send["fire"] for send in sends] == [slow_id]
+            finished(home, slow_id)
+            assert take(home, hub.session) == EMPTY_TAKE
+            assert alarm_of(home, "unreachable") == []
+    finally:
+        dummy.terminate()
+        dummy.wait(timeout=10)
+
+
+def test_a_closed_chat_is_found_by_any_name_and_the_start_line_counts_only_jobs_that_run(home, chats):
+    with given("two chats with no Latin letter in their name closed yesterday, and 11 other chats closed since"):
+        hub, others = started(home, chats, "INSTA")
+        for number, name in enumerate(["\u0437\u0430\u043a\u0430\u0437\u044b", "\U0001f6d2",
+                                       *(f"C{count}" for count in range(11))]):
+            seed_closed_chat(home, name, f"00000000-0000-4000-8000-0000000001{number:02d}", home.work,
+                             86400 if number < 2 else 3600)
+    with when("a chat adds a job for each of them, and the owner picks Add"):
+        orders = added(home, hub, "Orders check", "\u0437\u0430\u043a\u0430\u0437\u044b", MONDAYS, "Check the orders.")
+        cart = added(home, hub, "Cart check", "\U0001f6d2", MONDAYS, "Check the cart.")
+    with then("each job holds its chat"):
+        assert {event["id"]: event["session"][-2:] for event in events(home)} == {orders: "00", cart: "01"}
+    with when("INSTA's daily read went out, then that job is removed, the cart check is paused and HUB starts again"):
+        daily = added(home, hub, "Daily read", "INSTA", DAILY, "Read the new followers.")
+        at(home, "2026-12-08T09:04:10Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+        before = chats.start("HUB", title="HUB").context
+        tool_call(home, "schedule", "remove", daily)
+        tool_call(home, "schedule", "pause", cart)
+        after = chats.start("HUB", title="HUB").context
+    with then("the start line counts the run only while its job is there, and only the jobs that run"):
+        assert "holds 3 jobs for other chats. The next runs at Wed 9 Dec 10:04, and 1 runs are not finished" in before
+        assert "holds 1 jobs for other chats. The next runs at Mon 14 Dec 08:47, and 0 runs are not finished" in after
+    with when("the last job is paused too"):
+        tool_call(home, "schedule", "pause", orders)
+    with then("the start line names no next run"):
+        assert "hub's schedule holds" not in chats.start("HUB", title="HUB").context
+    with and_("a run that never got its done mark stops counting when its warning has ended"):
+        schedule = schedule_module()
+        slot = utc("2026-12-08T09:04:00Z")
+        event = {"id": "daily-0001"}
+        runs = {state: schedule.new_fire(event, slot, state, slot) for state in ("delivered", "unreachable", "done")}
+        assert [run["state"] for run in schedule.unfinished_runs(runs, [event], slot + 3600)] == ["delivered", "unreachable"]
+        assert [run["state"] for run in schedule.unfinished_runs(runs, [event], slot + 2 * 86400)] == ["unreachable"]
+
+
 def test_a_paused_job_sends_nothing_and_a_resumed_one_never_runs_the_slots_it_slept_through(home, chats):
     with given("INSTA runs with the approved daily read, on Monday evening"):
         hub, others = started(home, chats, "INSTA")
@@ -1161,8 +1424,8 @@ def test_a_broken_job_file_or_runs_line_never_stops_the_schedule_or_hides_the_ot
                            "bare-0003.json": '{"id": "bare-0003", "proposed": true}'}.items():
             with open(os.path.join(folder, name), "w") as handle:
                 handle.write(text)
-        with open(state_file(home, "schedule", "fires.jsonl"), "a") as handle:
-            handle.write('{"id": "orphan-202612080904"}\n{"id": "half-written", "eve')
+        with open(state_file(home, "schedule", "fires.jsonl"), "ab") as handle:  # cut in the middle of one letter
+            handle.write('{"id": "orphan-202612080904"}\n{"id": "half-written", "line": "gr\u00fc'.encode()[:-1])
     with when("the coordinator takes, the list is read and INSTA runs its start mark"):
         answer = home.step_from_mod("schedule", "take", "--session", hub.session, "--json", check=False)
         listing = tool_call(home, "schedule", "list", check=False)

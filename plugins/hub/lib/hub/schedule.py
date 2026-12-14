@@ -26,7 +26,7 @@ FOLDER = "schedule"
 LEASE = 120  # seconds a handed-out attempt belongs to the coordinator that took it
 RETRY = 60  # seconds a refused send waits before the next attempt
 RESUME_LIMIT = 180  # seconds a closed chat has to show in the listing after its resume started
-DATED_GRACE = 300  # seconds a job with a date or a deadline may be late and still run on its own
+DATED_GRACE = 300  # seconds a job with a date or a deadline may wait to be claimed, and then to go out, on its own
 CATCH_UP_HOURS = 12  # a missed slot later than this is skipped; option coordinator.schedule.catch_up_hours
 START_WITHIN = 600  # seconds a sent job has to run its start mark before the not started warning
 DONE_WITHIN_MINUTES = 120  # minutes a started job has to run its done mark before the not done error
@@ -43,6 +43,7 @@ ALARM_PREFIX = "schedule:"
 PRE_START = ("claimed", "live", "resuming", "taken", "delivered", "waiting")
 FINISHED = ("done", "skipped")
 UNSENT = ("claimed", "live", "resuming", "waiting", "unreachable", "decision")  # pause skips these
+REOPENED_FIELDS = ("reopened", "reopened_pid", "resuming_since", "session", "lost")  # the chat hub reopened for a run
 EVENT_FIELDS = ("id", "title", "target", "work", "cron")
 FIRE_FIELDS = ("id", "event", "slot", "state", "attempt", "claimed_at")
 TEXT_DIR = os.path.join(files.PARTS_DIR, "coordinator", "text")
@@ -93,10 +94,9 @@ def day_matches(cron, date):
 
 
 def local_epoch(date, hour, minute, zone):
-    found = clock.zone(zone)
-    if found is not None:
-        return datetime.datetime(date.year, date.month, date.day, hour, minute, tzinfo=found).timestamp()
-    return time.mktime((date.year, date.month, date.day, hour, minute, 0, 0, 0, -1))
+    """The time in epoch seconds. An hour that comes twice when the clocks go back always means its first one, since
+    time.mktime may name the second one in another process and a job would run twice."""
+    return datetime.datetime(date.year, date.month, date.day, hour, minute, tzinfo=clock.zone(zone)).timestamp()
 
 
 def slots_after(cron, after, zone=""):
@@ -219,9 +219,9 @@ def is_fire(record):
 
 def read_fire_lines():
     """The fire records, one per line. A line that is not JSON or lacks a fire's fields, such as one cut off by a
-    crash, is left out, so it never hides the other runs."""
+    crash, is left out, so it never hides the other runs. The cut may fall inside one letter."""
     try:
-        with open(fires_path(), encoding="utf-8") as handle:
+        with open(fires_path(), encoding="utf-8", errors="replace") as handle:
             return list(filter(is_fire, (parsed(line) for line in handle if line.strip())))
     except FileNotFoundError:
         return []
@@ -239,10 +239,17 @@ def compacted(fires, now):
     return [record for record in fires.values() if now - record.get("slot", now) <= KEEP_DAYS * 86400]
 
 
+def ends_in_cut_line():
+    try:
+        with open(fires_path(), "rb") as handle:
+            return handle.read()[-1:] not in (b"", b"\n")
+    except FileNotFoundError:
+        return False
+
+
 def save_fires(changed, now):
     """Append the changed fire records, and rewrite the file once it passes COMPACT_LINES lines."""
-    text = files.read_text(fires_path()) or ""
-    if text and not text.endswith("\n"):
+    if ends_in_cut_line():
         files.append_text(fires_path(), "\n")  # a line cut off by a crash stays on its own
     for record in changed:
         files.append_line(fires_path(), record)
@@ -334,9 +341,14 @@ def held_for_pause(fire, now):
     return dict(fire, state="skipped", reason="paused", skipped_at=now) if fire["state"] in UNSENT else fire
 
 
-def resume_expired(fire, now):
-    """A resuming fire past RESUME_LIMIT becomes unreachable, because its chat never showed."""
-    if fire["state"] == "resuming" and now - (fire.get("resuming_since") or now) > RESUME_LIMIT:
+def resume_expired(fire, now, awake):
+    """A resuming fire past RESUME_LIMIT becomes unreachable, because its chat never showed.
+
+    awake is clock.awake(), so the time the machine slept does not count. After a reboot that clock starts again, and
+    the wall clock counts."""
+    since = fire.get("resuming_awake")
+    waited = now - (fire.get("resuming_since") or now) if since is None or awake < since else awake - since
+    if fire["state"] == "resuming" and waited > RESUME_LIMIT:
         return dict(fire, state="unreachable", reason="never_showed", noted=False)
     return fire
 
@@ -345,6 +357,45 @@ def ready_to_hand_out(fire, now):
     state = fire["state"]
     return state in ("claimed", "live") or (state == "waiting" and (fire.get("next_try") or 0) <= now) or \
         (state == "taken" and ((fire.get("lease") or {}).get("until") or 0) <= now)
+
+
+def folded(runs, now):
+    """One job's runs that have not gone out, oldest first, with all but the newest skipped, as a claim folds missed
+    slots. The newest takes over the chat hub reopened for an older one, so hub still closes it after the job."""
+    *older, newest = sorted(runs, key=lambda fire: fire["slot"])
+    for fire in older:
+        if fire.get("reopened"):
+            newest = dict(newest, **{name: fire[name] for name in REOPENED_FIELDS if name in fire})
+    return [*(dict(fire, state="skipped", reason="folded", skipped_at=now) for fire in older), newest]
+
+
+def late_to_hand_out(fire, event, now, catch_up_hours):
+    """The claimed run as it is, or as claimed() would have it when it waited too long to go out since its claim or
+    since the owner chose to run it, such as while the machine slept or the chat listing failed."""
+    waited = now - fire["claimed_at"]
+    if event.get("deadline") and waited > DATED_GRACE:
+        return dict(fire, state="decision", noted=False)
+    if waited > catch_up_hours * 3600:
+        return dict(fire, state="skipped", reason="late", skipped_at=now)
+    return fire
+
+
+def ready_runs(fires, events, now, catch_up_hours):
+    """The fires with each job's waiting runs folded into one and checked for lateness again, and the ones to hand out.
+
+    A job whose chat still reopens for one run waits, so its next run does not go out beside that one."""
+    jobs = {}
+    for fire in fires.values():
+        if fire["event"] in events and not events[fire["event"]].get("paused") and \
+                (fire["state"] in ("resuming", "waiting") or ready_to_hand_out(fire, now)):
+            jobs.setdefault(fire["event"], []).append(fire)
+    checked = []
+    for event_id, runs in jobs.items():
+        if not any(fire["state"] == "resuming" for fire in runs):
+            *older, newest = folded(runs, now)
+            checked += [*older, late_to_hand_out(newest, events[event_id], now, catch_up_hours)]
+    return dict(fires, **{fire["id"]: fire for fire in checked}), \
+        [fire for fire in checked if ready_to_hand_out(fire, now)]
 
 
 def handed_out(fire, event, session, caller, now):
@@ -414,11 +465,11 @@ def worker_result(code, error_text, output=""):
 
     The chat counts as reopened by hub only when that resume launched it, not when it already ran. A resume that
     started nothing because a restart ran or the chat listing failed is tried again at the next take. When Claude
-    Code started a copy of the chat, the fire goes on with the copy's session, and with the line that says which
-    saved options the copy lost."""
+    Code started a copy of the chat, or an earlier copy still runs, the fire goes on with the copy's session. It also
+    keeps the line that says which saved options the chat lost."""
     if code == 0:
-        copied = re.search(r"as a copy with the session ([\w-]+)", output)
-        lost = re.search(r"^.+ is back as a copy(?: without |\. ).+$", output, re.MULTILINE)
+        copied = re.search(r"(?:as a copy|It runs) with the session ([\w-]+)", output)
+        lost = re.search(r"^.+ is back(?: as a copy)?(?: without |\. hub ).+$", output, re.MULTILINE)
         return dict({"state": "live", "reopened": " is back. Send it the work" in output},
                     **({"session": copied.group(1)} if copied else {}), **({"lost": lost.group()} if lost else {}))
     if "A restart or shutdown runs now" in error_text or "could not read the chat listing" in error_text:
@@ -430,6 +481,14 @@ def worker_result(code, error_text, output=""):
 
 def open_fires(fires):
     return [fire for fire in fires.values() if fire["state"] not in FINISHED]
+
+
+def unfinished_runs(fires, events, now):
+    """The open runs that can still end: runs of a job that exists, until their warnings end, and for as long as the
+    owner's answer is open."""
+    known = {event["id"] for event in events}
+    return [fire for fire in open_fires(fires) if fire["event"] in known and
+            (fire["state"] in ("unreachable", "decision") or now - fire["claimed_at"] <= ALARM_DAYS * 86400)]
 
 
 def next_run(events, now, zone=""):

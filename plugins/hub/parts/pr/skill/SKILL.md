@@ -139,7 +139,7 @@ Run the user's writing skill on the title, the body and every commit message bef
 <!-- hub:section pr.instructions.utc_commits -->
 ## Commit dates in UTC
 
-In a public repo, commit with `TZ=UTC git commit`, because the offset in a commit's date shows the user's time zone. An amend keeps the old author date, so use `TZ=UTC git commit --amend --date=now`.
+In a public repo, commit with `TZ=UTC git commit`, because the offset in a commit's date shows the user's time zone. An amend keeps the old author date, so use `TZ=UTC git commit --amend --date=now`. Put `TZ=UTC` before every other git command that writes commits too, such as `git rebase`, also with `--continue`, `git cherry-pick`, `git revert`, `git merge`, `git pull` and `git am`. Without it they write the offset again, even into a commit that had none.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.drafts -->
@@ -166,6 +166,7 @@ When a PR adds, renames or removes an env key, a secret, a flag default or an in
 Before you run the steps the user ordered, run `{{step}} pr-night`. It prints JSON with `held`, `line`, `time_zone` and `until`.
 
 - When `held` is true, show `line` and run none of the steps. Run them with the user's first message after `until`, or at once when the user says "send it now".
+- When `line` says that hub can not read the quiet hours, show it and ask before you run the steps.
 - When steps waited and `held` is false, show `line`, read the PR's comments and reviews again, since they may have changed overnight, and then run the steps.
 <!-- hub:end -->
 

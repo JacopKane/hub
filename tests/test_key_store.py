@@ -1053,7 +1053,8 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
         with and_("store-key does not claim that it stored a key"):
             code, shown = store(home, "another made up key", "OTHER_KEY")
             assert code == 1 and "could not check" in shown
-            assert reason in shown or home.system.name == "macOS"  # there the key is only missing after the write
+            assert reason in shown or mode != "locked" and home.system.name == "macOS"  # there the write just fails
+            assert "is not in the" not in shown and "store-key OTHER_KEY If" not in shown
             assert "Stored OTHER_KEY" not in shown and "OTHER_KEY" not in home.state_file("key-names.json")["keys"]
         with and_("it still sees that the first key is there, so it does not ask for a new one to put over it"):
             again = Terminal(home, [program(home, "store-key"), NAME])
@@ -1092,6 +1093,60 @@ def test_a_command_never_starts_when_its_key_can_not_be_read(home):
         assert result.returncode == 125 and f"no `{home.system.tool}` command" in result.stderr and not os.path.exists(ran)
         terminal = Terminal(home, [program(home, "store-key"), NAME])
         assert terminal.end() == 1 and f"no `{home.system.tool}` command" in terminal.shown
+
+
+def test_a_damaged_list_of_key_names_is_kept_aside_and_the_next_store_or_removal_writes_a_good_one(home):
+    path = os.path.join(home.state, "key-names.json")
+    with given("two stored keys"):
+        home.install()
+        for name in (NAME, "MAPS_API_KEY"):
+            assert store(home, KEY, name)[0] == 0
+    good = home.state_file("key-names.json")["keys"]
+
+    def damage(text):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def copies():
+        return sorted(name for name in os.listdir(home.state) if name.startswith("key-names.json.broken-"))
+
+    one_bad_entry = json.dumps({"keys": {**good, "X": {}}})
+    for number, text in enumerate(("", "{", '{"keys": []}', one_bad_entry)):
+        with when(f"the list holds {text[:12]!r}, and a chat asks for it"):
+            damage(text)
+            before, shown = copies(), home.step("key", "list", check=False)
+        with then("the good names are there, or the answer says how the list comes back"):
+            if text == one_bad_entry:
+                assert NAME in shown.stdout and "MAPS_API_KEY" in shown.stdout
+            else:
+                assert shown.returncode == 1 and "The next key you store" in shown.stderr
+        with when("the user stores one more key"):
+            new = f"OTHER_KEY_{number}"
+            code, printed = store(home, KEY, new)
+        with then("it is stored and listed, the old list is kept, and one line says what that means for the others"):
+            assert code == 0 and f"Stored {new}" in printed and "was damaged" in printed
+            listed = home.state_file("key-names.json")["keys"]
+            assert set(listed) == ({new, *good} if text == one_bad_entry else {new})
+            kept = [name for name in copies() if name not in before]
+            assert len(kept) == 1 and all(name in printed for name in kept)
+            for name in kept:
+                with open(os.path.join(home.state, name), encoding="utf-8") as handle:
+                    assert handle.read() == text
+            assert with_key(home, [NAME], ["true"]).returncode == 0
+    with when("the list is damaged, and the user removes a key in their own Terminal"):
+        damage("{")
+        terminal = Terminal(home, [sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"), "key", "remove", NAME])
+    with then("the key goes, the answer says the list was damaged, and the list works again"):
+        assert terminal.end() == 0 and f"Removed {NAME}" in terminal.shown and "was damaged" in terminal.shown
+        assert home.state_file("key-names.json") == {"keys": {}} and f"claude-hub/{NAME}" not in items(home)
+    with when("hub may not read the list, and the user stores a key"):
+        damage("{")
+        os.chmod(path, 0o000)
+        before = copies()
+        code, printed = store(home, KEY, "LAST_KEY")
+        os.chmod(path, 0o600)
+    with then("hub leaves the file alone and says that the name is not on it"):
+        assert code == 1 and "could not add its name" in printed and copies() == before
 
 
 @pytest.mark.parametrize("home", ["Linux"], indirect=True)

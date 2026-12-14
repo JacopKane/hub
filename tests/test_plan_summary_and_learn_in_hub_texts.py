@@ -102,8 +102,8 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
                        "Keep that line until a fix for it is merged"):
             assert phrase in first, phrase
     with and_("the second one about the same thing counts as learn this, and the user merges or closes the draft"):
-        for phrase in ('as "learn this"', "Tell the user which two corrections matched", "one draft pull request",
-                       "no personal detail", "the user merges or closes"):
+        for phrase in ('as "learn this"', "Tell the user which two corrections matched before the fix is pushed",
+                       "one draft pull request", "no personal detail", "the user merges or closes"):
             assert phrase in second and phrase not in first, phrase
     with and_("a topic chat is told to send the summary with a big question"):
         assert TOPIC_LINE in section(shipped, TOPIC)
