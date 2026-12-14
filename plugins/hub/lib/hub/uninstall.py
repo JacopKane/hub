@@ -127,6 +127,7 @@ def remove_plugins(lines):
 def restore_keys(lines):
     from . import keys, self_update
     keys.restore_all(lines)
+    lines += keys.record_problems()
     self_update.restore(lines)
 
 
@@ -162,8 +163,8 @@ def give_back_held(lines):
 
 
 def kept_names():
-    from . import tree as tree_module
-    names = {HELD, MARK}
+    from . import keys, tree as tree_module
+    names = {HELD, MARK, *map(os.path.basename, keys.damaged_records())}
     try:
         tree = tree_module.load(files.PARTS_DIR)
     except tree_module.TreeError:

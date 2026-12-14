@@ -18,6 +18,7 @@ nothing.
 
 The clock is HUB_NOW when it is set, so tests pass a fixed time.
 """
+import contextlib
 import functools
 import json
 import os
@@ -54,6 +55,8 @@ LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": 
 DONE_HOURS = 24
 WAITING_KEYS = ("question", "header", "options", "kind", "asked", "until", "answer", "pick", "by")
 LEDGER_DAYS = 7
+COPIES_KEPT = 3  # the newest copies of a broken ledger always stay
+COPIES_DAYS = 30
 TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
@@ -458,16 +461,19 @@ def write_ledger(session, tasks, changed=None):
 def put_aside(path):
     """Keep a ledger file that holds no JSON object under another name, since the next write would replace it.
     Returns that name, or None when the file is fine or missing."""
-    try:
-        if isinstance(files.read_json(path, missing={}), dict):
-            return None
-    except ValueError:
-        pass
-    except OSError:
-        return None
-    aside = f"{path}.broken-{int(now())}"
-    os.replace(path, aside)
+    aside = files.set_aside_damaged(path, lambda data: isinstance(data, dict), now())
+    if aside:
+        drop_old_copies(path)
     return aside
+
+
+def drop_old_copies(path):
+    """Delete the set aside copies of a ledger that are older than 30 days, but never one of the newest three."""
+    oldest = now() - COPIES_DAYS * 86400
+    for copy in files.set_aside_copies(path)[:-COPIES_KEPT]:
+        if int(copy.rpartition("-")[2]) < oldest:
+            with contextlib.suppress(OSError):
+                os.unlink(copy)
 
 
 def ledger_name(data):

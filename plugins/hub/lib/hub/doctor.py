@@ -71,6 +71,7 @@ def warnings(cwd=None):
                      f"{clash['skipped']} and your agent stays as it is.")
     for key, unread in sorted(keys.unreadable().items()):
         found.append(keys.unreadable_line(key, unread))
+    found.extend(keys.record_problems())
     if profile.problem():
         found.append(profile.problem())
     if tuner.band_problem():

@@ -403,10 +403,10 @@ def test_a_damaged_line_or_a_failing_step_costs_no_tuner_notice(home):
         decide(home, "tuner_picks_more.json")
         change = [line for line in home.history() if line.get("by") == "tuner"][0]
         undo = f'Say "undo {change["id"]}"'
-    with and_("the signal log holds one line that was cut off and two that are no signal, then made-up warnings for "
+    with and_("the signal log holds one line that was cut off and four that are no signal, then made-up warnings for "
               "scout, which the tuner may change"):
         with open(os.path.join(home.state, "signals.jsonl"), "a") as handle:
-            handle.write('{"flag": "demo_ga\n[]\n"text"\n')
+            handle.write('{"flag": "demo_ga\n[]\n"text"\n{"flag": "scout", "signal": "warned"}\n{"flag": [], "time": 3}\n')
         seed_signals(home, "scout")
     with when("a chat starts while the look at the waiting lines fails"):
         tuner = os.path.join(home.plugin, "lib", "hub", "tuner.py")
@@ -430,6 +430,40 @@ def test_a_damaged_line_or_a_failing_step_costs_no_tuner_notice(home):
     with then("the line shows, and the rules read past the damaged lines and find the next change, with no error"):
         assert undo in started.output["systemMessage"]
         assert [candidate["flag"] for candidate in pending(home)] == ["scout"]
+
+
+def test_a_notice_that_always_fails_and_damaged_tuner_files_stop_no_other_notice_and_no_later_change(home):
+    notices = os.path.join(home.state, "tuner", "notices.json")
+    with given("a tuner change whose line waits for the next chat, on a machine where the status band is off"):
+        on_day(home, 1)
+        set_up(home)
+        dash_check_on_by_setup(home)
+        home.step("off", "status_band")
+        seed_signals(home, "demo_gate.dashes")
+        session_start(home)
+        decide(home, "tuner_picks_more.json")
+        change = [line for line in home.history() if line.get("by") == "tuner"][0]
+    with and_("an older line before it, whose change lost its value in the history"):
+        with open(os.path.join(home.state, "history.jsonl"), "a") as handle:
+            handle.write(json.dumps({"id": "lost", "flag": "demo_gate.dashes", "scope": "user"}) + "\n")
+        waiting = json.load(open(notices))
+        waiting["claude_code"].insert(0, {"id": "lost", "text": "an older change"})
+        home.write_json(notices, waiting)
+    with when("a chat starts"):
+        started = session_start(home)
+    with then("the tuner's line shows, and nothing waits any more"):
+        assert f'Say "undo {change["id"]}"' in started.output["systemMessage"]
+        assert "claude_code" not in json.load(open(notices)) and home.errors() == ""
+    for content in ("[1", "[]", '{"claude_code": 3, "candidates": [4], "time": 5, "signals": "many"}'):
+        with when(f"the tuner's own files hold {content}, and the next chat starts"):
+            for name in ("notices.json", "pending.json", "last-run.json"):
+                with open(os.path.join(home.state, "tuner", name), "w") as handle:
+                    handle.write(content)
+            seed_signals(home, "scout")
+            session_start(home)
+        with then("the rules find the next change, with no error"):
+            assert [candidate["flag"] for candidate in pending(home)] == ["scout"]
+            assert home.errors() == ""
 
 
 def test_a_band_record_hub_can_not_use_stops_no_tuner_stays_as_it_is_and_the_doctor_names_it(home):

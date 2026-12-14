@@ -18,7 +18,9 @@ git commit, git push and gh pr create in the call:
   has the line. Files the upstream branch already carries do not count.
 
 A command the reader can not follow for sure passes, with the check's
-unreadable signal. So does any error, which goes to errors.log.
+unreadable signal. So does any error, which goes to errors.log. A variable set
+where the shell may not get to, such as after || or in an if, still counts with
+its value, and the call gets the signal too.
 """
 import collections
 import fnmatch
@@ -50,6 +52,10 @@ PREFIX_WORDS = frozenset(["{", "}", "!", "if", "then", "else", "elif", "do", "wh
                           "exec", "nohup", "builtin"])
 TIME_LIMITS = frozenset(["timeout", "gtimeout"])
 SHELLS = frozenset(["sh", "bash", "zsh", "dash"])
+# The words that start and end a group or a body.
+BODY_STARTS = frozenset(["{", "if", "while", "until", "for", "select", "repeat", "case"])
+BODY_ENDS = frozenset(["}", "fi", "done", "esac"])
+VARIABLE_USE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 COMMIT_VALUE_OPTIONS = {"--message": "message", "--file": "file", "--trailer": "trailer",
                         "--reuse-message": "unknown", "--reedit-message": "unknown", "--template": "unknown",
                         "--pathspec-from-file": "unreadable", "--author": "skip", "--date": "skip",
@@ -77,16 +83,37 @@ def read_segments(text, start=0, closing=False, variables=None):
     segments, pending, depth, index = [], [], 0, start
     shells, after_pipe = [], False  # the open ( ), each by the index of its sign
     current = new_segment()
+    braces, unsure, chained, after_and = [], set(), set(), False
 
-    def close(pipe=False):
-        nonlocal current, after_pipe
+    def close(pipe=False, sign=""):
+        """Ends a simple command at a sign. unsure holds the variables set where the shell may not get to, such as
+        after && or in an if. After a && b, b's variables are sure until that && list ends."""
+        nonlocal current, after_pipe, after_and
         if current["words"]:
+            first = current["words"][0].raw
+            braces.extend((word, len(segments), len(shells)) for word in opening_words(current["words"]))
+            names = {word.raw.partition("=")[0] for word in current["words"] if ASSIGNMENT.match(word.raw)}
+            current["unsure"] = any(name in unsure for word in current["words"]
+                                    for name in VARIABLE_USE.findall(word.raw))
+            if after_and == "||" or braces:
+                unsure.update(names)
+            elif after_and == "&&":
+                chained.update(names)
             piped = (pipe or after_pipe) and current["words"][0].raw != "{"
             current["shells"] = [*shells, *([index] if piped else [])]
             segments.append(current)
             note_variables(current["words"], variables, len(current["shells"]) + abs(depth))
+            if first in BODY_ENDS and braces:
+                opened, start_segment, level = braces.pop()
+                if opened == "{" and first == "}" and pipe:  # the whole group runs in a shell of its own
+                    for segment in segments[start_segment:]:
+                        segment["shells"].insert(level, index)
             after_pipe = False
         after_pipe = after_pipe or pipe
+        if sign != "&&" and (sign or current["words"]):  # a line break right after && ends nothing
+            unsure.update(chained)
+            chained.clear()
+        after_and = sign if sign or current["words"] else after_and
         current = new_segment()
 
     while index < len(text):
@@ -117,8 +144,11 @@ def read_segments(text, start=0, closing=False, variables=None):
             after_pipe = False
             index += 1
         elif char == "|":
-            close(pipe=not text.startswith("||", index))
+            close(pipe=not text.startswith("||", index), sign="||" if text.startswith("||", index) else after_and)
             index += 2 if text.startswith("||", index) else 1
+        elif text.startswith("&&", index):
+            close(sign="&&")
+            index += 2
         elif char == ";" or (char == "&" and not text.startswith("&>", index)):
             close()
             index += 1
@@ -137,7 +167,20 @@ def read_segments(text, start=0, closing=False, variables=None):
 
 def new_segment():
     """One simple command. shells names the ( ) and the pipe it runs in, since a cd in there ends with them."""
-    return {"words": [], "stdin": None, "writes": [], "shells": []}
+    return {"words": [], "stdin": None, "stdin_raw": "", "writes": [], "shells": [], "unsure": False}
+
+
+def opening_words(words):
+    """The {, if, for and so on that a simple command holds, also behind words such as then, time -p or function f.
+    A { counts anywhere, since a missed one would let its } end the group around it."""
+    found, starts = [], True  # starts says whether a command can begin at the word
+    for word in words:
+        if word.raw == "{" and not starts and found and found[-1] != "{":
+            found[-1] = "{"  # zsh's repeat 3 { ls; } ends with the } and has no done
+        elif word.raw == "{" or (starts and word.raw in BODY_STARTS):
+            found.append(word.raw)
+        starts = word.raw == "{" or (starts and (word.raw in PREFIX_WORDS or word.raw.startswith("-")))
+    return found
 
 
 def note_variables(words, variables, depth):
@@ -178,6 +221,7 @@ def read_redirection(text, index, segment, pending, variables):
         pending.append((target.value, operator.group() == "<<-", quoted, segment))
     elif operator.group() == "<<<":
         segment["stdin"] = None if target.value is None else target.value + "\n"
+        segment["stdin_raw"] = target.raw
     elif operator.group() in ("<", "<>", "<&"):
         segment["stdin"] = None
     elif operator.group() != ">&":
@@ -201,6 +245,7 @@ def read_heredoc_bodies(text, index, pending):
             lines.append(line)
         body = "".join(line + "\n" for line in lines)
         segment["stdin"] = None if not quoted and ("$" in body or "`" in body) else body
+        segment["stdin_raw"] = body
     return index
 
 
@@ -362,8 +407,9 @@ def moved_folder(folder, arguments):
 
 def steps_of(segments, folder):
     """The git steps of a command, in order: dicts with kind add, commit, push or unreadable."""
-    steps, shells, outside, written = [], [], [], set()
+    steps, shells, outside, written, unsure_folder = [], [], [], set(), False
     for segment in segments:
+        found = len(steps)
         while shells != segment["shells"][:len(shells)]:
             shells.pop()
             folder = outside.pop()
@@ -384,10 +430,13 @@ def steps_of(segments, folder):
             continue
         if name in ("cd", "pushd"):
             folder = moved_folder(folder, words[1:])
+            unsure_folder = unsure_folder or segment["unsure"]
         elif name == "popd":
             folder = None
         elif name is not None and os.path.basename(name) in SHELLS and script_of(words) is not None:
             steps += shell_steps(script_of(words), folder)
+        elif name is not None and os.path.basename(name) in SHELLS and reads_stdin(words):
+            steps += shell_steps(Word(segment["stdin"], segment["stdin_raw"]), folder)
         elif name is not None and os.path.basename(name) == "git":
             steps += [{**step, "written": before} for step in git_steps(words[1:], folder, segment["stdin"])]
         elif name is not None and os.path.basename(name) == "gh":
@@ -396,6 +445,8 @@ def steps_of(segments, folder):
                              else {"kind": "unreadable"})
         elif name is None and MENTIONS_GIT.search(words[0].raw):
             steps.append({"kind": "unreadable"})
+        if len(steps) > found and (segment["unsure"] or unsure_folder):
+            steps.append({"kind": "unreadable"})  # the steps before it still count with the value the call gave
     return steps
 
 
@@ -415,6 +466,17 @@ def script_of(words):
             return words[index + 1] if index + 1 < len(words) else None
         index += 2 if option.endswith("o") and not option.startswith("--") else 1
     return None
+
+
+def reads_stdin(words):
+    """Whether sh takes its commands from stdin, as in bash <<EOF, bash -s x or bash -. It does with no script file."""
+    index = 1
+    while index < len(words) and (words[index].value or "").startswith("-"):
+        option = words[index].value
+        if option == "-" or ("s" in option and not option.startswith("--")):
+            return True
+        index += 2 if option.endswith("o") and not option.startswith("--") else 1
+    return index >= len(words)
 
 
 def shell_steps(script, folder):

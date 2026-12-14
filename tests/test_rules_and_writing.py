@@ -456,6 +456,30 @@ OLD_LINK_CHECK_FLAGS = {"link_check": {"by": "model", "value": "on"},
                         "link_check.local_paths.folders": {"by": "user", "value": ["Sites", "Notes"]}}
 
 
+def test_a_damaged_record_of_the_users_earlier_settings_is_kept_and_named_until_the_user_deletes_it(home):
+    record = os.path.join(home.state, "keys.json")
+    with given("hub turned Remote Control on over the user's false, and its record of that lost its end"):
+        write_claude_settings(home, {REMOTE_KEY: False}, indent=2)
+        install_printing(home)
+        run_setup(home)
+        broken = read(record)[:-4]
+        assert REMOTE_KEY in broken
+        with open(record, "w") as handle:
+            handle.write(broken)
+    with when("hub applies its settings"):
+        assert f"hub could not read {record}," in home.step("doctor", check=False).stdout
+        home.step("apply")
+    with then("the damaged record is kept under another name, and the doctor names it"):
+        [name] = [name for name in os.listdir(home.state) if name.startswith("keys.json.broken-")]
+        aside = os.path.join(home.state, name)
+        assert read(aside) == broken and home.state_file("keys.json")["keys"]
+        assert f"hub could not read {aside}," in home.step("doctor", check=False).stdout
+    with when("the user uninstalls hub"):
+        printed = home.step("uninstall").stdout
+    with then("uninstall leaves that file and says where it is"):
+        assert read(aside) == broken and f"hub could not read {aside}," in printed
+
+
 def test_an_install_that_ran_the_link_check_loads_clean_and_a_reply_with_bare_references_ends(home):
     with given("a settings file that still sets the link check and its children, beside a flag of a part that ships"):
         home.install()

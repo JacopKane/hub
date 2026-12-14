@@ -546,8 +546,9 @@ REFERENCE_LINES = [
     "UTF-8 and SHA-256 are not tickets.", "colour: #123456 stays.", "[#5](https://github.com/acme/app/pull/5)",
     "https://github.com/acme/app/pull/6", "`#8` in code", "a&#9;b", "Plain words only.", "issue #10 and #11",
     "The fix is in #5395.", "The notes are in `~/notes/fix.md` and ./run.sh.", "See shot.png and Desktop/a.pdf.",
+    "The choice is kept in `~/.config/app/profile.json`, under names that start with `hub-`.",
 ]
-# The lines above that name a bare PR, issue or ticket, or a path that starts with ~/ or ./.
+# The lines above that name a bare PR, issue or ticket, or a path outside backticks that starts with ~/ or ./.
 FLAGGED_LINES = {0, 1, 2, 3, 11, 12, 13}
 
 
