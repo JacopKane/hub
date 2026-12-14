@@ -76,7 +76,7 @@ def handle(event, hook_input, flags, answer):
         away.mark_active(prompt=False)
     elif event == "UserPromptSubmit":
         prompt = hook_input.get("prompt")
-        if not isinstance(prompt, str) or not prompts.typed(prompt):
+        if not isinstance(prompt, str) or not prompts.from_user(hook_input):
             return
         if not flags.runs(f"{PART}.release_on_return"):
             away.mark_active(prompt=True)

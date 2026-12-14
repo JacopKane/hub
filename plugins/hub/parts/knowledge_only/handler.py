@@ -30,7 +30,7 @@ def starts_with_marker(prompt, markers):
 
 
 def shared_only(prompt, markers):
-    if not prompts.typed(prompt) or prompt.lstrip().startswith("/"):
+    if prompt.lstrip().startswith("/"):
         return False
     if starts_with_marker(prompt, markers):
         return True
@@ -47,7 +47,7 @@ def handle(event, hook_input, flags, answer):
     if event != "UserPromptSubmit" or not flags.runs(f"{PART}.detect_shared_material"):
         return
     prompt = hook_input.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
+    if not isinstance(prompt, str) or not prompt.strip() or not prompts.from_user(hook_input):
         return
     if not shared_only(prompt, flags.value(f"{PART}.detect_shared_material.markers")):
         return

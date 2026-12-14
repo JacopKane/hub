@@ -708,7 +708,8 @@ def answer_match(hook_input, flags, answer):
     """Match the user's own typed prompt to the waiting rows. It never blocks the prompt, and an error, such as
     a broken ledger or a busy lock, leaves the lines out."""
     prompt = hook_input.get("prompt")
-    if not flags.runs(f"{PART}.answer_match") or not isinstance(prompt, str) or not prompts.typed(prompt):
+    if not flags.runs(f"{PART}.answer_match") or not isinstance(prompt, str) \
+            or not prompts.from_user(hook_input):
         return
     try:
         with board.tasks_locked():
@@ -813,7 +814,8 @@ def idle_prompt(hook_input, flags, answer, remind):
     busy = busy_chats(flags) if remind and rows is not None else set()
 
     def change(state):
-        new_state = idle_chats.begin_prompt(state, prompt, rows, now, typed=prompts.typed(prompt), busy=busy)
+        new_state = idle_chats.begin_prompt(state, prompt, rows, now,
+                                            typed=prompts.from_user(hook_input), busy=busy)
         if rows is None or not remind:
             return new_state, []
         staying = staying_chats(new_state, now)

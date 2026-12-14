@@ -425,7 +425,7 @@ def compaction_event(event, hook_input, flags, answer):
     name = os.path.join(LOOP_STATE, state_file(session)[len(STATE) + 1:])
     now = clock.epoch()
     if event == "UserPromptSubmit":
-        if prompts.typed(hook_input.get("prompt")):
+        if prompts.from_user(hook_input):
             remove_state(name)
         return
     with files.locked(os.path.join(LOOP_STATE, "state.lock")):

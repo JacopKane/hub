@@ -13,7 +13,9 @@ logged. In auto mode, a SendMessage or Agent call that a part rewrote is
 refused instead, unless another part already refused it. An event with no
 running handler exits at once with no output, except for notices kept for the
 chat (chat_notices). Those go at its next SessionStart or UserPromptSubmit,
-whichever parts run.
+whichever parts run. At a reply end it notes the chat's scheduled prompts, and
+it marks such a prompt when it comes, so no part takes it for the user's words
+(scheduled_prompts).
 
 A second run of the same tool call (the same session, event and call id), as
 when two copies of the plugin load, waits for the first, returns its stored
@@ -38,7 +40,7 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import chat_notices, files, resolve, signals, uninstall  # noqa: E402
+from hub import chat_notices, files, prompts, resolve, signals, uninstall  # noqa: E402
 
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
@@ -278,6 +280,21 @@ def with_handover(result, notices):
     return result
 
 
+def with_schedule(event, hook_input):
+    """The hook input, with the mark of a scheduled prompt at UserPromptSubmit. At Stop the schedule is noted."""
+    if event not in ("Stop", "UserPromptSubmit"):
+        return hook_input
+    from hub import scheduled_prompts  # only these two events need it, so dispatch itself stays light
+    try:
+        if event == "Stop":
+            scheduled_prompts.note(hook_input)
+            return hook_input
+        return dict(hook_input, **{prompts.SCHEDULED: scheduled_prompts.arrives(hook_input)})
+    except Exception:  # noqa: BLE001  the parts still answer, and the prompt counts as typed, as without a schedule
+        log_error()
+        return hook_input
+
+
 def run(event, hook_input, tool="claude_code"):
     """The neutral answer for one event, or None when no handler runs or hub was uninstalled.
 
@@ -291,6 +308,7 @@ def run(event, hook_input, tool="claude_code"):
     session = hook_input.get("session_id")
     notices = marked = ""
     if tool == "claude_code" and not hook_input.get("agent_id"):
+        hook_input = with_schedule(event, hook_input)
         if event in chat_notices.EVENTS:
             notices = chat_notices.take(session)
         elif event == "Stop" and not hook_input.get("stop_hook_active"):
