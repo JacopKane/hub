@@ -41,6 +41,8 @@
      "cost": "start text", "does": "A weak result runs again one tier up, never on the same tier."},
     {"id": "check_claims", "kind": "instruction", "default": "on", "text": "text/check_claims.md",
      "cost": "start text", "does": "A cheaper agent's claim is checked before anything is built on it."},
+    {"id": "test_log", "kind": "instruction", "default": "on", "text": "text/test_log.md",
+     "cost": "start text", "does": "A test result counts only with the path of its test log."},
     {"id": "public_needs_yes", "kind": "instruction", "default": "on", "text": "text/public_needs_yes.md",
      "cost": "start text", "does": "An agent sends back anything public as the exact text, for the user to decide."},
     {"id": "risky_steps", "kind": "instruction", "default": "on", "text": "text/risky_steps.md",

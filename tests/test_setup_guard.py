@@ -283,3 +283,70 @@ def test_the_guard_costs_nothing_until_a_maintainer_sets_hub_repo_and_only_git_c
     with then("it passes, the marker is back to the coordinator alone, and Python does not start again"):
         assert result.ran and tool_marker(home, "Bash") == ["coordinator"]
         assert repos.group.python_starts() == 1 and repos.signals() == []
+
+
+def test_the_guard_follows_variables_subshells_pipes_and_paths_and_lets_the_same_shapes_pass_in_another_repo(home):
+    with given("a maintainer's setup with a new hook that is not staged, a staged one, and another repo"):
+        home.install()
+        home.step("set", "setup_guard.hub_repo", "example/hub")
+        repos = SetupRepos(home)
+        config, other = repos.second, home.work
+        repos.write(config, "hooks/staged_hook.sh", "echo staged\n")
+        home.git("add", "hooks/staged_hook.sh", cwd=config)
+        repos.write(config, "hooks/new_hook.sh", "echo new\n")
+        with open(os.path.join(home.root, "message.txt"), "w") as handle:
+            handle.write("An old message")
+        in_home = os.path.relpath(config, home.root)
+    commit = "git commit -m 'Add it'"
+    refused = {
+        "a variable": (f'W={config}; git -C "$W" commit -m "Add it"', other),
+        "an exported variable and a path under it": (f"export W={repos.config}/..\ncd ${{W}}/second && {commit}", other),
+        "$HOME": (f'cd "$HOME/{in_home}" && {commit}', other),
+        "a variable with a ~": (f"W=~/{in_home}; cd $W && {commit}", other),
+        "after a cd in a subshell": (f"(cd {other} && ls); {commit}", config),
+        "inside a subshell": (f"(cd {config} && {commit})", other),
+        "after a cd in a pipe": (f"cd {other} | cat; {commit}", config),
+        "into a pipe": (f"cd {config} && {commit} | tail -5", other),
+        "a login shell": (f"bash -lc 'cd {config} && {commit.replace(chr(39), chr(34))}'", other),
+        "a shell with pipefail": (f"/bin/bash -o pipefail -c 'git -C {config} commit -m new'", other),
+        "a time limit": (f"timeout -k 5 60 {commit}", config),
+        "only the added path": ("git add hooks/new_hook.sh && git commit -m 'Add it' -- hooks/new_hook.sh", config),
+        "only the added folder": ("cd hooks && git add new_hook.sh && git commit -m 'Add it' .", config),
+    }
+    with when("a chat commits the hook in each shape the guard can follow"):
+        results = {name: repos.checked(command, folder).refused for name, (command, folder) in refused.items()}
+    with then("each one is refused"):
+        assert results == {name: True for name in refused} and set(repos.signals()) == {"refused"}
+
+    repos.write(config, "notes.txt", "x\n")
+    passing = {
+        "a variable for another repo": (f'W={other}; git -C "$W" commit -m "Add it"', config),
+        "after a cd in a subshell": (f"(cd {config} && ls); {commit}", other),
+        "after a cd in a pipe": (f"cd {config} | cat; {commit}", other),
+        "a login shell in another repo": (f"bash -lc '{commit.replace(chr(39), chr(34))}'", other),
+        "a time limit in another repo": (f"timeout 60 {commit}", other),
+        "only another path": ("git add notes.txt hooks/new_hook.sh && git commit -m 'Add a note' -- notes.txt", config),
+        "the reason in a variable": (
+            f'M="Personal-because: it reads my photo folder"; git commit -m "Add it" -m "$M"', config),
+    }
+    with when("the same shapes commit somewhere else, or only another path, or with a reason"):
+        before = len(repos.signals())
+        results = {name: repos.checked(command, folder).ran for name, (command, folder) in passing.items()}
+    with then("each one passes with no signal"):
+        assert results == {name: True for name in passing} and len(repos.signals()) == before
+
+    unknown = {
+        "a variable set twice": f'W={other}; W={config}; git -C "$W" commit -m "Add it"',
+        "a variable set in a subshell": f'(W={config}); git -C "$W" commit -m "Add it"',
+        "an array": f'repos=({config} {other}); cd "$repos"; git commit -m "Add it"',
+        "a variable a loop sets": f'for W in a b; do git -C "$W" commit -m "Add it"; done',
+        "a message file the call writes": f"echo 'Personal-because: mine' > ~/message.txt && cd {config} "
+                                          "&& git commit -F ~/message.txt",
+        "a message file tee writes": f"echo 'Personal-because: mine' | tee ~/message.txt; cd {config} "
+                                     "&& git commit -F ~/message.txt",
+    }
+    with when("the folder or the message is only known while the call runs"):
+        results = {name: repos.checked(command, other).ran for name, command in unknown.items()}
+    with then("each one passes with the unreadable signal"):
+        assert results == {name: True for name in unknown}
+        assert repos.signals()[before:] == ["unreadable"] * len(unknown) and not home.errors()

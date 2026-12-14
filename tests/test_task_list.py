@@ -770,6 +770,55 @@ def test_session_end_closes_the_chats_questions_waits_and_timers_as_gone(tasks_o
         assert {(task["state"], task["outcome"]) for task in listed(home)} == {("done", "gone")}
 
 
+def test_a_timer_listed_again_after_the_chat_is_resumed_is_held_again(tasks_on):
+    home = tasks_on
+    with given("a chat with a one-shot and a recurring timer, which ends, so both close as gone"):
+        stop = payload(home, "Stop.session_crons.json")
+        send(home, stop)
+        end = dict(stop, hook_event_name="SessionEnd", reason="other")
+        for field in ("background_tasks", "session_crons", "stop_hook_active", "last_assistant_message"):
+            end.pop(field)
+        send(home, end)
+        assert {(task["state"], task["outcome"]) for task in listed(home)} == {("done", "gone")}
+    with when("the chat is resumed and its next Stop lists the same timers"):
+        send(home, stop)
+    with then("both are held again"):
+        assert {key: (task["state"], task["outcome"], task["ended"]) for key, task in by_key(home).items()} == {
+            "cron-0b127d7d": ("held", None, None), "cron-a5b221a9": ("held", None, None)}
+    with when("the recurring timer is deleted, and one more Stop still lists it"):
+        send(home, dict(stop, session_crons=stop["session_crons"][:1]))
+        send(home, stop)
+    with then("it stays done stopped, since only a timer closed as gone opens again"):
+        task = by_key(home)["cron-a5b221a9"]
+        assert (task["state"], task["outcome"]) == ("done", "stopped")
+
+
+def test_half_an_emoji_in_a_command_and_a_line_separator_in_a_notice_stop_no_task(tasks_on):
+    home = tasks_on
+    with when("Claude Code asks to run a command that was cut in the middle of an emoji"):
+        ask = payload(home, "PermissionRequest.Bash.allowed.json")
+        ask["tool_input"] = dict(ask["tool_input"], command="echo \ud83d")
+        send(home, ask)
+    with then("the question needs you, with no error"):
+        (task,) = listed(home)
+        assert task["state"] == "waiting_on_you"
+    with when("the command runs"):
+        ran = payload(home, "PostToolUse.Bash.allowed.json")
+        send(home, dict(ran, tool_input=ask["tool_input"]))
+    with then("the question is done ok"):
+        assert [(task["state"], task["outcome"]) for task in listed(home)] == [("done", "ok")]
+    with given("a running background agent"):
+        launch = payload(home, "PostToolUse.Agent.background.json")
+        send(home, launch)
+    with when("its notice reaches only the transcript, with a U+2028 line separator written as itself"):
+        text = notice(home, "a2a7db315f2641a17", "completed")["prompt"] + "\u2028more"
+        line = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text}}
+        with open(launch["transcript_path"], "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+    with then("the list reads the whole line and shows the agent done ok"):
+        assert by_key(home)["a2a7db315f2641a17"]["outcome"] == "ok"
+
+
 def test_a_subagent_stop_closes_a_shell_that_subagent_started_once_it_is_no_longer_listed(tasks_on):
     home = tasks_on
     with given("a subagent starts a background shell"):

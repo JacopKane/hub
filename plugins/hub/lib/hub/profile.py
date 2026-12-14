@@ -14,6 +14,10 @@ the machines.
 user_background is the one fact about the person, their field and experience,
 so questions fit them. Setup takes it from the user's own rules, or asks. It
 reaches each chat's start text (see slots.py), and no log holds it.
+
+A file that does not parse, or holds JSON that is no object, reads as an empty
+profile, so it stops no hook. The doctor names it, and hub never writes over
+it, so the user can fix it.
 """
 import copy
 
@@ -31,11 +35,27 @@ class ProfileError(ValueError):
 
 
 def read():
-    data = files.read_json(files.profile_path(), {}) or {}
-    return data if isinstance(data, dict) else {}
+    try:
+        return files.read_object(files.profile_path())
+    except (OSError, ValueError):
+        return {}
+
+
+def problem():
+    """One line that says why hub can not use the profile file and what to do, or "" when it can."""
+    path = files.profile_path()
+    try:
+        files.read_object(path)
+    except (OSError, ValueError) as error:
+        return (f"hub could not read {path} ({error}), so it uses no facts from it and does not change it. "
+                "Fix the file, or delete it and say \"set hub up again\".")
+    return ""
 
 
 def write(data):
+    unread = problem()
+    if unread:
+        raise ProfileError(unread)
     files.write_json(files.profile_path(), dict(data, version=VERSION))
 
 

@@ -33,7 +33,7 @@ import socket
 import time
 
 from . import alarms, apply, board as board_module, changes as changes_module, doctor, files, history, mail, phone_names
-from . import resolve, sessions, slots, tree as tree_module, tuner
+from . import resolve, self_update, sessions, slots, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
 STRIP_UPDATES = 3  # more than this many flags an update switched or added share one line
@@ -139,6 +139,8 @@ def strip(keep_minutes, now=None, away_since=None):
                  "time": line.get("time"),
                  "place": place,
                  "text": change_text(line), "reason": line.get("reason", ""), "buttons": []}
+        if line.get("flag") == self_update.PART and entry["reason"] == self_update.OVER_FALSE:
+            entry["reason"] = ""  # a note for undo, and not why the user turned it on
         if "undoes" in line:
             entry["undoes"] = line["undoes"]
         # When the flag changed since, the line stays but has no undo. An undo would overwrite the newer value.

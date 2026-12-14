@@ -79,7 +79,7 @@ def user_texts(transcript):
             continue
         if isinstance(content, str):
             if prompts.typed(content):
-                texts.append(content)
+                texts.append(prompts.typed_part(content))
             continue
         if not isinstance(content, list):
             continue
@@ -94,5 +94,5 @@ def user_texts(transcript):
         typed = "".join(item.get("text", "") for item in content if isinstance(item, dict)
                         and item.get("type") == "text" and isinstance(item.get("text"), str))
         if typed and prompts.typed(typed):
-            texts.append(typed)
+            texts.append(prompts.typed_part(typed))
     return texts

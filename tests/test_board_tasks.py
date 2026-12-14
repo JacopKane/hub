@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from chats import Chats
+from chats import SESSIONS, Chats
 from conftest import PLUGIN
 from steps import and_, given, then, when
 
@@ -91,6 +91,31 @@ def test_a_chats_tasks_come_from_the_ledger_and_land_in_the_right_columns(home, 
         assert "x" not in home.step("board", "show", "WEB").stdout.split()
 
 
+def test_add_queues_a_row_kept_for_later_and_leaves_a_running_or_waiting_row_as_it_is(home, chats):
+    def add(words, *more):
+        in_chat(home, web, "board", "task", "add", words, *more)
+
+    with given("WEB keeps a row for later, runs a second one and asks a third"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "later", "tidy the notes")
+        in_chat(home, web, "board", "task", "now", "fix the login")
+        in_chat(home, web, "board", "task", "ask", "deck order", "--question", "Which order?",
+                "--option", "swap it", "B comes first")
+    with when("WEB adds all three names again, and a later row that waits for the running one"):
+        for words in ("tidy the notes", "fix the login", "deck order"):
+            add(words)
+        in_chat(home, web, "board", "task", "later", "ship it")
+        add("ship it", "--after", "WEB: fix the login")
+    with then("the later rows are queued once each, and the running and the waiting row stay"):
+        columns = json.loads(home.step("board", "tasks", "--json").stdout)["columns"]
+        shown = {column["state"]: sorted(task["text"] for task in column["tasks"]) for column in columns}
+        assert {state: names for state, names in shown.items() if names} == {
+            "needs_you": ["deck order"], "working": ["fix the login"], "queued": ["ship it", "tidy the notes"]}
+
+
 def chat_board_handler():
     """The chat_board hook's own module, run in this process so a test can set the machine's name."""
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
@@ -128,3 +153,26 @@ def test_a_machine_with_a_name_longer_than_the_name_column_still_shows_its_own_t
         title = next(index for index, line in enumerate(lines) if line.startswith("● WEB"))
         assert " · " not in lines[title]
         assert lines[title + 2].strip() == "● fix"
+
+
+@pytest.mark.parametrize("broken", ['{"tasks": [{"text": "fix the login"', "[]"])
+def test_a_task_list_hub_cannot_read_is_kept_under_another_name_before_a_new_one_begins(home, chats, broken):
+    with given("WEB's task list was edited by hand and is no longer valid"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "add", "fix the login")
+        folder = os.path.join(home.state, "board", "tasks")
+        path = os.path.join(folder, SESSIONS["WEB"] + ".json")
+        with open(path, "w") as handle:
+            handle.write(broken)
+    with when("WEB adds two rows"):
+        first, second = (in_chat(home, web, "board", "task", "add", words) for words in ("PR", "README"))
+    with then("the first says where the old file went, and the new list holds both rows"):
+        aside = f"{path}.broken-{T}"
+        assert aside in first and "broken" not in second
+        with open(aside) as handle:
+            assert handle.read() == broken
+        with open(path) as handle:
+            assert [task["text"] for task in json.load(handle)["tasks"]] == ["PR", "README"]

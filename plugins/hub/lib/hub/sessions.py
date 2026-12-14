@@ -37,6 +37,8 @@ DOCTOR_LOG = "doctor.log"
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
 PRINT_FLAG = re.compile(r"--print|-c*p[cdnrw]*")  # -p also joined with claude's other short flags, such as -pc
 SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
+# Folders where an app starts claude by itself for a moment, to read the plan's usage. Nobody works in them.
+APP_PROBE_FOLDERS = ("/Library/Application Support/CodexBar/ClaudeProbe",)
 
 
 # processes
@@ -151,6 +153,16 @@ def is_print_run(arguments):
     return os.path.basename(program) == "claude" and any(PRINT_FLAG.fullmatch(word) for word in rest)
 
 
+def is_app_probe(cwd):
+    """Whether the folder is one where an app starts claude only to read the usage, so hub leaves the chat out."""
+    return isinstance(cwd, str) and any(folder + "/" in cwd + "/" for folder in APP_PROBE_FOLDERS)
+
+
+def without_app_probes(rows):
+    """The listing rows without the chats of is_app_probe."""
+    return [row for row in rows if not (isinstance(row, dict) and is_app_probe(row.get("cwd")))]
+
+
 # records
 
 def record_path(session):
@@ -188,7 +200,8 @@ def records():
 
 
 def note(event, hook_input):
-    """Keep this chat's record. Returns the record, or None inside a subagent or without a session."""
+    """Keep this chat's record. Returns the record, or None inside a subagent, without a session or in an app's
+    own probe (is_app_probe)."""
     session = hook_input.get("session_id")
     path = record_path(session)
     if path is None or hook_input.get("agent_id"):
@@ -198,6 +211,8 @@ def note(event, hook_input):
             os.unlink(path)
         except FileNotFoundError:
             pass
+        return None
+    if is_app_probe(hook_input.get("cwd")):
         return None
     data = read_record(path)
     if event == "SessionStart" or data is None:
@@ -242,7 +257,8 @@ def doctor_line(text):
 
 
 def run_listing():
-    """Run `claude agents --json` once, uncached. Returns (rows, None), or (None, why it failed)."""
+    """Run `claude agents --json` once, uncached. Returns (rows, None), or (None, why it failed). Every list of
+    chats in hub starts here or in note, and both leave out the chats an app starts to read the usage."""
     program = shutil.which("claude")
     if program is None:
         return None, "claude is not on PATH"
@@ -261,7 +277,7 @@ def run_listing():
         return None, f"it could not run ({type(error).__name__})"
     if not isinstance(rows, list):
         return None, "it printed no list"
-    return rows, None
+    return without_app_probes(rows), None
 
 
 def listing(max_age=LISTING_SECONDS):

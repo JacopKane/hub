@@ -476,6 +476,59 @@ def test_a_chat_named_before_its_reason_is_named_once_more_after_12_hours_with_n
         assert home.errors() == ""
 
 
+def test_a_hold_no_prompt_saw_still_lets_the_chat_be_named_once_after_it_and_a_future_hold_hides_nothing(home, chats):
+    web = idle(chats, "WEB")
+
+    def untyped(minutes):
+        return sweep_line(home, "WEB") in prompt_at(home, chats, minutes, TASK_NOTICE, web).context
+
+    with given("HUB gave WEB work, and a task notice named WEB as idle at minute 36"):
+        hub_coordinates(home, chats)
+        prompt_at(home, chats, 0, "start", web)
+        send(chats, "WEB")
+        assert [untyped(minutes) for minutes in (6, 36, 37)] == [False, True, False]
+    with when("WEB holds at minute 40, and the next prompts come only after the 12 hours"):
+        answers_hold(home, "WEB", 40)
+        after = [untyped(40 + 12 * 60 + minutes) for minutes in (1, 2, 30)]
+    with then("WEB is named once"):
+        assert after == [True, False, False]
+    with when("WEB's answer file holds a time two days ahead, and the user types"):
+        answers_hold(home, "WEB", 3 * 24 * 60)
+        result = prompt_at(home, chats, 13 * 60 + 30, "what is next?", web)
+    with then("that hold does not hide WEB, and it does not name WEB at every prompt"):
+        assert sweep_line(home, "WEB") in result.context
+        assert not untyped(13 * 60 + 31)
+        assert home.errors() == ""
+
+
+def test_a_chat_with_an_open_task_is_not_named_and_its_idle_time_starts_when_the_task_ends(home, chats):
+    web = idle(chats, "WEB")
+
+    def untyped(minutes):
+        return sweep_line(home, "WEB") in prompt_at(home, chats, minutes, TASK_NOTICE, web).context
+
+    with given("WEB is HUB's idle chat and has a running task from minute 6 on"):
+        hub_coordinates(home, chats)
+        home.step("on", "task_list")
+        prompt_at(home, chats, 0, "start", web)
+        send(chats, "WEB")
+        task = os.path.join(home.state, "task_list", "tasks", "t1.json")
+        os.makedirs(os.path.dirname(task), exist_ok=True)
+        with open(task, "w") as handle:
+            json.dump({"id": "t1", "kind": "agent", "state": "running", "owner": {"session": SESSIONS["WEB"]}}, handle)
+    with when("notices come for 100 minutes, and the user types in between"):
+        while_open = [untyped(minutes) for minutes in (6, 40, 80)]
+        typed_prompt = prompt_at(home, chats, 100, "what is next?", web)
+    with then("no prompt names WEB"):
+        assert while_open == [False] * 3 and names_none(typed_prompt)
+    with when("the task ends, and notices come at minutes 106, 135 and 136"):
+        os.unlink(task)
+        after = [untyped(minutes) for minutes in (106, 135, 136, 137)]
+    with then("WEB is named once, 30 minutes after hub first saw it idle with no task"):
+        assert after == [False, False, True, False]
+        assert home.errors() == ""
+
+
 def test_a_reason_stands_while_the_chat_has_an_open_task_and_ends_with_a_dispose(home, chats):
     def keeps_web(minutes):
         home.env["HUB_TEST_NOW"] = at(minutes)
@@ -595,6 +648,40 @@ def test_a_send_to_an_idle_chat_without_the_idle_notice_is_refused_once_per_chat
         assert SESSIONS["DOCS"] in state(home)["chats"] and "docs" not in state(home)["names"]
         assert sweep_line(home, "API", "DOCS", "WEB") in result.context
         assert home.errors() == ""
+
+
+@pytest.mark.parametrize("second_flagged", [False, True])
+def test_two_messages_to_one_chat_in_one_reply_arrive_in_their_order(home, chats, second_flagged):
+    def step_to(words, flagged=True, chat="WEB"):
+        return send(chats, chat, flagged=flagged, message=words)
+
+    with given("WEB and API are HUB's chats"):
+        hub_coordinates(home, chats)
+        listing(chats, idle(chats, "WEB"), idle(chats, "API"))
+        prompt(chats)
+        step_to("start")
+        step_to("start", chat="API")
+        prompt(chats)
+    with when("one reply of HUB sends WEB two messages, the first without the idle notice, and API one"):
+        first = step_to("first the plan", flagged=False)
+        second = step_to("then the code", flagged=second_flagged)
+        other = step_to("go on", chat="API")
+    with then("WEB gets neither, the second with the reason that the first one is held, and API gets its own"):
+        assert first.reason == text(home, "idle_send_refusal.md", chat="WEB", switch=SWITCH)
+        assert second.reason == text(home, "idle_send_order.md", chat="WEB", switch=SWITCH)
+        assert not other.refused
+    with when("HUB sends both again in their order"):
+        again = [step_to("first the plan"), step_to("then the code")]
+    with then("both run, and the check is over"):
+        assert [result.refused for result in again] == [False, False]
+        assert state(home)["first"] == {}
+    with when("in the next prompt HUB has a message refused and drops it for another one 20 seconds later"):
+        prompt(chats)
+        assert step_to("wait", flagged=False).refused
+        home.env["HUB_TEST_NOW"] = at(20 / 60)
+        replaced = step_to("leave the plan and write the code")
+    with then("the other message runs"):
+        assert not replaced.refused and home.errors() == ""
 
 
 def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_counts_as_acting(home, chats):

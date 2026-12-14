@@ -114,6 +114,12 @@ Every push, to a draft PR too, waits until these steps are done.
 Run the user's writing skill on the title, the body and every commit message before you show them to the user, and again after each edit. That is hub-humanize when it is on, or another skill whose description says it edits text for people to read. With none installed, write short sentences in plain words.
 <!-- hub:end -->
 
+<!-- hub:section pr.instructions.utc_commits -->
+## Commit dates in UTC
+
+In a public repo, commit with `TZ=UTC git commit`, because the offset in a commit's date shows the user's time zone. An amend keeps the old author date, so use `TZ=UTC git commit --amend --date=now`.
+<!-- hub:end -->
+
 <!-- hub:section pr.instructions.drafts -->
 ## Draft or ready
 

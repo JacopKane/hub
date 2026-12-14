@@ -2,7 +2,8 @@
 
 The handler loads only while the hub_repo option is set (the handler spec's
 needs). It reads the Bash command with its own small shell reader, which
-follows cd, git -C and the message in a heredoc, then checks each git add,
+follows cd, git -C, the message in a heredoc, $HOME and a variable that the
+same call set to a plain value before, then checks each git add,
 git commit, git push and gh pr create in the call:
 
 - A commit in a clone or worktree of the config folder's repo is stopped
@@ -42,10 +43,12 @@ REDIRECTION = re.compile(r"&>>?|<<<|<<-|<<|<>|<&|>&|>>|>\||<|>")
 FD_REDIRECTION = re.compile(r"\d+(?=[<>])")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]")
 GLOB = re.compile(r"[*?\[]")
+SPLITS = re.compile(r"[\s*?\[]")
 WORD_END = " \t\n;&|()<>"
 # Words that come before the real command and change nothing the guard reads.
 PREFIX_WORDS = frozenset(["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "command",
                           "exec", "nohup", "builtin"])
+TIME_LIMITS = frozenset(["timeout", "gtimeout"])
 SHELLS = frozenset(["sh", "bash", "zsh", "dash"])
 COMMIT_VALUE_OPTIONS = {"--message": "message", "--file": "file", "--trailer": "trailer",
                         "--reuse-message": "unknown", "--reedit-message": "unknown", "--template": "unknown",
@@ -65,16 +68,26 @@ class Unreadable(Exception):
 # The shell reader. It returns segments, one per simple command, each with its words and the text a heredoc or
 # here-string gives it on stdin. It knows quotes, backslashes, $( ) with a heredoc inside, and redirections.
 
-def read_segments(text, start=0, closing=False):
-    """(segments, end). With closing, it stops after the ) that closes a $( and fails when there is none."""
-    segments, pending, depth, index = [], [], 0, start
-    current = {"words": [], "stdin": None}
+def read_segments(text, start=0, closing=False, variables=None):
+    """(segments, end). With closing, it stops after the ) that closes a $( and fails when there is none.
 
-    def close():
-        nonlocal current
+    variables holds the values the call has set so far, by name (see note_variables). A $( ) gets a copy.
+    """
+    variables = {"HOME": files.home()} if variables is None else variables
+    segments, pending, depth, index = [], [], 0, start
+    shells, after_pipe = [], False  # the open ( ), each by the index of its sign
+    current = new_segment()
+
+    def close(pipe=False):
+        nonlocal current, after_pipe
         if current["words"]:
+            piped = (pipe or after_pipe) and current["words"][0].raw != "{"
+            current["shells"] = [*shells, *([index] if piped else [])]
             segments.append(current)
-        current = {"words": [], "stdin": None}
+            note_variables(current["words"], variables, len(current["shells"]) + abs(depth))
+            after_pipe = False
+        after_pipe = after_pipe or pipe
+        current = new_segment()
 
     while index < len(text):
         char = text[index]
@@ -95,16 +108,24 @@ def read_segments(text, start=0, closing=False):
             close()
             return segments, index + 1
         elif char in "()":
-            depth += 1 if char == "(" else -1
             close()
+            depth += 1 if char == "(" else -1
+            if char == "(":
+                shells.append(index)
+            elif shells:
+                shells.pop()
+            after_pipe = False
             index += 1
-        elif char in ";|" or (char == "&" and not text.startswith("&>", index)):
+        elif char == "|":
+            close(pipe=not text.startswith("||", index))
+            index += 2 if text.startswith("||", index) else 1
+        elif char == ";" or (char == "&" and not text.startswith("&>", index)):
             close()
             index += 1
         elif char in "<>&" or FD_REDIRECTION.match(text, index):
-            index = read_redirection(text, index, current, pending)
+            index = read_redirection(text, index, current, pending, variables)
         else:
-            word, index = read_word(text, index)
+            word, index = read_word(text, index, variables)
             current["words"].append(word)
     if closing:
         raise Unreadable("a $( is never closed")
@@ -114,7 +135,31 @@ def read_segments(text, start=0, closing=False):
     return segments, index
 
 
-def read_redirection(text, index, segment, pending):
+def new_segment():
+    """One simple command. shells names the ( ) and the pipe it runs in, since a cd in there ends with them."""
+    return {"words": [], "stdin": None, "writes": [], "shells": []}
+
+
+def note_variables(words, variables, depth):
+    """Keep what a segment sets. Only NAME=value alone or after export, outside ( ) and a pipe, gives a value
+    the guard trusts. A name that is set a second time, or that the segment names in another way, has no known value."""
+    if words[0].value in ("eval", "source", "."):
+        variables.clear()
+        return
+    rest = words[1:] if words[0].value == "export" else words
+    plain = bool(rest) and depth == 0 and all(ASSIGNMENT.match(word.raw) for word in rest)
+    for word in words:
+        name, equals, value = (word.value or word.raw).partition("=")
+        start = word.raw.partition("=")[2]
+        if start.startswith("~"):  # not in quotes, so the shell puts the home folder there
+            value = files.home() + value[1:] if start[1:2] in ("", "/") else None
+        if plain and equals and name not in variables and not name.endswith("+"):
+            variables[name] = (value or None) if word.value is not None else None  # an array also looks empty here
+        elif name.rstrip("+") in variables:
+            variables[name.rstrip("+")] = None
+
+
+def read_redirection(text, index, segment, pending, variables):
     """Reads one redirection, notes a heredoc to read at the next newline, and returns the index after it."""
     digits = FD_REDIRECTION.match(text, index)
     if digits:
@@ -123,7 +168,7 @@ def read_redirection(text, index, segment, pending):
     index = operator.end()
     while index < len(text) and text[index] in " \t":
         index += 1
-    target, index = read_word(text, index)
+    target, index = read_word(text, index, variables)
     if target is None:
         raise Unreadable("a redirection has no target")
     if operator.group() in ("<<", "<<-"):
@@ -135,6 +180,8 @@ def read_redirection(text, index, segment, pending):
         segment["stdin"] = None if target.value is None else target.value + "\n"
     elif operator.group() in ("<", "<>", "<&"):
         segment["stdin"] = None
+    elif operator.group() != ">&":
+        segment["writes"].append(target.value)
     return index
 
 
@@ -157,7 +204,7 @@ def read_heredoc_bodies(text, index, pending):
     return index
 
 
-def read_word(text, index):
+def read_word(text, index, variables):
     """(Word, index after it), or (None, index) when no word starts there."""
     start, pieces, known = index, [], True
     while index < len(text) and text[index] not in WORD_END:
@@ -175,10 +222,10 @@ def read_word(text, index):
             pieces.append(text[index + 1:end])
             index = end + 1
         elif char == '"':
-            value, index = read_double_quoted(text, index + 1)
+            value, index = read_double_quoted(text, index + 1, variables)
             known, pieces = known and value is not None, pieces + [value or ""]
         elif char == "$":
-            value, index = read_dollar(text, index)
+            value, index = read_dollar(text, index, variables, quoted=False)
             known, pieces = known and value is not None, pieces + [value or ""]
         elif char == "`":
             index = backtick_end(text, index)
@@ -200,7 +247,7 @@ def read_word(text, index):
     return Word("".join(pieces) if known else None, text[start:index]), index
 
 
-def read_double_quoted(text, index):
+def read_double_quoted(text, index, variables):
     """(value or None, index after the closing quote) for the text after an opening double quote."""
     pieces, known = [], True
     while index < len(text):
@@ -211,7 +258,7 @@ def read_double_quoted(text, index):
             pieces.append("" if text[index + 1] == "\n" else text[index + 1])
             index += 2
         elif char == "$":
-            value, index = read_dollar(text, index)
+            value, index = read_dollar(text, index, variables, quoted=True)
             known, pieces = known and value is not None, pieces + [value or ""]
         elif char == "`":
             index = backtick_end(text, index)
@@ -222,17 +269,24 @@ def read_double_quoted(text, index):
     raise Unreadable('a " quote is never closed')
 
 
-def read_dollar(text, index):
-    """(value or None, index after it) for a $ at index. Only $(cat <<'X' ... X) has a value the guard knows."""
+def variable_value(name, variables, quoted):
+    """The value the call gave the variable, or None. A shell may split or expand an unquoted one."""
+    value = variables.get(name)
+    return value if quoted or (value and not SPLITS.search(value)) else None
+
+
+def read_dollar(text, index, variables, quoted):
+    """(value or None, index after it) for a $ at index. The guard knows $(cat <<'X' ... X), and the variables
+    the call has set."""
     following = text[index + 1:index + 2]
     if following == "(":
-        segments, end = read_segments(text, index + 2, closing=True)
+        segments, end = read_segments(text, index + 2, closing=True, variables=dict(variables))
         return heredoc_of_cat(segments), end
     if following == "{":
         end = text.find("}", index + 2)
         if end < 0:
             raise Unreadable("a ${ is never closed")
-        return None, end + 1
+        return variable_value(text[index + 2:end], variables, quoted), end + 1
     if following == "'":
         end = index + 2
         while end < len(text) and text[end] != "'":
@@ -241,10 +295,10 @@ def read_dollar(text, index):
             raise Unreadable("a $' quote is never closed")
         return None, end + 1
     if following == '"':
-        return read_double_quoted(text, index + 2)
+        return read_double_quoted(text, index + 2, variables)
     variable = VARIABLE.match(text, index + 1)
     if variable:
-        return None, variable.end()
+        return variable_value(variable.group(), variables, quoted), variable.end()
     return "$", index + 1
 
 
@@ -283,6 +337,10 @@ def command_words(words):
         elif os.path.basename(word.value or word.raw.strip("\"'")) in claims.WITH_KEY:
             while index < len(words) and words[index].value != "--":
                 index += 1
+        elif word.value in TIME_LIMITS:  # its options, and then the time
+            index += 1
+            while index < len(words) and (words[index].value or "").startswith("-"):
+                index += 2 if words[index].value in ("-k", "-s", "--kill-after", "--signal") else 1
         elif word.value not in PREFIX_WORDS:
             return words[index:]
         index += 1
@@ -304,24 +362,34 @@ def moved_folder(folder, arguments):
 
 def steps_of(segments, folder):
     """The git steps of a command, in order: dicts with kind add, commit, push or unreadable."""
-    steps = []
+    steps, shells, outside, written = [], [], [], set()
     for segment in segments:
+        while shells != segment["shells"][:len(shells)]:
+            shells.pop()
+            folder = outside.pop()
+        for shell in segment["shells"][len(shells):]:
+            shells.append(shell)
+            outside.append(folder)
+        writes = {written_path(target, folder) for target in segment["writes"]}
         try:
             words = command_words(segment["words"])
         except Unreadable:
             steps.append({"kind": "unreadable"})
             continue
+        name = words[0].value if words else ""
+        if name == "tee":
+            writes |= {written_path(word.value, folder) for word in words[1:]}
+        before, written = written, (written | writes) - {None}
         if not words:
             continue
-        name = words[0].value
         if name in ("cd", "pushd"):
             folder = moved_folder(folder, words[1:])
         elif name == "popd":
             folder = None
-        elif name in SHELLS and len(words) >= 3 and words[1].value == "-c":
-            steps += shell_steps(words[2], folder)
+        elif name is not None and os.path.basename(name) in SHELLS and script_of(words) is not None:
+            steps += shell_steps(script_of(words), folder)
         elif name is not None and os.path.basename(name) == "git":
-            steps += git_steps(words[1:], folder, segment["stdin"])
+            steps += [{**step, "written": before} for step in git_steps(words[1:], folder, segment["stdin"])]
         elif name is not None and os.path.basename(name) == "gh":
             if [word.value for word in words[1:3]] == ["pr", "create"]:
                 steps.append({"kind": "push", "folder": folder, "arguments": []} if folder
@@ -329,6 +397,24 @@ def steps_of(segments, folder):
         elif name is None and MENTIONS_GIT.search(words[0].raw):
             steps.append({"kind": "unreadable"})
     return steps
+
+
+def written_path(target, folder):
+    """The full path of a file a command names, or None when the guard can not know it."""
+    if target is None or (folder is None and not os.path.isabs(target)):
+        return None
+    return os.path.realpath(os.path.join(folder or "/", target))
+
+
+def script_of(words):
+    """The script of sh -c, also as bash -lc or bash -o pipefail -c, or None when there is none."""
+    index = 1
+    while index < len(words) and (words[index].value or "").startswith("-"):
+        option = words[index].value
+        if "c" in option and not option.startswith("--"):
+            return words[index + 1] if index + 1 < len(words) else None
+        index += 2 if option.endswith("o") and not option.startswith("--") else 1
+    return None
 
 
 def shell_steps(script, folder):
@@ -499,9 +585,22 @@ def add_entries(step, repo):
     return status_entries(status, mode == "update") + written_later
 
 
+def under_specs(path, specs, folder, top):
+    """Whether a path from the repo's top is under one of the paths given to git commit in this folder."""
+    for spec in specs:
+        if spec.startswith(":/"):
+            full = os.path.join(top, spec[2:])
+        else:
+            full = os.path.join(os.path.realpath(folder), spec)
+        inside = os.path.relpath(full, os.path.realpath(top))
+        if inside in (".", path) or path.startswith(inside + "/") or fnmatch.fnmatchcase(path, inside):
+            return True
+    return False
+
+
 # git commit: the files it commits and its message.
 
-def commit_options(arguments, folder, stdin):
+def commit_options(arguments, folder, stdin, written):
     """{"messages", "known", "amend", "all", "specs", "dry_run"} from git commit's arguments."""
     options = {"messages": [], "trailers": [], "known": True, "given": False, "amend": False, "all": False,
                "specs": [], "dry_run": False}
@@ -520,7 +619,7 @@ def commit_options(arguments, folder, stdin):
         if kind == "message":
             options["messages"].append(value)
         elif kind == "file":
-            options["messages"].append(message_file(value, folder, stdin))
+            options["messages"].append(message_file(value, folder, stdin, written))
         else:
             options["messages"].append(None)
 
@@ -564,11 +663,14 @@ def commit_options(arguments, folder, stdin):
     return options
 
 
-def message_file(name, folder, stdin):
+def message_file(name, folder, stdin, written):
+    """The text of the message file, or None when the guard can not know it, as when the same call writes it."""
     if name is None:
         return None
     if name in STDIN_NAMES:
         return stdin
+    if written_path(name, folder) in written:
+        return None
     try:
         with open(os.path.join(folder, name), encoding="utf-8") as handle:
             return handle.read()
@@ -599,7 +701,7 @@ def commit_message(options, folder):
 def commit_verdict(step, repo, adds, personal_skills):
     """("pass" | "refuse" | "unreadable", paths, pending commit or None) for one git commit."""
     folder = step["folder"]
-    options = commit_options(step["arguments"], folder, step["stdin"])
+    options = commit_options(step["arguments"], folder, step["stdin"], step["written"])
     if options["dry_run"]:
         return "pass", [], None
     head = verified(folder, "HEAD")
@@ -608,6 +710,7 @@ def commit_verdict(step, repo, adds, personal_skills):
     if options["specs"]:
         entries = name_status(git(folder, "diff", "--name-status", "-z", "--no-renames", parent, "--",
                                   *options["specs"]))
+        entries += [entry for entry in adds if under_specs(entry[1], options["specs"], folder, repo["top"])]
     else:
         entries = name_status(git(folder, "diff", "--cached", "--name-status", "-z", "--no-renames", parent))
         if options["all"]:

@@ -69,7 +69,6 @@ LEFT_OFF_LINE = (f"hub left auto-update off for its marketplace in {{path}}. If 
 ALL_PROJECTS_LINE = f"{PART} has one value for all your projects, so it is now off in all of them."
 ONE_PROJECT_LINE = (f"{PART} has one value for all your projects, so it can not be turned on for one of them. "
                     f'Say "turn on {PART}" to turn it on for all.')
-NOT_WRITTEN_LINE = "hub could not write {path}, so {key} stays as it is."
 
 
 def read_object(path):
@@ -339,7 +338,8 @@ def stand_down(lines, ordered=False):
 def follow(data, lines, stood=None, ran_before=False, in_setup=False, ordered=False, answered=False):
     """While the part runs, autoUpdate is true. Off, hub's own true becomes false.
 
-    ran_before is whether the part ran at the last apply. Setup's summary always says the line. ordered is as in
+    ran_before is whether the part ran at the last apply, or the user has just said to turn it off.
+    Setup's summary always says the line. ordered is as in
     stand_down, and answered is whether the user reads lines in an answer.
     """
     if stood == "waits":
@@ -405,7 +405,7 @@ def turn_on(lines, in_setup, ordered, answered):
         keys.save(path, data, indent)
     except OSError:
         write_records(before)
-        lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
+        lines.append(keys.NOT_WRITTEN_LINE.format(path=path, key=label(name)))
         return
     if first:
         line = on_line(marketplace)
@@ -438,7 +438,7 @@ def turn_off(lines, unreadable_line):
                 try:
                     keys.save(path, data, indent)
                 except OSError:
-                    lines.append(NOT_WRITTEN_LINE.format(path=path, key=label(name)))
+                    lines.append(keys.NOT_WRITTEN_LINE.format(path=path, key=label(name)))
                     kept.append(record)
                     continue
                 kept.append({"name": name, "file": path, "known_file": record["known_file"], "value": False})

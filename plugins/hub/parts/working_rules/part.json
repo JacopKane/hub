@@ -100,6 +100,14 @@
           "does": "Asks in the tool's question dialog."
         },
         {
+          "id": "direction_page",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/questions_direction_page.md",
+          "cost": "start text",
+          "does": "Shows a choice of a project's direction as a page, with a section for each direction."
+        },
+        {
           "id": "plain_names",
           "kind": "instruction",
           "default": "on",
@@ -316,6 +324,14 @@
           "text": "text/delivery_environment_changes_first.md",
           "cost": "start text",
           "does": "Puts environment changes first in the status."
+        },
+        {
+          "id": "lasting_folder",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/delivery_lasting_folder.md",
+          "cost": "start text",
+          "does": "Puts a file the user will keep in a lasting folder, not in the scratch folder."
         },
         {
           "id": "read_every_review",

@@ -53,7 +53,9 @@
   is closed, and for 12 hours at most. A chat that is missing from the
   listing, as during its restart, stays the coordinator's for an hour. The
   coordinator decides by itself whether to close an idle chat. A send to one
-  without the idle notice is refused once per chat in a prompt. A wait opens
+  without the idle notice is refused once per chat in a prompt. Another
+  message to that chat in the same reply is refused too, so the chat never
+  gets them in the wrong order. A wait opens
   with a send that has the idle notice and ends with the chat's message or
   notice, when the chat is seen working, or five minutes later at the next
   check. Nothing runs on a timer.
@@ -678,9 +680,9 @@ def record_answers(ledgers, answers, at):
     """Record each answer in its chat's rows, in memory only. Returns the forward lines and the changed chats."""
     lines, changed = [], []
     for session, task, words, pick in answers:
-        ledgers[session], answered = board.record_answer(ledgers[session], task, words, needs_you.TYPED_BY, at, pick,
-                                                          typed=True)
-        lines.append(board.answer_forward(session, answered, at, words))
+        ledgers[session], line = board.take_answer(ledgers[session], session, task, words, needs_you.TYPED_BY, at, pick,
+                                                   typed=True)
+        lines.append(line)
         changed += [] if session in changed else [session]
     return lines, changed
 
@@ -715,7 +717,7 @@ def answer_match(hook_input, flags, answer):
         with board.tasks_locked():
             at = board.now()
             ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
-            lines, changed = match_lines(prompt, ledgers, at)
+            lines, changed = match_lines(prompts.typed_part(prompt), ledgers, at)
             for session in changed:  # written last, once every line is built
                 board.write_ledger(session, ledgers[session])
     except (OSError, ValueError, TypeError, KeyError):
@@ -819,7 +821,8 @@ def idle_prompt(hook_input, flags, answer, remind):
         if rows is None or not remind:
             return new_state, []
         staying = staying_chats(new_state, now)
-        return idle_chats.due_at_prompt(idle_chats.unraised(new_state, staying), rows, busy | staying, now)
+        new_state = idle_chats.unraised(new_state, staying, restart_answers.hold_times(), now)
+        return idle_chats.due_at_prompt(new_state, rows, busy | staying, now)
 
     due = changed_idle_state(change)
     if due:
@@ -828,23 +831,18 @@ def idle_prompt(hook_input, flags, answer, remind):
 
 
 def idle_send_check(hook_input, flags, answer):
+    """Refuse a send without the idle notice once per chat, and keep the messages to that chat in order."""
     tool_input = hook_input.get("tool_input") or {}
-    if tool_input.get("notify_when_idle") is True:
-        return
+    flagged = tool_input.get("notify_when_idle") is True
     rows = idle_rows(flags)
     row = idle_chats.target_row(tool_input.get("to"), rows or [], title_for_address)
     if row is None:
         return
-    session = row["sessionId"]
-
-    def change(state):
-        if session not in state["chats"] or session in state["refused"]:
-            return state, False
-        return dict(state, refused=state["refused"] + [session]), True
-
-    if changed_idle_state(change):
+    refusal = changed_idle_state(lambda state: idle_chats.checked_send(
+        state, row["sessionId"], tool_input.get("message"), flagged, clock.epoch()))
+    if refusal:
         answer.signal(IDLE, "blocked")
-        answer.refuse(part_text("idle_send_refusal.md", chat=row["name"], switch=IDLE))
+        answer.refuse(part_text(refusal, chat=row["name"], switch=IDLE))
 
 
 def send_change(tool_input, rows):
@@ -935,7 +933,7 @@ def idle_turn_end(hook_input, flags, answer):
         new_state = idle_chats.refreshed(state, rows, now, busy)
         if new_state["held"]:
             return new_state, []
-        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy | staying_chats(new_state, now))
+        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy | staying_chats(new_state, now), now)
         return (dict(new_state, held=True) if due else new_state), due
 
     due = changed_idle_state(change)

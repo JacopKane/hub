@@ -19,15 +19,21 @@ it marks such a prompt when it comes, so no part takes it for the user's words
 
 A second run of the same tool call (the same session, event and call id), as
 when two copies of the plugin load, waits for the first, returns its stored
-answer and logs nothing. When the first still holds the call's lock after
+answer and logs nothing. When a part failed in the first, no answer is stored, so the
+second asks the parts again. When the first still holds the call's lock after
 CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
 SessionStart it also does its own work, see session_start, and tells the user
 once that hub updates itself, and after an update which flags are still off
 because of a bug, see with_update_lines. An error goes to
-errors.log in the state folder. When hub can not store an answer, that answer still counts. After any other
-error the hook gives no answer, so every call runs and a broken hub never stops work.
+errors.log in the state folder. When hub can not store an answer, that answer still counts. A part that
+fails, or whose handler does not load, fails alone: its line in errors.log names it, its change to the input
+is dropped, and every other part still answers, see fails_alone. A gate that fails refuses nothing, so the
+call runs unless another part refuses it. After any other error the hook gives no answer, so every call runs
+and a broken hub never stops work. A chat start on which any step fails, on a Python older than hub needs,
+tells the user so (old_python.py).
 """
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import json
@@ -45,6 +51,8 @@ from hub import chat_notices, files, prompts, resolve, signals, uninstall  # noq
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
 CALL_LOCK_WAIT = 5  # seconds, so a lock that stays held ends in an error well inside the 15 s hook time
+ERRORS_MAX = 1_000_000  # bytes of errors.log, after which only the newest ERRORS_KEPT stay
+ERRORS_KEPT = 500_000
 # In auto mode, a SendMessage or Agent call whose input a hook changed can get no verdict. So no part
 # may change these calls in auto mode. If a part tries, hub refuses the call rather than pass it on changed.
 KEPT_AS_WRITTEN = ("SendMessage", "Agent")
@@ -52,6 +60,8 @@ KEPT_AS_WRITTEN_TEXT = os.path.join(files.PARTS_DIR, "core", "text", "kept_as_wr
 # The reason when that text cannot be read, so the call is still refused.
 KEPT_AS_WRITTEN_FALLBACK = ("hub refused this call because its part {part} changed the input, "
                             "which auto mode may not judge.")
+
+failed = False  # whether a step of this hook logged an error
 
 
 class Flags:
@@ -101,10 +111,11 @@ class Answer:
         self.signals = []
         self.notices = []
         self.callbacks = []
+        self.part = None  # the part that answers now
 
     def after_all(self, callback):
         """Run callback(answer) once every part has answered, so a part can see whether a later part refused."""
-        self.callbacks.append(callback)
+        self.callbacks.append((self.part, callback))
 
     def refuse(self, text):
         if self.refusal is None:
@@ -200,13 +211,43 @@ def kept_as_written_refusal(part):
     return text.format(part=part)
 
 
+@contextlib.contextmanager
+def fails_alone(step, failed_steps=None):
+    """Log an error of one step with the step's name and go on, so it never costs the answers of the others.
+    A step that fails is added to failed_steps, when the caller gives that list."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001  whatever one part raises, the parts after it still run
+        log_error(step)
+        if failed_steps is not None:
+            failed_steps.append(step)
+
+
+def own_copy(hook_input):
+    """A copy of the input for one part, or the input itself when the copy fails. JSON may nest deeper than a copy
+    can go, and a gate must still see such a call."""
+    try:
+        return copy.deepcopy(hook_input)
+    except Exception:  # noqa: BLE001  a copy that fails must never keep the call from a gate
+        return hook_input
+
+
 def handle_all(event, hook_input, parts, flags):
+    """Run each part in order. Returns the joined answer and the parts that failed. What a part said before it
+    failed still counts, such as a refusal, but not its change to the input. Each part gets its own copy of the
+    input, so only rewrite() reaches the parts after it."""
     answer = Answer()
+    failed_parts = []
     current_input = hook_input
     changed_by = []
     for part in parts:
-        before = answer.updated_input
-        load_handler(part).handle(event, current_input, flags, answer)
+        before, finished = answer.updated_input, False
+        answer.part = part
+        with fails_alone(part, failed_parts):
+            load_handler(part).handle(event, own_copy(current_input), flags, answer)
+            finished = True
+        if not finished:
+            answer.updated_input = before
         if answer.updated_input is not before:
             changed_by.append(part)
         if answer.refusal is not None:
@@ -217,11 +258,13 @@ def handle_all(event, hook_input, parts, flags):
         answer.updated_input = None
         if answer.refusal is None:  # another part's refusal stands, and its text is not read at all
             answer.refuse(kept_as_written_refusal(changed_by[0]))
-    for callback in answer.callbacks:
-        callback(answer)
-    for flag_id, name in answer.signals:
-        signals.log(flag_id, event, name)
-    return answer.as_dict()
+    for part, callback in answer.callbacks:
+        with fails_alone(part, failed_parts):
+            callback(answer)
+    with fails_alone("signals"):
+        for flag_id, name in answer.signals:
+            signals.log(flag_id, event, name)
+    return answer.as_dict(), failed_parts
 
 
 def session_start(tool, session=None):
@@ -259,11 +302,11 @@ def with_update_lines(result, hook_input):
     """The answer with hub's own lines for the user after the parts' lines: that hub updates itself (self_update.py),
     and what is still off because of a bug after an update (bug_reminder.py)."""
     from hub import bug_reminder, self_update  # only a chat start needs them, so dispatch itself stays light
-    lines = [self_update.take_line()]
-    try:
+    lines = []
+    with fails_alone("self_update line"):
+        lines.append(self_update.take_line())
+    with fails_alone("bug_reminder line"):
         lines.append(bug_reminder.take_line(hook_input.get("session_id"), hook_input.get("cwd")))
-    except Exception:  # noqa: BLE001  a reminder never costs the chat the answers of the parts
-        log_error()
     if not any(lines):
         return result
     result = dict(result or {})
@@ -338,13 +381,16 @@ def answer_for(event, hook_input, tool):
     flags = Flags(section, data.get("texts", {}), tool, resolve.load_profile())
     key = call_key(event, hook_input)
     if key is None:
-        return dict(handle_all(event, hook_input, parts, flags), **extra)
+        result, _failed_parts = handle_all(event, hook_input, parts, flags)
+        return dict(result, **extra)
     stored_path = files.state_path(os.path.join(CALLS, key + ".json"))
     with files.locked(os.path.join(CALLS, key + ".lock"), wait=CALL_LOCK_WAIT):
         stored = files.read_json(stored_path)
         if stored is not None:
             return stored
-        result = handle_all(event, hook_input, parts, flags)
+        result, failed_parts = handle_all(event, hook_input, parts, flags)
+        if failed_parts:  # a second run of this call asks every part again, so a gate that failed once can still refuse
+            return result
         try:
             files.write_json(stored_path, result)
         except Exception:  # noqa: BLE001  the parts' answer stands, so a refusal they made is never dropped
@@ -381,12 +427,35 @@ def claude_output(event, result):
     return output or None
 
 
-def log_error():
+def cut_errors(path):
+    """Keep only the newest lines of an errors.log that grew too long, as when a part fails on every call."""
+    if not os.path.exists(path) or os.path.getsize(path) <= ERRORS_MAX:
+        return
+    with open(path, "rb") as handle:
+        handle.seek(-ERRORS_KEPT, os.SEEK_END)
+        kept = handle.read().partition(b"\n")[2]
+    files.write_text(path, kept.decode("utf-8", "replace"))
+
+
+def log_error(step=""):
+    global failed
+    failed = True
     try:
+        cut_errors(files.state_path("errors.log"))
         files.append_text(files.state_path("errors.log"),
-                          f"{resolve.now()} dispatch\n{traceback.format_exc()}\n")
+                          f"{resolve.now()} {f'dispatch {step}'.strip()}\n{traceback.format_exc()}\n")
     except OSError:
         pass
+
+
+def with_old_python_line(output):
+    """The output of a chat start on which a step failed, with a line for the user when Python is older than hub needs."""
+    from hub import old_python  # only a failed start needs it
+    line = old_python.line()
+    if not line:
+        return output
+    message = (output or {}).get("systemMessage")
+    return dict(output or {}, systemMessage=f"{message}\n{line}" if message else line)
 
 
 def main(argv):
@@ -399,8 +468,11 @@ def main(argv):
     except Exception:  # a broken hub logs the error and gives no answer, so the call runs
         log_error()
         output = None
+    if failed and event == "SessionStart":
+        output = with_old_python_line(output)
     if output:
-        sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+        # In plain ASCII, since UTF-8 has no form for half an emoji, so one part's text could cost every answer.
+        sys.stdout.write(json.dumps(output) + "\n")
     return 0
 
 

@@ -236,6 +236,24 @@ def test_a_file_too_big_for_the_slots_leaves_every_hub_start_text_in_place_and_n
         assert text.endswith(", Notes (2). Read the file when you need them.")
 
 
+def test_hundreds_of_sections_left_out_keep_the_ones_that_fit_and_the_line_names_twenty(home):
+    sections = [f"## Section {number} with quite a long heading of its own\n" + "rule. " * 170
+                for number in range(1, 501)]
+    with given("the part on and a file of 500 sections of about 1,000 characters, far more than the slots hold"):
+        write(user_file(home), "\n\n".join(sections) + "\n")
+        installed_with_the_part_on(home)
+    with when("a main chat starts"):
+        text = text_of(home)
+    with then("the first sections are in the start text, in file order"):
+        placed = [section for section in sections if section.strip() in text]
+        assert len(placed) > 20 and placed == sections[:len(placed)]
+    with and_("one line at the end names the first twenty left out and counts the rest"):
+        names = [f"Section {number} with quite a long heading of its own" for number in range(len(placed) + 1, 501)]
+        assert text.endswith(left_out_line([*names[:20], f"and {len(names) - 20} more"]))
+    with and_("hub's own record still holds every section left out"):
+        assert left_out(home) == [f"{PART} ({name})" for name in names]
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a file with no read rights")
 def test_an_unreadable_file_gives_no_text_and_a_doctor_line(home):
     with given("hub with the part on and a file the user can not read"):

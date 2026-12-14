@@ -445,7 +445,7 @@ def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
         assert '"cart" (SHOP), the bank, and a step before it was dropped' in early
         assert "push page · SHOP · waits on you · a step before it was dropped" in band(home)
     with and_("it names the command that takes the wait for that step away"):
-        way_out = re.search(r'`[^`]* board task (add "push page" --after none --chat "SHOP")`', early)
+        way_out = re.search(r"`[^`]* board task (add 'push page' --after none --chat=SHOP)`", early)
         assert way_out and "the next yes counts when no other wait is left" in early, early
     with when("the coordinator runs that command, and the user says yes while the bank is still open"):
         assert '"push page" still waits for the bank.' in task(home, lobby, *shlex.split(way_out.group(1)))
@@ -581,6 +581,24 @@ def test_a_reopened_row_can_close_a_loop_and_an_older_hub_can_ask_again_without_
         assert " ? SHOP: test cart\n   links lost" in steps(home)
 
 
+def test_a_row_name_with_shell_signs_never_runs_when_a_chat_copies_the_command_that_ends_an_old_row(home, chats):
+    odd_row = "cart's $(touch owned) `touch owned`"
+    with given("a step waits for a row of SHOP whose name holds a quote, a substitution and backticks, and SHOP ends"):
+        lobby, shop, docs = start(home, chats, "SHOP", "DOCS")
+        task(home, shop, "add", odd_row)
+        task(home, docs, "add", "notes", "--after", f"SHOP: {odd_row}")
+        chats.send("SHOP", "SessionEnd", reason="exit")
+        shop.end()
+    with when("a new chat with that name does the work and runs the suggested command in a shell as it stands"):
+        new = chats.start("SHOP-2", title="SHOP", live=True, commands=True)
+        hint = task(home, new, "done", odd_row)
+        command = re.search(r"`(python3 .* board task done .* --session SHOP)`", hint).group(1)
+        code, out, err = new.run(["env", f"HUB_NOW={home.env['HUB_NOW']}", "bash", "-c", f"cd '{home.root}'; {command}"])
+    with then("the old row ends and frees the step, and nothing in the name ran"):
+        assert code == 0 and '"notes" (DOCS)' in out, out + err
+        assert not os.path.exists(os.path.join(home.root, "owned"))
+
+
 def test_a_closed_chat_keeps_its_place_and_a_new_chat_with_its_name_can_end_the_old_row(home, chats):
     with given("DOCS waits for a row of SHOP, and SHOP ends"):
         lobby, shop, docs = start(home, chats, "SHOP", "DOCS")
@@ -596,7 +614,7 @@ def test_a_closed_chat_keeps_its_place_and_a_new_chat_with_its_name_can_end_the_
         new = chats.start("SHOP-2", title="SHOP", live=True, commands=True)
         hint = task(home, new, "done", "cart")
     with then("it reads the command that ends the old row, and that command frees the step"):
-        assert 'board task done "cart" --session SHOP`' in hint
+        assert "board task done cart --session SHOP`" in hint
         assert '"notes" (DOCS)' in task(home, new, "done", "cart", "--session", "SHOP")
     with when("the board is read nine days later"):
         at(home, T + 9 * DAY)

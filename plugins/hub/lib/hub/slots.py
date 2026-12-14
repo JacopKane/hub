@@ -26,7 +26,7 @@ user's own, at the path its text option holds. Such a file is split at each
 "<node id> (<heading>)", or "<node id> (start)" for the lines before the first
 heading. These pieces come after all of hub's own start text, so a long file
 never pushes hub's text out. When a piece does not fit, the start text ends
-with the part's text/left_out.md line, which names the pieces left out and
+with the part's text/left_out.md line, which names the first pieces left out, counts the rest and
 points to the file. A file that is missing, not a regular file or unreadable
 gives no units.
 
@@ -53,6 +53,7 @@ NOT_SET = "not set"
 FILE_OPTION = "text_from_option"  # a node field: the id of the text option that holds a user file's path
 LEFT_OUT_TEXT = os.path.join("text", "left_out.md")  # in the part folder of a node with FILE_OPTION
 BACKGROUND_TEXT = os.path.join("text", "user_background.md")  # in the part folder of a text with {{user_background}}
+NAMED_LEFT_OUT = 20  # more names could make the line itself too long for a slot
 HEADING = "## "
 FENCES = ("```", "~~~")
 HEAD = "start"  # the name of the lines before a user file's first heading
@@ -242,7 +243,9 @@ def user_files(tree, flags):
 
 
 def left_out_line(node, shown_path, names):
-    """The unit that names a user file's pieces left out and points to the file."""
+    """The unit that names a user file's first pieces left out, counts the rest and points to the file."""
+    if len(names) > NAMED_LEFT_OUT:
+        names = [*names[:NAMED_LEFT_OUT], f"and {len(names) - NAMED_LEFT_OUT} more"]
     path = os.path.join(files.PARTS_DIR, node.part.id, LEFT_OUT_TEXT)
     with open(path, encoding="utf-8") as handle:
         line = handle.read().strip()

@@ -8,14 +8,17 @@ chat whose process has ended, and it is never named. The state lives in one
 file:
 
     {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
-     "held": bool, "launching": {name: time}, "names": {name: {"prompt", "time"}},
-     "chats": {session: {"name", "wait", "acted", "kind", "raised", "idle", "missing", "worked", "kept"}}}
+     "first": {session: {"message", "time"}}, "held": bool, "launching": {name: time},
+     "names": {name: {"prompt", "time"}},
+     "chats": {session: {"name", "wait", "acted", "kind", "raised", "raised_at", "idle", "missing", "worked",
+                         "kept"}}}
 
 prompt counts the coordinator's prompts. typed says whether the user typed
 the last one, heard holds the chats whose own message or idle notice it
 carried, and named the chats its line named. refused holds the chats whose
-send without the idle notice was refused in this prompt, and held whether the
-turn end was held in it. launching holds the `claude -n` launches of this
+send without the idle notice was refused in this prompt, first a digest of that
+message and when, until it is sent again, and held whether the turn end was
+held in this prompt. launching holds the `claude -n` launches of this
 prompt that were allowed to run, and when. names holds those launches that ran
 and that the listing does not show yet. Only the one live chat with that name
 that started after the launch becomes the coordinator's, so a chat of the user's
@@ -23,7 +26,7 @@ with the same name never does. wait is when a send with the idle notice went out
 acted is the prompt in which the coordinator last gave the chat a step, asked
 the user about it, or closed it, and kind says which. raised says the chat was
 named, at a prompt or a turn end, since the user last typed or the
-coordinator last sent it a step.
+coordinator last sent it a step, and raised_at when.
 
 A typed prompt names every idle chat. Any other prompt names a chat that is
 not raised, when the prompt carries that chat's own message or notice, or when
@@ -42,7 +45,8 @@ A chat stays open for a reason after the coordinator ran chats keep, which puts
 {"why", "time"} in kept, or after the chat itself answered hold to a restart or
 shutdown ask, which restart stores (lib/hub/restart_answers.py). Both follow one
 rule. While the reason stands, no prompt names the chat and it does not hold the
-turn end. A reason also clears raised, so the chat is named once more after it.
+turn end. A reason also clears raised, so the chat is named once more after it,
+also when a hold began and ended with no prompt in between.
 The reason ends when the chat works again, gets a step or is closed.
 After KEEP_SECONDS it ends in any case, so it can not hide a forgotten chat for
 days. worked is the time of the last work, step or close. Working again
@@ -60,6 +64,8 @@ ends. The functions here are pure. The edge that reads the listing, the clock
 and the file is in the coordinator's handler and chats_cli.
 """
 import functools
+import hashlib
+import json
 import re
 
 from hub import sessions
@@ -70,6 +76,7 @@ WAIT_SECONDS = 300  # a chat that took the work turns busy within seconds, so an
 IDLE_SECONDS = 30 * 60  # a chat idle this long is named at the next prompt of any kind
 MISSING_SECONDS = 60 * 60  # a chat that is not in the listing stays the coordinator's this long
 KEEP_SECONDS = 12 * 60 * 60  # a reason to stay open stands at most this long
+SAME_REPLY_SECONDS = 10  # another message to the chat this soon after a refused one comes from the same reply
 NAME_PROMPTS = 10  # prompts a launched name may take to show in the listing
 BUSY_STATES = ("running", "held", "waiting_on_chat")  # a chat's own open task on the task list
 MESSAGE_FROM = re.compile(r'<cross-session-message\b[^>]*\bfrom-name="([^"]+)"')
@@ -90,7 +97,8 @@ def clean_chat(chat):
     name = chat.get("name")
     return {"name": name if isinstance(name, str) else None, "wait": number(chat.get("wait")),
             "acted": number(chat.get("acted")), "kind": chat.get("kind") if isinstance(chat.get("kind"), str) else None,
-            "raised": chat.get("raised") is True, "idle": number(chat.get("idle")),
+            "raised": chat.get("raised") is True, "raised_at": number(chat.get("raised_at")),
+            "idle": number(chat.get("idle")),
             "missing": number(chat.get("missing")), "worked": number(chat.get("worked")),
             "kept": clean_kept(chat.get("kept"))}
 
@@ -104,12 +112,15 @@ def cleaned(data):
     data = data if isinstance(data, dict) else {}
     chats = data.get("chats") if isinstance(data.get("chats"), dict) else {}
     names = data.get("names") if isinstance(data.get("names"), dict) else {}
+    first = data.get("first") if isinstance(data.get("first"), dict) else {}
     launching = data.get("launching") if isinstance(data.get("launching"), dict) else {}
     return {"prompt": number(data.get("prompt")) or 0,
             "typed": data.get("typed") is not False,
             "heard": session_list(data.get("heard")),
             "named": session_list(data.get("named")),
             "refused": session_list(data.get("refused")),
+            "first": {session: mark for session, mark in first.items() if isinstance(mark, dict)
+                      and isinstance(mark.get("message"), str) and number(mark.get("time")) is not None},
             "held": data.get("held") is True,
             "launching": {name: at for name, at in launching.items()
                           if isinstance(name, str) and number(at) is not None},
@@ -162,7 +173,8 @@ def busy_sessions(tasks):
 def staying_open(state, holds, now):
     """The sessions that stay open for a reason that still stands: a keep, or a hold from holds, {session: time}."""
     def stands(chat, given):
-        return number(given) is not None and given >= (chat["worked"] or 0) and now - given < KEEP_SECONDS
+        # a hold can be stored just after now was read, so a second ahead still counts
+        return number(given) is not None and given >= (chat["worked"] or 0) and -1 <= now - given < KEEP_SECONDS
 
     return {session for session, chat in state["chats"].items()
             if stands(chat, holds.get(session)) or stands(chat, (chat["kept"] or {}).get("time"))}
@@ -263,7 +275,7 @@ def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset()):
 
     chats = {session: started(session, chat) for session, chat in state["chats"].items()}
     names = {key: mark for key, mark in state["names"].items() if prompt - mark["prompt"] <= NAME_PROMPTS}
-    fresh = dict(state, prompt=prompt, typed=typed, heard=sorted(heard), named=[], refused=[], held=False,
+    fresh = dict(state, prompt=prompt, typed=typed, heard=sorted(heard), named=[], refused=[], first={}, held=False,
                  launching={}, chats=chats, names=names)
     if rows is None:
         return fresh
@@ -272,15 +284,40 @@ def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset()):
                                 if chat["missing"] is None or now - chat["missing"] < MISSING_SECONDS})
 
 
-def raised(state, rows):
+def raised(state, rows, now):
     """The state with these chats marked as named."""
-    return functools.reduce(lambda done, row: with_chat(done, row["sessionId"], raised=True), rows, state)
+    return functools.reduce(lambda done, row: with_chat(done, row["sessionId"], raised=True, raised_at=now), rows, state)
 
 
-def unraised(state, staying):
-    """The state with no raised mark on the chats that stay open for a reason, so each is named again after it."""
-    return dict(state, chats={session: dict(chat, raised=False) if session in staying else chat
-                              for session, chat in state["chats"].items()})
+def unraised(state, staying, holds, now):
+    """The state with no raised mark on the chats that stay open for a reason, so each is named again after it.
+
+    The mark also goes when the chat gave a hold after it was named, since that hold may have ended before this
+    prompt could see it. holds is {session: time}."""
+    def held_since(session, chat):
+        given = number(holds.get(session))
+        return given is not None and chat["raised_at"] is not None and chat["raised_at"] < given <= now
+
+    return dict(state, chats={session: dict(chat, raised=False) if session in staying or held_since(session, chat)
+                              else chat for session, chat in state["chats"].items()})
+
+
+def checked_send(state, session, message, flagged, now):
+    """(new state, the refusal's text file or None) for a send to this chat. flagged says it has the idle notice.
+
+    The first send without the notice is refused once per chat in a prompt. Another message that follows within
+    SAME_REPLY_SECONDS is refused too, since it would reach the chat before the first one. The first one passes
+    when it is sent again, and so does everything after it."""
+    if session not in state["chats"]:
+        return state, None
+    digest = hashlib.sha256(json.dumps(message, sort_keys=True).encode()).hexdigest()
+    first = state["first"].get(session)
+    if first and first["message"] != digest and 0 <= now - first["time"] < SAME_REPLY_SECONDS:
+        return state, "idle_send_order.md"
+    if flagged or session in state["refused"]:
+        return dict(state, first={other: mark for other, mark in state["first"].items() if other != session}), None
+    return dict(state, refused=state["refused"] + [session],
+                first=dict(state["first"], **{session: {"message": digest, "time": now}})), "idle_send_refusal.md"
 
 
 def due_at_prompt(state, rows, skipped, now):
@@ -295,17 +332,17 @@ def due_at_prompt(state, rows, skipped, now):
 
     due = [row for row in idle_managed(state, rows, skipped)
            if may_raise(state["chats"][row["sessionId"]], row["sessionId"])]
-    return dict(raised(state, due), named=[row["sessionId"] for row in due]), due
+    return dict(raised(state, due, now), named=[row["sessionId"] for row in due]), due
 
 
-def due_at_turn_end(state, rows, skipped):
+def due_at_turn_end(state, rows, skipped, now):
     """(new state, rows that hold the turn end): those not acted on in this prompt, now marked.
 
     After a typed prompt every idle chat counts, else only the chats this prompt named."""
     due = [row for row in idle_managed(state, rows, skipped)
            if state["chats"][row["sessionId"]]["acted"] != state["prompt"]
            and (state["typed"] or row["sessionId"] in state["named"])]
-    return raised(state, due), due
+    return raised(state, due, now), due
 
 
 def acted(state, session, name, kind, now, wait=None):

@@ -127,6 +127,7 @@ def step_command():
 
 
 # A text the model reads writes {{step}} where it runs the step, since its path differs on each machine.
+DOUBLE_QUOTES = str.maketrans(dict.fromkeys("\"“”„‟″＂", "'"))
 STEP_PLACEHOLDER = "{{step}}"
 
 
@@ -209,6 +210,17 @@ def read_json(path, missing=None):
         return missing
 
 
+def read_object(path):
+    """The JSON object in a file, or {} when it is missing or empty. Raises ValueError when it holds anything else."""
+    text = read_text(path)
+    if not (text or "").strip():
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("it holds JSON, but not an object in curly braces")
+    return data
+
+
 def one_line(text):
     """Text as one printable line, for a notice or a strip line a file may have forged.
 
@@ -218,6 +230,11 @@ def one_line(text):
     kept = (" " if char.isspace() else char for char in str(text)
             if char.isspace() or not unicodedata.category(char).startswith("C"))
     return " ".join("".join(kept).split())
+
+
+def in_quotes(text):
+    """Text from a chat with single quotes only, so it can not end hub's double quotes and go on as hub's own words."""
+    return text.translate(DOUBLE_QUOTES)
 
 
 def read_text(path):
@@ -252,7 +269,8 @@ def write_json(path, data):
 
 def append_text(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as handle:
+    # half an emoji is written as its code, since UTF-8 has no form for it
+    with open(path, "a", encoding="utf-8", errors="backslashreplace") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.write(text)
 

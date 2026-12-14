@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from conftest import PLUGIN, commit
+from conftest import PLUGIN, commit, load_fixture
 from steps import and_, given, then, when
 
 CONFLICT = '<<<<<<< HEAD\n{"version": 1, "flags": {}}\n=======\n{"version": 1}\n>>>>>>> other\n'
@@ -84,6 +84,202 @@ def test_a_part_that_crashes_logs_the_error_and_lets_a_push_run(home):
         assert push.ran and push.output == {}
         assert status.ran and status.output == {}
         assert "planted failure" in home.errors()
+
+
+# A made-up chat part. The chats family runs before the gates, so demo_refusal answers after it.
+DEMO_CHAT = {"$schema": "../../../../schema/part.schema.json", "id": "demo_chat", "family": "chats", "kind": "hook",
+             "default": "on", "runs_in": ["claude_code"],
+             "handlers": {"PreToolUse": {"tools": ["Bash"]}, "SessionStart": {"tools": []}},
+             "does": "A made-up chat part for the tests."}
+RAISES_AFTER_A_REWRITE = """
+def handle(event, hook_input, flags, answer):
+    hook_input["tool_input"]["command"] = "echo changed in place"
+    answer.rewrite({"command": "echo changed"})
+    raise RuntimeError("planted failure in handle")
+"""
+DOES_NOT_LOAD = "raise RuntimeError('planted failure at load')\n"
+RAISES_AFTER_ALL = """
+def late(final):
+    raise RuntimeError("planted failure after all")
+
+
+def handle(event, hook_input, flags, answer):
+    answer.after_all(late)
+    answer.after_all(lambda final: final.notify("the second late step ran"))
+"""
+
+
+def test_a_chat_part_that_fails_stops_no_gate_after_it_and_changes_no_input(home):
+    handler = os.path.join(home.plugin, "parts", "demo_chat", "handler.py")
+    with given("hub with the made-up demo_chat part, which runs before the made-up demo_refusal gate"):
+        home.install(demo_refusal=True)
+        home.write_json(os.path.join(home.plugin, "parts", "demo_chat", "part.json"), DEMO_CHAT)
+        write_text(handler, "def handle(event, hook_input, flags, answer):\n    pass\n")
+        home.step("apply")
+        assert home.show()["flags"]["demo_chat"]["runs"]
+    for code, failure, notice in [(RAISES_AFTER_A_REWRITE, "planted failure in handle", None),
+                                  (DOES_NOT_LOAD, "planted failure at load", None),
+                                  (RAISES_AFTER_ALL, "planted failure after all", "the second late step ran")]:
+        with given(f"the chat part fails with: {failure}"):
+            write_text(handler, code)
+        with when("Claude sends a command the gate refuses and one it lets run"):
+            refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME", errors_expected=True)
+            status = home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
+        with then("the gate still refuses the first, and the second runs with its input as Claude wrote it"):
+            assert refused.refused and "demo_refusal stops a command" in refused.reason
+            assert status.ran and "updatedInput" not in status.output.get("hookSpecificOutput", {})
+        with and_("a late step of another kind still runs, and errors.log names the part and the error"):
+            assert status.output.get("systemMessage") == notice
+            assert "dispatch demo_chat\n" in home.errors() and failure in home.errors()
+    with given("errors.log grew past one million bytes, as when a part fails on every call for days"):
+        write_text(os.path.join(home.state, "errors.log"), "an old line\n" * 100_000)
+    with when("the part fails once more"):
+        home.hook("claude_code", "PreToolUse", "git status --short", errors_expected=True)
+    with then("the log keeps its newest half, with whole lines and the new error at the end"):
+        assert len(home.errors()) < 600_000 and home.errors().startswith("an old line\n")
+        assert "planted failure after all" in home.errors()
+    with given("the signal log can not be written, since a folder has its name"):
+        os.rename(os.path.join(home.state, "signals.jsonl"), os.path.join(home.state, "signals.old"))
+        os.makedirs(os.path.join(home.state, "signals.jsonl"))
+    with when("Claude sends the command the gate refuses"):
+        refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME", errors_expected=True)
+    with then("the gate's refusal stands"):
+        assert refused.refused
+
+
+def test_an_input_nested_too_deep_to_copy_switches_no_gate_off(home):
+    with given("hub with the made-up demo_refusal gate, and input that json reads but that is nested too deep to copy"):
+        home.install(demo_refusal=True)
+        nested = []
+        for _ in range(600):
+            nested = [nested]
+        calls = [home.hook_input("claude_code", "PreToolUse", command)
+                 for command in ("echo REFUSE_ME", "git status --short")]
+        for hook_input in calls:
+            hook_input["tool_input"]["nested"] = nested
+    with when("Claude sends a command the gate refuses and one it lets run"):
+        refused, status = [home.send("claude_code", "PreToolUse", hook_input) for hook_input in calls]
+    with then("the gate still refuses the first, the second runs, and no part logs an error"):
+        assert refused.refused and "demo_refusal stops a command" in refused.reason
+        assert status.ran
+
+
+def test_half_an_emoji_in_the_text_of_one_part_costs_no_refusal_of_another(home):
+    with given("hub with the made-up demo_refusal gate, and a made-up part before it that quotes the command"):
+        home.install(demo_refusal=True)
+        home.write_json(os.path.join(home.plugin, "parts", "demo_chat", "part.json"), DEMO_CHAT)
+        write_text(os.path.join(home.plugin, "parts", "demo_chat", "handler.py"),
+                   "def handle(event, hook_input, flags, answer):\n"
+                   "    answer.add_context('the command is ' + hook_input.get('tool_input', {}).get('command', ''))\n")
+        home.step("apply")
+    with when("Claude sends a command the gate refuses, with half an emoji in it"):
+        refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME \ud83d", errors_expected=True)
+    with then("the gate refuses it, and the other part's text arrives as it was"):
+        assert refused.refused and "demo_refusal stops a command" in refused.reason
+        assert "the command is echo REFUSE_ME \ud83d" in refused.context
+    with when("the part before it fails with half an emoji in its error, and Claude sends the command again"):
+        write_text(os.path.join(home.plugin, "parts", "demo_chat", "handler.py"),
+                   "def handle(event, hook_input, flags, answer):\n"
+                   "    raise RuntimeError('planted failure in ' + hook_input.get('tool_input', {}).get('command', ''))\n")
+        refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME \ud83d", errors_expected=True)
+    with then("the gate still refuses it, and the error is in the log with the code of the half emoji"):
+        assert refused.refused and "demo_refusal stops a command" in refused.reason
+        assert "planted failure in echo REFUSE_ME \\ud83d" in home.errors()
+
+
+FAILS_ON_ITS_FIRST_RUN = """
+import os
+
+
+def handle(event, hook_input, flags, answer):
+    runs = os.path.join(flags.state_dir, "gate-runs")
+    with open(runs, "a") as handle:
+        handle.write("r")
+    if os.path.getsize(runs) == 1:
+        raise RuntimeError("planted failure in the first run")
+    answer.refuse("the gate refuses")
+    answer.signal("demo_refusal", "blocked")
+"""
+
+
+def test_a_second_run_of_a_call_asks_the_parts_again_only_when_a_part_failed_in_the_first(home):
+    def send_twice(call):
+        return [home.hook("claude_code", "PreToolUse", "echo REFUSE_ME", tool_use_id=call, errors_expected=True)
+                for _ in range(2)]
+
+    def gate_runs():
+        return os.path.getsize(os.path.join(home.state, "gate-runs"))
+
+    with given("two copies of hub's hook run for each call, and the made-up gate fails the first time it runs"):
+        home.install(demo_refusal=True)
+        write_text(os.path.join(home.plugin, "parts", "demo_refusal", "handler.py"), FAILS_ON_ITS_FIRST_RUN)
+    with when("Claude sends a command the gate refuses"):
+        first, second = send_twice("call_where_the_gate_fails")
+    with then("the first run has no answer, and the second asks the gate again, which refuses"):
+        assert first.ran and "planted failure in the first run" in home.errors()
+        assert second.refused and gate_runs() == 2
+    with when("hub can not write the signal log, so it logs an error though no part failed, and Claude sends another"):
+        signals = os.path.join(home.state, "signals.jsonl")
+        os.unlink(signals)
+        os.makedirs(signals)
+        os.unlink(os.path.join(home.state, "errors.log"))
+        both = send_twice("call_where_only_the_log_fails")
+    with then("both runs refuse, and the second takes the stored answer, so the gate ran once"):
+        assert all(result.refused for result in both) and "dispatch signals\n" in home.errors()
+        assert gate_runs() == 3
+
+
+def test_hubs_own_update_line_that_fails_costs_a_chat_start_no_answer_of_a_part(home):
+    with given("hub with a made-up part that tells each new chat one line, and a step for hub's own line that fails"):
+        home.install()
+        home.write_json(os.path.join(home.plugin, "parts", "demo_chat", "part.json"), DEMO_CHAT)
+        write_text(os.path.join(home.plugin, "parts", "demo_chat", "handler.py"),
+                   "def handle(event, hook_input, flags, answer):\n    answer.add_context('the part told this')\n")
+        home.step("apply")
+        plant(home, lambda code: code.replace("def take_line():\n", "def take_line():\n"
+                                              "    raise RuntimeError('planted failure in the line')\n"),
+              os.path.join("lib", "hub", "self_update.py"))
+    with when("a chat starts"):
+        data = dict(load_fixture("claude_code", "SessionStart.json"), cwd=home.work)
+        started = home.send("claude_code", "SessionStart", data, errors_expected=True)
+    with then("the chat gets the part's line, and errors.log holds the failure"):
+        assert "the part told this" in started.context
+        assert "planted failure in the line" in home.errors()
+
+
+def test_a_profile_hub_can_not_use_reads_as_empty_stays_as_it_is_and_the_doctor_names_it(home):
+    path = os.path.join(home.config, "profile.json")
+    with given("hub with the made-up demo_refusal gate, and a profile file with one fact"):
+        home.install(demo_refusal=True)
+        home.step("profile", "set", "user_background", "gardener")
+        good = open(path).read()
+    for broken, kind in [("<<<<<<< HEAD\n" + good, "merge conflict markers"), ("[" + good + "]", "a list")]:
+        with given(f"the profile file holds {kind}"):
+            write_text(path, broken)
+        with when("a chat starts, and Claude sends a command the gate refuses and one it lets run"):
+            started = home.send("claude_code", "SessionStart",
+                                dict(load_fixture("claude_code", "SessionStart.json"), cwd=home.work))
+            refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME")
+            status = home.hook("claude_code", "PreToolUse", "git status --short")
+        with then("every hook answers with no error, and the gate still refuses"):
+            assert started.process.returncode == 0 and refused.refused and status.ran
+        with and_("the doctor names the file"):
+            assert f"hub could not read {path}" in home.step("doctor", check=False).stdout, kind
+        with when("the user sets a fact, and a scan runs"):
+            results = [home.step("profile", "set", "user_background", "baker", check=False),
+                       home.step("profile", "scan", check=False)]
+        with then("each stops with one line that names the file, and the file is as it was"):
+            for result in results:
+                assert result.returncode == 1 and path in result.stderr and "Traceback" not in result.stderr
+            assert open(path).read() == broken
+    for usable, kind in [("", "nothing, as after a write that was cut off"), (good, "the fact again")]:
+        with when(f"the file holds {kind}, and the user sets the fact"):
+            write_text(path, usable)
+            doctor = home.step("doctor", check=False).stdout
+            home.step("profile", "set", "user_background", "baker")
+        with then("it is kept, and the doctor does not name the file any more"):
+            assert path not in doctor
+            assert json.loads(open(path).read())["user_background"] == "baker"
 
 
 def test_hook_input_that_is_not_json_or_an_unknown_event_gets_no_answer(home):
@@ -228,3 +424,42 @@ def test_settings_and_state_from_a_hub_that_had_the_review_loop_load_with_no_err
         assert builder.ran and builder.output == {}
         assert critic.ran and critic.output == {}
         assert not os.path.exists(os.path.join(home.state, "errors.log"))
+
+
+def test_a_python_older_than_hub_needs_is_named_where_hub_fails_and_in_the_doctor(home):
+    old_python = os.path.join("lib", "hub", "old_python.py")
+    broken = os.path.join("lib", "hub", "self_update.py")
+
+    def start():
+        data = load_fixture("claude_code", "SessionStart.json")
+        data["cwd"] = home.work
+        return home.send("claude_code", "SessionStart", data, errors_expected=True).output
+
+    with given("a Python older than hub needs, where every apply calls something this Python does not have"):
+        home.install()
+        plant(home, lambda code: code.replace("NEEDED = (3, 11)", "NEEDED = (99, 0)"), name=old_python)
+        working = plant(home, lambda code: code.replace("def stand_down(lines, ordered=False):\n",
+                                                        "def stand_down(lines, ordered=False):\n"
+                                                        "    ''.not_in_this_python\n"), name=broken)
+        home.switch_on("builder")  # so the next hook applies
+    with when("a chat starts, Claude runs a command, and the user runs hub's doctor"):
+        said = start().get("systemMessage", "")
+        call = home.hook("claude_code", "PreToolUse", "ls", errors_expected=True)
+        failed = home.step("doctor", check=False)
+    with then("the start names the Python hub needs and the one it runs on, in one line, and the call still runs"):
+        assert "hub needs Python 99.0 or newer" in said and sys.executable in said and "\n" not in said
+        assert call.ran and call.output == {}
+        assert "not_in_this_python" in home.errors()
+    with and_("the doctor says it too, before its own error"):
+        assert failed.returncode != 0 and failed.stderr.startswith("hub: hub needs Python 99.0 or newer")
+    with when("hub works on that Python after all, and a chat starts"):
+        write_text(os.path.join(home.plugin, broken), working)
+        said = start().get("systemMessage", "")
+    with then("the start says nothing about Python, and the doctor still names it"):
+        assert "Python" not in said
+        kinds = [problem["kind"] for problem in json.loads(home.step("doctor", "--json").stdout)["problems"]]
+        assert "old_python" in kinds
+    with when("Python is new enough"):
+        plant(home, lambda code: code.replace("NEEDED = (99, 0)", "NEEDED = (3, 0)"), name=old_python)
+    with then("the doctor leaves it out"):
+        assert "hub needs Python" not in home.step("doctor").stdout

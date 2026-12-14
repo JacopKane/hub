@@ -1,0 +1,1 @@
+- Show a decision that changes a project's direction as a page, such as an HTML file, with each direction in its own section, never as one-line options in a dialog, because one line is too little to choose by. A dialog after the page may ask only which one.

@@ -262,7 +262,14 @@ def receivers(note, flags, rows):
 
 
 def notice_values(note):
-    return {"sender": note["from"], "title": note["title"], "id": note["id"]}
+    return {"sender": note["from"], "title": files.in_quotes(note["title"]), "id": note["id"]}
+
+
+def noticed(note, at):
+    """Keep when a notice of the note went out. The note is read again first, since its reader may have opened it
+    or hub may have deleted it meanwhile, and the copy in hand would undo that."""
+    stored = find(note["id"])
+    return save(dict(stored, noticed_at=at)) if stored and is_unread(stored) else stored or note
 
 
 def deliver(note, flags, rows, at):
@@ -272,7 +279,7 @@ def deliver(note, flags, rows, at):
     mark = chat_notices.AT_STOP if runs(flags, f"{PART}.at_stop") else None
     left = [chat_notices.leave(session, text(name, **notice_values(note)), mark=mark)
             for session, name in receivers(note, flags, rows)]
-    return save(dict(note, noticed_at=at)) if any(left) else note
+    return noticed(note, at) if any(left) else note
 
 
 def remind(flags, at, notes=None, rows=None):
@@ -284,10 +291,13 @@ def remind(flags, at, notes=None, rows=None):
         return
     rows = sessions.listing() if rows is None else rows
     for note in due:
+        note = find(note["id"])
+        if note is None or not is_unread(note):  # read or deleted while the listing ran
+            continue
         line = text("reminder", **notice_values(note), date=date_of(note["time"]))
         left = [chat_notices.leave(session, line) for session, _ in receivers(note, flags, rows)]
         if any(left):
-            save(dict(note, noticed_at=at))
+            noticed(note, at)
 
 
 # what the board and the start count read

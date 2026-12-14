@@ -23,7 +23,7 @@
         {"id": "review_own_diff", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reviews its own diff before it reports."},
         {"id": "tested_before_hand_back", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "Runs the scenarios and the smoke run before it hands back a commit for review."},
+         "does": "Runs the scenarios and the smoke run before it hands back a commit for review, and names the test log."},
         {"id": "ask_before_people_text", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Gathers its open questions before code or text that people read."},
         {"id": "no_public_steps", "kind": "instruction", "default": "on", "cost": "per use",
@@ -32,6 +32,8 @@
          "does": "Works in its own git worktree or branch."},
         {"id": "report_short", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Keeps the report short, with absolute paths."},
+        {"id": "no_agents", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Starts no other agents unless its brief allows it, and names the ones it would need."},
         {"id": "chat_notes", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Reads the ledger section its brief names, and adds a new rule there with ledger append."}
       ]

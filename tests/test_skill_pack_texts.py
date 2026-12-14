@@ -22,7 +22,7 @@ LEARN_SKILL = os.path.join(PARTS, "learn", "skill")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # The values the zone and share logic passes to each text.
 ZONE_FILL = {"path", "name", "zone", "reach", "instead", "folder"}
-# Each zone, share, leak and ledger text and the values it uses.
+# Each zone, share and leak text and the values it uses.
 ZONE_TEXTS = {
     ("core", "reach_local.md"): set(),
     ("core", "reach_share.md"): {"remote"},
@@ -32,8 +32,6 @@ ZONE_TEXTS = {
     ("core", "instead_unknown.md"): {"name", "projects"},
     ("core", "zone_question.md"): ZONE_FILL,
     ("core", "share_dry_run.md"): {"folder", "reach", "undo", "private_words", "private_paths", "secrets"},
-    ("coordinator", "ledger.md"): set(),
-    ("coordinator", "ledger_line.md"): {"path"},
 }
 # Other core texts, which their own scenarios pin, such as the relay input guard's refusal.
 OTHER_CORE_TEXTS = ["kept_as_written_refusal.md"]
@@ -46,8 +44,7 @@ SETUP_TEXTS = {
     "setup_summary.md": {"start_costs", "skill_costs", "ledger_path", "ledger_zone"},
 }
 ONE_LINE = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md",
-            "instead_unknown.md", "ledger_line.md",
-            "turn_off_option.md", "skill_cost_line.md"}
+            "instead_unknown.md", "turn_off_option.md", "skill_cost_line.md"}
 # The reach texts end the sentence "its folder ...", and the logic adds the full stop.
 REACH = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md"}
 OPTION_LINE = re.compile(r"^- \*\*(.+?)\*\*\. (.+)$")
@@ -78,7 +75,7 @@ def plain(name, text):
     assert "hubctl" not in text.casefold(), name
 
 
-def test_the_zone_share_leak_and_ledger_texts_fill_the_values_their_logic_passes():
+def test_the_zone_share_and_leak_texts_fill_the_values_their_logic_passes():
     with given("the new core text folder"):
         shipped = sorted(os.listdir(CORE_TEXT))
     with then("it holds exactly the planned zone and share texts, and the other core texts"):
@@ -108,10 +105,6 @@ def test_the_zone_share_leak_and_ledger_texts_fill_the_values_their_logic_passes
         for heading in ("Private words", "Home and temp paths", "Secrets and chat session links"):
             assert f"\n{heading}\n" in dry_run, heading
         assert 'say "undo {undo}"' in dry_run
-    with then("the blank ledger has open items and decisions, and says the file stays on this machine"):
-        ledger = read(PARTS, "coordinator", "text", "ledger.md")
-        assert ledger.startswith("# Ledger\n") and "\n## Open items\n" in ledger and "\n## Decided\n" in ledger
-        assert ' This file is local, so it stays on this machine. To see who can read a file, say "zone <path>".' in ledger
 
 
 def test_setup_texts_fill_the_turn_off_doubles_and_summary_values():

@@ -184,7 +184,7 @@ def handle(event, hook_input, flags, answer):
             board.keep_listing(rows)
     if event == "SessionEnd":
         board.remove_card(hook_input.get("session_id"))
-    if not flags.runs(f"{PART}.states") or event == "SessionEnd":
+    if not flags.runs(f"{PART}.states") or event == "SessionEnd" or sessions.is_app_probe(hook_input.get("cwd")):
         return
     if event == "SessionStart":
         # A new process has no subagents yet. After a clear or a compaction, the running ones stay.

@@ -18,6 +18,7 @@ You carry out a plan someone else made.
 <!-- hub:end -->
 <!-- hub:section worker.instructions.tested_before_hand_back -->
 - Before you hand back a commit that will be pushed for review, run its scenarios and the project's smoke run when it has one, and say in your report what was not tested and why.
+- Whenever you report a test result, save the run's output to a log file and name the full path of the test log. A pass count without it is not accepted.
 <!-- hub:end -->
 <!-- hub:section worker.instructions.no_public_steps -->
 - Never run a public step yourself, such as a push, a pull request, a comment, a review or a message. Send the main chat the exact text or command.

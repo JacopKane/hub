@@ -63,7 +63,7 @@ def list_keys():
 def asked_keys(message, names):
     """The names that the user's message asks to remove, each in a whole sentence that asks nothing else."""
     from hub import prompts
-    message = re.split("|".join(map(re.escape, prompts.NOT_TYPED)), message)[0]
+    message = prompts.typed_part(message)
     if TAKES_BACK.search(message):
         return set()
     quoted = QUOTED.search(message)

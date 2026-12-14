@@ -113,11 +113,11 @@ def setup_run():
         in_setup = False
 
 
-def run(tree=None, ordered=None, answered=False):
+def run(tree=None, ordered=None, answered=False, turned_off=None):
     """Returns the lines for the user.
 
     ordered is the flag the user has just said to turn on or set, if any. answered is whether they read the lines
-    in the answer to a change they asked for.
+    in the answer to a change they asked for. turned_off is the flag they have just said to turn off, if any.
     """
     if uninstall.is_out():
         return [uninstall.OUT]
@@ -129,6 +129,8 @@ def run(tree=None, ordered=None, answered=False):
         if ordered == self_update.PART:
             self_update.turn_on(lines, in_setup, ordered=True, answered=answered)
         self_update.obey_off(lines)
+        if turned_off == self_update.PART:
+            self_update.name_users_true(lines)
         return lines
     uninstall.clear_old_mark()
     from . import old_jobs, switched  # only an apply needs them, not every hook that loads this module
@@ -148,7 +150,8 @@ def run(tree=None, ordered=None, answered=False):
     set_style(data, lines, held)
     set_remote_control(data, lines, held)
     set_brew_update(data, lines, held)
-    self_update.follow(data, lines, own_updates, self_update.PART in ran_before, in_setup, updates_ordered, answered)
+    ran_until_now = self_update.PART in ran_before or turned_off == self_update.PART
+    self_update.follow(data, lines, own_updates, ran_until_now, in_setup, updates_ordered, answered)
     slots.clear(OLD_SLOT_TOOL)
     cost = {}
     for tool in tree_module.TOOLS:

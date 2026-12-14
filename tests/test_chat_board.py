@@ -401,3 +401,33 @@ def test_the_board_text_fits_the_hub_command_and_points_only_to_hub_commands(hom
     with then("the answer names /hub board, not a terminal command"):
         assert missing.returncode != 0
         assert "/hub board lists the chats" in missing.stderr and "hubctl" not in missing.stderr
+
+
+def test_a_chat_that_an_app_starts_to_read_the_usage_shows_in_no_list_of_chats(home):
+    """CodexBar starts claude in a folder of its own for a moment. A real chat in a similar folder still counts."""
+    probe_folder = os.path.join(home.env["HOME"], "Library", "Application Support", "CodexBar", "ClaudeProbe")
+    chats = Chats(home)
+    try:
+        with given("chat_board is on, and WEB and an app's probe run"):
+            home.install()
+            home.step("on", "chat_board")
+            os.makedirs(probe_folder)
+            chats.start("WEB", title="WEB")
+            for event in ("SessionStart", "UserPromptSubmit", "Stop"):
+                chats.send("API", event, cwd=probe_folder, prompt="/usage", source="startup")
+            rows = [chats.row("WEB", pid=os.getpid()), dict(chats.row("API", pid=os.getpid()), cwd=probe_folder),
+                    dict(chats.row("DOCS", pid=os.getpid()), cwd=probe_folder + "-notes")]
+            chats.set_listing(rows)
+        with when("the board is read from claude agents --json, and then from WEB's own ListAgents result"):
+            def names():
+                return sorted(card["name"] for card in json.loads(home.step("board", "--json").stdout)["cards"])
+            from_listing = names()
+            chats.send("WEB", "PostToolUse", "ListAgents", {}, tool_response=rows)
+            from_mirror = names()
+        with then("the probe shows in neither, has no record, and the chat in the similar folder stays"):
+            assert from_listing == from_mirror == ["DOCS", "WEB"]
+            assert os.listdir(os.path.join(home.state, "board", "chats")) == [SESSIONS["WEB"] + ".json"]
+            assert not os.path.exists(os.path.join(home.state, "sessions", SESSIONS["API"] + ".json"))
+            assert home.errors() == ""
+    finally:
+        chats.close()
