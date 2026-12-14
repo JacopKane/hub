@@ -8,6 +8,8 @@ context and never blocks. Claude Code only.
 """
 import re
 
+from hub import prompts
+
 PART = "knowledge_only"
 PASTE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)", re.S)
 IMAGE = re.compile(r"\[Image #\d+\]")
@@ -18,7 +20,6 @@ ASK = re.compile(
     r"handle|refactor|revert|replace|put|run|commit|push|draft|send|merge|rebase|test|record)\b",
     re.I,
 )
-NOT_TYPED = ("/", "<task-notification>", "<system-reminder>", "Another Claude session")
 PASTED_SHARE = 0.7
 OWN_WORDS = 8
 
@@ -29,7 +30,7 @@ def starts_with_marker(prompt, markers):
 
 
 def shared_only(prompt, markers):
-    if prompt.lstrip().startswith(NOT_TYPED):
+    if not prompts.typed(prompt) or prompt.lstrip().startswith("/"):
         return False
     if starts_with_marker(prompt, markers):
         return True

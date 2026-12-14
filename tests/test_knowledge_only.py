@@ -24,12 +24,14 @@ def test_a_pasted_page_with_no_ask_gets_a_reminder_to_explain_not_act(home):
     with then("no reminder is added"):
         assert not result.context
 
-    with when("the prompt comes from a task notification, another session or a slash command"):
+    with when("the prompt comes from the harness, another session or a slash command"):
         results = [prompt(home, "<task-notification>https://example.com/run/7</task-notification>"),
                    prompt(home, "Another Claude session sent a message: https://example.com/pr/4"),
+                   prompt(home, "[Cross-session idle notice] WEB is idle: https://example.com/pr/4"),
+                   prompt(home, "[Cross-session delivery notice] WEB missed https://example.com/pr/4"),
                    prompt(home, "/review https://example.com/pr/4")]
     with then("no reminder is added"):
-        assert [result.context for result in results] == ["", "", ""]
+        assert not any(result.context for result in results)
 
     with when("the user takes \"btw\" off the marker list"):
         home.step("set", "knowledge_only.detect_shared_material.markers", "fyi", "side info", "just notifying")
