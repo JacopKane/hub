@@ -17,7 +17,7 @@ export const DAY9: HubScreen = /* json */ {
     "use": "",
     "parts_on": 32,
     "parts_total": 34,
-    "start_text": 11802
+    "start_text": 12373
   },
   "strip": [
     {
@@ -742,7 +742,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "self_update",
           "name": "self_update",
           "depth": 0,
-          "does": "Keeps hub up to date through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings, and Claude Code then updates hub in the background while you work. A new version reaches you before you read what changed, and chats you start later use it. If you set autoUpdate to false yourself, the part turns off and your value stays. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say \"turn on self_update\". Those plugins then update by themselves too. Turning the part off sets autoUpdate to false, unless you had turned it on yourself. A hub that runs from a local folder is left alone.",
+          "does": "Keeps hub up to date through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings, and Claude Code then updates hub in the background while you work. A new version reaches you before you read what changed, and chats you start later use it. If you set autoUpdate to false yourself, the part turns off and your value stays. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say \"turn on self_update\". Those plugins then update by themselves too. Turning the part off sets autoUpdate to false when hub has a record that it turned it on. Any other true stays, and hub then says how to turn it off. A hub that runs from a local folder is left alone.",
           "value": "on",
           "effective": "on",
           "runs": true,

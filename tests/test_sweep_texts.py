@@ -70,10 +70,10 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 URGENT_RULE = "Urgent means something breaks or someone is blocked today unless the user acts."
 SWEEPER_ROW = ("| sweeper | A read-only agent that reads one source for a sweep and hands back what matters "
-               "(Sonnet, medium effort) | off | \"turn on sweeper\" |")
+               "(Sonnet, medium effort) | off | Planned |")
 SWEEP_ROW = ("| sweep | Reads your sources in one step and brings back only what needs you, through read-only "
              "reader agents. Nothing in any source is written, posted or marked read. On demand | off | "
-             "\"turn on the sweep\" |")
+             "Planned |")
 
 
 def read(path):

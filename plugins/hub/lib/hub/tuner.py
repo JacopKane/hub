@@ -11,6 +11,7 @@
     take_notices(tool)     the tuner's one-line notices a session start shows once
     band_read(model)       the band's read of the screen model: it notes the line the band shows
                            and hides the lines a chat already told, so each notice shows once
+    band_problem()         one line for the doctor when hub can not read what the band showed
 
 The filter never picks a flag the user pinned, a flag a project or local
 file sets, a flag that is off already, or a protected flag (see protect.py). Each rule is a named constant, so
@@ -42,9 +43,9 @@ TOOLS = ("claude_code",)
 
 
 def signal_lines(keep_days=None):
-    """The signal log. With keep_days, lines older than that are pruned from the file first."""
+    """The signal log without its damaged lines. With keep_days, lines older than that are pruned from the file first."""
     path = files.state_path(SIGNALS)
-    every = files.read_lines(path)
+    every = [line for line in files.read_lines(path, skip_damaged=True) if isinstance(line, dict)]
     if keep_days is None:
         return every
     oldest = resolve.epoch() - keep_days * 86400
@@ -229,8 +230,10 @@ def queue_notice(notice):
 
 
 def take_notices(tool):
-    """The notices this tool has not shown yet, whose change still holds. They are shown once."""
-    from . import tree as tree_module
+    """The notices this tool has not shown yet, whose change still holds. They are shown once.
+
+    When the look at them fails, they go back on the list for the next chat.
+    """
     with files.locked("tuner.lock"):
         notices = files.read_json(files.state_path(NOTICES), {}) or {}
         waiting = notices.pop(tool, [])
@@ -238,6 +241,18 @@ def take_notices(tool):
             files.write_json(files.state_path(NOTICES), notices)
     if not waiting:
         return []
+    try:
+        return notice_lines(waiting, tool)
+    except Exception:
+        with files.locked("tuner.lock"):
+            notices = files.read_json(files.state_path(NOTICES), {}) or {}
+            notices[tool] = waiting + notices.get(tool, [])
+            files.write_json(files.state_path(NOTICES), notices)
+        raise
+
+
+def notice_lines(waiting, tool):
+    """The text of each of these notices whose change still holds and that the band has not shown."""
     tree = tree_module.load(files.PARTS_DIR)
     every = history.lines()
     lines = {line["id"]: line for line in every if "flag" in line}
@@ -253,13 +268,31 @@ def take_notices(tool):
     return [files.one_line(notice.get("text", "")) for notice in waiting]
 
 
+def band_problem():
+    """One line that says why hub can not use the record of what the band showed and what to do, or "" when it can."""
+    path = files.state_path(BAND)
+    try:
+        files.read_object(path)
+    except (OSError, ValueError) as error:
+        return (f"hub could not read {path} ({error}), so it does not change it, and a line may show both in the band "
+                "and in a chat. Fix the file or delete it.")
+    return ""
+
+
 def band_state():
-    state = files.read_json(files.state_path(BAND), {}) or {}
+    """The lines the band showed and a chat told. A record hub can not read counts as empty, so it hides no line."""
+    try:
+        state = files.read_object(files.state_path(BAND))
+    except (OSError, ValueError):
+        state = {}
     return {key: [item for item in state.get(key, []) if isinstance(item, str)] if isinstance(state.get(key), list)
             else [] for key in ("shown", "told")}
 
 
 def keep_band_state(state):
+    """Keep the record, but never over one hub can not read, so the user can fix it."""
+    if band_problem():
+        return
     files.write_json(files.state_path(BAND), {key: items[-BAND_KEEP:] for key, items in state.items()})
 
 

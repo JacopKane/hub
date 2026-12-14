@@ -392,6 +392,79 @@ def test_the_tuners_line_shows_once_as_a_system_message(home):
         assert "systemMessage" not in again.output
 
 
+def test_a_damaged_line_or_a_failing_step_costs_no_tuner_notice(home):
+    with given("a tuner change whose line waits for the next chat, on a machine where the status band is off"):
+        on_day(home, 1)
+        set_up(home)
+        dash_check_on_by_setup(home)
+        home.step("off", "status_band")
+        seed_signals(home, "demo_gate.dashes")
+        session_start(home)
+        decide(home, "tuner_picks_more.json")
+        change = [line for line in home.history() if line.get("by") == "tuner"][0]
+        undo = f'Say "undo {change["id"]}"'
+    with and_("the signal log holds one line that was cut off and two that are no signal, then made-up warnings for "
+              "scout, which the tuner may change"):
+        with open(os.path.join(home.state, "signals.jsonl"), "a") as handle:
+            handle.write('{"flag": "demo_ga\n[]\n"text"\n')
+        seed_signals(home, "scout")
+    with when("a chat starts while the look at the waiting lines fails"):
+        tuner = os.path.join(home.plugin, "lib", "hub", "tuner.py")
+        working = open(tuner).read()
+        failing = working.replace("def not_on_the_band(notices):\n",
+                                  "def not_on_the_band(notices):\n    raise RuntimeError('planted failure')\n")
+        assert failing != working
+        with open(tuner, "w") as handle:
+            handle.write(failing)
+        data = dict(load_fixture("claude_code", "SessionStart.json"), cwd=home.work)
+        failed = home.send("claude_code", "SessionStart", data, errors_expected=True)
+    with then("the line can not show yet, and errors.log names the tuner part"):
+        assert undo not in json.dumps(failed.output)
+        assert "dispatch tuner\n" in home.errors()
+    with when("the look works again, and the next day's chat starts"):
+        with open(tuner, "w") as handle:
+            handle.write(working)
+        os.unlink(os.path.join(home.state, "errors.log"))
+        on_day(home, 3)
+        started = session_start(home)
+    with then("the line shows, and the rules read past the damaged lines and find the next change, with no error"):
+        assert undo in started.output["systemMessage"]
+        assert [candidate["flag"] for candidate in pending(home)] == ["scout"]
+
+
+def test_a_band_record_hub_can_not_use_stops_no_tuner_stays_as_it_is_and_the_doctor_names_it(home):
+    band = os.path.join(home.state, "tuner", "band.json")
+    with given("a tuner change whose line waits for the next chat, and made-up warnings for scout"):
+        undo = f'Say "undo {tuner_change(home)["id"]}"'
+        seed_signals(home, "scout")
+    with and_("the record of what the band showed does not parse"):
+        with open(band, "w") as handle:
+            handle.write("{broken")
+    with when("the next day's chat starts"):
+        on_day(home, 3)
+        context = context_of(session_start(home))
+    with then("the chat gets the line, and the rules run and find the next change, with no error"):
+        assert undo in context
+        assert [candidate["flag"] for candidate in pending(home)] == ["scout"]
+    with and_("the next chat does not get the line again"):
+        assert undo not in context_of(session_start(home))
+    with when("the user turns scout off, which the band shows for a while"):
+        home.step("off", "scout")
+    for broken in ("{broken", "[]"):
+        with when(f"the record holds {broken}, and the mod reads the screen for the band"):
+            with open(band, "w") as handle:
+                handle.write(broken)
+            model = band_read(home)
+        with then("the band gets its lines, the record is as it was, and the doctor names it"):
+            assert model["strip"]
+            assert open(band).read() == broken
+            assert f"hub could not read {band}" in home.step("doctor", check=False).stdout
+    with when("the user deletes the record"):
+        os.unlink(band)
+    with then("the doctor does not name it any more"):
+        assert band not in home.step("doctor", check=False).stdout
+
+
 def test_where_no_engine_line_shows_the_tuners_change_the_start_text_holds_it_once(home):
     with given("a tuner change to the dash check, which setup turned on, on a machine where the status band is on"):
         on_day(home, 1)
@@ -625,6 +698,8 @@ def test_the_hub_setup_skill_runs_setup_with_one_dialog(home):
     with then("the first-run start text sends the chat to the skill and says to ask in one dialog"):
         first = context_of(session_start(home))
         assert "hub-setup" in first and "one AskUserQuestion dialog" in first
+    with and_("both texts say how to write an apostrophe of the user inside the quoted reply"):
+        assert all("with any single quote inside written as '\\''" in text for text in (first, body))
     with when("the chat runs the skill's commands to look, with nothing set up yet"):
         home.run(step + shlex.split(commands["show --all"]))
         home.run(step + shlex.split(commands["profile"]))

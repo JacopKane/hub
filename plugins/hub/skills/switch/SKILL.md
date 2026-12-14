@@ -18,7 +18,7 @@ python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py <words>
 - For "undo that", use `undo`. To undo an older change, find its id with `history` and use `undo <id>`.
 - For "what did hub change?", use `history`. It lists the last 20 changes, newest first, with their ids.
 - To check the setup, use `doctor`.
-- For "uninstall hub", use `uninstall`. It removes hub's links and puts back the settings hub changed, and it keeps the user's own files. Run it only when the user asks for it.
+- For "uninstall hub", use `uninstall`. It removes hub's links, puts back the settings hub changed and the agents of the user's that hub held, and keeps the user's own files. When it names a held file that could not go back, tell the user both places. Run it only when the user asks for it.
 
 Reply with the line hub printed, in a code block, and nothing more. It says what changed and how to undo it.
 

@@ -28,7 +28,8 @@ close tasks:
   or its idle notice in a prompt closes it.
 - Stop lists the chat's timers in session_crons. Each is a held timer. One
   that leaves the list closes: a one-shot timer fired, a recurring one was
-  deleted.
+  deleted. One that closed as gone, as at SessionEnd, opens again when a
+  resumed chat lists it.
 - Stop also lists the background tasks still in flight, and SubagentStop does
   the same for the tasks that subagent started.
 - SessionEnd closes everything still open in that chat as gone.
@@ -382,7 +383,8 @@ def is_open(task):
 
 
 def digest(value):
-    return hashlib.sha1(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    # As plain ASCII, since half an emoji, as in a cut-off command, has no UTF-8 form.
+    return hashlib.sha1(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def prompt_key(session, thread, tool, tool_input):
@@ -484,7 +486,8 @@ def follow_timers(store, session, crons, owner, hook_input):
         if isinstance(cron, dict) and isinstance(cron.get("id"), str) and SAFE_ID.fullmatch("cron-" + cron["id"]):
             listed["cron-" + cron["id"]] = cron
     for key, cron in listed.items():
-        if store.get(key):
+        old = store.get(key)
+        if old and (is_open(old) or old.get("outcome") != "gone"):
             continue
         timer = new_task("timer", key, "timer", key, {}, hook_input)
         timer.update(state="held", owner=owner, title=text(cron.get("prompt"), 200) or key,
@@ -583,7 +586,8 @@ def new_lines(path, offset):
     except OSError:
         return [], offset
     end = data.rfind(b"\n") + 1
-    return data[:end].decode("utf-8", "replace").splitlines(), offset + end
+    # Not splitlines(), which also cuts at U+2028, and JSON may hold that inside a line.
+    return data[:end].decode("utf-8", "replace").split("\n"), offset + end
 
 
 def read_transcripts(store):

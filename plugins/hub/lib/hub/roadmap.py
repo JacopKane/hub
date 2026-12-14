@@ -223,7 +223,7 @@ def safe_text(text, chars=board.TEXT_CHARS):
     return board.clean(text, chars).replace("`", "'")
 
 
-def wrapped(text, indent=""):
+def wrapped(text, indent):
     """The text as lines of at most COLUMNS cells. Every line after the first starts with four spaces."""
     lines, line = [], indent
     for word in text.split():

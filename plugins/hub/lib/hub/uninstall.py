@@ -6,8 +6,9 @@ takes away the background jobs an older hub ran and keeps the messages its
 queue held (see old_jobs.py), runs the off command of each part that runs
 (see switched.py), and removes hub's own
 state in ~/.local/state/claude-hub/ (resolved.json, the slots, the built copies,
-the records, offers, signals and history). It keeps the user's settings in
-~/.config/claude-hub/, the files hub held in ~/.local/state/claude-hub/held/,
+the records, offers, signals and history). Before the history goes, it moves
+each agent file of the user's that hub held back to its place. It keeps the user's settings in
+~/.config/claude-hub/, each held file it could not move back,
 each folder of the state that a part names under keeps_on_uninstall, and the
 state folder of an earlier hub that was still there beside the new one. It
 removes the link the state folder move left under the old name.
@@ -27,8 +28,10 @@ store is off.
 Before it removes anything it writes a mark, uninstalled.json, that names
 this copy of hub. While the mark names the copy in place, every hook does
 nothing and apply changes nothing, so a session start or a tool call can not
-bring hub back. A new install is a new copy, and its first apply removes the
-mark.
+bring hub back. The same holds for every other copy in Claude Code's plugin
+cache that is older than the mark, since open chats may still run one. A new
+install writes a new copy, also for the same version, and its first apply
+removes the mark.
 """
 import contextlib
 import os
@@ -66,17 +69,36 @@ def copy_stamp():
     return [files.PLUGIN_ROOT, info.st_ino, info.st_ctime_ns]
 
 
+def older_than_mark():
+    """Whether this copy sits in the plugin cache and was installed before the uninstall.
+
+    An install writes plugin.json anew, so its change time tells. A checkout loaded with --plugin-dir
+    is never written anew, so it does not count here.
+    """
+    from . import newest, self_update  # only after an uninstall, so a normal tool call does not load them
+    if not newest.is_inside(os.path.join(self_update.plugins_folder(), "cache"), files.PLUGIN_ROOT):
+        return False
+    try:
+        installed = os.stat(os.path.join(files.PLUGIN_ROOT, ".claude-plugin", "plugin.json")).st_ctime_ns
+    except FileNotFoundError:
+        return True  # Claude Code is deleting this old copy
+    try:
+        return installed < os.stat(files.state_path(MARK)).st_mtime_ns
+    except FileNotFoundError:
+        return False  # another hook of a new install just removed the mark, so hub is back
+
+
 def is_out():
-    """Whether hub was uninstalled and this is still the same copy."""
+    """Whether hub was uninstalled and this copy is not from a later install."""
     try:
         mark = files.read_json(files.state_path(MARK))
     except ValueError:
         return True  # a broken mark still means out
-    return bool(mark) and mark.get("copy") == copy_stamp()
+    return bool(mark) and (mark.get("copy") == copy_stamp() or older_than_mark())
 
 
 def clear_old_mark():
-    """Remove a mark that names an earlier copy, because this copy is a new install."""
+    """Remove the mark of an earlier uninstall, because this copy was installed after it."""
     if os.path.exists(files.state_path(MARK)) and not is_out():
         os.unlink(files.state_path(MARK))
 
@@ -120,6 +142,25 @@ def key_lines():
     return module.delete_lines()
 
 
+def give_back_held(lines):
+    """Move each agent file hub still holds back to its place, the newest first. A line names each one that can not go."""
+    from . import history, links
+    every = history.lines()
+    undone = {line.get("undoes") for line in every}
+    for line in reversed(every):
+        if line.get("action") != "take_offer" or line.get("id") in undone:
+            continue
+        if not os.path.lexists(files.moved_state_path(line["held"])):
+            continue  # the user moved or deleted it
+        try:
+            links.undo_take(line)
+            lines.append(f"hub moved your agent back to {line['source']}.")
+        except (links.LinkError, OSError) as error:
+            lines.append(str(error))
+    held = files.state_path(HELD)
+    links.remove_empty_folders(held, [os.path.join("agents", "any")])
+
+
 def kept_names():
     from . import tree as tree_module
     names = {HELD, MARK}
@@ -144,6 +185,7 @@ def run():
                 links.remove(entry, lines)
             elif os.path.lexists(entry["path"]):
                 lines.append(f"hub left {entry['path']} as it is, because it changed since hub made it.")
+        give_back_held(lines)
         restore_keys(lines)
         lines += old_jobs.remove(give_back=False)  # the chat notices go with the state, so held messages are kept
         running = switched.running_parts(files.read_json(files.state_path(resolve.RESOLVED)))

@@ -1273,3 +1273,95 @@ def test_the_readme_and_the_security_page_say_what_an_update_means():
     with and_("the guide names the three parts that start on and change something outside hub"):
         assert "Three parts start on although they change something outside hub." in pages["CONTRIBUTING.md"]
         assert "`self_update`" in pages["CONTRIBUTING.md"]
+
+
+def test_a_second_off_names_the_users_own_true_again_and_a_show_gives_no_false_reason(home):
+    claude = in_use(home)
+    with given("the user had turned updates on under /plugin, and turned the part off"):
+        home.step("off", PART)
+        claude.toggled(True)
+        home.step("on", PART)
+        first = home.step("off", PART).stdout
+    with when("the user says turn it off again"):
+        second = home.step("off", PART).stdout
+    with then("the second answer also says that Claude Code still updates hub, and an apply says nothing"):
+        for printed in (first, second):
+            assert printed.count("Claude Code still updates hub by itself.") == 1, printed
+        assert claude.entry() == on() and "still updates" not in apply(home)
+    with when("the user's own false is replaced by a turn on, and they ask what hub has"):
+        claude.toggled(False)
+        apply(home)
+        home.step("on", PART)
+        shown_now = home.step("show").stdout
+    with then("the change is there, with no reason the user never gave"):
+        assert PART in shown_now and "autoUpdate was false before" not in shown_now
+
+
+def test_a_chat_start_works_while_settings_json_can_not_be_read(home):
+    claude = in_use(home)
+    with given("hub turned updates on, the user set false under /plugin, and then nobody may read settings.json"):
+        usual = session_start(home).output
+        claude.toggled(False)
+        claude.starts()
+        os.chmod(claude.settings_path, 0)
+    try:
+        with when("a chat starts, and hub applies"):
+            started = session_start(home)
+            printed = apply(home)
+        with then("the chat start answers as before, with no error, and the apply says which file it can not read"):
+            assert started.output == usual and not home.errors()
+            assert claude.settings_path in printed
+    finally:
+        os.chmod(claude.settings_path, 0o600)
+
+
+@pytest.mark.parametrize("damaged", ["", "null", "{}", '{"keys": 3}', '{"keys": [1, {"key": "x"}]}'])
+def test_hub_applies_with_a_damaged_record_of_the_settings_it_wrote(home, damaged):
+    with given("hub wrote its settings keys, and its record of that is damaged"):
+        claude = in_use(home)
+        before = claude.settings()
+        with open(os.path.join(home.state, "keys.json"), "w") as handle:
+            handle.write(damaged)
+    with when("hub applies and a part changes"):
+        apply(home)
+        home.step("off", "tier_rule")
+        home.step("on", "tier_rule")
+    with then("both work, and the settings stay as they were"):
+        assert claude.settings() == before and not home.errors()
+
+
+def test_remote_control_stays_on_while_hub_can_not_write_the_settings_folder(home):
+    claude = ClaudeCode(home)
+    folder, key = os.path.join(home.root, "dotfiles"), "remoteControlAtStartup"
+    line = f"hub could not write {claude.settings_path}, so {key} stays as it is."
+    with given("settings.json is a link into a folder that hub can not write"):
+        claude.adds_hub()
+        os.makedirs(folder)
+        shutil.move(claude.settings_path, os.path.join(folder, "settings.json"))
+        os.symlink(os.path.join(folder, "settings.json"), claude.settings_path)
+        os.chmod(folder, 0o555)
+    try:
+        with when("hub is installed, applies again, and a chat starts"):
+            home.install()
+            printed = apply(home)
+            session_start(home)  # it fails on a logged error
+        with then("it says once what it could not write, and the part is not turned off"):
+            assert printed.count(line) == 1 and "remote_control is now off" not in printed, printed
+            assert key not in claude.settings() and not home.errors()
+        with when("hub can write the folder again, and applies"):
+            os.chmod(folder, 0o755)
+            printed = apply(home)
+        with then("the setting is on, as the part asks"):
+            assert claude.settings()[key] is True and line not in printed
+        with when("the folder is closed again, and the user turns the part off"):
+            os.chmod(folder, 0o555)
+            printed = home.step("off", "remote_control").stdout
+        with then("the answer says that the setting stays"):
+            assert line in printed and claude.settings()[key] is True, printed
+        with when("the folder is open again, and hub applies"):
+            os.chmod(folder, 0o755)
+            apply(home)
+        with then("hub's value is gone"):
+            assert key not in claude.settings()
+    finally:
+        os.chmod(folder, 0o755)

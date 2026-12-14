@@ -12,6 +12,8 @@ finds it (scheduled_prompts.py) and sets SCHEDULED in the hook input, so a part
 asks from_user, which looks at both.
 """
 
+import re
+
 SCHEDULED = "hub_scheduled"  # true in the hook input of a prompt that came from the chat's own schedule
 
 NOT_TYPED = (
@@ -32,6 +34,12 @@ LOOP_ROUNDS = ("# Autonomous loop check", "# Autonomous loop tick", "# /loop tic
 
 def typed(prompt):
     return not (isinstance(prompt, str) and prompt.lstrip().startswith(NOT_TYPED + LOOP_ROUNDS))
+
+
+def typed_part(prompt):
+    """The text before the first mark of NOT_TYPED, so a message of another chat that stands behind the user's words
+    is never read as theirs."""
+    return re.split("|".join(map(re.escape, NOT_TYPED)), prompt)[0]
 
 
 def from_user(hook_input):

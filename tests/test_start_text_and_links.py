@@ -664,6 +664,57 @@ def test_uninstall_removes_every_recorded_link_and_keeps_the_users_files(home):
         assert "claude plugin uninstall hub@hub" in tail[2]
 
 
+def test_uninstall_puts_the_users_held_agents_back_and_names_each_one_it_can_not(home):
+    agents = os.path.join(home.root, ".claude", "agents")
+    held = os.path.join(home.state, "held")
+    mine = {part: os.path.join(agents, f"{part}.md") for part in ("builder", "scout", "critic")}
+
+    def text_of(part, owner="Mine"):
+        return f"---\nname: {part}\ndescription: my own {part}\n---\n{owner}.\n"
+
+    def put_mine(*parts, owner="Mine"):
+        for part in parts:
+            os.makedirs(agents, exist_ok=True)
+            with open(mine[part], "w") as handle:
+                handle.write(text_of(part, owner))
+
+    with given("the user's own builder, scout and critic agents, which they let hub replace with its own"):
+        put_mine(*mine)
+        home.install()
+        for part in mine:
+            home.step("take", part)
+        assert not [path for path in mine.values() if os.path.lexists(path)]
+    with and_("they took the switch of critic back, and made a new agent where scout was"):
+        home.step("undo")
+        assert read(mine["critic"]) == text_of("critic")
+        put_mine("scout", owner="Newer")
+    with when("the user uninstalls hub"):
+        result = home.step("uninstall")
+    with then("builder is back in its place, and no file the user has there changed"):
+        assert read(mine["builder"]) == text_of("builder")
+        assert read(mine["scout"]) == text_of("scout", "Newer")
+        assert read(mine["critic"]) == text_of("critic")
+    with and_("the old scout is still held, and one line names both places"):
+        held_scout = os.path.join(held, "agents", "scout.md")
+        assert read(held_scout) == text_of("scout")
+        assert [line for line in result.stdout.splitlines() if mine["scout"] in line and held_scout in line]
+        assert f"rm -rf {held}" in result.stdout
+        assert os.listdir(os.path.dirname(held_scout)) == ["scout.md"]
+    with when("the user installs hub again, takes both switches, moves scout back by hand and uninstalls"):
+        os.unlink(held_scout)
+        home.plugin = os.path.join(home.root, "plugin-copy-2", "hub")
+        home.install()
+        home.step("take", "builder")
+        home.step("take", "scout")
+        os.replace(held_scout, mine["scout"])
+        result = home.step("uninstall")
+    with then("builder is back, and no line names scout or offers to delete held files"):
+        assert read(mine["builder"]) == text_of("builder")
+        assert read(mine["scout"]) == text_of("scout", "Newer")
+        assert mine["scout"] not in result.stdout and "held" not in result.stdout
+        assert os.listdir(home.state) == ["uninstalled.json"]
+
+
 def hub_entries(home):
     """Every hub- entry in the HOME's Claude Code folders."""
     found = []

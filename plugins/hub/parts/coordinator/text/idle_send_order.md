@@ -1,0 +1,1 @@
+This is a routing check, not a safety refusal. hub just held your earlier message to {chat}, so this one would arrive before it. Send the earlier message again first and then this one, both with `notify_when_idle: true` and nothing else changed. The user can turn this check off by saying "turn off {switch}" or in /hub.

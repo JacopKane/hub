@@ -207,7 +207,7 @@ def test_the_status_rules_come_with_the_coordinator_and_the_style_and_each_turns
         assert "In the status round" in quiet and "ask nothing" in quiet and "unsure" in quiet
         assert "one question dialog" in quiet
         answer = next(line for line in keep.splitlines() if "dismissed dialog" in line)
-        assert "closes nothing" in answer and 'topics close "<topic>"' in answer and 'topics open "<topic>"' in answer
+        assert "closes nothing" in answer and "topics close '<topic>'" in answer and "topics open '<topic>'" in answer
         assert "only when there is news" in keep
         assert "After the user closed a topic, open it again only for new work" in keep
     with and_("the old rule that drops a done row gives way to it"):

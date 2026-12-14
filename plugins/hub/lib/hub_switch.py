@@ -5,6 +5,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hub import cli  # noqa: E402
+from hub import old_python  # noqa: E402
 
-sys.exit(cli.main())
+try:
+    from hub import cli
+    code = cli.main()
+except Exception:
+    if old_python.line():
+        print(f"hub: {old_python.line()}", file=sys.stderr)
+    raise
+sys.exit(code)

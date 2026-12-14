@@ -138,7 +138,7 @@ def test_rows_of_every_kind_stay_open_30_days_and_only_done_drop_and_an_answer_e
     with and_("the step prints where to send the answer, in the user's words, with the undo"):
         assert 'The waiting row "deck order" of DOCS is answered, and LOBBY recorded it.' in forward
         assert 'needs you "deck order"): swap it".' in forward
-        assert 'board task reopen "deck order" --chat "DOCS"' in forward
+        assert 'board task reopen \'deck order\' --chat=DOCS' in forward
     with and_("the later row stays open, and the three ended rows show under done for a day"):
         shown = columns(home)
         assert [task["text"] for task in shown["later"]] == ["tidy the notes"]

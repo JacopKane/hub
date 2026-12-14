@@ -8,11 +8,13 @@
   file and makes no link of its own.
 - A Claude Code settings file that did not parse at the last apply, so a
   key hub writes there, such as outputStyle, stays as it is.
+- A profile file that can not be read, so hub uses no facts from it.
+- A record of what the band showed that can not be read, so hub keeps nothing new in it.
 - A section marker in a shipped file that names a value its option does not take.
 - ~/.claude/agents made by hub. Claude Code watches that folder only when it
   was there at the start of a session, so hub's agents show from the next one.
 - A hub link whose target is gone, a program hub needs that is missing, a
-  Claude Code version that is not in tested-versions.json, and
+  Python older than hub needs, a Claude Code version that is not in tested-versions.json, and
   disableAllHooks in any Claude Code settings file.
 - A /hub that Claude Code gave to something else, such as the user's own
   skill named hub. The mod then takes another name and tells the step with
@@ -38,7 +40,8 @@ import shutil
 import subprocess
 import time
 
-from . import apply, board, build, files, keys, links, resolve, settings, slots, tree as tree_module
+from . import apply, board, build, files, keys, links, old_python, profile, resolve, settings, slots, tuner
+from . import tree as tree_module
 from .adapters import terminal
 
 TESTED = os.path.join(files.PLUGIN_ROOT, "tested-versions.json")
@@ -68,6 +71,10 @@ def warnings(cwd=None):
                      f"{clash['skipped']} and your agent stays as it is.")
     for key, unread in sorted(keys.unreadable().items()):
         found.append(keys.unreadable_line(key, unread))
+    if profile.problem():
+        found.append(profile.problem())
+    if tuner.band_problem():
+        found.append(tuner.band_problem())
     found.extend(build.marker_problems(files.PARTS_DIR))
     made = files.read_json(files.state_path(links.AGENTS_FOLDER_MADE))
     if made:
@@ -152,6 +159,9 @@ def problems(cwd=None):
         if shutil.which(program) is None:
             found.append({"kind": "missing_program", "text": f"{program} is not on PATH, so the parts that need it "
                           f"do not run. Install {program}, then say \"apply hub's settings\"."})
+    python_line = old_python.line()
+    if python_line:
+        found.append({"kind": "old_python", "text": python_line})
     clash = command_clash()
     if clash:
         found.append({"kind": "command_clash", "text": clash_text(clash)})

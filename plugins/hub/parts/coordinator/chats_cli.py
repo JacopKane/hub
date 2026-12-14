@@ -3,7 +3,7 @@
     chats find [words] [--json]
     chats resume <session>
     chats dispose <session or name> [<session or name> ...]
-    chats keep <session or name> "<why>"
+    chats keep <session or name> '<why>'
 
 `chats find` lists the named chats that do not run now and were active in the
 last days (coordinator.resume_first.days), at most ten. A chat whose name the
@@ -55,6 +55,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -303,7 +304,7 @@ def dispose_ask(session, name, restart_path):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "idle_dispose_ask.md"),
               encoding="utf-8") as handle:
         ask = files.fill_step(handle.read().strip())
-    return ask.format(chat=name, restart=f"python3 -I {restart_path}", session=session)
+    return ask.format(chat=name, restart=f"python3 -I {shlex.quote(restart_path)}", session=session)
 
 
 def shut_down(ready, restart_path):

@@ -44,7 +44,7 @@ DECIDE = ("Decide about each one yourself, and never ask the user whether to clo
 USERS_OWN = "A question the user owns, such as whether a topic is finished, still goes to the user in a dialog."
 AGAIN = "After this, a chat is named again only when the user types or after the next step you send it."
 DISPOSE = "chats dispose <session> [<session> ...]"
-KEEP = "chats keep <session> \"<why>\""
+KEEP = "chats keep <session> '<why>'"
 WAITS_ONLY = "Close a chat that has no next step or waits only on the user's answer"
 COULD_LOSE = "could lose something, such as an unsent form in a browser tab,"
 CLOSE = (f" {WAITS_ONLY} with `{STEP} {DISPOSE}`, and tell the user in one line. Dispose tells you what to ask a chat "
@@ -80,7 +80,7 @@ FILLED = {
         "again and name every chat that answered ready in the same "
         "call, so they close together. When it answers hold, keep it open and tell the user why in one line. When it "
         f"gives a reason in a message and ran no hold, record it in your own words with `{STEP} chats keep {SESSION} "
-        "\"<why>\"`. "
+        "'<why>'`. "
         f"After a close, `{STEP} chats resume {SESSION}` brings it back."),
 }
 CHATS_DOES = ("closed named chats that may own a topic, with chats find, chats resume, chats dispose and chats keep. "

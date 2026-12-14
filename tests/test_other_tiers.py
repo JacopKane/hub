@@ -38,7 +38,8 @@ UNTESTED = ["no recorded passing test run", "what was not tested and why", "is a
 REAL_FLOW = "a few large scenarios that walk the real flow"
 # The checks each tier gained, as {section: phrases its text must hold}.
 CHECKS = {
-    "builder": {"test_first": [REAL_FLOW], "tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES]},
+    "builder": {"test_first": [REAL_FLOW], "tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES],
+                "no_agents": ["Start no other agents, unless your brief says you may"]},
     "worker": {"tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES]},
     "critic": {"read_only": ["You are read-only.", "run only commands that read"], "untested_is_a_finding": UNTESTED,
                "report_short": [PROGRESS_LINES]},

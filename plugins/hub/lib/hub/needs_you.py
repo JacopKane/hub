@@ -29,6 +29,7 @@ YES = {
     "first one", "lgtm", "ship it",
 }
 NO = {"no", "nope", "n", "hold", "skip", "not now", "later", "wait", "stop"}
+LATER = {"later", "maybe later", "ask me later", "remind me later", "not now"}  # words that put a row off
 POLITE = re.compile(r"\s+(?:please|pls|thanks|thank you|thx)$")
 NAME_CHARS = re.compile(r"^[\w' -]+$")
 # Replies in YES that only point at an option, so they are a clear yes only when that option is the yes option.
@@ -143,6 +144,13 @@ def picked(task, words):
                  if plain(option.get("label", "")) == plain(words)), None)
 
 
+def says_later(task, words):
+    """Whether an answer only puts the row off. When an option starts with the same words, it picks that option."""
+    words = without_polite(words)
+    return words in LATER and not any(plain(option.get("label", "")).startswith(words)
+                                      for option in task.get("options") or [])
+
+
 def named_line(line, rows, taken):
     """(row, the words after its name) when the line starts with the name of a row not taken yet, else None."""
     for row in rows:
@@ -200,10 +208,10 @@ def match(text, rows, at):
     if len(plain(text).split()) > SHORT_REPLY_WORDS:
         return ("none", None)
     labelled = [row for row in waiting if picked(row[1], text)]
-    if len(labelled) == 1 and labelled[0][1].get("kind") != "approval":
+    if len(labelled) == 1 and not reads_as_approval(labelled[0][1]):
         return ("answers", [answer_of(labelled[0], text, text)])
     if labelled:
-        return ("unclear", labelled, "approval" if any(task.get("kind") == "approval" for _, task in labelled)
+        return ("unclear", labelled, "approval" if any(reads_as_approval(task) for _, task in labelled)
                 else "label")
     return ("none", None)
 

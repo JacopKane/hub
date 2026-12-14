@@ -21,6 +21,7 @@ The clock is HUB_NOW when it is set, so tests pass a fixed time.
 import functools
 import json
 import os
+import shlex
 import socket
 import time
 import unicodedata
@@ -59,6 +60,7 @@ CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_mark
 ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
 ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early_look.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
+ANSWER_LATER = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_later.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
 COORDINATOR_FLAG = "coordinator.name"
@@ -75,7 +77,6 @@ EMPTY = "No chats yet. A Claude Code chat shows here after its first prompt."
 NAME_CELLS = 40  # a chat or machine name is cut to this many terminal cells
 TEXT_CHARS = 120  # a question, a task or a strip reason is cut to this many characters
 WAIT_CHARS = 60  # what a row waits for outside the board is cut to this many characters
-DOUBLE_QUOTES = str.maketrans(dict.fromkeys("\"“”„‟″＂", "'"))
 LONG_CHARS = 600  # a waiting row's question or its answer is cut to this many characters
 HIDDEN = ("Cc", "Cf", "Cs")  # control, format and surrogate characters, such as escapes and direction overrides
 
@@ -128,9 +129,7 @@ def clean(value, chars=TEXT_CHARS, cell_limit=None):
     return cut_cells(text, cell_limit) if cell_limit else text
 
 
-def in_quotes(text):
-    """Text from a chat with single quotes only, so it can not end hub's double quotes and go on as hub's own words."""
-    return text.translate(DOUBLE_QUOTES)
+in_quotes = files.in_quotes
 
 
 def pad(text, width):
@@ -269,7 +268,7 @@ def listing_rows():
 
 
 def keep_listing(rows):
-    write(files.state_path(LISTING), {"time": time.time(), "rows": rows})
+    write(files.state_path(LISTING), {"time": time.time(), "rows": sessions.without_app_probes(rows)})
 
 
 # tasks
@@ -446,12 +445,29 @@ def without_marks(task):
 def write_ledger(session, tasks, changed=None):
     """Write the chat's ledger with the chat's name, so its rows keep a name after the chat ended. A write that is
     not the chat's own, such as the close, passes changed, the time the chat last changed it, so the close does not
-    count as a change."""
+    count as a change. Returns where a broken ledger file went, or None."""
     tasks = [without_marks(task) for task in tasks]
     keep_waits({safe(session): tasks})
     name = live_name(session) or ledger_name(read(ledger_path(session)) if ledger_path(session) else None)
     data = {"session": safe(session), "time": now(), "tasks": tasks, **({"name": name} if name else {})}
+    aside = put_aside(ledger_path(session))
     write(ledger_path(session), data if changed is None else dict(data, changed=changed))
+    return aside
+
+
+def put_aside(path):
+    """Keep a ledger file that holds no JSON object under another name, since the next write would replace it.
+    Returns that name, or None when the file is fine or missing."""
+    try:
+        if isinstance(files.read_json(path, missing={}), dict):
+            return None
+    except ValueError:
+        pass
+    except OSError:
+        return None
+    aside = f"{path}.broken-{int(now())}"
+    os.replace(path, aside)
+    return aside
 
 
 def ledger_name(data):
@@ -673,18 +689,20 @@ def without_hidden(value):
 def answer_forward(session, task, at, words):
     """The line that says where to send an answered row's answer, with reopen as the undo. It carries the user's
     words whole, line breaks included, since the row keeps only a short copy. A yes that came before its turn gets
-    a line that says not to send it on, with the way out when its turn does not come by itself."""
+    a line that says not to send it on, with the way out when its turn does not come by itself. A chat picks its own
+    name, so the suggested commands quote both names for the shell."""
+    chat = chat_name(session)
+    in_shell = {"name_in_shell": shlex.quote(task["text"]), "chat_in_shell": shlex.quote(chat)}
     if (task.get("waits") or {}).get("state") in ("waits", "look") and needs_you.reads_as_approval(task):
         reason = look_reason(task, words_for_user=False)
-        chat = in_quotes(chat_name(session))
-        look = " " + files.fill_step(part_text(ANSWER_EARLY_LOOK)).format(name=task["text"], chat=chat) if reason else ""
+        look = " " + files.fill_step(part_text(ANSWER_EARLY_LOOK)).format(**in_shell) if reason else ""
         return part_text(ANSWER_EARLY).format(
             who="The user" if task.get("typed") else f'The chat "{in_quotes(task["by"])}"', name=task["text"],
-            chat=chat, waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
+            chat=in_quotes(chat), waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
     with open(ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
-    return template.format(name=task["text"], chat=chat_name(session), by=task["by"], time=mail.time_of(at),
-                           words=without_hidden(words))
+    return template.format(name=task["text"], chat=in_quotes(chat), by=task["by"], time=mail.time_of(at),
+                           words=without_hidden(words), **in_shell)
 
 
 def waits_text(task):
@@ -693,6 +711,20 @@ def waits_text(task):
     names = [f'"{in_quotes(link["text"])}" ({in_quotes(chat_name(link["session"]))})' for link in waits.get("left", [])]
     lost = ["steps hub lost the links to"] if waits.get("lost") else []
     return ", ".join(names + lost + ([in_quotes(outside["text"])] if outside else []))
+
+
+def take_answer(tasks, session, task, words, by, at, pick=None, typed=False):
+    """The chat's rows after the user's words on a waiting row, and the line for the coordinator. "later" is no
+    answer, so it puts the row off for as long as Later hides an alarm, and the row still waits."""
+    if pick or not needs_you.says_later(task, words):
+        rows, answered = record_answer(tasks, task, words, by, at, pick, typed)
+        return rows, answer_forward(session, answered, at, words)
+    until = at + alarms.LATER_HOURS * 3600
+    chat = chat_name(session)
+    line = files.fill_step(part_text(ANSWER_LATER)).format(
+        name=in_quotes(task["text"]), chat=in_quotes(chat), words=in_quotes(clean(words)), time=mail.time_of(until),
+        name_word=shlex.quote(task["text"]), chat_word=shlex.quote(chat))
+    return [dict(row, until=until) if row is task else row for row in tasks], line
 
 
 def task_mark(task):

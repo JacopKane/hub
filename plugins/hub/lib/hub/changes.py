@@ -227,6 +227,7 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
     if by == "user" and files.in_tool_call():
         by = "model"
     cwd = cwd or os.getcwd()
+    turned_off = flag_id if ordered and not resolve.is_on(node, value) else None
     ordered = ordered and resolve.is_on(node, value)
     bug = bug_reminder.cleaned(bug) if bug else ""
     all_projects = flag_id == self_update.PART and scope != "user"
@@ -267,7 +268,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         line = history.add(flag_id, scope, old, value, by, door, bug or reason, undoes, repo,
                            bug_version=(bug_reminder.own_version() or "unknown") if bug else None)
         acted_on(flag_id)
-        lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None)
+        lines = apply.run(tree, ordered=flag_id if ordered else None, answered=notes is not None,
+                          turned_off=turned_off)
     if notes is not None:
         notes.extend([self_update.ALL_PROJECTS_LINE, *lines] if all_projects else lines)
     return line

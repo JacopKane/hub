@@ -24,6 +24,23 @@ def test_a_pasted_page_with_no_ask_gets_a_reminder_to_explain_not_act(home):
     with then("no reminder is added"):
         assert not result.context
 
+    with when("Alex types other asks with a link, at the start of a sentence, after a lead-in or before it or that"):
+        asks = {text: prompt(home, text).context for text in (
+            "install this https://example.com/tool", "Open https://example.com/tool", "Deploy the app https://example.com/tool",
+            "https://example.com/tool please deploy", "ok, use it https://example.com/tool",
+            "Looks good. Publish https://example.com/post", "https://example.com/pr/4 go ahead", "yes do it https://example.com/pr/4",
+            "can you open https://example.com/tool", "read and then close https://example.com/pr/4")}
+    with then("none gets the reminder"):
+        assert not any(asks.values()), asks
+    with when("Alex shares articles whose titles hold the same words"):
+        titles = {text: prompt(home, text).context for text in (
+            "How we deploy on Fridays https://example.com/a", "Why people stop reading https://example.com/b",
+            "Open source in numbers https://example.com/c", "Use cases for small models https://example.com/d",
+            "Use Claude Code better, 10 tips https://example.com/g", "Open letter to AI labs https://example.com/h",
+            "Nice read, post about agents https://example.com/i", "A reply to the critics https://example.com/e", "The app store set new rules https://example.com/f")}
+    with then("each one still gets it"):
+        assert all(titles.values()), titles
+
     with when("the prompt comes from the harness, another session or a slash command"):
         results = [prompt(home, "<task-notification>https://example.com/run/7</task-notification>"),
                    prompt(home, "Another Claude session sent a message: https://example.com/pr/4"),

@@ -586,6 +586,8 @@ SPELLINGS = {  # each one is written by hand, as the program named beside it pri
         "-----END+MADE-UP-----%0A%22%7D"],
     r"made-up\top12 \\new\0041\0303\0251\0abcdef": [
         r"made-up\top12 \\new\0041\0303\0251\0abcdef", "made-up\top12 \\new!\u00e9\0abcdef"],  # echo reads \\ first
+    r"made-up\nabc\tdef123": [  # a program that turns only \n into a line break, and one that also turns \t
+        r"made-up\nabc\tdef123", "made-up\nabc\\tdef123", "made-up\nabc\tdef123"],
     "a line\nabcdef!1'2": [
         "a line\nabcdef!1'2", r"a+line%5Cnabcdef%211%272", r"a+line\nabcdef!1'2",  # JSON in URLSearchParams
         "a line\nabcdef'\\!'1'\\''2"],  # git

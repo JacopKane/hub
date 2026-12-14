@@ -80,7 +80,7 @@ def start_counts(hook_input, flags, unread, rows):
     if user and is_coordinator_chat:
         lines.append(mail.text("user_count_coordinator",
                                notes="1 unread note" if user == 1 else f"{user} unread notes"))
-    elif user and not mail.coordinator_running(flags, rows):
+    elif user and rows is not None and not mail.coordinator_running(flags, rows):
         lines.append(mail.text("user_count_one") if user == 1 else mail.text("user_count", count=user))
     return "\n".join(lines)
 

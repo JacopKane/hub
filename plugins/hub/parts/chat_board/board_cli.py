@@ -19,7 +19,8 @@ chats write their rows with `board task`. None of it is a terminal command.
 A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. Nothing ends a row on its
 own. done and drop end it, and so does answer, which also prints where to send
-the user's words. defer puts a waiting row off until a later time. Until then
+the user's words. An answer such as "later" ends nothing. It puts the row off
+for a few hours. defer puts a waiting row off until a later time. Until then
 it stays off the band and the coordinator's waiting lines, and only its name
 answers it. reopen brings an ended row back as it was. answer and defer
 without --chat look through every chat's rows. A chat that ended keeps its
@@ -36,6 +37,7 @@ import argparse
 import copy
 import json
 import os
+import shlex
 import sys
 import time
 
@@ -211,7 +213,8 @@ def ended_chat_lines(session, words):
               for link in (task.get("waits") or {}).get("left", [])}
     old = [other for other, text_of in waited if text_of == words and other != board.safe(session)
            and sessions.same_name(board.chat_name(other), board.chat_name(session))]
-    return [text(os.path.join(TEXT, "ended_chat_row.md"), chat=board.chat_name(other), name=words, session=other)
+    return [text(os.path.join(TEXT, "ended_chat_row.md"), chat=board.chat_name(other), name=words,
+                 name_in_shell=shlex.quote(words), session_in_shell=shlex.quote(other))
             for other in sorted(board.chats_ended(old))] if old else []
 
 
@@ -242,7 +245,8 @@ def end(task, state, at, **marks):
 
 
 def work(tasks, verb, words, at):
-    """now, add, later and done on the chat's open row of that text, or a new row when it has none."""
+    """now, add, later and done on the chat's open row of that text, or a new row when it has none. add queues a
+    later row, and leaves a row that is queued, working or waiting as it is."""
     found = next((task for task in tasks if board.is_open(task) and task["text"] == words), None)
     if verb == "now":
         for task in tasks:
@@ -252,7 +256,7 @@ def work(tasks, verb, words, at):
         tasks.append({"text": words, "state": STATE_OF[verb], "time": at, "from": "hub"})
     elif verb == "done":
         end(found, "done", at)
-    elif verb != "add":
+    elif verb != "add" or found["state"] == "later":
         found.update(state=STATE_OF[verb], time=at)
 
 
@@ -350,12 +354,12 @@ def change_rows(targets, args, words, by):
             name, said = args.words[0], " ".join(args.words[1:])
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
             words = task["text"]  # the row's own name, since the one typed can differ in case
-            ledgers[home], answered = board.record_answer(ledgers[home], task, said, by, at, args.pick)
-            printed = board.answer_forward(home, answered, at, said)
+            ledgers[home], printed = board.take_answer(ledgers[home], home, task, said, by, at, args.pick)
         if args.after or args.waits_for:
             set_waits(ledgers[home], everyone, home, args, words, at)
-        board.write_ledger(home, ledgers[home])
-    return "\n".join([line for line in [printed] if line] + lines_about_waits(before, home, args, words))
+        aside = board.write_ledger(home, ledgers[home])
+    broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""
+    return "\n".join([line for line in [printed, broken] if line] + lines_about_waits(before, home, args, words))
 
 
 def list_rows(session, args):

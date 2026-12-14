@@ -20,7 +20,7 @@ VALUES = {
     "schedule_row_refused.md": (BOARD_TEXT, ["name"]),
     "needs_you_new.md": (COORDINATOR_TEXT, ["rows"]),
     "needs_you_pile.md": (COORDINATOR_TEXT, ["count", "oldest", "names"]),
-    "answer_forward.md": (COORDINATOR_TEXT, ["name", "chat", "by", "chat", "time", "name", "words", "name", "chat"]),
+    "answer_forward.md": (COORDINATOR_TEXT, ["name", "chat", "by", "chat", "time", "name", "words", "name_in_shell", "chat_in_shell"]),
     "answer_several.md": (COORDINATOR_TEXT, ["names"]),
     "answer_unclear.md": (COORDINATOR_TEXT, ["reply", "names"]),
     "answer_still_open.md": (COORDINATOR_TEXT, ["names"]),
@@ -108,18 +108,19 @@ def test_the_waiting_lines_bring_a_pile_straight_as_dialogs_of_four_and_never_as
 def test_an_answer_forward_line_names_the_chat_the_words_the_recorder_and_the_undo():
     with when("an answer the user typed is forwarded"):
         line = read("answer_forward.md").strip().replace("{{step}}", STEP).format(
-            name="deck order", chat="WEB", by="the user's typed message", time="2026-01-02 10:15", words="swap it")
+            name="deck order", chat="WEB", by="the user's typed message", time="2026-01-02 10:15", words="swap it",
+            name_in_shell="'deck order'", chat_in_shell="WEB")
     with then("it says where to send it, in the user's words, with the time and the row's name"):
         assert 'Send WEB the answer as "From the user (2026-01-02 10:15, needs you "deck order"): swap it".' in line
     with and_("it names who recorded it, and the reopen command is the undo"):
         assert "the user's typed message recorded it" in line
-        assert line.endswith(f'undo it with `{STEP} board task reopen "deck order" --chat "WEB"`.')
+        assert line.endswith(f'undo it with `{STEP} board task reopen \'deck order\' --chat=WEB`.')
     with when("a bare reply, a shared label or several names recorded nothing"):
         unclear, several = fill("answer_unclear.md", "yes"), fill("answer_several.md", '"a", "b"')
     with then("each says nothing was recorded and how to record it by hand"):
         for line in (unclear, several):
             assert "so hub recorded nothing" in line
-            assert f'{STEP} board task answer "<name>" "<the user\'s words>"' in line
+            assert f"{STEP} board task answer '<name>' '<their words>'`" in line
     with and_("the unclear line acts on one last ask, else asks in one line which row"):
         assert "held one ask and nothing came after it, act on that ask" in unclear
         assert "ask the user in one line which row they mean" in unclear

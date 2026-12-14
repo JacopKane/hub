@@ -15,8 +15,9 @@ finds a key whose special characters are written as in a URL or in JSON, such as
 %7E or \\u007e for ~. It finds the key in shell quotes, with backslashes between
 its characters, without the space around it, and in base64, also inside a longer
 encoded text. It still finds a key after the echo of sh has turned each \\n in it
-into a line break. It misses such a key when fewer than 8 characters are left, or
-when the key also holds \\c, \\e, \\x or a backslash before a digit from 1 to 7.
+into a line break, and after a program that turns only \\n into one. It misses
+such a key when fewer than 8 characters are left, or when the key also holds
+\\c, \\e, \\x or a backslash before a digit from 1 to 7.
 A key that the command cuts up, quotes twice, URL-encodes twice, changes or
 encodes in another way, writes to a file or sends away is not hidden.
 
@@ -71,12 +72,13 @@ def forms_of(value):
 
     A shell or a script often drops the space around a value, and an unquoted $KEY also makes one space of several.
     A value can itself hold the characters %7E, so each form is there twice, as it is and decoded.
-    What echo makes of a value is left out when it is too short to hide, such as abc for \\n\\n\\nabc.
+    What echo makes of a value is left out when it is too short to hide, such as abc for \\n\\n\\nabc. The same goes
+    for what a program makes of it that turns only \\n into a line break.
     """
     printed, forms = {value}, set()
-    echoed = echo_form(value).strip()
-    if len(b" ".join(echoed.split())) >= key_items.SHORTEST_VALUE:
-        printed.add(echoed)
+    for echoed in (echo_form(value).strip(), value.replace(rb"\n", b"\n").strip()):
+        if len(b" ".join(echoed.split())) >= key_items.SHORTEST_VALUE:
+            printed.add(echoed)
     for text in (one.decode("utf-8", "surrogateescape") for one in printed):
         stripped = text.strip()
         for spaced in {text, stripped, " ".join(stripped.split())}:

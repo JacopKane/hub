@@ -32,6 +32,8 @@
          "does": "Before each push, a few fat behaviour scenarios and the repo's smoke run pass, and the body says how it was tested and what was not."},
         {"id": "writing_pass", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "The user's writing skill runs on the title, the body and each commit message."},
+        {"id": "utc_commits", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Commits in a public repo use UTC, so their dates do not show your time zone."},
         {"id": "drafts", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "New PRs open the way pr.open_as says, unless the repo's guide or the user asks otherwise."},
         {"id": "env_changes", "kind": "instruction", "default": "on", "cost": "per use",

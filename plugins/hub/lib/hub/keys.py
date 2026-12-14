@@ -10,8 +10,9 @@
 The key goes into the user's ~/.claude/settings.json. A write keeps the
 file's key order and indent, and goes to a link's target, so the link stays.
 Each key hub wrote is in ~/.local/state/claude-hub/keys.json with the value hub
-wrote and the value the file held before. A value hub did not write is the
-user's own choice: apply turns the part that wanted the key off, pinned, with
+wrote and the value the file held before. A damaged keys.json counts as a missing
+one, so the values in the file then count as the user's. A value hub did not
+write is the user's own choice: apply turns the part that wanted the key off, pinned, with
 one line, and leaves the user's value. A key recorded with no part only
 follows another key, so a value the user set there stays, and hub writes it no
 more until it releases the key. hub puts an earlier value back only
@@ -19,7 +20,8 @@ where the file still holds hub's value, and removes an object it made to hold
 the key once it is empty. When a key's parent is already a value that is not
 an object, such as attribution set to false, hub leaves it as it is. When the file does not parse, hub
 leaves it and the key as they are, with one line, and the doctor names the
-file until a later apply can read it (see unreadable).
+file until a later apply can read it (see unreadable). When hub can not write
+the file, it says so in one line, and the key and its record stay as they were.
 
 Before setup writes hub's own settings file, pin_changed and stand_down
 write nothing. They return the keys apply must leave alone. hub.json is how
@@ -36,6 +38,7 @@ from . import files, history, settings
 RECORD = "keys.json"
 UNREADABLE = "keys_unreadable.json"  # {key: file} hub could not read at the last apply
 MISSING = object()
+NOT_WRITTEN_LINE = "hub could not write {path}, so {key} stays as it is."
 INDENT = re.compile(r"^\{\s*\n([ \t]+)\S")
 
 
@@ -53,8 +56,19 @@ def setup_done():
     return os.path.exists(files.user_settings_path())
 
 
+def read_state(name):
+    """The object in one of hub's own state files. A missing or damaged one is empty."""
+    try:
+        data = files.read_json(files.state_path(name), {})
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def read_record():
-    return files.read_json(files.state_path(RECORD), {"keys": []})["keys"]
+    entries = read_state(RECORD).get("keys")
+    return [entry for entry in (entries if isinstance(entries, list) else [])
+            if isinstance(entry, dict) and {"file", "key", "hub_value"} <= entry.keys()]
 
 
 def write_record(entries):
@@ -62,8 +76,14 @@ def write_record(entries):
 
 
 def load(path):
-    """(data, indent) of a settings file. A missing file is empty, with two spaces."""
-    text = files.read_text(path)
+    """(data, indent) of a settings file. A missing file is empty, with two spaces.
+
+    Raises ValueError when hub can not read the file or it holds no JSON object.
+    """
+    try:
+        text = files.read_text(path)
+    except OSError as error:
+        raise ValueError(f"{path} can not be read ({error.strerror})") from None
     if text is None or not text.strip():
         return {}, "  "
     data = json.loads(text)
@@ -111,7 +131,7 @@ def find(entries, key):
 
 
 def unreadable():
-    return files.read_json(files.state_path(UNREADABLE), {}) or {}
+    return read_state(UNREADABLE)
 
 
 def note_unreadable(key, path):
@@ -150,6 +170,7 @@ def first_missing_parent(data, key):
 def want(key, value, part, lines):
     """Make the file hold value at key, and record what it held before."""
     entries = read_record()
+    before = [dict(item) for item in entries]
     entry = find(entries, key)
     if entry is not None and entry.get("left_to_user"):
         return
@@ -175,7 +196,11 @@ def want(key, value, part, lines):
     write_record(entries)
     if current != value:
         put(data, key, value)
-        save(path, data, indent)
+        try:
+            save(path, data, indent)
+        except OSError:
+            write_record(before)  # else the next apply takes the value for a choice of the user's
+            lines.append(NOT_WRITTEN_LINE.format(path=path, key=key))
 
 
 def put_back(entry):
@@ -199,13 +224,18 @@ def put_back(entry):
 
 
 def release(key, lines):
-    """Put back the earlier value of key. An unreadable file keeps the record, to try again next apply."""
+    """Put back the earlier value of key. A file hub can not read or write keeps the record, to try again next apply."""
     entries = read_record()
     entry = find(entries, key)
     if entry is None:
         note_unreadable(key, None)
         return
-    if not put_back(entry):
+    try:
+        done = put_back(entry)
+    except OSError:
+        lines.append(NOT_WRITTEN_LINE.format(path=entry["file"], key=key))
+        return
+    if not done:
         note_unreadable(key, entry["file"])
         lines.append(unreadable_line(key, entry["file"]))
         return
@@ -346,5 +376,8 @@ def stand_down(key, value, part, lines, env_names=(), users_value_counts=True):
 
 def restore_all(lines):
     for entry in read_record():
-        if not put_back(entry):
-            lines.append(f"hub could not read {entry['file']}, so {entry['key']} stays as it is.")
+        try:
+            if not put_back(entry):
+                lines.append(f"hub could not read {entry['file']}, so {entry['key']} stays as it is.")
+        except OSError:
+            lines.append(NOT_WRITTEN_LINE.format(path=entry["file"], key=entry["key"]))

@@ -52,7 +52,7 @@ class Context:
         self.flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
         self.at = mail.now()
         self.session = board.own_session()
-        self.rows = sessions.listing() or []
+        self.rows = sessions.listing()  # None when the listing failed, so no one knows which chats run
         self.coordinator = mail.coordinator_name(self.flags)
         self.coordinator_sessions = mail.coordinator_sessions(self.flags, self.rows)
         self.name = self.chat_name() if self.session else None
@@ -104,7 +104,8 @@ def send(arguments, context):
     mail.deliver(note, context.flags, context.rows, context.at)
     unknown = to not in (mail.USER, mail.COORDINATOR) and not any(sessions.same_name(to, name) for name in known)
     lines = [mail.text("unknown_name", to=to, names=", ".join(known))] if unknown else []
-    return lines + [mail.text("sent", id=note["id"], to=to)]
+    lines.append(mail.text("sent", id=note["id"], to=to))
+    return lines if context.rows is not None else lines + [mail.text("no_listing_no_notice")]
 
 
 def whose_notes(arguments, context):
@@ -137,7 +138,7 @@ def may_mark(note, context):
     if not context.session:
         return False
     if note["to"] == mail.USER:
-        return context.is_coordinator_chat or not context.coordinator_runs
+        return context.is_coordinator_chat or (context.rows is not None and not context.coordinator_runs)
     if note["to"] == mail.COORDINATOR:
         return context.is_coordinator_chat or sessions.same_name(context.name, context.coordinator)
     return sessions.same_name(context.name, note["to"])
@@ -157,6 +158,8 @@ def read(arguments, context):
     if may_mark(note, context):
         mail.save(dict(note, read_at=context.at, read_by=context.name))
         return lines
+    if note["to"] == mail.USER and context.session and context.rows is None:
+        return lines + ["", mail.text("no_listing_still_unread")]
     reader = mail.reader_name(note, context.coordinator)
     return lines + ["", mail.text("not_your_note", to=note["to"], reader=reader)]
 

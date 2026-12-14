@@ -19,11 +19,11 @@ VALUES = {
     "approval_refused.md": (BOARD_TEXT, ["name", "options"]),
     "steps_freed.md": (BOARD_TEXT, ["steps"]),
     "answer_not_freed.md": (BOARD_TEXT, ["steps", "why"]),
-    "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name", "session"]),
+    "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name_in_shell", "session_in_shell"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
     "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
-    "answer_early_look.md": (COORDINATOR_TEXT, ["name", "chat"]),
+    "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
 }
 WORDS = {
     "you": [], "your_turn": [], "running": [], "can_start": [], "then": [], "check": [],
@@ -84,7 +84,7 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
         assert "does not count as a yes, so do not send it on" in early
     with and_("when its turn does not come by itself, the full command that takes the wait away"):
         assert "if the user no longer wants to wait" in way_out
-        assert f'`{STEP} board task add "cart" --after none --chat "cart"`' in way_out
+        assert f'`{STEP} board task add cart --after none --chat=cart`' in way_out
     with when("an approval has no yes option, or two"):
         refused = fill("approval_refused.md")
     with then("the refusal says what a yes option is, with an example"):
@@ -92,7 +92,7 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
     with when("a chat ends a row that an ended chat of the same name holds"):
         hint = fill("ended_chat_row.md", "cart")
     with then("it gets the full command that ends the old row"):
-        assert f'`{STEP} board task done "cart" --session cart`' in hint
+        assert f'`{STEP} board task done cart --session cart`' in hint
 
 
 def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
