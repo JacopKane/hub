@@ -2272,13 +2272,16 @@ def test_the_newer_of_a_ready_and_its_refusal_wins_for_each_kind_and_a_refusal_w
             world.answer(name, "ready")
             set_busy(world, name)
             pids[name] = world.record(name)["pid"]
-    with when("a restart of both waits for them, auto mode refuses the ready that each one runs again, "
-              "the user types in MAIL, and their turns end"):
+    with when("a restart of both waits on LOBBY, auto mode refuses the ready that MAIL runs again, the user types "
+              "in MAIL, auto mode refuses the ready that LOBBY runs again, and their turns end"):
         begun = world.begin("--only", "LOBBY,MAIL", "--no-upgrade", "--wait", "0.5")
-        for name in ("LOBBY", "MAIL"):
-            wait_for(lambda: f"{name}: waiting, busy" in run_log(begun), f"the run to wait on {name}")
-            refuse(world.home, name, ready_command(world.home))
+        wait_for(lambda: "LOBBY: waiting, busy" in run_log(begun), "the run to wait on LOBBY")
+        # The run checks one chat at a time, in name order, and holds a chat the moment it sees a refusal. MAIL's
+        # refusal and the typing after it both land while the run still waits on LOBBY, so the run can not look
+        # at MAIL between the two.
+        refuse(world.home, "MAIL", ready_command(world.home))
         user_types(world.home, "MAIL")
+        refuse(world.home, "LOBBY", ready_command(world.home))
         for name in ("LOBBY", "MAIL"):
             end_turn(world, name)
         _started, report, results = world.finish(begun)
