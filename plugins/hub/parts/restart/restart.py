@@ -1313,7 +1313,8 @@ class Run:
         if row["caller"]:
             return False
         kind = "shutdown" if self.shutdown else "restart"
-        answered = {"answer": "ready", "for": kind, "time": row["answered_at"]} if row["answered_at"] else None
+        answered = {"answer": "ready", "for": kind, "time": row.get("answered_at")} \
+            if row.get("answered_at") else None
         return restart_answers.refused_at(sessions.record(row["session"]), kind, answered) is not None
 
     def why_not_safe(self, row):
