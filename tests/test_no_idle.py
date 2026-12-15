@@ -1652,29 +1652,77 @@ def test_dispose_closes_an_idle_chat_with_nothing_to_lose_without_a_question_and
         world.close()
 
 
-def test_dispose_says_why_it_asks_an_idle_chat_first_when_text_is_typed_in_its_input_box(home, tmp_path):
+def shutdown_results(done):
+    """The results of the shutdown that dispose started, by chat name."""
+    report = done.stdout.split("Report: ", 1)[1].split()[0]
+    with open(os.path.join(os.path.dirname(report), "result.json")) as handle:
+        return json.load(handle)["results"]
+
+
+def test_dispose_closes_idle_chats_that_show_only_a_grey_suggestion_in_their_input_box_without_a_question(
+        home, tmp_path):
+    from test_restart import World, steps_of, wait_for
+
+    world = World(home, tmp_path)
+    try:
+        with given("PAY runs in a tmux pane, WIKI in an iTerm tab and HUB in a tmux pane, HUB gave PAY and WIKI work "
+                   "with the idle notice, neither answered ready, and each shows a grey suggestion in its input box "
+                   "that nobody typed"):
+            world.status("PAY", "merge 200 when CI is green", ".suggestion")
+            world.status("WIKI", "run the tests again", ".suggestion")
+            for name, where in (("PAY", "tmux"), ("WIKI", "iterm"), ("HUB", "tmux")):
+                world.start(name, where)
+                world.status(name, "idle")
+            for name in ("PAY", "WIKI", "HUB"):
+                wait_for(lambda name=name: world.row(name).get("status") == "idle", f"{name}'s row to show idle")
+            assert "❯ merge 200 when CI is green" in world.screen("PAY").splitlines()
+            hub_sends(home, "PAY", "WIKI")
+            for name in ("PAY", "WIKI"):
+                seed_transcript(home, SESSIONS[name], name)
+        with when("HUB disposes PAY and WIKI with the default restart.idle_without_answer, always"):
+            started = time.time()
+            done = home.step("chats", "dispose", SESSIONS["PAY"], SESSIONS["WIKI"], check=False)
+        with then("neither gets an ask, and one shutdown stops both"):
+            assert done.returncode == 0, done.stderr
+            for name in ("PAY", "WIKI"):
+                assert text(home, "idle_dispose_ask.md", **restart_values(home, name)) not in done.stdout, done.stdout
+            assert done.stdout.count("Report:") == 1, done.stdout
+            wait_for(lambda: not world.row("PAY") and not world.row("WIKI"), "PAY and WIKI to stop", seconds=60)
+            shutdown_ends(done)
+            assert steps_of(world.events(started), {"PAY", "WIKI", "HUB"}) == [("stop", "PAY"), ("stop", "WIKI")]
+            assert world.row("HUB")
+            assert all(state(home)["chats"][SESSIONS[name]]["kind"] == "dispose" for name in ("PAY", "WIKI"))
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_dispose_never_closes_an_idle_chat_with_text_typed_in_its_input_box_and_keeps_that_text(home, tmp_path):
     from test_restart import World, steps_of
 
     world = World(home, tmp_path)
     try:
-        with given("API and HUB run in tmux panes, HUB gave API work with the idle notice, API did not answer ready, "
-                   "and API is idle with half a line typed in its input box"):
-            world.status("API", "half a line", ".typed")
-            start_idle(world, "API", "HUB")
-            hub_sends(home, "API")
-            seed_transcript(home, SESSIONS["API"], "API")
-        with when("HUB disposes API with the default restart.idle_without_answer, always"):
+        with given("NEWS and HUB run in tmux panes, HUB gave NEWS work with the idle notice, NEWS did not answer "
+                   "ready, and the user typed half a line in its input box and left it there"):
+            world.status("NEWS", "half a line", ".typed")
+            start_idle(world, "NEWS", "HUB")
+            hub_sends(home, "NEWS")
+            seed_transcript(home, SESSIONS["NEWS"], "NEWS")
+        with when("HUB disposes NEWS with the default restart.idle_without_answer, always"):
             started = time.time()
-            done = home.step("chats", "dispose", SESSIONS["API"], check=False)
-        with then("nothing stops, and the output names the reason before the ask"):
+            done = home.step("chats", "dispose", SESSIONS["NEWS"], check=False)
+            shutdown_ends(done)
+        with then("NEWS is not stopped, and the report of the shutdown that dispose started says why"):
             assert done.returncode == 0, done.stderr
-            assert "because text is typed in its input box" in done.stdout, done.stdout
-            why = text(home, "idle_dispose_why.md", chat="API", why="text is typed in its input box")
-            assert done.stdout.strip() == why + "\n" + text(home, "idle_dispose_ask.md",
-                                                            **restart_values(home, "API")), done.stdout
-            assert "Report:" not in done.stdout
-            assert steps_of(world.events(started), {"API", "HUB"}) == []
-            assert world.row("API") and world.row("HUB")
+            assert done.stdout.count("Report:") == 1, done.stdout
+            assert steps_of(world.events(started), {"NEWS", "HUB"}) == []
+            assert world.row("NEWS") and world.row("HUB")
+            held = shutdown_results(done)["NEWS"]
+            assert held.startswith("HELD, not stopped: text is typed in its input box"), held
+            assert "taken back" in held, held
+        with and_("NEWS's input box holds exactly the half line, without /exit after it"):
+            box = [line for line in world.screen("NEWS").splitlines() if line.startswith("❯")]
+            assert box == ["❯ half a line"], box
             assert home.errors() == ""
     finally:
         world.close()

@@ -2393,10 +2393,11 @@ def test_an_idle_chat_with_nothing_to_lose_restarts_without_a_question_and_every
         pids = {name: world.record(name)["pid"] for name in ("WEB", "API", "MAIL", "LOBBY", "CI", "WIKI", "NEWS")}
     with when("HUB plans the restart"):
         plan = read_plan(world, "--caller", SESSIONS["HUB"])
-    with then("DOCS is to restart without a question"):
-        assert plan["DOCS"]["action"] == "restart" and plan["DOCS"].get("unasked") is True, plan["DOCS"]
+    with then("DOCS is to restart without a question, and so is WEB, since text in its box may be a grey suggestion"):
+        for name in ("DOCS", "WEB"):
+            assert plan[name]["action"] == "restart" and plan[name].get("unasked") is True, plan[name]
     with and_("every other chat is to be asked, each with its reason"):
-        reasons = {"WEB": "text", "API": "background work", "MAIL": "schedule", "LOBBY": "outside tool",
+        reasons = {"API": "background work", "MAIL": "schedule", "LOBBY": "outside tool",
                    "CI": "hold", "PAY": "background chat", "WIKI": "older hub"}
         for name, words in reasons.items():
             assert plan[name]["why"].startswith(ASKED) and words in plan[name]["why"], plan[name]
@@ -2415,6 +2416,11 @@ def test_an_idle_chat_with_nothing_to_lose_restarts_without_a_question_and_every
         for name in reasons:
             assert results[name].startswith(NOT_ANSWERED), results
         assert REFUSED in results["NEWS"], results
+    with and_("WEB is held, since its text is typed, and its box holds exactly that text again"):
+        assert results["WEB"].startswith("HELD, not restarted: text is typed in its input box"), results
+        assert "taken back" in results["WEB"], results
+        box = [line for line in world.screen("WEB").splitlines() if line.startswith("❯")]
+        assert box == ["❯ half a thought"], box
         assert world.home.errors() == ""
 
 
@@ -2510,8 +2516,10 @@ def test_a_chat_whose_ready_auto_mode_refused_is_never_stopped_without_its_own_r
 
 
 def test_the_doctor_names_an_idle_chat_with_nothing_to_lose_that_a_restart_would_not_ask(world):
-    with given("DOCS and WEB run in tmux panes, DOCS is idle with nothing to lose, and WEB has typed text"):
+    with given("DOCS and WEB run in tmux panes, DOCS is idle with nothing to lose, and WEB has typed text and a "
+               "shell still running"):
         world.status("WEB", "half a thought", ".typed")
+        world.status("WEB", "npm test", ".jobs")
         world.start("DOCS", "tmux")
         world.start("WEB", "tmux")
     with when("the user runs hub doctor"):

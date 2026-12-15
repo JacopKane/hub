@@ -12,6 +12,9 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.state     a background chat's state: working, blocked, done (the
                             default), failed or stopped
     status/<name>.typed     text that sits in the chat's input box at its start
+    status/<name>.suggestion  a grey suggestion that nobody typed, drawn dim in the chat's empty input box at its
+                            start, as Claude Code shows one after a turn. The first key takes it away, so /exit
+                            typed over it leaves the box holding exactly /exit
     status/<name>.jobs      the chat's footer says a shell still runs; its text, when
                             there is any, replaces "1 shell" in the footer
     status/<name>.footer    more footer words, such as "← 1 agent" or "7 agents"
@@ -208,7 +211,7 @@ def session_start(session, name, source):
     subprocess.run(["sh", "-c", command], stdout=subprocess.DEVNULL, check=True)
 
 
-def draw(name, text):
+def draw(name, text, suggestion=""):
     status = read(name, "idle")
     lines = [f"chat {name}", *read(name + ".history").splitlines(), ""]
     busy_line = read(name + ".busy-line", "below") if status == "busy" else ""
@@ -227,7 +230,9 @@ def draw(name, text):
                 "⏺ Background command completed", "✢ Stewing… (12s · ↓ 1.2k tokens)"]
             lines += turn if status == "busy" else []
             lines += [] if old_band else band  # hub's band, right above the box
-        lines += [RULE, f"{PROMPT} {text}", RULE]
+        # A grey suggestion is drawn dim, which a plain capture of the screen does not keep.
+        shown = f"\x1b[2m{suggestion}\x1b[22m" if suggestion and not text else text
+        lines += [RULE, f"{PROMPT} {shown}", RULE]
         if own_work:
             footer = (f"  ⏵⏵ auto mode on · {own_work}{' · esc to interrupt' if status == 'busy' else ''}"
                       " · ← 2 agents · ↓ to manage")
@@ -297,6 +302,7 @@ def interactive(words):
     row = {"cwd": os.getcwd(), "kind": "interactive", "startedAt": int(time.time() * 1000), "pid": os.getpid(),
            "status": "idle", "sessionId": session, "name": name}
     text = read(name + ".typed")
+    suggestion = read(name + ".suggestion")
     descriptor = sys.stdin.fileno()
     saved = termios.tcgetattr(descriptor)
     tty.setraw(descriptor)
@@ -314,7 +320,7 @@ def interactive(words):
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("busy")
                 wake_at = None
-            was, turn = turn, draw(name, text)
+            was, turn = turn, draw(name, text, suggestion)
             row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
             if was == "busy" and turn != "busy":
@@ -330,6 +336,7 @@ def interactive(words):
             if not ready:
                 continue
             for character in os.read(descriptor, 1024).decode(errors="replace"):
+                suggestion = ""  # any key takes the grey suggestion away
                 if character in "\r\n":
                     if text == "/exit":
                         event("stop", name=name, session=session, pid=os.getpid())

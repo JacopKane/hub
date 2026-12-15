@@ -43,7 +43,9 @@ older hub, has a refused ready or a refused
 tool call waiting, answered hold in the last 12 hours, has an open task, a
 timer or anything on its screen, or used an outside tool (MCP). The last
 shows in the chat's log, so a chat that never gave hub its log path is asked
-too. A chat that was not asked is checked again before its stop. If one of
+too. Text in the input box is not a reason to ask, since it may be a grey
+suggestion that nobody typed. The run tells the two apart before the stop.
+A chat that was not asked is checked again before its stop. If one of
 these came up after the plan, or the user typed or a message came, it is
 held at once. A chat is stopped only when it is idle with nothing to
 lose: no open question or dialog, no text in its input box, no background
@@ -275,8 +277,7 @@ REFUSED_CALL = "a tool call that auto mode refused waits for the user"
 COORDINATOR = "it is a coordinator chat, where the user may be at work"
 HOLD_COUNTS = 12 * 3600  # a chat that answered hold this recently is asked again, never stopped without a question
 SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN, "exit-dialog": DIALOG_SCREEN,
-                  "draft": "it has an unsent feedback draft", "typed-text": TYPED,
-                  "jobs": "background work runs on its screen"}
+                  "draft": "it has an unsent feedback draft", "jobs": "background work runs on its screen"}
 OUTSIDE_TOOL = re.compile(rb'"name":\s*"mcp__')  # a tool call's name in a chat's log, as Claude Code writes it
 LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, and whether it found an outside tool
 RELAY = None  # the permission relay's store, once loaded
@@ -971,7 +972,12 @@ def why_ask(entry, since=None, look=True):
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
-        if state != "idle":
+        if state == "typed-text" and JOBS.search("\n".join(tail(screen, 3))):
+            state = "jobs"  # text in the box must not hide a running shell
+        # Text in the box may be a grey suggestion that nobody typed, and one look can not tell the two apart, so it
+        # is no reason to ask. The run checks before the stop. Text that changes holds the chat at once. Text that
+        # stays gets /exit typed after it, which replaces only a suggestion (Run.type_exit).
+        if state not in ("idle", "typed-text"):
             return SCREEN_REASONS.get(state, f"its screen shows {state}")
     log_path = data.get("transcript_path")
     if not isinstance(log_path, str) or not log_path:
