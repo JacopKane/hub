@@ -41,7 +41,10 @@ never starts a second copy of one chat.
 which chats resume undoes. Each chat is a session id or the name of one live
 chat, also one started outside hub, and a name that more than one live chat
 has is refused. A chat is stopped only after it has said it is
-ready to close. Until then dispose prints the message that asks it. Dispose
+ready to close. Until then dispose prints the message that asks it. When
+auto mode refused the chat's ready, that is its no: dispose stops nothing,
+says to keep it open and tell the user, and asks it again only after the user
+types in it (lib/hub/restart_answers.py). Dispose
 refuses the coordinator itself, a chat the coordinator did not start, bring
 back or give work to, a chat that is not live, a name with a comma, and a name
 another chat shares, background chats included. A chat open in several tabs
@@ -75,7 +78,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, clock, closed_chats, files, idle_chats, links, resolve, sessions, tasks  # noqa: E402
+from hub import (board, clock, closed_chats, files, idle_chats, links, resolve, restart_answers,  # noqa: E402
+                 sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
 SWITCH = "coordinator.resume_first"
@@ -389,11 +393,22 @@ def call_refusal(session_ids, rows, restart):
     return None
 
 
-def dispose_ask(session, name, restart_path):
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "idle_dispose_ask.md"),
+def dispose_ask(session, name, restart_path, file_name="idle_dispose_ask.md"):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", file_name),
               encoding="utf-8") as handle:
         ask = files.fill_step(handle.read().strip())
     return ask.format(chat=name, restart=f"python3 -I {shlex.quote(restart_path)}", session=session)
+
+
+def dispose_answer(session, answered):
+    """(the chat's shutdown answer that still counts, whether its refused ready stands, whether it is asked again).
+    A refused ready is the chat's no: it takes back the ready before it, and it stands until the user types in the
+    chat or the chat's own ready goes through after it."""
+    record = sessions.record(session)
+    if restart_answers.beaten(record, "shutdown", answered):
+        answered = None
+    return (answered, restart_answers.refused_at(record, "shutdown", answered) is not None,
+            restart_answers.asked_again(record, "shutdown", answered))
 
 
 def shut_down(ready, restart_path):
@@ -448,11 +463,16 @@ def dispose(chats):
         return 1
     shutdown_answers = restart.answers("shutdown")
     named = [(session, dispose_row(rows, session)["name"]) for session in passed]
-    ready = [(session, name) for session, name in named
-             if (shutdown_answers.get(session) or {}).get("answer") == "ready"]
+    ready = []
     for session, name in named:
-        if (session, name) not in ready:
-            print(dispose_ask(session, name, restart_path))
+        answered, refused_stands, again = dispose_answer(session, shutdown_answers.get(session))
+        if refused_stands:
+            print(dispose_ask(session, name, restart_path, "idle_dispose_refused.md"))
+        elif (answered or {}).get("answer") == "ready":
+            ready.append((session, name))
+        else:
+            print(*([dispose_ask(session, name, restart_path, "idle_dispose_asked_again.md")] if again else []),
+                  dispose_ask(session, name, restart_path), sep="\n")
     if ready:
         return shut_down(ready, restart_path)
     return 1 if len(passed) < len(session_ids) or unclear else 0

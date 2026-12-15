@@ -7,6 +7,15 @@ of a chat's last prompt goes there too, since a "ready --jobs-may-stop"
 covers no job that a later prompt started. The
 restart itself runs from the hub-restart skill, never from a hook.
 
+When auto mode refuses the chat's own `restart.py ready`, the time goes to
+the record as ready_refused, by the kind of run it was for. That refusal
+counts as the chat's no until a ready of its own goes through after it, or
+until the user types in the chat (lib/hub/restart_answers.py). Only a real
+verdict counts, never a refusal with no verdict, a call of one of the chat's
+agents, or a ready for another chat's session. The hook gives no answer, so
+the chat never hears that it should try again. marks_refusals in the record
+says that the chat runs a hub that keeps these marks.
+
 With restart.gap_steps on, a prompt in a chat that an armed gap step waits
 for gets one line saying so: once per arm, then at most every 30 minutes
 (gap_steps.reminders). A step that would be refused, as after a hub update,
@@ -25,15 +34,24 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import prompts, sessions  # noqa: E402
+from hub import prompts, sessions, step_calls  # noqa: E402
+from hub.auto_mode import no_verdict  # noqa: E402
+
+SCRIPT = "restart.py"
+KINDS = ("restart", "shutdown")
 
 
 def handle(event, hook_input, flags, answer):
+    if event == "PermissionDenied":
+        mark_refused_ready(hook_input)
+        return
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
+    if event == "SessionStart" and hook_input.get("session_id") and not hook_input.get("agent_id"):
+        sessions.update(hook_input["session_id"], marks_refusals=True)
     if event == "UserPromptSubmit" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         now = time.time()
-        sessions.update(hook_input["session_id"], prompted=now,
+        sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True,
                         **({"user_prompted": now} if prompts.from_user(hook_input) else {}))
     if event == "UserPromptSubmit" and flags.runs("restart.gap_steps") and hook_input.get("session_id"):
         for line in gap_reminders(hook_input["session_id"]):
@@ -42,6 +60,48 @@ def handle(event, hook_input, flags, answer):
             and not hook_input.get("agent_id"):
         for line in release_lines(flags, hook_input):
             answer.add_context(line)
+
+
+def refused_kinds(command, session):
+    """The kinds of run the command's own ready was for, each once: --for, a restart when it names none. A ready
+    with another chat's --session is left out."""
+    found = []
+    for words in step_calls.step_words(command, script=SCRIPT):
+        if words[:1] != ["ready"]:
+            continue
+        values = option_values(words[1:])
+        if values.get("--session", session) == session and values.get("--for", "restart") in KINDS:
+            found.append(values.get("--for", "restart"))
+    return list(dict.fromkeys(found))
+
+
+def option_values(words):
+    """{option: value} of the words, as --name value or --name=value."""
+    values = {}
+    for index, word in enumerate(words):
+        name, joined, value = word.partition("=")
+        if name in ("--for", "--session"):
+            if joined:
+                values[name] = value
+            elif index + 1 < len(words):
+                values[name] = words[index + 1]
+    return values
+
+
+def mark_refused_ready(hook_input):
+    """Keep the time auto mode refused the chat's own ready, so it counts as a no."""
+    session = hook_input.get("session_id")
+    tool_input = hook_input.get("tool_input")
+    if not session or hook_input.get("agent_id") or hook_input.get("tool_name") != "Bash" \
+            or no_verdict(hook_input.get("reason") or "") or not isinstance(tool_input, dict):
+        return
+    kinds = refused_kinds(tool_input.get("command"), session)
+    data = sessions.record(session) if kinds else None
+    if data is None:
+        return
+    old = data.get("ready_refused") if isinstance(data.get("ready_refused"), dict) else {}
+    now = time.time()
+    sessions.update(session, ready_refused={**old, **{kind: now for kind in kinds}}, marks_refusals=True)
 
 
 def release_lines(flags, hook_input):

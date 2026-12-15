@@ -43,6 +43,7 @@ import time
 import unicodedata
 
 from hub import files, sessions
+from hub.auto_mode import no_verdict
 
 PART = "permission_relay"
 FOLDER = "relay"
@@ -62,8 +63,6 @@ PER_BLOCK = 10
 # How long a chat must have stopped on a block before its dialog shows. A stop hook or a message that waits
 # can start the chat again at once, and its first call takes a while.
 SETTLE_SECONDS = 30
-# The reasons of a denial without a verdict, as Claude Code's hook documentation gives them.
-NO_VERDICT = ("Classifier unavailable", "Auto mode could not evaluate this action")
 # The background tasks that mean an agent of the chat still works.
 AGENT_TASKS = ("subagent", "workflow")
 # Calls that start an agent or hand back its report. They are no work after a block.
@@ -349,11 +348,6 @@ def save(record, secret):
 
 
 # whether the chat stopped on a block
-
-def no_verdict(reason):
-    """Whether auto mode refused the call only because it had no answer about it."""
-    return str(reason).strip().startswith(NO_VERDICT)
-
 
 def capped(refusals):
     """The newest PER_BLOCK refusals. The ones the coordinator was told about go first, then the others that hold up

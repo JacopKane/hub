@@ -8,7 +8,8 @@
   "handlers": {
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},
-    "SessionEnd": {"tools": []}
+    "SessionEnd": {"tools": []},
+    "PermissionDenied": {"tools": ["Bash"]}
   },
   "does": "Restarts the running chats, each in its own terminal under its own name, and the calling chat last.",
   "children": [

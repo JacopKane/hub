@@ -388,9 +388,25 @@ def answers_hold(home, name, minutes):
         json.dump({"answer": "hold", "why": "an unsent form", "time": NOW_EPOCH + minutes * 60}, handle)
 
 
-@pytest.mark.parametrize("by", ["chats keep", "its own hold"])
+def refused_ready(home, name, minutes):
+    """Auto mode refuses the chat's ready for a shutdown. The hook stores the real time, and the idle check runs on
+    HUB_TEST_NOW, so the stored time is moved to that minute."""
+    from test_restart import ready_command, refuse
+    refuse(home, name, ready_command(home, "--for", "shutdown"))
+    path = os.path.join(home.state, "sessions", SESSIONS[name] + ".json")
+    with open(path) as handle:
+        data = json.load(handle)
+    assert (data.get("ready_refused") or {}).get("shutdown"), f"no refusal is marked in {name}'s record"
+    data["ready_refused"]["shutdown"] = NOW_EPOCH + minutes * 60
+    with open(path, "w") as handle:
+        json.dump(data, handle)
+
+
+@pytest.mark.parametrize("by", ["chats keep", "its own hold", "a refused ready"])
 def test_a_chat_that_stays_open_for_a_reason_is_left_alone_until_that_reason_ends(home, chats, by):
     hub = hub_with_commands(home, chats)
+    if by == "a refused ready":
+        chats.start("WEB")  # the refusal is kept in WEB's record
 
     def web(status="idle"):
         return idle(chats, "WEB", status=status)
@@ -399,6 +415,8 @@ def test_a_chat_that_stays_open_for_a_reason_is_left_alone_until_that_reason_end
         home.env["HUB_TEST_NOW"] = at(minutes)
         if by == "its own hold":
             answers_hold(home, "WEB", minutes)
+        elif by == "a refused ready":
+            refused_ready(home, "WEB", minutes)
         else:
             code, _, error = keep(home, hub, "WEB", "an unsent form is open")
             assert (code, error) == (0, "")
@@ -1165,6 +1183,53 @@ def test_ready_chats_close_together_and_a_not_ready_one_gets_the_ask(home, tmp_p
                 ("stop", "API"), ("stop", "WEB")]
             assert world.row("DOCS") and world.row("HUB")
             assert {state(home)["chats"][SESSIONS[name]]["kind"] for name in ("API", "WEB")} == {"dispose"}
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_dispose_keeps_a_chat_whose_ready_was_refused_and_asks_it_again_only_after_the_user_types_in_it(
+        home, tmp_path):
+    from test_restart import World, ready_command, refuse, steps_of, user_types, wait_for
+
+    world = World(home, tmp_path)
+    restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+    values = {"chat": "API", "restart": restart_py, "session": SESSIONS["API"]}
+    try:
+        with given("API and HUB run in tmux panes, HUB gave API work with the idle notice, and API answered ready "
+                   "for a shutdown, then auto mode refused that ready"):
+            start_idle(world, "API", "HUB")
+            hub_sends(home, "API")
+            seed_transcript(home, SESSIONS["API"], "API")
+            world.answer("API", "ready", "--for", "shutdown")
+            refuse(home, "API", ready_command(home, "--for", "shutdown"))
+            ask = text(home, "idle_dispose_ask.md", **values)
+        with when("HUB disposes API twice"):
+            first, second = dispose(home, SESSIONS["API"]), dispose(home, SESSIONS["API"])
+        with then("nothing is stopped, both times dispose says to keep API open and tell the user, never the ask, "
+                  "and API runs"):
+            for done in (first, second):
+                assert (done.returncode, done.stderr) == (0, "") and "Report:" not in done.stdout, done.stdout
+                assert ask not in done.stdout
+                assert text(home, "idle_dispose_refused.md", **values) in done.stdout
+            assert world.row("API")
+        with when("the user types in API, and HUB disposes it"):
+            user_types(home, "API")
+            again = dispose(home, SESSIONS["API"])
+        with then("dispose prints the ask, led by a line that says the user wrote in API since its ready was "
+                  "refused"):
+            assert again.returncode == 0 and "Report:" not in again.stdout and ask in again.stdout, again.stdout
+            lead = text(home, "idle_dispose_asked_again.md", **values)
+            assert lead in again.stdout and again.stdout.index(lead) < again.stdout.index(ask)
+        with when("API runs ready for a shutdown itself, and HUB disposes it"):
+            world.answer("API", "ready", "--for", "shutdown")
+            started = time.time()
+            done = dispose(home, SESSIONS["API"])
+        with then("restart's shutdown stops API, and HUB keeps running"):
+            assert done.returncode == 0 and "Report:" in done.stdout, done.stdout
+            wait_for(lambda: not world.row("API"), "API to stop", seconds=60)
+            assert steps_of(world.events(started), {"API", "HUB"}) == [("stop", "API")]
+            assert world.row("HUB")
             assert home.errors() == ""
     finally:
         world.close()

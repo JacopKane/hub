@@ -46,6 +46,8 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.rm-keeps  `claude rm` says it removed that chat's entry, but the row stays
     status/<name>.rm-wakes  an entry id and a pid. When `claude rm` removes another entry of that chat, this one
                             gets that process, as when the background service starts it again
+    commands/<pid>.json     a command, as a JSON list of words, that the interactive chat with that pid runs as
+                            its own child, as a chat runs a Bash call. Its code and output go to <pid>.out.json
     events.jsonl            start, resume, stop, rm, sent, upgrade, in the order they happened
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
@@ -246,6 +248,23 @@ def draw(name, text):
     return status
 
 
+def run_command():
+    """Run the command the test left in commands/<pid>.json as this chat's own child, as a chat's Bash call runs.
+
+    Its exit code and output go to commands/<pid>.out.json. hub sees the command come from this chat's process."""
+    path = os.path.join(FOLDER, "commands", f"{os.getpid()}.json")
+    try:
+        with open(path) as handle:
+            words = json.load(handle)
+    except (OSError, ValueError):
+        return
+    os.unlink(path)
+    done = subprocess.run(words, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    with open(path + ".part", "w") as handle:
+        json.dump({"code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}, handle)
+    os.replace(path + ".part", path[:-len(".json")] + ".out.json")
+
+
 def turn_end(session, name):
     """Run hub's Stop hook as Claude Code does at the end of a reply."""
     data = {"session_id": session, "hook_event_name": "Stop", "stop_hook_active": False, "cwd": os.getcwd()}
@@ -306,6 +325,7 @@ def interactive(words):
                 if read(name + ".next-turn"):
                     wake_at = time.time() + float(read(name + ".next-turn"))
                     os.unlink(os.path.join(FOLDER, "status", name + ".next-turn"))
+            run_command()
             ready, _, _ = select.select([descriptor], [], [], 0.2)
             if not ready:
                 continue
