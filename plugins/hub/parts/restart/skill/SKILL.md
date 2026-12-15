@@ -15,7 +15,7 @@ The script is `<part>/restart.py`, where `<part>` is the folder above this skill
 4. Start the run with `python3 <part>/restart.py run --caller <your session id>`, with the same `--only`, `--skip`, `--upgrade`, `--no-upgrade` and `--auto`. It runs on its own and prints where its log and report go. You are restarted last, and a prompt then tells you to read the report. The run restarts you at a safe end of one of your turns, not after you go idle. If a dialog is open or text in your box is changing, it tries again at your next turn end. If you have background work that you did not release, you are held at once. Any other chat with an open dialog or changing text is held at once, with its reason in the report.
 5. After you come back, read the report. Tell the user in a few lines which chats are back, which were held and why, and the version change. A chat marked NOT BACK has the command that resumes it by hand.
 
-With `restart.ask_first` off, a chat that is idle with nothing to lose restarts without an answer. With `restart.upgrade` off, no restart upgrades, and `--upgrade` is refused until the user turns `restart.upgrade` on again.
+With `restart.ask_first` off, a chat that is idle with nothing to lose restarts without an answer. If auto mode refused a chat's ready, that chat still waits for its own ready. With `restart.upgrade` off, no restart upgrades, and `--upgrade` is refused until the user turns `restart.upgrade` on again.
 
 With `--auto`, every chat comes back with `--permission-mode auto`. This replaces any permission mode or skip-permissions flag the chat had. It never gives a chat `bypassPermissions` or `dontAsk`.
 
