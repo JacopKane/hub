@@ -18,8 +18,9 @@ agents, or a ready for another chat's session. The hook gives no answer, so
 the chat never hears that it should try again. marks_refusals in the record
 says that the chat runs a hub that keeps these marks.
 
-When auto mode refuses a chat's own `chats dispose`, each chat that call
-could close gets the time in its record as close_refused, by the same rules.
+When auto mode refuses a `chats dispose` from a chat or one of its agents,
+each chat that call could close gets the time in its record as
+close_refused. The same rules hold, except that an agent's call counts too.
 A name that two running chats share marks both. Then neither dispose nor a
 shutdown closes that chat, even after its ready, until the user types in it.
 So a refused close never comes back by another route.
@@ -55,9 +56,15 @@ KINDS = ("restart", "shutdown")
 
 def handle(event, hook_input, flags, answer):
     if event == "PermissionDenied":
-        mark_refused_call(hook_input)
-        mark_refused_ready(hook_input)
-        mark_refused_close(hook_input)
+        # Each mark runs on its own, so one that fails to write never skips the others. The first error still shows.
+        errors = []
+        for mark in (mark_refused_close, mark_refused_ready, mark_refused_call):
+            try:
+                mark(hook_input)
+            except Exception as error:  # noqa: BLE001  raised below, once every mark had its turn
+                errors.append(error)
+        if errors:
+            raise errors[0]
         return
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
@@ -104,10 +111,12 @@ def option_values(words):
     return values
 
 
-def refused_command(hook_input):
-    """The command of the chat's own Bash call that auto mode refused with a real verdict, else None."""
+def refused_command(hook_input, with_agents=False):
+    """The command of the chat's own Bash call that auto mode refused with a real verdict, else None. With
+    with_agents, a call of one of the chat's agents counts too."""
     tool_input = hook_input.get("tool_input")
-    if not hook_input.get("session_id") or hook_input.get("agent_id") or hook_input.get("tool_name") != "Bash" \
+    if not hook_input.get("session_id") or (hook_input.get("agent_id") and not with_agents) \
+            or hook_input.get("tool_name") != "Bash" \
             or no_verdict(hook_input.get("reason") or "") or not isinstance(tool_input, dict):
         return None
     return tool_input.get("command")
@@ -167,9 +176,10 @@ def named(chat, session, name):
 
 
 def mark_refused_close(hook_input):
-    """Keep the time auto mode refused the chat's own dispose in each chat it could have closed, so nothing closes
-    them. A name that matches no running chat marks nothing, as the dispose would close nothing either."""
-    command = refused_command(hook_input)
+    """Keep the time auto mode refused a dispose of the chat or one of its agents in each chat it could have closed,
+    so nothing closes them. A name that matches no running chat marks nothing, as the dispose would close nothing
+    either."""
+    command = refused_command(hook_input, with_agents=True)
     chats = disposed_chats(command) if command else []
     if not chats:
         return

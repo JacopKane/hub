@@ -77,6 +77,7 @@ def step_args(command, script=SCRIPT):
     for found in run_pattern(command, script).finditer(command):
         lexer = shlex.shlex(command[found.start(1):].split("\n", 1)[0], posix=True, punctuation_chars=OPERATORS)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps a # inside a word, as in web#2, so no # ends the words here
         words = []
         try:
             for word in lexer:

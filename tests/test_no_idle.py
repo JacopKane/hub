@@ -1679,11 +1679,10 @@ def test_a_dispose_that_auto_mode_refused_keeps_the_chat_open_even_after_its_rea
                 assert done.stdout.strip() == text(home, "idle_dispose_close_refused.md",
                                                    **restart_values(home, "API")), done.stdout
             assert world.row("API")
-        with and_("a shutdown plan leaves API for the refused close, and would stop WEB, since an agent's refusal "
-                  "marks nothing"):
+        with and_("a shutdown plan leaves API and WEB for the refused close, since an agent's refusal counts too"):
             plan = read_plan(world, "--shutdown", "--caller", SESSIONS["HUB"])
-            assert plan["API"]["action"] == "leave" and "refused" in plan["API"]["why"], plan["API"]
-            assert plan["WEB"]["action"] == "stop", plan["WEB"]
+            for name in ("API", "WEB"):
+                assert plan[name]["action"] == "leave" and "refused" in plan[name]["why"], plan[name]
         with when("the user types in API, API answers ready again, since the user's words came after its first "
                   "ready, and HUB disposes it"):
             user_types(home, "API")
@@ -1762,4 +1761,23 @@ def test_a_refused_dispose_by_name_marks_every_chat_the_name_could_mean_and_no_o
                 return "close_refused" in json.load(handle)
         assert {named_chats[session] + ":" + session[-2:] for session in named_chats if marked(session)} == {
             "api docs:a4", "web.app:a2", "Café:a6", "SHOP:a8", "SHOP:c6"}
+        assert home.errors() == ""
+
+
+def test_a_refused_dispose_of_a_name_with_a_hash_marks_that_chat_as_the_shell_reads_it(home, chats):
+    from test_restart import refuse
+
+    with given("HUB coordinates. The live chats are named web#2, web and DOCS"):
+        hub_coordinates(home, chats)
+        named_chats = {SESSIONS["WEB"]: "web#2", SESSIONS["BLOG"]: "web", SESSIONS["DOCS"]: "DOCS"}
+        for session in named_chats:
+            chats.start(session)
+        listing(chats, *(idle(chats, name, session=session) for session, name in named_chats.items()))
+    with when("auto mode refuses HUB's own dispose of web#2 and DOCS, where the # is part of a word as in bash"):
+        refuse(home, "HUB", f"{step(home)} chats dispose web#2 DOCS")
+    with then("web#2 and DOCS are marked, and the chat named web is not"):
+        def marked(session):
+            with open(os.path.join(home.state, "sessions", session + ".json")) as handle:
+                return "close_refused" in json.load(handle)
+        assert {named_chats[session] for session in named_chats if marked(session)} == {"web#2", "DOCS"}
         assert home.errors() == ""

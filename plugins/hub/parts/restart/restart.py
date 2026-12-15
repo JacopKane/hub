@@ -38,7 +38,8 @@ The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. restart.idle_without_answer can skip the question for an idle
 chat with nothing to lose. "always" is the default, "restart" skips it only
 in a restart, and "never" asks every chat. why_ask still asks a chat that
-runs in the background, runs an older hub, has a refused ready or a refused
+runs in the background, is a coordinator chat other than the caller, runs an
+older hub, has a refused ready or a refused
 tool call waiting, answered hold in the last 12 hours, has an open task, a
 timer or anything on its screen, or used an outside tool (MCP). The last
 shows in the chat's log, so a chat that never gave hub its log path is asked
@@ -271,6 +272,7 @@ NOT_ANSWERED = "it did not answer ready"
 UNASKED = "it is idle with nothing to lose, so it is not asked"
 CHANGED = "it was to stop without a question, but "  # held at once, as it was never asked
 REFUSED_CALL = "a tool call that auto mode refused waits for the user"
+COORDINATOR = "it is a coordinator chat, where the user may be at work"
 HOLD_COUNTS = 12 * 3600  # a chat that answered hold this recently is asked again, never stopped without a question
 SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN, "exit-dialog": DIALOG_SCREEN,
                   "draft": "it has an unsent feedback draft", "typed-text": TYPED,
@@ -924,6 +926,8 @@ def why_ask(entry, since=None, look=True):
     data = sessions.record(session)
     if not data or data.get("pid") != entry["pid"]:
         return "hub has no record of it"
+    if data.get("coordinator") and not entry.get("caller"):
+        return COORDINATOR
     if not entry.get("location"):
         return "hub can not find its tab"
     if not data.get("marks_refusals"):
