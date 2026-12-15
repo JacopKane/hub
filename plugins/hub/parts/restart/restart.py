@@ -1063,6 +1063,8 @@ def plan(options, values, rows):
             # it is idle with nothing to lose.
             entry["action"], entry["why"] = "leave", NOT_ANSWERED + (f", and it is asked because {reason}" if reason
                                                                      else "")
+            if reason:
+                entry["ask_reason"] = reason  # chats dispose names it to the coordinator
         elif kind == "interactive" and data is None:
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:

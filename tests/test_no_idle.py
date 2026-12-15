@@ -105,6 +105,16 @@ def step(home):
     return "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
 
 
+NO_RECORD = "hub has no record of it"  # the shutdown plan's reason to ask a fake chat that runs no hub
+
+
+def asked_first(home, name, session, why=NO_RECORD):
+    """What dispose prints for a chat it asks first: the shutdown plan's reason, then the ask."""
+    restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
+    return (text(home, "idle_dispose_why.md", chat=name, why=why) + "\n"
+            + text(home, "idle_dispose_ask.md", chat=name, restart=restart_py, session=session))
+
+
 def close(home, restart=True):
     return " " + text(home, "idle_close.md" if restart else "idle_no_close.md")
 
@@ -738,10 +748,8 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
         switched_off = dispose(home, SESSIONS["API"])
         home.step("on", SWITCH)
     with then("dispose still works and prints the ask for API, since off stops only the reminders"):
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
         assert (switched_off.returncode, switched_off.stderr) == (0, "")
-        assert switched_off.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
-                                                   session=SESSIONS["API"])
+        assert switched_off.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
     with when("HUB gave work to a chat whose name has a comma, which restart's stop by name would split"):
         listing(chats, idle(chats, "WEB"), idle(chats, "API"), idle(chats, "A,B", session=COMMA))
         send(chats, "A,B")
@@ -768,10 +776,8 @@ def test_dispose_closes_only_a_ready_idle_chat_of_the_coordinator_and_a_dialog_c
             json.dump({"answer": "ready", "time": time.time()}, handle)
         ask = dispose(home, SESSIONS["API"])
     with then("WEB's answer blocks nothing, and dispose prints the ask for API, stops nothing and keeps the answer"):
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
         assert (ask.returncode, ask.stderr) == (0, "")
-        assert ask.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
-                                          session=SESSIONS["API"])
+        assert ask.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
         assert not [name for name in os.listdir(os.path.join(home.state, "restart")) if name[:1].isdigit()]
         assert os.path.exists(os.path.join(answers, SESSIONS["WEB"] + ".json"))
     with when("HUB asks the user in a dialog what DOCS should do next, and the turn ends"):
@@ -813,10 +819,8 @@ def test_dispose_reaches_a_background_chat_resumed_in_a_terminal_that_the_listin
     with when("HUB asks to dispose API, as the sweep says"):
         ask = dispose(home, SESSIONS["API"])
     with then("dispose takes the same terminal row, counts the background row as API itself, and prints the ask"):
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
         assert (ask.returncode, ask.stderr) == (0, "")
-        assert ask.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
-                                          session=SESSIONS["API"])
+        assert ask.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
     with when("another live chat with its own session is also named API, next to the twin rows"):
         listing(chats, background_row(), idle(chats, "API"), idle(chats, "API", session=SECOND_API))
         shared = dispose(home, SESSIONS["API"])
@@ -887,7 +891,8 @@ def test_a_background_chat_of_the_coordinator_is_named_while_its_process_lives_a
         swept, ask = prompt(chats), dispose(home, SESSIONS["API"])
     with then("the prompt names API by its terminal row, and dispose asks that chat"):
         assert sweep_line(home, "API") in swept.context
-        assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.startswith("Nothing was stopped for API,")
+        assert (ask.returncode, ask.stderr) == (0, "")
+        assert ask.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
     with when("HUB asks to dispose the user's OWN"):
         listing(chats, own)
         users = dispose(home, OWN)
@@ -950,7 +955,8 @@ def test_dispose_asks_a_background_chat_and_stops_it_with_claude_stop_once_it_is
             ask = dispose(home, SESSIONS["API"])
         with then("the prompt names API alone, and dispose prints the ask and stops nothing"):
             assert sweep_line(home, "API") in swept.context
-            assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.startswith("Nothing was stopped for API,")
+            assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.strip() == asked_first(
+                home, "API", SESSIONS["API"], why="it is a background chat, whose screen hub can not read")
             assert world.row("API")
         with when("API answered ready, but a dialog opened in it before dispose runs again"):
             world.status("API", "waiting")
@@ -1321,9 +1327,7 @@ def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others
         assert "Name them in the same dispose call" not in together.stderr
         assert len(together.stderr.strip().splitlines()) == 2
     with and_("API is not blocked by their answers and gets the ask, and the call ends with exit 1"):
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
-        assert together.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
-                                               session=SESSIONS["API"])
+        assert together.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
         assert together.returncode == 1
     with when("the user's own OWN also answered ready for a restart of its own, and HUB names API alone"):
         with open(os.path.join(home.state, "restart", "answers", OWN + ".json"), "w") as handle:
@@ -1332,8 +1336,7 @@ def test_a_ready_chat_refused_in_the_same_dispose_call_does_not_block_the_others
         alone = dispose(home, SESSIONS["API"])
     with then("the answers of WEB, DOCS and OWN lie outside the call and block nothing, so API gets the ask"):
         assert (alone.returncode, alone.stderr) == (0, "")
-        assert alone.stdout.strip() == text(home, "idle_dispose_ask.md", chat="API", restart=restart_py,
-                                            session=SESSIONS["API"])
+        assert alone.stdout.strip() == asked_first(home, "API", SESSIONS["API"])
         assert home.errors() == ""
 
 
@@ -1456,11 +1459,9 @@ def test_a_chat_hub_brought_back_through_a_shell_variable_can_be_disposed(home, 
         asks = {name: dispose(home, session) for session, name in ((ONE, "ONE"), (TWO, "TWO"), (FULL, "FULL"))}
         refused = dispose(home, HELD)
     with then("ONE, TWO and FULL go on to the ready question and nothing is stopped"):
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
         sessions_by_name = {"ONE": ONE, "TWO": TWO, "FULL": FULL}
         assert {name: (result.returncode, result.stdout.strip()) for name, result in asks.items()} == {
-            name: (0, text(home, "idle_dispose_ask.md", chat=name, restart=restart_py, session=session))
-            for name, session in sessions_by_name.items()}
+            name: (0, asked_first(home, name, session)) for name, session in sessions_by_name.items()}
     with and_("HELD, which only an agent and a wrong variable named, is refused"):
         assert refused.returncode == 1 and "started, brought back or gave work to" in refused.stderr
     with when("ONE was named, and HUB brings it back again"):
@@ -1484,13 +1485,11 @@ def test_a_chat_started_outside_hub_that_hub_gave_work_to_is_disposed_by_its_nam
         prompt(chats)
         send(chats, "WALLET")
         prompt(chats)
-        restart_py = "python3 -I " + os.path.join(home.plugin, "parts", "restart", "restart.py")
     with when("HUB asks to dispose WALLET by its name, in another letter case"):
         by_name = dispose(home, "wallet")
     with then("dispose finds WALLET's session and prints the ask for it, as it does for the session id"):
         assert (by_name.returncode, by_name.stderr) == (0, "")
-        assert by_name.stdout.strip() == text(home, "idle_dispose_ask.md", chat="WALLET", restart=restart_py,
-                                              session=WALLET)
+        assert by_name.stdout.strip() == asked_first(home, "WALLET", WALLET)
     with when("HUB looks for wallet with chats find"):
         found = home.step("chats", "find", "wallet", check=False)
     with then("find says WALLET runs now and gives its session, so HUB is not left with nothing"):
@@ -1648,6 +1647,34 @@ def test_dispose_closes_an_idle_chat_with_nothing_to_lose_without_a_question_and
             assert steps_of(world.events(started), {"API", "DOCS", "HUB"}) == [("stop", "API")]
             assert world.row("DOCS") and world.row("HUB")
             assert state(home)["chats"][SESSIONS["API"]]["kind"] == "dispose"
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_dispose_says_why_it_asks_an_idle_chat_first_when_text_is_typed_in_its_input_box(home, tmp_path):
+    from test_restart import World, steps_of
+
+    world = World(home, tmp_path)
+    try:
+        with given("API and HUB run in tmux panes, HUB gave API work with the idle notice, API did not answer ready, "
+                   "and API is idle with half a line typed in its input box"):
+            world.status("API", "half a line", ".typed")
+            start_idle(world, "API", "HUB")
+            hub_sends(home, "API")
+            seed_transcript(home, SESSIONS["API"], "API")
+        with when("HUB disposes API with the default restart.idle_without_answer, always"):
+            started = time.time()
+            done = home.step("chats", "dispose", SESSIONS["API"], check=False)
+        with then("nothing stops, and the output names the reason before the ask"):
+            assert done.returncode == 0, done.stderr
+            assert "because text is typed in its input box" in done.stdout, done.stdout
+            why = text(home, "idle_dispose_why.md", chat="API", why="text is typed in its input box")
+            assert done.stdout.strip() == why + "\n" + text(home, "idle_dispose_ask.md",
+                                                            **restart_values(home, "API")), done.stdout
+            assert "Report:" not in done.stdout
+            assert steps_of(world.events(started), {"API", "HUB"}) == []
+            assert world.row("API") and world.row("HUB")
             assert home.errors() == ""
     finally:
         world.close()
