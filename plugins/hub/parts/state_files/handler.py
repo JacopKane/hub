@@ -21,9 +21,10 @@ No chat or agent changes the allowed list on its own. A shell call that runs
 hub's set on the list is refused in every chat; the user's own set, typed
 outside a chat, fires no hook. The guard reads allow-file as hub's command
 when the call names hub's step, even with quotes inside its name, or when
-the word before allow-file could stand in for it, such as a variable or a
-pattern. A search or another program with a verb of that name runs. The
-allow-file command runs only in the coordinator chat, or in an interactive
+a word could stand in for it, such as a variable or a pattern: a word
+before allow-file that is not an option, or any word of another command in
+the same call. A search or another program with a verb of that name runs.
+The allow-file command runs only in the coordinator chat, or in an interactive
 main chat while no coordinator chat runs, never from an agent, and only
 when its --words name the path and are the user's own: a prompt typed in
 this chat, or an answer picked in this chat's question dialog, read from the
@@ -119,28 +120,28 @@ def change_refusal(hook_input, flags, command):
     found = readings(command)
     names_step = isinstance(command, str) and (STEP_NAME in command or any(
         STEP_NAME in word for segments in found for words in segments for word in words))
-    for words in (words for segments in found for words in segments):
-        if ALLOW_COMMAND in words and (names_step or stands_in_for_step(words, command)):
-            text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
-        elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
-            text = change_text(flags)
-        elif lowers_guard(words):
-            text = lower_refusal(hook_input, flags)
-        else:
-            text = None
-        if text:
-            return text
+    for segments in found:
+        for words in segments:
+            if ALLOW_COMMAND in words and (names_step or stands_in_for_step(words, segments)):
+                text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
+            elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
+                text = change_text(flags)
+            elif lowers_guard(words):
+                text = lower_refusal(hook_input, flags)
+            else:
+                text = None
+            if text:
+                return text
     return None
 
 
-def stands_in_for_step(words, command):
-    """Whether the word before allow-file could stand in for hub's step, such as "$S" or a pattern like
-    hub_[s]witch.py. With no word before it, a $( in the call could hold the program."""
-    at = words.index(ALLOW_COMMAND)
-    if at == 0:
-        return "$(" in command
-    before = words[at - 1]
-    return not before.startswith("-") and any(sign in before for sign in STAND_IN_SIGNS)
+def stands_in_for_step(words, segments):
+    """Whether a word of the call could stand in for hub's step, such as "$S" or a pattern like hub_[s]witch.py:
+    a word before allow-file in its own simple command that is not an option, or any word of another simple
+    command, since a pipe, a set -- or a $( ) can carry the verb and the step's path from one to the other."""
+    before = [word for word in words[:words.index(ALLOW_COMMAND)] if not word.startswith("-")]
+    others = [word for segment in segments if segment is not words for word in segment]
+    return any(sign in word for word in before + others for sign in STAND_IN_SIGNS)
 
 
 # lowering the guard: only the user's own step, or the chat that speaks for the user with their newest words

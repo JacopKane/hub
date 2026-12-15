@@ -79,11 +79,12 @@ launch of a new named chat by the coordinator's own agents, which
 resume_first checks too, and a Bash call that runs the schedule's pick
 step. Only the owner's click in the mod's dialog adds a job, so that call
 is refused in every chat, even while the hooks sleep, when it could add
-one: a proposed job waits, the same call proposes one, or the jobs can not
-be read. With no such job the step changes nothing, so the call runs. The
-mod runs pick outside any tool call, so no hook sees it. The hook reads the
-words of the call, so clearing the tool-call marker does not help. The
-question guard refuses a topic chat's dialog,
+one: a proposed job waits, the same call could propose one, as with the
+add verb anywhere in it, or the jobs can not be read. With no such job the
+step changes nothing, so the call runs. The mod runs pick outside any tool
+call, so no hook sees it. The hook reads the words of the call, so clearing
+the tool-call marker does not help. The question guard refuses a topic
+chat's dialog,
 verify_claims.block_once, when on, refuses the coordinator's first
 unchecked claim in a user prompt, and resume_first refuses its first fresh
 start. Any error lets the call run (the dispatcher logs it; resume_first
@@ -136,11 +137,15 @@ RULE = re.compile(
 OTHER_SESSION = re.compile(r"Claude session|Remote Control|cloud session")
 # The words of a call that runs the schedule's pick or add step, through hub's step or the schedule script
 # itself, read after QUOTING takes out quotes and backslashes. A comma between the words covers a Python list,
-# and a $ in place of the verb a verb in a variable. pre_check.sh wakes the hooks for any Bash call with "pick"
-# in it.
+# and a $ in place of the verb a verb in a variable. No word boundary comes before the first word, since a
+# variable may stand right before it, as in "$E"schedule. pre_check.sh wakes the hooks for any Bash call with
+# "pick" in it.
 QUOTING = re.compile(r"\\\n|['\"\\]")  # what the shell takes out of a word, as in the setup guard
-SCHEDULE_PICK = re.compile(r"\bschedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:pick\b|\$)")
-SCHEDULE_ADD = re.compile(r"\bschedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:add\b|\$)")
+SCHEDULE_PICK = re.compile(r"schedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:pick\b|\$)")
+SCHEDULE_ADD = re.compile(r"schedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:add\b|\$)")
+# The add verb anywhere in the call, so a first word in a variable can not hide a proposal. It is lowercase
+# only, since the pick step's answer is "Add".
+ADD_WORD = re.compile(r"\badd\b")
 SCHEDULE_SCRIPT = "schedule_cli"  # a call that names the script and picks may propose through it
 OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
@@ -507,14 +512,14 @@ def resume_first(hook_input, flags, answer):
 
 def may_add_a_job(command):
     """Whether the call holds the words of the pick step while it could add a job: a proposed job waits for the
-    owner's answer, or the same call proposes one. With no such job the step changes nothing. A failed read of
-    the jobs counts as a waiting job."""
+    owner's answer, or the same call could propose one, which a call with the add verb anywhere counts as. With no
+    such job the step changes nothing. A failed read of the jobs counts as a waiting job."""
     if "pick" not in command:
         return False
     plain = QUOTING.sub("", command)
     if not SCHEDULE_PICK.search(plain):
         return False
-    if SCHEDULE_ADD.search(plain) or SCHEDULE_SCRIPT in plain:
+    if SCHEDULE_ADD.search(plain) or ADD_WORD.search(plain) or SCHEDULE_SCRIPT in plain:
         return True
     try:
         return any(event.get("proposed") for event in schedule.read_events())
