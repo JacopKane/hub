@@ -199,8 +199,9 @@ def test_in_tmux_a_failed_resume_closes_the_window_in_view_and_brings_the_view_b
 
 
 def test_in_tmux_hub_shutting_itself_down_leaves_the_view_alone_while_a_second_hub_runs(world):
-    with given("API and HUB run in tmux windows, DOCS also runs under the name HUB, and the user went to API, "
-               "then HUB"):
+    with given("API and HUB run in tmux windows, DOCS also runs under the name HUB, the user went to API, then HUB, "
+               "and every chat is asked before a stop"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         world.start("API", "tmux")
         world.start("HUB", "tmux")
         world.open_pane("DOCS", "tmux")
