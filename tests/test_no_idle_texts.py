@@ -57,6 +57,7 @@ NO_CLOSE = (" The restart part is off, so hub can not close a chat safely. Never
             f"When closing a chat {COULD_LOSE} record why it stays open with `{STEP} {KEEP}`. Leave any other chat "
             "with no next step as it is.")
 WITH_RESTART, WITHOUT_RESTART = "restart on", "restart off"
+WHY = "it runs an older hub, which does not mark a refused ready"  # one reason the shutdown plan gives for asking
 FILLED = {
     ("idle_sweep.md", WITH_RESTART): f"You are the coordinator, HUB. {NAMED} Act on each one before your turn ends. {DECIDE}{CLOSE} {USERS_OWN} {AGAIN}",
     ("idle_sweep.md", WITHOUT_RESTART): f"You are the coordinator, HUB. {NAMED} Act on each one before your turn ends. {DECIDE}{NO_CLOSE} {USERS_OWN} {AGAIN}",
@@ -85,6 +86,7 @@ FILLED = {
         f"gives a reason in a message and ran no hold, record it in your own words with `{STEP} chats keep {SESSION} "
         "'<why>'`. "
         f"After a close, `{STEP} chats resume {SESSION}` brings it back."),
+    ("idle_dispose_why.md", WITH_RESTART): f"Dispose asks WEB first, because {WHY}.",
 }
 CHATS_DOES = ("closed named chats that may own a topic, with chats find, chats resume, chats dispose and chats keep. "
               "Resume starts "
@@ -110,7 +112,7 @@ SKILL_KEEP = (f"Keep an idle chat open while closing it {COULD_LOSE} and tell th
               f"`hold`, record the reason with `{{{{step}}}} {KEEP}`.")
 SKILL_USERS = (f"Closing a chat does not close its topic. {USERS_OWN}".replace(" in a dialog.", "."))
 NAMES = ("idle_sweep.md", "idle_stop.md", "idle_close.md", "idle_no_close.md", "idle_send_refusal.md",
-         "idle_dispose_ask.md", "idle_dispose_refused.md", "idle_dispose_asked_again.md")
+         "idle_dispose_ask.md", "idle_dispose_refused.md", "idle_dispose_asked_again.md", "idle_dispose_why.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 CODE = re.compile(r"`[^`]*`")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan
@@ -134,7 +136,7 @@ def close_clause(restart):
 
 def fill(name, restart=WITH_RESTART):
     values = {"name": "HUB", "chats": CHATS, "chat": "WEB", "switch": SWITCH, "restart": RESTART,
-              "session": SESSION, "close": close_clause(restart)}
+              "session": SESSION, "close": close_clause(restart), "why": WHY}
     return built(read(name)).format(**values)
 
 
@@ -221,8 +223,13 @@ def test_a_send_without_the_idle_notice_is_refused_once_and_dispose_asks_each_ch
     with and_("the ask closes the ready chats together and names the undo"):
         assert "name every chat that answered ready in the same call, so they close together." in ask
         assert "run the same dispose again" not in ask and "`{{step}} chats resume {session}`" in ask
-    with when("both are filled in"):
-        filled = {(name, WITH_RESTART): fill(name) for name in ("idle_send_refusal.md", "idle_dispose_ask.md")}
+    with and_("the line before the ask fills in only the chat and the reason the shutdown plan gives for asking it"):
+        why = read("idle_dispose_why.md")
+        assert why.endswith("\n") and "\n" not in why[:-1]
+        assert VALUE.findall(why) == ["chat", "why"]
+    with when("all three are filled in"):
+        filled = {(name, WITH_RESTART): fill(name)
+                  for name in ("idle_send_refusal.md", "idle_dispose_ask.md", "idle_dispose_why.md")}
     with then("they read cleanly and as the agreed lines"):
         assert all(reads_cleanly(line) for line in filled.values())
         assert filled == {key: FILLED[key] for key in filled}

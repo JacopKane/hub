@@ -398,11 +398,11 @@ def call_refusal(session_ids, rows, restart):
     return None
 
 
-def dispose_ask(session, name, restart_path, file_name="idle_dispose_ask.md"):
+def dispose_ask(session, name, restart_path, file_name="idle_dispose_ask.md", why=""):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", file_name),
               encoding="utf-8") as handle:
         ask = files.fill_step(handle.read().strip())
-    return ask.format(chat=name, restart=f"python3 -I {shlex.quote(restart_path)}", session=session)
+    return ask.format(chat=name, restart=f"python3 -I {shlex.quote(restart_path)}", session=session, why=why)
 
 
 def dispose_answer(session, answered):
@@ -417,19 +417,21 @@ def dispose_answer(session, answered):
 
 
 def unasked_sessions(restart, rows, named):
-    """The sessions of the named chats that a shutdown would stop without a question now, since they are idle with
-    nothing to lose. None while restart.idle_without_answer does not allow that for a shutdown. restart's own
+    """(unasked, reasons). unasked: the sessions of the named chats that a shutdown would stop without a question
+    now, since they are idle with nothing to lose. reasons: {session: why the shutdown plan asks that chat first}.
+    Both are empty while restart.idle_without_answer does not allow a shutdown without a question. restart's own
     shutdown checks each one again before its stop."""
     values = restart.flag_values(os.getcwd())
     if not named or not restart.may_skip_question(values, "shutdown"):
-        return set()
+        return set(), {}
     caller = next((data["session"] for data in sessions.live_coordinators()), None)
     options = restart.parser().parse_args(["shutdown", "--only", ",".join(name for _, name in named),
                                            *(["--caller", caller] if caller else [])])
     options.shutdown = True
     sessions_named = {session for session, _ in named}
-    return {row["session"] for row in restart.plan(options, values, rows)
-            if row.get("unasked") and row["session"] in sessions_named}
+    planned = [row for row in restart.plan(options, values, rows) if row["session"] in sessions_named]
+    return ({row["session"] for row in planned if row.get("unasked")},
+            {row["session"]: row["ask_reason"] for row in planned if row.get("ask_reason")})
 
 
 def shut_down(ready, restart_path):
@@ -489,7 +491,7 @@ def dispose(chats):
     # A chat with no ready, no refusal and no new ask closes without a question when it is idle with nothing to lose.
     unanswered = [(session, name) for session, name, close_refused, answered, refused_stands, again in looked
                   if not (close_refused or refused_stands or again or (answered or {}).get("answer") == "ready")]
-    unasked = unasked_sessions(restart, rows, unanswered)
+    unasked, reasons = unasked_sessions(restart, rows, unanswered)
     ready = []
     for session, name, close_refused, answered, refused_stands, again in looked:
         if close_refused:
@@ -500,6 +502,8 @@ def dispose(chats):
             ready.append((session, name))
         else:
             print(*([dispose_ask(session, name, restart_path, "idle_dispose_asked_again.md")] if again else []),
+                  *([dispose_ask(session, name, restart_path, "idle_dispose_why.md", reasons[session])]
+                    if session in reasons else []),
                   dispose_ask(session, name, restart_path), sep="\n")
     if ready:
         return shut_down(ready, restart_path)
