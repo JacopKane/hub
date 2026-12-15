@@ -1,0 +1,1 @@
+Nothing was stopped for {chat}, because auto mode refused its ready, and that counts as its no. Keep it open, and do not ask it again or run the ready for it some other way. Tell the user in one line that {chat} stays open because its ready was refused. Once the user types in {chat}, dispose asks it again.

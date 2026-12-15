@@ -206,8 +206,37 @@ class World:
         script = os.path.join(self.home.plugin, "parts", "restart", "restart.py")
         return self.home.run([sys.executable, "-I", script, *words], check=check)
 
-    def answer(self, name, *words):
-        return self.restart(*words, "--session", SESSIONS[name])
+    def run_as(self, session, *args):
+        """Run a command as the chat's own child, as its Bash call would. Returns (exit code, stdout, stderr)."""
+        with open(os.path.join(self.chats, "rows", session + ".json")) as handle:
+            pid = json.load(handle)["pid"]
+        folder = os.path.join(self.chats, "commands")
+        os.makedirs(folder, exist_ok=True)
+        path, out = os.path.join(folder, f"{pid}.json"), os.path.join(folder, f"{pid}.out.json")
+        with open(path + ".part", "w") as handle:
+            json.dump(list(args), handle)
+        os.replace(path + ".part", path)
+        wait_for(lambda: os.path.exists(out), f"the chat with pid {pid} to run {args[-1]}")
+        with open(out) as handle:
+            done = json.load(handle)
+        os.unlink(out)
+        return done["code"], done["stdout"], done["stderr"]
+
+    def restart_as(self, name, *words, session=None):
+        """restart.py run by the chat itself, as its Bash call runs it."""
+        script = os.path.join(self.home.plugin, "parts", "restart", "restart.py")
+        return self.run_as(session or SESSIONS[name], sys.executable, "-I", script, *words)
+
+    def answer(self, name, *words, session=None):
+        """The chat answers ready or hold the way the skill asks it to: by running restart.py itself. A background
+        chat has no process that runs commands here, so its answer is written where restart.py writes one."""
+        session = session or SESSIONS[name]
+        row = self.row(name) if session == SESSIONS[name] else {"kind": "interactive"}
+        if row and row.get("kind") == "background":
+            return write_answer(self.home, session, *words)
+        code, out, err = self.restart_as(name, *words, session=session)
+        assert code == 0, f"{name} could not answer {words}: {out}{err}"
+        return out
 
     def run_to_end(self, *words, verb="run"):
         return self.finish(self.begin(*words, verb=verb))
@@ -269,6 +298,17 @@ class World:
                 os.kill(int(pid), 15)
             except OSError:
                 pass
+
+
+def write_answer(home, session, verb, *words):
+    """A ready or hold stored as restart.py stores it, for a chat whose own process can not run it in a test."""
+    kind = words[words.index("--for") + 1] if "--for" in words else "restart"
+    data = {"answer": "ready", "for": kind, "jobs_may_stop": "--jobs-may-stop" in words, "time": time.time()} \
+        if verb == "ready" else {"answer": "hold", "why": " ".join(words), "time": time.time()}
+    folder = os.path.join(home.state, "restart", "answers")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, session + ".json"), "w") as handle:
+        json.dump(data, handle)
 
 
 @pytest.fixture
@@ -1690,7 +1730,7 @@ def test_two_chats_with_the_same_name_each_keep_their_own_result_and_files(world
         world.status("WEB", "", ".resume-fails")
         world.type("the other WEB", "half a line", enter=False)
         world.answer("WEB", "ready")
-        world.restart("ready", "--session", second)
+        world.answer("WEB", "ready", session=second)
         begun = world.begin("--upgrade", "--wait", "0.05")
         started, report, results = world.finish(begun)
     with then("the first one's result names its own entry in stopped.json, because its flags hold JSON"):
@@ -2063,3 +2103,189 @@ def test_a_scenario_that_fails_halfway_through_a_restart_leaves_nothing_running(
     with then("no chat comes back, because no run is left to resume it"):
         assert processes_mentioning(world.folder + os.sep) == []
         assert [line for line in world.events(started) if line["event"] == "resume"] == []
+
+
+# A refused ready counts as a no
+
+REFUSED = "auto mode refused its ready"
+ASKED_AGAIN = "asked again"
+
+
+def ready_command(home, *words):
+    """The ready line the skill tells a chat to run, as auto mode sees it in the chat's Bash call."""
+    return " ".join(["python3", "-I", os.path.join(home.plugin, "parts", "restart", "restart.py"), "ready", *words])
+
+
+def refuse(home, name, command, reason="[Destructive or Unwanted Actions] The command changes the state of "
+                                        "another session.", agent=None):
+    """Auto mode refuses a Bash call of that chat, fed the way Relay.blocked in test_permission_relay.py feeds one."""
+    data = load_fixture("claude_code", "PreToolUse.Bash.json")
+    for key in ("tool_name", "tool_input", "tool_use_id"):
+        data.pop(key, None)
+    data.update(hook_event_name="PermissionDenied", session_id=SESSIONS[name], cwd=home.work, tool_name="Bash",
+                tool_input={"command": command}, tool_use_id=f"toolu_refused_{time.time_ns()}",
+                permission_mode="auto", reason=reason)
+    if agent:
+        data["agent_id"] = agent
+    return home.send("claude_code", "PermissionDenied", data)
+
+
+def user_types(home, name, words="Also fix the second page, please."):
+    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+    prompt.update(session_id=SESSIONS[name], cwd=home.work, prompt=words)
+    return home.send("claude_code", "UserPromptSubmit", prompt)
+
+
+def read_plan(world, *words):
+    return {row["name"]: row for row in json.loads(world.restart("plan", "--json", *words).stdout)}
+
+
+def refusals(world, name):
+    return (world.record(name) or {}).get("ready_refused") or {}
+
+
+def age_refusal(world, name, seconds):
+    path = os.path.join(world.home.state, "sessions", SESSIONS[name] + ".json")
+    with open(path) as handle:
+        data = json.load(handle)
+    data["ready_refused"] = {kind: at - seconds for kind, at in data["ready_refused"].items()}
+    with open(path, "w") as handle:
+        json.dump(data, handle)
+
+
+def test_a_refused_ready_keeps_a_chat_open_when_old_and_with_ask_first_off_until_the_user_types_and_it_answers_ready(
+        world):
+    with given("WEB and DOCS run in tmux, WEB answered ready, and auto mode refused the ready DOCS ran"):
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+        docs_pid = world.record("DOCS")["pid"]
+        world.answer("WEB", "ready")
+        refuse(world.home, "DOCS", ready_command(world.home))
+    with when("the plan is read"):
+        plan = read_plan(world)
+    with then("DOCS is left, and the reason says its refused ready counts as a no"):
+        assert plan["DOCS"]["action"] == "leave" and REFUSED in plan["DOCS"]["why"], plan["DOCS"]
+        assert plan["WEB"]["action"] == "restart"
+    with when("the refusal is 20 minutes old, past the 15 minutes a ready counts, and then asking first is off"):
+        age_refusal(world, "DOCS", 20 * 60)
+        aged = read_plan(world)
+        world.home.step("off", "restart.ask_first")
+        unasked = read_plan(world)
+    with then("both plans still leave DOCS for its refusal"):
+        for each in (aged, unasked):
+            assert each["DOCS"]["action"] == "leave" and REFUSED in each["DOCS"]["why"], each["DOCS"]
+    with when("the restart runs with asking first off"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("WEB comes back, and DOCS is untouched and named with the refusal"):
+        assert results["WEB"] == "back", results
+        assert REFUSED in results["DOCS"] and REFUSED in report, results
+        assert touched(world, "DOCS") == [] and world.record("DOCS")["pid"] == docs_pid
+    with when("asking first is on again, and the user types in DOCS"):
+        world.home.step("on", "restart.ask_first")
+        user_types(world.home, "DOCS")
+        plan = read_plan(world)
+    with then("DOCS is asked again, and the reason says the user typed in it since its ready was refused"):
+        assert plan["DOCS"]["action"] == "restart", plan["DOCS"]
+        assert ASKED_AGAIN in plan["DOCS"]["why"] and REFUSED not in plan["DOCS"]["why"], plan["DOCS"]
+    with when("DOCS runs ready itself, and a restart of DOCS runs"):
+        world.answer("DOCS", "ready")
+        started, report, results = world.run_to_end("--no-upgrade", "--only", "DOCS", "--wait", "0.1")
+    with then("DOCS is stopped and comes back"):
+        assert results["DOCS"] == "back", results
+        assert steps_of(world.events(started), {"DOCS"}) == [("stop", "DOCS"), ("resume", "DOCS")]
+        assert world.home.errors() == ""
+
+
+def test_only_a_refused_own_ready_counts_not_a_missing_verdict_another_command_another_chats_session_or_an_agent(
+        world):
+    names = ("WEB", "API", "DOCS", "LOBBY", "MAIL", "HUB")
+    with given("six chats run in tmux, and auto mode refuses one Bash call in each"):
+        for name in names:
+            world.start(name, "tmux")
+        refuse(world.home, "WEB", ready_command(world.home, "--for", "shutdown"),
+               reason="Classifier unavailable: the request timed out")
+        refuse(world.home, "API", "rm -rf build")
+        refuse(world.home, "DOCS", ready_command(world.home, "--for", "shutdown", "--session", SESSIONS["WEB"]))
+        refuse(world.home, "LOBBY", ready_command(world.home, "--for", "shutdown"), agent="agent-lobby-tests")
+        refuse(world.home, "MAIL",
+               "cd /x && python3 -I /other/hub/0.20.120/parts/restart/restart.py ready --for shutdown")
+        refuse(world.home, "HUB",
+               f"python3 /x/parts/restart/restart.py ready --for=shutdown --session {SESSIONS['HUB']}")
+    with when("the shutdown plan is read"):
+        plan = read_plan(world, "--shutdown")
+    with then("only MAIL, from another hub version after a cd, and HUB, with --for= and its own --session, are left "
+              "for a refused ready"):
+        assert sorted(name for name, row in plan.items() if REFUSED in row["why"]) == ["HUB", "MAIL"], plan
+        assert all(plan[name]["action"] == "stop" for name in ("WEB", "API", "DOCS", "LOBBY")), plan
+    with and_("only their records hold a shutdown refusal, and none holds a restart refusal"):
+        assert {name for name in names if refusals(world, name).get("shutdown")} == {"HUB", "MAIL"}
+        assert not [name for name in names if refusals(world, name).get("restart")]
+    with and_("the doctor names the two refused chats in one note"):
+        # "auto mode refused", since the test's own folder name holds "refused" and shows in other doctor lines
+        [line] = [line for line in restart_lines(world) if "auto mode refused" in line]
+        assert line.startswith("note: ") and re.search(r"\b2\b", line), line
+        assert "HUB" in line and "MAIL" in line and not [name for name in ("WEB", "API", "DOCS", "LOBBY")
+                                                         if name in line], line
+
+
+def test_the_newer_of_a_ready_and_its_refusal_wins_for_each_kind_and_a_refusal_while_the_run_waits_holds_the_chat(
+        world):
+    with given("WEB answered ready and then its ready was refused, API's ready was refused and then went through, "
+               "and DOCS's ready for a shutdown was refused before it answered ready for a restart"):
+        for name in ("WEB", "API", "DOCS", "LOBBY"):
+            world.start(name, "tmux")
+        world.answer("WEB", "ready")
+        refuse(world.home, "WEB", ready_command(world.home))
+        refuse(world.home, "API", ready_command(world.home))
+        world.answer("API", "ready")
+        refuse(world.home, "DOCS", ready_command(world.home, "--for", "shutdown"))
+        world.answer("DOCS", "ready")
+    with when("the restart plan and the shutdown plan are read"):
+        restart_plan, shutdown_plan = read_plan(world), read_plan(world, "--shutdown")
+    with then("the restart leaves WEB for its refusal and restarts API and DOCS"):
+        assert restart_plan["WEB"]["action"] == "leave" and REFUSED in restart_plan["WEB"]["why"], restart_plan
+        assert restart_plan["API"]["action"] == "restart" and restart_plan["DOCS"]["action"] == "restart"
+    with and_("the shutdown leaves DOCS, whose ready for a restart does not end its refusal of a shutdown"):
+        assert shutdown_plan["DOCS"]["action"] == "leave" and REFUSED in shutdown_plan["DOCS"]["why"], shutdown_plan
+        assert REFUSED not in shutdown_plan["API"]["why"] and REFUSED not in shutdown_plan["WEB"]["why"]
+    with given("LOBBY answered ready and is busy"):
+        world.answer("LOBBY", "ready")
+        set_busy(world, "LOBBY")
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("a restart of LOBBY waits for it, auto mode refuses a ready LOBBY runs again, and its turn ends"):
+        begun = world.begin("--only", "LOBBY", "--no-upgrade", "--wait", "0.5")
+        wait_for(lambda: "LOBBY: waiting, busy" in run_log(begun), "the run to wait on LOBBY")
+        refuse(world.home, "LOBBY", ready_command(world.home))
+        end_turn(world, "LOBBY")
+        _started, report, results = world.finish(begun)
+    with then("LOBBY is held and still runs, and its result names the refusal"):
+        assert results["LOBBY"].startswith("HELD") and REFUSED in results["LOBBY"], results
+        assert world.record("LOBBY")["pid"] == lobby_pid and touched(world, "LOBBY") == []
+        assert world.home.errors() == ""
+
+
+def test_a_chat_answers_only_for_itself_and_a_process_outside_every_chat_can_not_answer_ready(world):
+    answers = os.path.join(world.home.state, "restart", "answers")
+
+    def stored(name):
+        return os.path.exists(os.path.join(answers, SESSIONS[name] + ".json"))
+
+    with given("WEB and API run in tmux"):
+        for name in ("WEB", "API"):
+            world.start(name, "tmux")
+    with when("WEB runs ready and hold with API's session"):
+        ready_for_api = world.restart_as("WEB", "ready", "--session", SESSIONS["API"])
+        hold_for_api = world.restart_as("WEB", "hold", "the tests still run", "--session", SESSIONS["API"])
+    with and_("a process outside every chat runs ready with WEB's session"):
+        outside = world.restart("ready", "--session", SESSIONS["WEB"], check=False)
+    with then("each is refused with a reason, and no answer is stored for API or WEB"):
+        assert ready_for_api[0] == 1 and ready_for_api[2].strip(), ready_for_api
+        assert hold_for_api[0] == 1 and hold_for_api[2].strip(), hold_for_api
+        assert outside.returncode == 1 and outside.stderr.strip(), outside
+        assert not stored("API") and not stored("WEB")
+    with when("WEB runs ready with its own session"):
+        own = world.restart_as("WEB", "ready", "--session", SESSIONS["WEB"])
+    with then("it goes through, and the plan restarts WEB and leaves API, which did not answer"):
+        assert own[0] == 0 and stored("WEB"), own
+        plan = read_plan(world)
+        assert plan["WEB"]["action"] == "restart" and plan["API"]["action"] == "leave"

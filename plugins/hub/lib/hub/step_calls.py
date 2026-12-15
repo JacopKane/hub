@@ -11,23 +11,33 @@ such as `grep x lib/hub_switch.py`, is no run.
 
 The coordinator's handler uses these rules to see its own look for a closed
 chat, the chats it brought back, and its bookkeeping. Only the coordinator's
-own calls reach them, never an agent's.
+own calls reach them, never an agent's. The same rules find another script by
+its file name, given as script, such as restart.py in a chat's refused ready.
 """
 import re
 
 SCRIPT = "hub_switch.py"
 SESSION = re.compile(r"[A-Za-z0-9_-]+")
 ASSIGNED = re.compile(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=([^\n;&]*)")
-NAME = r"""(?<![^\s/'"=])hub_switch\.py(?![^\s;&|()<>'"])"""  # the whole file name, not old_hub_switch.py
-PATH = rf"""(?:"[^"\n]*{NAME}"|'[^'\n]*{NAME}'|[^\s;&|()<>'"=]*{NAME})"""
 PYTHON = r"""(?:[^\s;&|()<>'"]*/)?python[0-9.]*(?:[ \t]+-[A-Za-z]+)*[ \t]+"""
 WORDS = r"""((?:[ \t]+[^\s;&|()<>]+)*)"""
 LOOK_VERBS = ("find", "resume")
 
 
-def holding_variables(command):
-    """The shell variables the command sets to a value that names the step."""
-    return sorted({found.group(1) for found in ASSIGNED.finditer(command) if re.search(NAME, found.group(2))})
+def name_pattern(script=SCRIPT):
+    """The whole file name, so hub_switch.py never matches old_hub_switch.py."""
+    return rf"""(?<![^\s/'"=]){re.escape(script)}(?![^\s;&|()<>'"])"""
+
+
+def path_pattern(script=SCRIPT):
+    name = name_pattern(script)
+    return rf"""(?:"[^"\n]*{name}"|'[^'\n]*{name}'|[^\s;&|()<>'"=]*{name})"""
+
+
+def holding_variables(command, script=SCRIPT):
+    """The shell variables the command sets to a value that names the script."""
+    name = name_pattern(script)
+    return sorted({found.group(1) for found in ASSIGNED.finditer(command) if re.search(name, found.group(2))})
 
 
 def variable_pattern(names):
@@ -35,9 +45,9 @@ def variable_pattern(names):
     return rf"""["']?\$(?:\{{(?:{alternatives})\}}|(?:{alternatives})\b)["']?""" if names else None
 
 
-def run_pattern(command):
-    """Where a run of the step starts: python and then the path or a variable, or the path at a command's start."""
-    target = "|".join(filter(None, (PATH, variable_pattern(holding_variables(command)))))
+def run_pattern(command, script=SCRIPT):
+    """Where a run of the script starts: python and then the path or a variable, or the path at a command's start."""
+    target = "|".join(filter(None, (path_pattern(script), variable_pattern(holding_variables(command, script)))))
     by_python = rf"(?:^|[\s;&|(]){PYTHON}(?:{target})"
     at_start = rf"(?:^|[;&|(\n])[ \t]*(?:{target})"
     return re.compile(rf"(?:{by_python}|{at_start}){WORDS}")
@@ -47,11 +57,12 @@ def unquoted(word):
     return word.strip("'\"")
 
 
-def step_words(command):
-    """The words after each run of the step in the command, in order, up to the end of that shell command."""
-    if not isinstance(command, str) or SCRIPT not in command:
+def step_words(command, script=SCRIPT):
+    """The words after each run of the script in the command, in order, up to the end of that shell command."""
+    if not isinstance(command, str) or script not in command:
         return []
-    return [[unquoted(word) for word in found.group(1).split()] for found in run_pattern(command).finditer(command)]
+    return [[unquoted(word) for word in found.group(1).split()]
+            for found in run_pattern(command, script).finditer(command)]
 
 
 def runs_step(command):

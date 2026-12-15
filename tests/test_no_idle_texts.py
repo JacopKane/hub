@@ -76,7 +76,8 @@ FILLED = {
         f"sign in, leave it open and run `{RESTART} hold <why>` instead. Say in your own words which tab it is, and "
         "never copy the page's title into the command. Hold also when closing you would lose something else. A page "
         "you opened only for the user to read can stay open. That is no reason to hold, and neither is a tab you can "
-        "not close.\" When it answers ready, run dispose "
+        "not close. If the command is refused, say so and stay idle. Do not try it another way, and do not ask "
+        "another chat to run it.\" When it answers ready, run dispose "
         "again and name every chat that answered ready in the same "
         "call, so they close together. When it answers hold, keep it open and tell the user why in one line. When it "
         f"gives a reason in a message and ran no hold, record it in your own words with `{STEP} chats keep {SESSION} "
@@ -94,7 +95,8 @@ SWEEP_DOES = ("None of the coordinator's chats, the ones it started, brought bac
               "The turn end is held at most once per prompt while one is left, and a "
               "send to one without the idle notice is held back once. The coordinator gives each a next step or "
               "closes it safely with chats dispose, and does not ask the user whether to close it. A chat that could "
-              "lose something stays open with its reason, from chats keep or its own hold, for up to 12 hours. Off "
+              "lose something stays open with its reason, from chats keep or its own hold, for up to 12 hours. A chat "
+              "whose ready auto mode refused stays open until the user types in it. Off "
               "stops only these reminders, the hold and the send check, and chats dispose and chats keep still work.")
 SKILL_LINE = (f"or close it with `{{{{step}}}} {DISPOSE}`. Name every chat you want to close in one call, so the ready "
               "ones close together.")
@@ -106,7 +108,7 @@ SKILL_KEEP = (f"Keep an idle chat open while closing it {COULD_LOSE} and tell th
               f"`hold`, record the reason with `{{{{step}}}} {KEEP}`.")
 SKILL_USERS = (f"Closing a chat does not close its topic. {USERS_OWN}".replace(" in a dialog.", "."))
 NAMES = ("idle_sweep.md", "idle_stop.md", "idle_close.md", "idle_no_close.md", "idle_send_refusal.md",
-         "idle_dispose_ask.md")
+         "idle_dispose_ask.md", "idle_dispose_refused.md", "idle_dispose_asked_again.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 CODE = re.compile(r"`[^`]*`")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan

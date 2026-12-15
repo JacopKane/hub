@@ -841,7 +841,7 @@ def busy_chats(flags):
 
 def staying_chats(state, now):
     """The sessions that stay open for a reason, which the reminders leave out."""
-    return idle_chats.staying_open(state, restart_answers.hold_times(), now)
+    return idle_chats.staying_open(state, restart_answers.stay_times(), now)
 
 
 def close_clause(flags):
@@ -863,7 +863,7 @@ def idle_prompt(hook_input, flags, answer, remind):
         if rows is None or not remind:
             return new_state, []
         staying = staying_chats(new_state, now)
-        new_state = idle_chats.unraised(new_state, staying, restart_answers.hold_times(), now)
+        new_state = idle_chats.unraised(new_state, staying, restart_answers.stay_times(), now)
         return idle_chats.due_at_prompt(new_state, rows, busy | staying, now)
 
     due = changed_idle_state(change)

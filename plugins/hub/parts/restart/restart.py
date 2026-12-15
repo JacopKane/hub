@@ -23,6 +23,12 @@ The answers are kept in <state>/restart/answers/, count for 15 minutes, and are
 used up when a run starts. A run with --only uses up only the answers of the
 chats it picks. A ready counts only for the kind it names with
 --for, or for a restart when it names none. A hold counts for both.
+A chat answers only for itself: --session must be its own, and a ready from
+outside every chat is refused. When auto mode refused a chat's own ready,
+that counts as a no for that kind of run, also with restart.ask_first off and
+however old it is, until a ready of its own goes through after it. When the
+user types in the chat after the refusal, it is asked again
+(lib/hub/restart_answers.py).
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. A chat is stopped only when it is idle with nothing to
@@ -239,8 +245,11 @@ MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one
 FOLDER_GONE = "its folder {} is gone, so it could not come back"
 FINAL = ("its process changed", "its tab changed", "its folder ", NOT_SHELL)
 USER_TYPED = "the user typed in it again, so it is still in use"
-# Reasons that hold a chat other than the caller at once: a person is at it, so waiting would keep the others down.
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED)
+REFUSED = "auto mode refused its ready, which counts as a no until a ready of its own goes through"
+ASKED_AGAIN = "it is asked again, since the user typed in it after its ready was refused"
+# Reasons that hold a chat other than the caller at once: a person is at it, or it said no, so waiting would keep
+# the others down.
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -781,7 +790,8 @@ def plan(options, values, rows):
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
     shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
-    given = answers("shutdown" if shutdown else "restart")
+    run_kind = "shutdown" if shutdown else "restart"
+    given = answers(run_kind)
     kinds = kinds_for(values.get(f"{PART}.terminal"))
     server = os.environ.get("HUB_TMUX_SERVER") or None
     ask_first = values.get(f"{PART}.ask_first") == "on"
@@ -816,6 +826,9 @@ def plan(options, values, rows):
             entry["flags"] = background_flags(saved, auto, switch)
             entry["flags_dropped"] = unknown if entry["flags"] else []  # a chat resumed without flags loses none
         answered = given.get(session)
+        if restart_answers.beaten(data, run_kind, answered):
+            answered = None  # a refusal of a later ready of this kind took it back
+        refused = not entry["caller"] and restart_answers.refused_at(data, run_kind, answered) is not None
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["planned_at"] = planned_at
@@ -829,6 +842,8 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", "it has already ended"
         elif answered and answered["answer"] == "hold":
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
+        elif refused:
+            entry["action"], entry["why"] = "leave", REFUSED
         elif ask_first and not entry["caller"] and not answered and (given or options.verb in ("run", "shutdown")):
             # A plan before any answer shows who will be asked; a run never stops a chat that did not answer.
             entry["action"], entry["why"] = "leave", "it did not answer ready"
@@ -844,6 +859,8 @@ def plan(options, values, rows):
         else:
             entry["action"] = "stop" if shutdown else "restart"
             entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
+            if entry["why"] and restart_answers.asked_again(data, run_kind, answered):
+                entry["why"] = ASKED_AGAIN
         if entry["caller"] and entry["action"] == "restart":
             entry["gap_steps"] = armed_for(entry["name"], entry["session"])
             entry["gap_on"] = gap_on(values, options)
@@ -1291,6 +1308,14 @@ class Run:
         typed_at = (sessions.record(row["session"]) or {}).get("user_prompted") or 0
         return typed_at > (row["answered_at"] or row["planned_at"])
 
+    def refused_since(self, row):
+        """Whether auto mode refused a ready of the chat for this kind of run after the ready the plan counted."""
+        if row["caller"]:
+            return False
+        kind = "shutdown" if self.shutdown else "restart"
+        answered = {"answer": "ready", "for": kind, "time": row["answered_at"]} if row["answered_at"] else None
+        return restart_answers.refused_at(sessions.record(row["session"]), kind, answered) is not None
+
     def why_not_safe(self, row):
         """None when the chat may be stopped now, else the reason."""
         self.check_release(row)
@@ -1301,6 +1326,8 @@ class Run:
             return "its process changed since the plan"
         if self.user_came_back(row):
             return USER_TYPED
+        if self.refused_since(row):
+            return REFUSED
         if not self.shutdown and row.get("cwd") and not os.path.isdir(row["cwd"]):
             return FOLDER_GONE.format(row["cwd"])
         status = now.get("status")
@@ -2598,7 +2625,20 @@ def doctor_lines(values):
             line += " Each one is asked first."
         line += "".join(f" It leaves {why}." for why in left)
         found = [("note", line)]
-    return found + last_run_lines(rows)
+    return found + refused_lines(rows) + last_run_lines(rows)
+
+
+def refused_lines(rows):
+    """One note that counts and names the running chats whose refused ready still stands, of any kind."""
+    standing = restart_answers.standing_refusals()
+    named = sorted({row.get("name") or str(row["sessionId"])[:8] for row in rows
+                    if isinstance(row, dict) and row.get("pid") and row.get("sessionId") in standing})
+    if not named:
+        return []
+    many = len(named) > 1
+    return [("note", f"{len(named)} running {'chats keep' if many else 'chat keeps'} a ready that auto mode refused, "
+                     f"which counts as a no until a ready of {'their' if many else 'its'} own goes through: "
+                     f"{', '.join(named)}.")]
 
 
 def last_run_lines(rows):
@@ -2630,7 +2670,17 @@ def last_run_lines(rows):
 
 
 def answer(options):
-    session = options.session or own_session()
+    """A chat's own ready or hold. No chat answers for another, and a ready needs the chat it runs in."""
+    own = own_session()
+    if options.session and own and options.session != own:
+        print(f"A chat answers only for itself, and {options.session} is another chat. Nothing was stored.",
+              file=sys.stderr)
+        return 1
+    if options.verb == "ready" and own is None:
+        print("hub can not find the chat this runs in. Only a chat itself can answer ready, so nothing was stored.",
+              file=sys.stderr)
+        return 1
+    session = options.session or own
     path = restart_answers.path_for(session)
     if path is None:
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
@@ -2640,6 +2690,10 @@ def answer(options):
     else:
         data = {"answer": "hold", "why": " ".join(options.why).strip(), "time": time.time()}
     files.write_json(path, data)
+    refusals = (sessions.record(session) or {}).get("ready_refused")
+    if options.verb == "ready" and isinstance(refusals, dict) and options.kind in refusals:
+        # This ready went through, so the refusal before it no longer stands, also once a run used the ready up.
+        sessions.update(session, ready_refused={kind: at for kind, at in refusals.items() if kind != options.kind})
     print(f"Answered {options.verb}" + (f" for a {options.kind}." if options.verb == "ready" else "."))
     return 0
 
