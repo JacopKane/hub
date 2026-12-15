@@ -273,6 +273,25 @@ def test_no_topic_chat_no_coordinator_agent_and_no_plain_set_changes_the_allowed
         assert all(call.refused and call.reason == topic.reason for call in (agent, plain, chained, *commented))
     with and_("the file is still refused"):
         assert chats.tool("WEB", "Write", {"file_path": mesmer, "content": "a"}).refused
+    with when("the topic chat and an agent of the coordinator run every command of the shared list through "
+              "Claude Code's hook"):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "guard_commands.json")) as handle:
+            listed = {entry["name"]: entry for entry in json.load(handle)["commands"]
+                      if entry["guard"] == "allow a file"}
+        bash = EveryToolGroup(home, "PreToolUse", 0)
+        callers = {"WEB": {}, "HUB": {"agent_id": "a1b2c3", "agent_type": "worker"}}
+        found = {caller: {name: bash.send(chats.input(caller, "PreToolUse", "Bash", {"command": entry["command"]},
+                                                       **extra))[0]
+                          for name, entry in listed.items()}
+                 for caller, extra in callers.items()}
+    with then("searches and other programs run, every form that names hub's step or stands in for it is refused "
+              "with the same line, and the known holes are the ones listed"):
+        wanted = {name: entry["expected"] for name, entry in listed.items()}
+        for caller in callers:
+            assert {name: "refused" if result.refused else "runs" for name, result in found[caller].items()} == wanted
+            assert all(result.reason == NO_PATH for result in found[caller].values() if result.refused)
+    with and_("the allowed list stays empty"):
+        assert [entry for entry in home.history() if entry.get("flag") == "state_files.allowed"] == []
 
 
 def test_the_coordinator_adds_a_path_only_with_the_words_the_user_typed_or_picked_in_its_own_dialog(home, chats):

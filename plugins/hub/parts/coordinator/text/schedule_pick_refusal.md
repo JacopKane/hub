@@ -1,1 +1,1 @@
-Only the owner adds a proposed job, by picking Add in the dialog the coordinator chat shows, so this call changed nothing.
+Only the owner adds a proposed job, by picking Add in the dialog the coordinator chat shows, so this call changed nothing. While a proposed job waits for that answer, hub refuses each Bash call that holds the words of this step, even a search.
