@@ -10,6 +10,11 @@ the chat's session record, as ready_refused {kind: time}. That refusal is the
 chat's no. It stands until a ready of the same kind goes through after it, or
 until the user types in the chat, which asks it again. It does not run out
 with time, and a ready given before it no longer counts.
+
+When auto mode refuses the coordinator's own dispose of a chat, the same
+hook puts the time in that chat's record as close_refused. While it stands,
+neither dispose nor a shutdown closes the chat, even after its ready. It
+stands until the user types in the chat, and it does not run out with time.
 """
 import os
 import time
@@ -87,6 +92,16 @@ def asked_again(record, kind, answered=None):
         (ready is None or ready < refused)
 
 
+def close_refused_at(record):
+    """The time auto mode refused a dispose of the chat while that refusal stands, else None. It stands until the
+    user types in the chat."""
+    refused = number((record or {}).get("close_refused"))
+    if refused is None:
+        return None
+    refused = min(refused, time.time() + 1)
+    return None if (number(record.get("user_prompted")) or 0) >= refused else refused
+
+
 def standing_refusals():
     """{session: time} of the newest refusal that stands in each chat's record, of any kind."""
     answers = stored(read_if_good)
@@ -101,10 +116,12 @@ def standing_refusals():
 
 
 def stay_times():
-    """{session: time} of every stored hold and every refused ready that stands, the newer when a chat has both.
-    Both keep a chat open, so the idle check reads them as one."""
+    """{session: time} of every stored hold, every refused ready and every refused close that stands, the newest
+    when a chat has more than one. Each keeps a chat open, so the idle check reads them as one."""
     found = hold_times()
-    for session, refused in standing_refusals().items():
+    closes = {record["session"]: refused for record in sessions.records()
+              if (refused := close_refused_at(record)) is not None}
+    for session, refused in [*standing_refusals().items(), *closes.items()]:
         held = number(found.get(session))
         found[session] = refused if held is None else max(held, refused)
     return found

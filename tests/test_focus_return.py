@@ -199,8 +199,9 @@ def test_in_tmux_a_failed_resume_closes_the_window_in_view_and_brings_the_view_b
 
 
 def test_in_tmux_hub_shutting_itself_down_leaves_the_view_alone_while_a_second_hub_runs(world):
-    with given("API and HUB run in tmux windows, DOCS also runs under the name HUB, and the user went to API, "
-               "then HUB"):
+    with given("API and HUB run in tmux windows, DOCS also runs under the name HUB, the user went to API, then HUB, "
+               "and every chat is asked before a stop"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         world.start("API", "tmux")
         world.start("HUB", "tmux")
         world.open_pane("DOCS", "tmux")
@@ -222,6 +223,32 @@ def test_in_tmux_hub_shutting_itself_down_leaves_the_view_alone_while_a_second_h
             assert in_view(world) == api != docs
     finally:
         detach(client)
+
+
+def test_in_tmux_a_second_hub_that_did_not_answer_is_asked_and_kept_even_when_idle_chats_close_without_a_question(
+        world):
+    with given("HUB runs in a tmux window, DOCS also runs under the name HUB and is idle, and idle chats close "
+               "without a question, the default"):
+        world.start("HUB", "tmux")
+        world.open_pane("DOCS", "tmux")
+        world.type("DOCS", f"cd {world.home.work} && claude --session-id {SESSIONS['DOCS']} -n HUB")
+        wait_for(lambda: (world.record("DOCS") or {}).get("coordinator"), "DOCS to count as a coordinator")
+        seed_transcript(world.home, SESSIONS["DOCS"], "HUB")
+        docs_pid = world.record("DOCS")["pid"]
+    with when("HUB answers ready, DOCS does not, and HUB plans a shutdown of the chats named HUB"):
+        world.answer("HUB", "ready", "--for", "shutdown")
+        words = ("--only", "HUB", "--caller", SESSIONS["HUB"])
+        rows = json.loads(world.restart("plan", "--json", "--shutdown", *words).stdout)
+    with then("the plan keeps DOCS and asks it, because it is a coordinator chat too"):
+        # Both chats show as HUB, so DOCS is found by its session.
+        docs = next(row for row in rows if row["session"] == SESSIONS["DOCS"])
+        assert docs["action"] == "leave" and docs["why"] == \
+            "it did not answer ready, and it is asked because it is a coordinator chat, where the user may be at work"
+    with when("HUB shuts down the chats named HUB"):
+        _started, _report, results = world.run_to_end(*words, "--wait", "0.1", verb="shutdown")
+    with then("HUB stops last, and DOCS still runs in its tab"):
+        assert results["HUB-" + SESSIONS["HUB"][:8]] == "stopped last (the calling chat), not resumed; its tab was closed"
+        assert world.record("DOCS")["pid"] == docs_pid and world.tab_open("DOCS")
 
 
 def test_in_tmux_a_chat_that_shuts_itself_down_in_view_sends_the_view_to_hub(world):

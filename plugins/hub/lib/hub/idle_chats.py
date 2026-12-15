@@ -55,7 +55,9 @@ of the turn that gave the reason, its message and its idle notice are no new
 work.
 
 The coordinator decides by itself whether to close an idle chat and never asks
-the user for that. No chat is closed without its ready answer.
+the user for that. A chat is closed only when it answered ready, or when
+restart.idle_without_answer lets restart close it because it is idle with
+nothing to lose.
 
 A wait ends when the chat's message or idle notice reaches a prompt, when the
 chat is seen working, or WAIT_SECONDS after the send at the next check. There

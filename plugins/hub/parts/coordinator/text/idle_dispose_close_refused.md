@@ -1,0 +1,1 @@
+Nothing was stopped for {chat}, because auto mode refused your earlier dispose of it. Keep it open, and do not ask it to close or close it some other way. Tell the user in one line that {chat} stays open because closing it was refused. Once the user types in {chat}, dispose can close it again.
