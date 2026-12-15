@@ -2372,29 +2372,29 @@ def log_tool_call(world, name, tool, in_agent=False):
 def test_an_idle_chat_with_nothing_to_lose_restarts_without_a_question_and_every_other_chat_is_asked_with_its_reason(
         world):
     with given("DOCS is idle and empty and used only Bash. WEB has typed text, API a running shell, MAIL a timer. "
-               "One of LOBBY's agents used a browser tool. CI answered hold 20 minutes ago. SHOP runs in the "
-               "background, BLOG runs an older hub, and auto mode refused the ready of NEWS"):
+               "One of LOBBY's agents used a browser tool. CI answered hold 20 minutes ago. PAY runs in the "
+               "background, WIKI runs an older hub, and auto mode refused the ready of NEWS"):
         world.status("WEB", "half a thought", ".typed")
         world.status("API", "npm test", ".jobs")
-        for name in ("DOCS", "WEB", "API", "MAIL", "LOBBY", "CI", "BLOG", "NEWS", "HUB"):
+        for name in ("DOCS", "WEB", "API", "MAIL", "LOBBY", "CI", "WIKI", "NEWS", "HUB"):
             world.start(name, "tmux")
-        world.start("SHOP", "background")
+        world.start("PAY", "background")
         log_tool_call(world, "DOCS", "Bash")
         log_tool_call(world, "LOBBY", "mcp__browser__navigate", in_agent=True)
         set_timer(world, "MAIL")
         world.answer("CI", "hold", "the tests still run")
         age_answer(world, "CI", 20 * 60)
         change_record(world, "CI", lambda data: data.update(held_at=data["held_at"] - 20 * 60))
-        change_record(world, "BLOG", lambda data: data.pop("marks_refusals"))
+        change_record(world, "WIKI", lambda data: data.pop("marks_refusals"))
         refuse(world.home, "NEWS", ready_command(world.home))
-        pids = {name: world.record(name)["pid"] for name in ("WEB", "API", "MAIL", "LOBBY", "CI", "BLOG", "NEWS")}
+        pids = {name: world.record(name)["pid"] for name in ("WEB", "API", "MAIL", "LOBBY", "CI", "WIKI", "NEWS")}
     with when("HUB plans the restart"):
         plan = read_plan(world, "--caller", SESSIONS["HUB"])
     with then("DOCS is to restart without a question"):
         assert plan["DOCS"]["action"] == "restart" and plan["DOCS"].get("unasked") is True, plan["DOCS"]
     with and_("every other chat is to be asked, each with its reason"):
         reasons = {"WEB": "text", "API": "background work", "MAIL": "schedule", "LOBBY": "outside tool",
-                   "CI": "hold", "SHOP": "background chat", "BLOG": "older hub"}
+                   "CI": "hold", "PAY": "background chat", "WIKI": "older hub"}
         for name, words in reasons.items():
             assert plan[name]["why"].startswith(ASKED) and words in plan[name]["why"], plan[name]
             assert not plan[name].get("unasked"), plan[name]
@@ -2540,10 +2540,10 @@ def permission_prompt(home, name):
 
 def test_a_chat_in_any_unclear_state_is_asked_and_a_broken_task_or_schedule_file_counts_as_unclear(world):
     with given("the task list is on. The listing shows API busy, DOCS has an open task, a permission prompt waits "
-               "in WEB, the schedule file of MAIL is broken, hub has no log path for CI, the log of BLOG can not be "
+               "in WEB, the schedule file of MAIL is broken, hub has no log path for CI, the log of WIKI can not be "
                "read, and NEWS is idle with nothing to lose"):
         world.home.step("on", "task_list")
-        for name in ("API", "DOCS", "WEB", "MAIL", "CI", "BLOG", "NEWS"):
+        for name in ("API", "DOCS", "WEB", "MAIL", "CI", "WIKI", "NEWS"):
             world.start(name, "tmux")
         set_busy(world, "API")
         task = open_task(world, "DOCS")
@@ -2552,12 +2552,12 @@ def test_a_chat_in_any_unclear_state_is_asked_and_a_broken_task_or_schedule_file
         with open(os.path.join(world.home.state, "scheduled_prompts", SESSIONS["MAIL"] + ".json"), "w") as handle:
             handle.write('{"1": {"digest": "d1", "start": "Check')
         change_record(world, "CI", lambda data: data.pop("transcript_path", None))
-        change_record(world, "BLOG", lambda data: data.update(transcript_path=world.home.work))
+        change_record(world, "WIKI", lambda data: data.update(transcript_path=world.home.work))
     with when("the restart is planned"):
         plan = read_plan(world)
     with then("each of them is asked, with its reason"):
         reasons = {"API": "listing shows it busy", "DOCS": "open task", "WEB": "permission prompt",
-                   "MAIL": "schedule could not be read", "CI": "where its log is", "BLOG": "log could not be read"}
+                   "MAIL": "schedule could not be read", "CI": "where its log is", "WIKI": "log could not be read"}
         for name, words in reasons.items():
             assert plan[name]["why"].startswith(ASKED) and words in plan[name]["why"], plan[name]
             assert not plan[name].get("unasked"), plan[name]

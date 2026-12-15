@@ -1744,23 +1744,23 @@ def test_a_chat_whose_ready_was_refused_is_never_closed_without_a_question_but_a
 def test_a_refused_dispose_by_name_marks_every_chat_the_name_could_mean_and_no_other(home, chats):
     from test_restart import refuse
 
-    with given("HUB coordinates. The live chats are named 'api docs', DOCS, web.app, Café, BLOG, and SHOP twice"):
+    with given("HUB coordinates. The live chats are named 'api docs', DOCS, web.app, Café, WIKI, and PAY twice"):
         hub_coordinates(home, chats)
         named_chats = {SESSIONS["API"]: "api docs", SESSIONS["DOCS"]: "DOCS", SESSIONS["WEB"]: "web.app",
-                       SESSIONS["MAIL"]: "Café", SESSIONS["BLOG"]: "BLOG", SESSIONS["SHOP"]: "SHOP",
-                       SECOND_API: "SHOP"}
+                       SESSIONS["MAIL"]: "Café", SESSIONS["WIKI"]: "WIKI", SESSIONS["PAY"]: "PAY",
+                       SECOND_API: "PAY"}
         for session in named_chats:
             chats.start(session)
         listing(chats, *(idle(chats, name, session=session) for session, name in named_chats.items()))
-    with when("auto mode refuses HUB's own dispose of 'api docs', web.app, Café and SHOP by name"):
-        refuse(home, "HUB", f"""{step(home)} chats dispose "api docs" web.app 'Café' SHOP""")
-    with then("the chat named 'api docs', web.app, Café and both chats named SHOP are marked, and DOCS and BLOG "
+    with when("auto mode refuses HUB's own dispose of 'api docs', web.app, Café and PAY by name"):
+        refuse(home, "HUB", f"""{step(home)} chats dispose "api docs" web.app 'Café' PAY""")
+    with then("the chat named 'api docs', web.app, Café and both chats named PAY are marked, and DOCS and WIKI "
               "are not"):
         def marked(session):
             with open(os.path.join(home.state, "sessions", session + ".json")) as handle:
                 return "close_refused" in json.load(handle)
         assert {named_chats[session] + ":" + session[-2:] for session in named_chats if marked(session)} == {
-            "api docs:a4", "web.app:a2", "Café:a6", "SHOP:a8", "SHOP:c6"}
+            "api docs:a4", "web.app:a2", "Café:a6", "PAY:a8", "PAY:c6"}
         assert home.errors() == ""
 
 
@@ -1769,7 +1769,7 @@ def test_a_refused_dispose_of_a_name_with_a_hash_marks_that_chat_as_the_shell_re
 
     with given("HUB coordinates. The live chats are named web#2, web and DOCS"):
         hub_coordinates(home, chats)
-        named_chats = {SESSIONS["WEB"]: "web#2", SESSIONS["BLOG"]: "web", SESSIONS["DOCS"]: "DOCS"}
+        named_chats = {SESSIONS["WEB"]: "web#2", SESSIONS["WIKI"]: "web",SESSIONS["DOCS"]: "DOCS"}
         for session in named_chats:
             chats.start(session)
         listing(chats, *(idle(chats, name, session=session) for session, name in named_chats.items()))
