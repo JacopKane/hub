@@ -12,6 +12,7 @@ until the user types in the chat, which asks it again. It does not run out
 with time, and a ready given before it no longer counts.
 """
 import os
+import time
 
 from hub import files, sessions
 
@@ -49,9 +50,11 @@ def number(value):
 
 
 def refusal_time(record, kind):
-    """When auto mode last refused the chat's ready of this kind, or None."""
+    """When auto mode last refused the chat's ready of this kind, or None. A time more than a second ahead can come
+    only from a wrong clock or a hand-made file, and it is read as one second from now."""
     refusals = (record or {}).get("ready_refused")
-    return number(refusals.get(kind)) if isinstance(refusals, dict) else None
+    refused = number(refusals.get(kind)) if isinstance(refusals, dict) else None
+    return None if refused is None else min(refused, time.time() + 1)
 
 
 def ready_time(answered, kind):

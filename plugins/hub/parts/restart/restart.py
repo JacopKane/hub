@@ -23,12 +23,14 @@ The answers are kept in <state>/restart/answers/, count for 15 minutes, and are
 used up when a run starts. A run with --only uses up only the answers of the
 chats it picks. A ready counts only for the kind it names with
 --for, or for a restart when it names none. A hold counts for both.
-A chat answers only for itself: --session must be its own, and a ready from
-outside every chat is refused. When auto mode refused a chat's own ready,
-that counts as a no for that kind of run, also with restart.ask_first off and
-however old it is, until a ready of its own goes through after it. When the
-user types in the chat after the refusal, it is asked again
-(lib/hub/restart_answers.py).
+A chat answers only for itself. Inside a chat, --session must be that chat's
+own session. A ready from outside every chat is refused, but a hold from
+outside a chat still takes any --session. When auto mode refused a chat's own
+ready, that counts as a no for that kind of run. It counts however old it is,
+and also with restart.ask_first off. The no stands until the user types in
+the chat or a ready of its own goes through after it. After the user typed
+there, the chat is asked again, and it is still not stopped until it answers
+ready (lib/hub/restart_answers.py).
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. A chat is stopped only when it is idle with nothing to
@@ -245,11 +247,12 @@ MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one
 FOLDER_GONE = "its folder {} is gone, so it could not come back"
 FINAL = ("its process changed", "its tab changed", "its folder ", NOT_SHELL)
 USER_TYPED = "the user typed in it again, so it is still in use"
-REFUSED = "auto mode refused its ready, which counts as a no until a ready of its own goes through"
+REFUSED = ("auto mode refused its ready, which counts as a no until the user types in it or a ready of its own "
+           "goes through")
 ASKED_AGAIN = "it is asked again, since the user typed in it after its ready was refused"
 # Reasons that hold a chat other than the caller at once: a person is at it, or it said no, so waiting would keep
 # the others down.
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED)
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED, ASKED_AGAIN)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -844,6 +847,9 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
         elif refused:
             entry["action"], entry["why"] = "leave", REFUSED
+        elif not entry["caller"] and not answered and restart_answers.asked_again(data, run_kind, answered):
+            # The user typed in it after the refusal. It is asked again, and only its own ready may stop it.
+            entry["action"], entry["why"] = "leave", ASKED_AGAIN
         elif ask_first and not entry["caller"] and not answered and (given or options.verb in ("run", "shutdown")):
             # A plan before any answer shows who will be asked; a run never stops a chat that did not answer.
             entry["action"], entry["why"] = "leave", "it did not answer ready"
@@ -859,8 +865,6 @@ def plan(options, values, rows):
         else:
             entry["action"] = "stop" if shutdown else "restart"
             entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
-            if entry["why"] and restart_answers.asked_again(data, run_kind, answered):
-                entry["why"] = ASKED_AGAIN
         if entry["caller"] and entry["action"] == "restart":
             entry["gap_steps"] = armed_for(entry["name"], entry["session"])
             entry["gap_on"] = gap_on(values, options)
@@ -1309,13 +1313,17 @@ class Run:
         return typed_at > (row["answered_at"] or row["planned_at"])
 
     def refused_since(self, row):
-        """Whether auto mode refused a ready of the chat for this kind of run after the ready the plan counted."""
+        """REFUSED when auto mode refused the chat's ready for this kind of run after the ready the plan counted.
+        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Both hold the chat."""
         if row["caller"]:
-            return False
+            return None
         kind = "shutdown" if self.shutdown else "restart"
         answered = {"answer": "ready", "for": kind, "time": row.get("answered_at")} \
             if row.get("answered_at") else None
-        return restart_answers.refused_at(sessions.record(row["session"]), kind, answered) is not None
+        record = sessions.record(row["session"])
+        if restart_answers.refused_at(record, kind, answered) is not None:
+            return REFUSED
+        return ASKED_AGAIN if restart_answers.asked_again(record, kind, answered) else None
 
     def why_not_safe(self, row):
         """None when the chat may be stopped now, else the reason."""
@@ -1327,8 +1335,9 @@ class Run:
             return "its process changed since the plan"
         if self.user_came_back(row):
             return USER_TYPED
-        if self.refused_since(row):
-            return REFUSED
+        refusal = self.refused_since(row)
+        if refusal:
+            return refusal
         if not self.shutdown and row.get("cwd") and not os.path.isdir(row["cwd"]):
             return FOLDER_GONE.format(row["cwd"])
         status = now.get("status")
@@ -2638,7 +2647,8 @@ def refused_lines(rows):
         return []
     many = len(named) > 1
     return [("note", f"{len(named)} running {'chats keep' if many else 'chat keeps'} a ready that auto mode refused, "
-                     f"which counts as a no until a ready of {'their' if many else 'its'} own goes through: "
+                     f"which counts as a no until the user types in {'them' if many else 'it'} or a ready of "
+                     f"{'their' if many else 'its'} own goes through: "
                      f"{', '.join(named)}.")]
 
 

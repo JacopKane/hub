@@ -2180,12 +2180,20 @@ def test_a_refused_ready_keeps_a_chat_open_when_old_and_with_ask_first_off_until
         assert results["WEB"] == "back", results
         assert REFUSED in results["DOCS"] and REFUSED in report, results
         assert touched(world, "DOCS") == [] and world.record("DOCS")["pid"] == docs_pid
-    with when("asking first is on again, and the user types in DOCS"):
-        world.home.step("on", "restart.ask_first")
+    with when("the user types in DOCS while asking first is still off, and the restart runs again"):
         user_types(world.home, "DOCS")
+        unasked = read_plan(world)
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("the plan leaves DOCS to be asked again, and the run does not stop it"):
+        assert unasked["DOCS"]["action"] == "leave", unasked["DOCS"]
+        assert ASKED_AGAIN in unasked["DOCS"]["why"] and REFUSED not in unasked["DOCS"]["why"], unasked["DOCS"]
+        assert ASKED_AGAIN in results["DOCS"], results
+        assert touched(world, "DOCS") == [] and world.record("DOCS")["pid"] == docs_pid
+    with when("asking first is on again"):
+        world.home.step("on", "restart.ask_first")
         plan = read_plan(world)
-    with then("DOCS is asked again, and the reason says the user typed in it since its ready was refused"):
-        assert plan["DOCS"]["action"] == "restart", plan["DOCS"]
+    with then("DOCS is still left, and the reason says the user typed in it since its ready was refused"):
+        assert plan["DOCS"]["action"] == "leave", plan["DOCS"]
         assert ASKED_AGAIN in plan["DOCS"]["why"] and REFUSED not in plan["DOCS"]["why"], plan["DOCS"]
     with when("DOCS runs ready itself, and a restart of DOCS runs"):
         world.answer("DOCS", "ready")
@@ -2248,19 +2256,29 @@ def test_the_newer_of_a_ready_and_its_refusal_wins_for_each_kind_and_a_refusal_w
     with and_("the shutdown leaves DOCS, whose ready for a restart does not end its refusal of a shutdown"):
         assert shutdown_plan["DOCS"]["action"] == "leave" and REFUSED in shutdown_plan["DOCS"]["why"], shutdown_plan
         assert REFUSED not in shutdown_plan["API"]["why"] and REFUSED not in shutdown_plan["WEB"]["why"]
-    with given("LOBBY answered ready and is busy"):
-        world.answer("LOBBY", "ready")
-        set_busy(world, "LOBBY")
-        lobby_pid = world.record("LOBBY")["pid"]
-    with when("a restart of LOBBY waits for it, auto mode refuses a ready LOBBY runs again, and its turn ends"):
-        begun = world.begin("--only", "LOBBY", "--no-upgrade", "--wait", "0.5")
-        wait_for(lambda: "LOBBY: waiting, busy" in run_log(begun), "the run to wait on LOBBY")
-        refuse(world.home, "LOBBY", ready_command(world.home))
-        end_turn(world, "LOBBY")
+    with given("LOBBY and MAIL answered ready and are busy, with asking first off"):
+        world.start("MAIL", "tmux")
+        world.home.step("off", "restart.ask_first")
+        pids = {}
+        for name in ("LOBBY", "MAIL"):
+            world.answer(name, "ready")
+            set_busy(world, name)
+            pids[name] = world.record(name)["pid"]
+    with when("a restart of both waits for them, auto mode refuses the ready that each one runs again, "
+              "the user types in MAIL, and their turns end"):
+        begun = world.begin("--only", "LOBBY,MAIL", "--no-upgrade", "--wait", "0.5")
+        for name in ("LOBBY", "MAIL"):
+            wait_for(lambda: f"{name}: waiting, busy" in run_log(begun), f"the run to wait on {name}")
+            refuse(world.home, name, ready_command(world.home))
+        user_types(world.home, "MAIL")
+        for name in ("LOBBY", "MAIL"):
+            end_turn(world, name)
         _started, report, results = world.finish(begun)
-    with then("LOBBY is held and still runs, and its result names the refusal"):
+    with then("both are held and still run, LOBBY for the refusal and MAIL because it is asked again"):
         assert results["LOBBY"].startswith("HELD") and REFUSED in results["LOBBY"], results
-        assert world.record("LOBBY")["pid"] == lobby_pid and touched(world, "LOBBY") == []
+        assert results["MAIL"].startswith("HELD") and ASKED_AGAIN in results["MAIL"], results
+        for name in ("LOBBY", "MAIL"):
+            assert world.record(name)["pid"] == pids[name] and touched(world, name) == []
         assert world.home.errors() == ""
 
 
