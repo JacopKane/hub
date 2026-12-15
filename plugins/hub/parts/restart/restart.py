@@ -33,7 +33,16 @@ there, the chat is asked again, and it is still not stopped until it answers
 ready (lib/hub/restart_answers.py).
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
-answered ready. A chat is stopped only when it is idle with nothing to
+answered ready. restart.idle_without_answer can skip the question for an idle
+chat with nothing to lose. "always" is the default, "restart" skips it only
+in a restart, and "never" asks every chat. why_ask still asks a chat that
+runs in the background, runs an older hub, has a refused ready or a refused
+tool call waiting, answered hold in the last 12 hours, has an open task, a
+timer or anything on its screen, or used an outside tool (MCP). The last
+shows in the chat's log, so a chat that never gave hub its log path is asked
+too. A chat that was not asked is checked again before its stop. If one of
+these came up after the plan, or the user typed or a message came, it is
+held at once. A chat is stopped only when it is idle with nothing to
 lose: no open question or dialog, no text in its input box, no background
 work it did not release, and the same process and tab the plan saw. hub can
 not read the input box of a background chat, so one that somebody has open in
@@ -151,6 +160,7 @@ HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
 HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
 """
 import argparse
+import glob
 import importlib.util
 import json
 import os
@@ -166,7 +176,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import closed_chats, files, links, resolve, restart_answers, sessions  # noqa: E402
+from hub import (closed_chats, files, idle_chats, links, resolve, restart_answers, scheduled_prompts,  # noqa: E402
+                 sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -252,6 +263,17 @@ REFUSED = ("auto mode refused its ready, which counts as a no until the user typ
 ASKED_AGAIN = "it is asked again, since the user typed in it after its ready was refused"
 # Reasons that hold a chat other than the caller at once: a person is at it, or it said no, so waiting would keep
 # the others down.
+ASKED = "it is asked first"
+NOT_ANSWERED = "it did not answer ready"
+UNASKED = "it is idle with nothing to lose, so it is not asked"
+CHANGED = "it was to stop without a question, but "  # held at once, as it was never asked
+HOLD_COUNTS = 12 * 3600  # a chat that answered hold this recently is asked again, never stopped without a question
+SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN, "exit-dialog": DIALOG_SCREEN,
+                  "draft": "it has an unsent feedback draft", "typed-text": TYPED,
+                  "jobs": "background work runs on its screen"}
+OUTSIDE_TOOL = re.compile(rb'"name":\s*"mcp__')  # a tool call's name in a chat's log, as Claude Code writes it
+LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, and whether it found an outside tool
+RELAY = None  # the permission relay's store, once loaded
 AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED, ASKED_AGAIN)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
@@ -351,7 +373,7 @@ def call(args, timeout=60, **options):
 
 # flags and answers
 
-CHILDREN = ("ask_first", "upgrade", "terminal", "wait_minutes", "force_after_minutes",
+CHILDREN = ("ask_first", "idle_without_answer", "upgrade", "terminal", "wait_minutes", "force_after_minutes",
             "hard_interrupt_after_minutes", "alert", "progress_file", "leftovers_command", "gap_steps", "release_watch")
 
 
@@ -786,6 +808,138 @@ def fresh_listing():
     return rows
 
 
+def may_skip_question(values, run_kind):
+    """Whether restart.idle_without_answer lets this kind of run stop an idle chat without a question. A value
+    that does not run counts as never."""
+    value = values.get(f"{PART}.idle_without_answer")
+    return value == "always" or (value == "restart" and run_kind == "restart")
+
+
+def load_relay_store():
+    """The permission relay's record store, by its path beside this part, loaded once."""
+    global RELAY
+    if RELAY is None:
+        path = os.path.join(os.path.dirname(HERE), "permission_relay", "relay_store.py")
+        spec = importlib.util.spec_from_file_location("hub_part_permission_relay_store", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        RELAY = module
+    return RELAY
+
+
+def relay_waits(session):
+    """Why the chat waits for the user in the permission relay, or None: a permission prompt, or a tool call that
+    auto mode refused and its thread did not go on from. A call with no verdict does not wait."""
+    store = load_relay_store()
+    if not os.path.isdir(store.waiting_folder()):
+        return None
+    with store.store():
+        records = store.all_records(store.key(), check_chats=True)
+    for record in records:
+        if record.get("session") != session:
+            continue
+        if record.get("kind") == store.PROMPT:
+            return "a permission prompt in it waits for the user"
+        if "refusals" not in record or store.open_refusal(record):
+            return "a tool call that auto mode refused waits for the user"
+    return None
+
+
+def open_task_sessions():
+    """The sessions with an open task, none while the task list is off."""
+    flags = resolve.current()["tools"]["claude_code"]["flags"]
+    if not (flags.get("task_list") or {}).get("runs"):
+        return set()
+    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
+
+
+def has_timer(session):
+    """Whether a prompt on the chat's own schedule has not come yet."""
+    return any(entry["left"] is None and not entry.get("came") for entry in scheduled_prompts.noted_for(session))
+
+
+def used_outside_tool(log_path):
+    """Whether the chat's log, or a log of one of its agents, holds a call of a tool from outside Claude Code (MCP).
+    Only a tool call's name counts, not a list of tools the chat was shown. A log that is not there holds none.
+    Each log is read from where the last look stopped, so a wait that asks again reads only what is new. An OSError
+    other than a missing file goes to the caller."""
+    agents = glob.glob(os.path.join(glob.escape(log_path.removesuffix(".jsonl")), "subagents", "*.jsonl"))
+    for path in (log_path, *sorted(agents)):
+        offset, found = LOGS_READ.get(path, (0, False))
+        if not found:
+            try:
+                with open(path, "rb") as handle:
+                    if os.fstat(handle.fileno()).st_size < offset:
+                        offset = 0  # the log was written anew
+                    handle.seek(offset)
+                    while not found and (chunk := handle.read(1 << 20)):
+                        found = bool(OUTSIDE_TOOL.search(chunk))
+                        # A name cut in two at the end of a chunk is found by the next read, which starts a bit earlier.
+                        offset = handle.tell() if found else max(0, handle.tell() - 64)
+                        if not found and len(chunk) == 1 << 20:
+                            handle.seek(offset)
+            except FileNotFoundError:
+                continue
+            LOGS_READ[path] = (offset, found)
+        if found:
+            return True
+    return False
+
+
+def why_ask(entry, since=None, look=True):
+    """The first reason why a chat that gave no answer must still be asked, or None when it is idle with nothing to
+    lose. since is when the plan was made, and a prompt after it counts. With look, its screen is read too."""
+    session = entry["session"]
+    if entry["kind"] == "background":
+        return "it is a background chat, whose screen hub can not read"
+    data = sessions.record(session)
+    if not data or data.get("pid") != entry["pid"]:
+        return "hub has no record of it"
+    if not entry.get("location"):
+        return "hub can not find its tab"
+    if not data.get("marks_refusals"):
+        return "it runs an older hub, which does not mark a refused ready"
+    if isinstance(data.get("ready_refused"), dict) and data["ready_refused"]:
+        return "a ready of it was refused"
+    held_at = restart_answers.number(data.get("held_at"))
+    if held_at is not None and time.time() - held_at < HOLD_COUNTS:
+        return "it answered hold in the last 12 hours"
+    if since is not None:
+        if (restart_answers.number(data.get("user_prompted")) or 0) > since:
+            return "the user typed in it after the plan"
+        if (restart_answers.number(data.get("prompted")) or 0) > since:
+            return "a message came to it after the plan"
+    if entry.get("status") != "idle":
+        return f"the chat listing shows it {entry.get('status') or 'with no state'}"
+    try:
+        waiting = relay_waits(session)
+    except Exception:  # noqa: BLE001 - a relay that can not be read may hide a wait
+        waiting = "the permission relay could not be read"
+    if waiting:
+        return waiting
+    if session in open_task_sessions():
+        return "it has an open task"
+    if has_timer(session):
+        return "a prompt on its schedule has not come yet"
+    if look:
+        screen = terminal.screen(entry["location"])
+        if not (screen or "").strip():
+            return "its screen could not be read"
+        state = screen_state(screen)
+        if state != "idle":
+            return SCREEN_REASONS.get(state, f"its screen shows {state}")
+    log_path = data.get("transcript_path")
+    if not isinstance(log_path, str) or not log_path:
+        return "hub does not know where its log is"
+    try:
+        outside = used_outside_tool(log_path)
+    except OSError:
+        return "its log could not be read"
+    if outside:
+        return "it used an outside tool (MCP), whose state a restart could lose"
+    return None
+
+
 def plan(options, values, rows):
     """Every chat of the listing's rows with what a restart does to it and why."""
     planned_at = time.time()
@@ -798,6 +952,7 @@ def plan(options, values, rows):
     kinds = kinds_for(values.get(f"{PART}.terminal"))
     server = os.environ.get("HUB_TMUX_SERVER") or None
     ask_first = values.get(f"{PART}.ask_first") == "on"
+    without_question = may_skip_question(values, run_kind)
     switch = switch_of(options)
     plan_rows = []
     for row in rows:
@@ -835,6 +990,11 @@ def plan(options, values, rows):
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["planned_at"] = planned_at
+        asking = ask_first and not entry["caller"] and not answered
+        # Why the chat is asked: "" when it is not looked for, as idle_without_answer does not let the chat go without
+        # a question, and None when the chat is idle with nothing to lose. It is looked for only when the rows above
+        # keep the chat, so a chat that is not selected never gets its screen read.
+        reason = ""
         if entry["caller"] and (options.leave_caller or (only and not selected(entry["name"], only))):
             entry["action"], entry["why"] = "leave", "the calling chat, not selected"
         elif entry["caller"] and switch and not only:
@@ -850,9 +1010,12 @@ def plan(options, values, rows):
         elif not entry["caller"] and not answered and restart_answers.asked_again(data, run_kind, answered):
             # The user typed in it after the refusal. It is asked again, and only its own ready may stop it.
             entry["action"], entry["why"] = "leave", ASKED_AGAIN
-        elif ask_first and not entry["caller"] and not answered and (given or options.verb in ("run", "shutdown")):
-            # A plan before any answer shows who will be asked; a run never stops a chat that did not answer.
-            entry["action"], entry["why"] = "leave", "it did not answer ready"
+        elif asking and (reason := why_ask(entry) if without_question else "") is not None \
+                and (given or options.verb in ("run", "shutdown")):
+            # A plan before any answer shows who will be asked; a run never stops a chat that did not answer, unless
+            # it is idle with nothing to lose.
+            entry["action"], entry["why"] = "leave", NOT_ANSWERED + (f", and it is asked because {reason}" if reason
+                                                                     else "")
         elif kind == "interactive" and data is None:
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:
@@ -864,7 +1027,10 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", problem
         else:
             entry["action"] = "stop" if shutdown else "restart"
-            entry["why"] = "it is asked first" if ask_first and not entry["caller"] and not answered else ""
+            if asking and reason is None:
+                entry["unasked"], entry["why"] = True, UNASKED
+            else:
+                entry["why"] = (ASKED + (f", because {reason}" if reason else "")) if asking else ""
         if entry["caller"] and entry["action"] == "restart":
             entry["gap_steps"] = armed_for(entry["name"], entry["session"])
             entry["gap_on"] = gap_on(values, options)
@@ -1338,6 +1504,11 @@ class Run:
         refusal = self.refused_since(row)
         if refusal:
             return refusal
+        if row.get("unasked"):
+            # It was never asked, so anything that would have made it asked holds it now.
+            reason = why_ask(dict(row, status=now.get("status")), since=row["planned_at"], look=False)
+            if reason:
+                return CHANGED + reason
         if not self.shutdown and row.get("cwd") and not os.path.isdir(row["cwd"]):
             return FOLDER_GONE.format(row["cwd"])
         status = now.get("status")
@@ -1366,6 +1537,8 @@ class Run:
             row.pop("box_text", None)  # so a change is text that differs between two looks in a row
         if state in ("dialog", "exit-dialog"):
             return DIALOG_SCREEN
+        if row.get("unasked") and state in ("busy", "jobs", "draft"):
+            return CHANGED + (JOBS_RUN if state == "jobs" else SCREEN_REASONS[state])
         if state == "busy":
             return "busy"
         if state == "typed-text":
@@ -1395,7 +1568,7 @@ class Run:
         last = None
         while True:
             why = self.why_not_safe(row)
-            if why is None or why == "gone" or why.startswith(FINAL) or why in AT_ONCE:
+            if why is None or why == "gone" or why.startswith((*FINAL, CHANGED)) or why in AT_ONCE:
                 return why
             if why != last:
                 log(f"{row['name']}: waiting, {why}")
@@ -2631,8 +2804,12 @@ def doctor_lines(values):
         found = [("note", "the chat listing works, and no chat runs now.")]
     else:
         line = "the chat listing works. A restart now could bring back " + (", ".join(back) or "no chat") + "."
-        if back and values.get(f"{PART}.ask_first") == "on":
-            line += " Each one is asked first."
+        unasked = [row["name"] for row in planned if row["action"] == "restart" and row.get("unasked")]
+        if unasked:
+            line += f" {', '.join(unasked)} {'is' if len(unasked) == 1 else 'are'} idle with nothing to lose and " \
+                    f"would not be asked."
+        if len(back) > len(unasked) and values.get(f"{PART}.ask_first") == "on":
+            line += " Each other one is asked first." if unasked else " Each one is asked first."
         line += "".join(f" It leaves {why}." for why in left)
         found = [("note", line)]
     return found + refused_lines(rows) + last_run_lines(rows)
@@ -2701,6 +2878,8 @@ def answer(options):
     else:
         data = {"answer": "hold", "why": " ".join(options.why).strip(), "time": time.time()}
     files.write_json(path, data)
+    if options.verb == "hold":
+        sessions.update(session, held_at=data["time"])  # the next rounds ask it too, for HOLD_COUNTS seconds
     refusals = (sessions.record(session) or {}).get("ready_refused")
     if options.verb == "ready" and isinstance(refusals, dict) and options.kind in refusals:
         # This ready went through, so the refusal before it no longer stands, also once a run used the ready up.

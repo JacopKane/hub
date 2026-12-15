@@ -502,7 +502,9 @@ def test_a_chat_keeps_its_flags_and_gets_its_name_back_when_the_resume_drops_it(
 
 
 def test_a_chat_with_anything_to_lose_is_held_untouched(world):
-    with given("WEB has text typed in its box, DOCS gave no answer, and API runs in a plain terminal"):
+    with given("WEB has text typed in its box, DOCS gave no answer, and API runs in a plain terminal, "
+               "and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         world.status("WEB", "half a thought", ".typed")
         for name, where in (("WEB", "tmux"), ("DOCS", "tmux"), ("API", "plain")):
             world.start(name, where)
@@ -721,7 +723,9 @@ def age_answer(world, name, seconds):
 
 
 def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
-    with given("WEB and DOCS run in tmux, and WEB answered ready with --jobs-may-stop 20 minutes ago"):
+    with given("WEB and DOCS run in tmux, and WEB answered ready with --jobs-may-stop 20 minutes ago, "
+               "and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         for name in ("WEB", "DOCS"):
             world.start(name, "tmux")
         pids = {name: world.record(name)["pid"] for name in ("WEB", "DOCS")}
@@ -874,7 +878,8 @@ def restart_lines(world):
 
 
 def test_the_doctor_says_what_a_restart_would_do_and_names_the_chats_a_cut_off_run_left_down(world):
-    with given("WEB runs in a tmux pane and API in a plain terminal"):
+    with given("WEB runs in a tmux pane and API in a plain terminal, and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         world.start("WEB", "tmux")
         world.start("API", "plain")
     with when("the user runs hub doctor"):
@@ -1706,7 +1711,8 @@ def test_a_chat_is_not_taken_for_gone_because_the_chat_listing_failed(world):
 
 
 def test_two_chats_with_the_same_name_each_keep_their_own_result_and_files(world):
-    with given("two chats named WEB, and only the first one said it is ready"):
+    with given("two chats named WEB, and only the first one said it is ready, and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         first = world.start("WEB", "tmux", flags=("--settings", shlex.quote('{"a": "b c"}')))
         second = first.replace("00000000", "11111111", 1)
         world.open_pane("the other WEB", "tmux")
@@ -1833,7 +1839,8 @@ def test_a_shutdown_leaves_a_chat_open_when_the_user_types_in_it_before_the_stop
 
 def test_a_ready_given_for_a_restart_does_not_let_a_shutdown_stop_a_chat(world):
     with given("WEB answered ready for a restart, DOCS answered ready for a shutdown, and API answered hold "
-               "for a restart"):
+               "for a restart, and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         for name in ("WEB", "DOCS", "API"):
             world.start(name, "tmux")
         web_pid = world.record("WEB")["pid"]
@@ -2288,7 +2295,8 @@ def test_a_chat_answers_only_for_itself_and_a_process_outside_every_chat_can_not
     def stored(name):
         return os.path.exists(os.path.join(answers, SESSIONS[name] + ".json"))
 
-    with given("WEB and API run in tmux"):
+    with given("WEB and API run in tmux, and every chat is asked first"):
+        world.home.step("set", "restart.idle_without_answer", "never")
         for name in ("WEB", "API"):
             world.start(name, "tmux")
     with when("WEB runs ready and hold with API's session"):
@@ -2307,3 +2315,191 @@ def test_a_chat_answers_only_for_itself_and_a_process_outside_every_chat_can_not
         assert own[0] == 0 and stored("WEB"), own
         plan = read_plan(world)
         assert plan["WEB"]["action"] == "restart" and plan["API"]["action"] == "leave"
+
+
+# restart.idle_without_answer: an idle chat with nothing to lose is stopped without a question
+
+ASKED = "it is asked first, because "
+NOT_ANSWERED = "it did not answer ready, and it is asked because "
+CHANGED = "it was to stop without a question, but "
+
+
+def record_path(world, name):
+    return os.path.join(world.home.state, "sessions", SESSIONS[name] + ".json")
+
+
+def change_record(world, name, change):
+    with open(record_path(world, name)) as handle:
+        data = json.load(handle)
+    change(data)
+    with open(record_path(world, name), "w") as handle:
+        json.dump(data, handle)
+
+
+def set_timer(world, name):
+    """A one-time prompt on the chat's own schedule that has not come yet, kept as scheduled_prompts.note keeps it."""
+    folder = os.path.join(world.home.state, "scheduled_prompts")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, SESSIONS[name] + ".json"), "w") as handle:
+        json.dump({"1": {"digest": "d1", "start": "Check the deploy", "whole": True, "once": True, "arrived": None,
+                         "left": None}}, handle)
+
+
+def message_comes(home, name, path=None):
+    """Another chat's message reaches the chat. Its prompt hook gives hub the chat's log path."""
+    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+    prompt.update(session_id=SESSIONS[name], cwd=home.work,
+                  prompt='<cross-session-message from="HUB">Please look at the build.</cross-session-message>')
+    if path:
+        prompt["transcript_path"] = path
+    return home.send("claude_code", "UserPromptSubmit", prompt)
+
+
+def log_tool_call(world, name, tool, in_agent=False):
+    """The chat's log, or the log of one of its agents, holds one call of the tool, as Claude Code writes it.
+    A message to the chat then gives hub the log's path."""
+    path = write_transcript(world, name, world.home.work, world.home.work)
+    target = os.path.join(path[:-len(".jsonl")], "subagents", "agent-a1.jsonl") if in_agent else path
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    call = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {"url": "https://example.com"}}]}}
+    with open(target, "a") as handle:
+        handle.write(json.dumps(call, separators=(",", ":")) + "\n")
+    message_comes(world.home, name, path)
+
+
+def test_an_idle_chat_with_nothing_to_lose_restarts_without_a_question_and_every_other_chat_is_asked_with_its_reason(
+        world):
+    with given("DOCS is idle and empty and used only Bash. WEB has typed text, API a running shell, MAIL a timer. "
+               "One of LOBBY's agents used a browser tool. CI answered hold 20 minutes ago. SHOP runs in the "
+               "background, BLOG runs an older hub, and auto mode refused the ready of NEWS"):
+        world.status("WEB", "half a thought", ".typed")
+        world.status("API", "npm test", ".jobs")
+        for name in ("DOCS", "WEB", "API", "MAIL", "LOBBY", "CI", "BLOG", "NEWS", "HUB"):
+            world.start(name, "tmux")
+        world.start("SHOP", "background")
+        log_tool_call(world, "DOCS", "Bash")
+        log_tool_call(world, "LOBBY", "mcp__browser__navigate", in_agent=True)
+        set_timer(world, "MAIL")
+        world.answer("CI", "hold", "the tests still run")
+        age_answer(world, "CI", 20 * 60)
+        change_record(world, "CI", lambda data: data.update(held_at=data["held_at"] - 20 * 60))
+        change_record(world, "BLOG", lambda data: data.pop("marks_refusals"))
+        refuse(world.home, "NEWS", ready_command(world.home))
+        pids = {name: world.record(name)["pid"] for name in ("WEB", "API", "MAIL", "LOBBY", "CI", "BLOG", "NEWS")}
+    with when("HUB plans the restart"):
+        plan = read_plan(world, "--caller", SESSIONS["HUB"])
+    with then("DOCS is to restart without a question"):
+        assert plan["DOCS"]["action"] == "restart" and plan["DOCS"].get("unasked") is True, plan["DOCS"]
+    with and_("every other chat is to be asked, each with its reason"):
+        reasons = {"WEB": "text", "API": "background work", "MAIL": "schedule", "LOBBY": "outside tool",
+                   "CI": "hold", "SHOP": "background chat", "BLOG": "older hub"}
+        for name, words in reasons.items():
+            assert plan[name]["why"].startswith(ASKED) and words in plan[name]["why"], plan[name]
+            assert not plan[name].get("unasked"), plan[name]
+    with and_("NEWS is left for its refusal"):
+        assert plan["NEWS"]["action"] == "leave" and REFUSED in plan["NEWS"]["why"], plan["NEWS"]
+    with when("the restart runs, and no chat answers"):
+        started, report, results = world.run_to_end("--no-upgrade", "--caller", SESSIONS["HUB"], "--leave-caller",
+                                                    "--wait", "0.1")
+    with then("DOCS stopped and came back, and nothing but /exit was typed into it"):
+        assert results["DOCS"] == "back", results
+        assert touched(world, "DOCS") == ["stop", "resume"]
+    with and_("every other chat runs untouched, named with its reason"):
+        for name, pid in pids.items():
+            assert world.record(name)["pid"] == pid and touched(world, name) == [], name
+        for name in reasons:
+            assert results[name].startswith(NOT_ANSWERED), results
+        assert REFUSED in results["NEWS"], results
+        assert world.home.errors() == ""
+
+
+def test_an_idle_chat_that_changes_between_the_plan_and_its_stop_is_held_and_the_report_says_what_changed(world):
+    with given("API answered ready and is busy, and DOCS, LOBBY, MAIL and WEB are idle with nothing to lose"):
+        for name in ("API", "DOCS", "LOBBY", "MAIL", "WEB"):
+            world.start(name, "tmux")
+        world.answer("API", "ready")
+        set_busy(world, "API")
+        pids = {name: world.record(name)["pid"] for name in ("DOCS", "LOBBY", "MAIL")}
+    with when("a restart waits for API, the user types in DOCS, a message comes to LOBBY, a shell starts in MAIL, "
+              "and then API's turn ends"):
+        begun = world.begin("--no-upgrade", "--wait", "0.5")
+        wait_for(lambda: "API: waiting, busy" in run_log(begun), "the run to wait on API")
+        user_types(world.home, "DOCS")
+        message_comes(world.home, "LOBBY")
+        world.status("MAIL", "npm test", ".jobs")
+        end_turn(world, "API")
+        _started, report, results = world.finish(begun)
+    with then("API and WEB came back"):
+        assert results["API"] == "back" and results["WEB"] == "back", results
+    with and_("DOCS, LOBBY and MAIL are held untouched, and the report says what changed in each"):
+        for name, words in (("DOCS", "the user typed"), ("LOBBY", "a message came"), ("MAIL", "background work")):
+            assert results[name].startswith("HELD") and CHANGED in results[name] and words in results[name], results
+            assert world.record(name)["pid"] == pids[name] and touched(world, name) == [], name
+        assert world.home.errors() == ""
+
+
+def test_with_never_every_chat_is_asked_and_with_restart_only_a_shutdown_still_asks(world):
+    with given("DOCS is idle with nothing to lose, and the choice is never"):
+        world.start("DOCS", "tmux")
+        pid = world.record("DOCS")["pid"]
+        world.home.step("set", "restart.idle_without_answer", "never")
+    with when("the plan is read and the restart runs"):
+        plan = read_plan(world)
+        _started, _report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("DOCS is asked first as before, and the run leaves it untouched"):
+        assert plan["DOCS"]["why"] == "it is asked first" and not plan["DOCS"].get("unasked"), plan["DOCS"]
+        assert results["DOCS"] == "it did not answer ready", results
+        assert world.record("DOCS")["pid"] == pid and touched(world, "DOCS") == []
+    with when("the choice is restart, and a shutdown runs"):
+        world.home.step("set", "restart.idle_without_answer", "restart")
+        shutdown = read_plan(world, "--shutdown")
+        _started, _report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("the shutdown still asks DOCS, and leaves it running"):
+        assert shutdown["DOCS"]["why"] == "it is asked first" and not shutdown["DOCS"].get("unasked"), shutdown
+        assert results["DOCS"] == "it did not answer ready", results
+        assert world.record("DOCS")["pid"] == pid and touched(world, "DOCS") == []
+    with when("a restart runs"):
+        _started, _report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("DOCS restarts without a question"):
+        assert results["DOCS"] == "back", results
+        assert touched(world, "DOCS") == ["stop", "resume"]
+
+
+def test_a_chat_with_a_refused_tool_call_waiting_for_the_user_is_asked(world):
+    with given("auto mode refused a tool call in API, and gave no verdict on one in WEB, and DOCS is idle"):
+        for name in ("API", "WEB", "DOCS"):
+            world.start(name, "tmux")
+        refuse(world.home, "API", "rm -rf build")
+        refuse(world.home, "WEB", "rm -rf build", reason="Classifier unavailable: the request timed out")
+        pid = world.record("API")["pid"]
+    with when("the plan is read and the restart runs"):
+        plan = read_plan(world)
+        _started, _report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("API is asked, because its refused call waits for the user, and it runs untouched"):
+        assert plan["API"]["why"].startswith(ASKED) and "refused" in plan["API"]["why"], plan["API"]
+        assert results["API"].startswith(NOT_ANSWERED), results
+        assert world.record("API")["pid"] == pid and touched(world, "API") == []
+    with and_("WEB, whose call got no verdict, and DOCS restart without a question"):
+        assert plan["WEB"].get("unasked") and plan["DOCS"].get("unasked"), plan
+        assert results["WEB"] == results["DOCS"] == "back", results
+
+
+def test_a_chat_whose_ready_auto_mode_refused_is_never_stopped_without_its_own_ready(world):
+    with given("auto mode refused the shutdown ready of DOCS, and the choice is always"):
+        world.start("DOCS", "tmux")
+        pid = world.record("DOCS")["pid"]
+        refuse(world.home, "DOCS", ready_command(world.home, "--for", "shutdown"))
+    with when("the restart plan and the shutdown plan are read"):
+        restart_plan, shutdown_plan = read_plan(world), read_plan(world, "--shutdown")
+    with then("the restart asks DOCS for the refused ready, and the shutdown leaves it for the refusal"):
+        assert restart_plan["DOCS"]["why"].startswith(ASKED) and "refused" in restart_plan["DOCS"]["why"]
+        assert shutdown_plan["DOCS"]["action"] == "leave" and REFUSED in shutdown_plan["DOCS"]["why"]
+    with when("the user types in DOCS, and a restart and a shutdown run"):
+        user_types(world.home, "DOCS")
+        _started, _report, restarted = world.run_to_end("--no-upgrade", "--wait", "0.1")
+        _started, _report, shut = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("neither stops DOCS"):
+        assert restarted["DOCS"].startswith(NOT_ANSWERED) and "refused" in restarted["DOCS"], restarted
+        assert ASKED_AGAIN in shut["DOCS"], shut
+        assert world.record("DOCS")["pid"] == pid and touched(world, "DOCS") == []

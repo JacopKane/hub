@@ -571,7 +571,8 @@ def test_a_restart_that_leaves_or_holds_a_chat_on_the_old_version_still_gets_a_n
 
     hang = os.path.join(world.chats, "update-hangs")
     with given("Claude Code 2.1.319 runs WEB, API and DOCS. WEB gave no answer, API and DOCS answered ready, and API "
-               "has an open question"):
+               "has an open question, and every chat is asked first"):
+        home.step("set", "restart.idle_without_answer", "never")
         install_native("2.1.319")
         for name in ("WEB", "API", "DOCS"):
             world.start(name, "tmux")

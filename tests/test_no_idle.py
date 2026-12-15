@@ -1245,7 +1245,9 @@ def test_dispose_closes_a_ready_chat_while_other_chats_hold_or_wait_on_a_restart
 
     world = World(home, tmp_path)
     try:
-        with given("API, WEB, the user's own LOBBY and HUB run in tmux panes, and HUB gave API and WEB work"):
+        with given("API, WEB, the user's own LOBBY and HUB run in tmux panes, and HUB gave API and WEB work, "
+                   "and every chat is asked first"):
+            home.step("set", "restart.idle_without_answer", "never")
             start_idle(world, "API", "WEB", "LOBBY", "HUB")
             hub_sends(home, "API", "WEB")
             for name in ("API", "WEB"):

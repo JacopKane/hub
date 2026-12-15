@@ -4,7 +4,9 @@ It keeps hub's session records (sessions.note), which hold each chat's
 terminal, arguments and folder. restart.py reads them to find a chat's tmux
 pane or iTerm tab and to bring the chat back with its own flags. The time
 of a chat's last prompt goes there too, since a "ready --jobs-may-stop"
-covers no job that a later prompt started. The
+covers no job that a later prompt started. So does the path of its log, as
+transcript_path. A restart reads that log before it stops an idle chat
+without a question. The
 restart itself runs from the hub-restart skill, never from a hook.
 
 When auto mode refuses the chat's own `restart.py ready`, the time goes to
@@ -47,11 +49,13 @@ def handle(event, hook_input, flags, answer):
         return
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
+    log ={"transcript_path": hook_input["transcript_path"]} if isinstance(hook_input.get("transcript_path"), str) \
+        else {}
     if event == "SessionStart" and hook_input.get("session_id") and not hook_input.get("agent_id"):
-        sessions.update(hook_input["session_id"], marks_refusals=True)
+        sessions.update(hook_input["session_id"], marks_refusals=True, **log)
     if event == "UserPromptSubmit" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         now = time.time()
-        sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True,
+        sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True, **log,
                         **({"user_prompted": now} if prompts.from_user(hook_input) else {}))
     if event == "UserPromptSubmit" and flags.runs("restart.gap_steps") and hook_input.get("session_id"):
         for line in gap_reminders(hook_input["session_id"]):
