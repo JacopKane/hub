@@ -19,13 +19,16 @@ checked up to that quote. Any error goes to errors.log and the call runs.
 
 No chat or agent changes the allowed list on its own. A shell call that runs
 hub's set on the list is refused in every chat; the user's own set, typed
-outside a chat, fires no hook. The allow-file command runs only in the
-coordinator chat, or in an interactive main chat while no coordinator chat
-runs, never from an agent, and only when its --words name the path and are
-the user's own: a prompt typed in this chat, or an answer picked in this
-chat's question dialog, read from the last part of its transcript. Words that
-only an assistant wrote, or that came in a message from another chat, do not
-count.
+outside a chat, fires no hook. The guard reads allow-file as hub's command
+when the call names hub's step, even with quotes inside its name, or when
+the word before allow-file could stand in for it, such as a variable or a
+pattern. A search or another program with a verb of that name runs. The
+allow-file command runs only in the coordinator chat, or in an interactive
+main chat while no coordinator chat runs, never from an agent, and only
+when its --words name the path and are the user's own: a prompt typed in
+this chat, or an answer picked in this chat's question dialog, read from the
+last part of its transcript. Words that only an assistant wrote, or that
+came in a message from another chat, do not count.
 
 No chat or agent lowers the guard on its own either. A shell call that runs
 hub's off or set to off on a state_files flag, or an undo that would turn one
@@ -55,6 +58,8 @@ PART = "state_files"
 CHECK = f"{PART}.check"
 ALLOWED = f"{PART}.allowed"
 ALLOW_COMMAND = "allow-file"
+STEP_NAME = "hub_switch"  # hub's step, in the call's text or in a word after quotes are taken out
+STAND_IN_SIGNS = "$*?`["  # a word with one of these could name hub's step without its name
 STATE_WORDS = frozenset(["notes", "state", "findings", "ledger", "roadmap", "progress", "log", "map", "todo",
                          "status", "facts", "rules"])
 PASSING_FOLDERS = frozenset(["memory", "subagents", "tool-results", "workflows"])
@@ -111,8 +116,11 @@ def allow_command():
 def change_refusal(hook_input, flags, command):
     """The refusal for a shell call that changes the allowed list without the user's words, or that lowers
     the guard without them, or None."""
-    for words in (words for segments in readings(command) for words in segments):
-        if ALLOW_COMMAND in words:
+    found = readings(command)
+    names_step = isinstance(command, str) and (STEP_NAME in command or any(
+        STEP_NAME in word for segments in found for words in segments for word in words))
+    for words in (words for segments in found for words in segments):
+        if ALLOW_COMMAND in words and (names_step or stands_in_for_step(words, command)):
             text = allow_file_refusal(hook_input, flags, words[words.index(ALLOW_COMMAND) + 1:])
         elif "set" in words and ALLOWED in words[words.index("set") + 1:]:
             text = change_text(flags)
@@ -123,6 +131,16 @@ def change_refusal(hook_input, flags, command):
         if text:
             return text
     return None
+
+
+def stands_in_for_step(words, command):
+    """Whether the word before allow-file could stand in for hub's step, such as "$S" or a pattern like
+    hub_[s]witch.py. With no word before it, a $( in the call could hold the program."""
+    at = words.index(ALLOW_COMMAND)
+    if at == 0:
+        return "$(" in command
+    before = words[at - 1]
+    return not before.startswith("-") and any(sign in before for sign in STAND_IN_SIGNS)
 
 
 # lowering the guard: only the user's own step, or the chat that speaks for the user with their newest words

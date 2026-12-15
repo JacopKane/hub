@@ -294,43 +294,77 @@ def test_an_added_job_waits_for_the_owner_then_reaches_its_open_chat_once_per_sl
         assert send["fire"] != fire_id and send["attempt"] == 1
 
 
-def test_a_tool_call_that_clears_claude_codes_marker_still_can_not_add_a_job(home, chats):
-    with given("HUB and INSTA run, and a chat has proposed the daily read"):
+def guard_commands(guard, state):
+    """The commands of tests/fixtures/guard_commands.json for one guard and one state, by name."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "guard_commands.json")) as handle:
+        entries = json.load(handle)["commands"]
+    return {entry["name"]: entry for entry in entries if entry["guard"] == guard and entry["state"] == state}
+
+
+def answers(bash_call, commands):
+    """What the hook answers for each command, refused or runs, with the reason of each refusal."""
+    results = {name: bash_call(entry["command"]) for name, entry in commands.items()}
+    found = {name: "refused" if result.refused else "runs" for name, result in results.items()}
+    reasons = [result.reason for result in results.values() if result.refused]
+    return found, reasons
+
+
+def expected(commands):
+    return {name: entry["expected"] for name, entry in commands.items()}
+
+
+def test_the_add_a_job_guard_acts_only_while_a_job_waits_or_the_call_proposes_one(home, chats):
+    with given("HUB and INSTA run, no job waits for the owner, and the commands of the shared list"):
         hub, _ = started(home, chats, "INSTA")
-        tool_call(home, "schedule", "add", "--title", "Daily unfollower read", "--target", "INSTA",
-                  "--cron", DAILY, "--work", "Run the daily unfollower read.")
-        [event] = [record["id"] for record in events(home)]
         bash = EveryToolGroup(home, "PreToolUse", 0)
-        step = step_path(home)
-        script = os.path.join(home.plugin, "parts", "coordinator", "schedule_cli.py")
-        evading = [f"AI_AGENT= python3 -I {step} schedule pick {event} Add",
-                   f"env -u AI_AGENT python3 -I {step} 'schedule' 'pick' {event} \"Add\"",
-                   f"sh -c \"python3 -I {step} schedule  pick {event} Add\"",
-                   f"python3 -I {script} pick {event} Add"]
+        idle = guard_commands("add a job", "no job waits")
+        waiting = guard_commands("add a job", "a job waits")
 
     def bash_call(command):
         result, _ = bash.send(chats.input("INSTA", "PreToolUse", "Bash", {"command": command}))
         return result
 
-    with when("INSTA's model runs pick in four ways that clear or skip the tool-call marker"):
-        refused = [bash_call(command) for command in evading]
-    with then("Claude Code's hook refuses each call before it runs, and the job stays only proposed"):
-        assert [result.refused for result in refused] == [True] * len(evading)
-        assert all("Only the owner adds a proposed job" in result.reason for result in refused)
+    with when("INSTA's model runs every command meant for a schedule with no waiting job"):
+        found, reasons = answers(bash_call, idle)
+    with then("searches, texts and a pick with nothing to add run, and a call that proposes a job and picks is refused"):
+        assert found == expected(idle)
+        assert reasons and all("Only the owner adds a proposed job" in reason for reason in reasons)
+    with when("a chat proposes the daily read"):
+        tool_call(home, "schedule", "add", "--title", "Daily unfollower read", "--target", "INSTA",
+                  "--cron", DAILY, "--work", "Run the daily unfollower read.")
+        [event] = [record["id"] for record in events(home)]
+    with and_("INSTA's model runs every command meant for a waiting job, among them each way it knows to clear or "
+              "skip the tool-call marker"):
+        found, reasons = answers(bash_call, waiting)
+    with then("Claude Code's hook refuses every real form before it runs, the known holes are the ones listed, and "
+              "the job stays only proposed"):
+        assert found == expected(waiting)
+        assert reasons and all("Only the owner adds a proposed job" in reason for reason in reasons)
+        assert "even a search" in reasons[0]
         assert events(home)[0]["proposed"] is True
-    with and_("calls that only read the schedule or pick something else still run"):
-        assert bash_call(f"python3 -I {step} schedule list").ran
-        assert bash_call("git cherry-pick 1a2b3c").ran
-    with when("HUB closes, so the coordinator's hooks sleep, and the model tries again"):
+    with when("HUB closes, so the coordinator's hooks sleep, and the model tries every form again"):
         hub.end()
-        asleep = bash_call(evading[0])
-    with then("the hook still wakes for the call and refuses it"):
-        assert asleep.refused
+        asleep, _ = answers(bash_call, waiting)
+    with then("the hook still wakes for each call and answers the same, and the job stays only proposed"):
+        assert asleep == expected(waiting)
         assert events(home)[0]["proposed"] is True
+    if os.geteuid() != 0:  # root reads a folder whatever its mode says
+        with when("hub can not read its jobs"):
+            folder = state_file(home, "schedule", "events")
+            os.chmod(folder, 0)
+            try:
+                unread = bash_call(idle["a real pick with nothing to add, which the step itself turns down"]["command"])
+            finally:
+                os.chmod(folder, 0o755)
+        with then("the guard counts a job as waiting and refuses the pick"):
+            assert unread.refused
     with when("the owner picks Add in the coordinator's dialog, which the mod runs outside any tool call"):
         home.step_from_mod("schedule", "pick", event, "Add")
     with then("the job is added"):
         assert events(home)[0]["proposed"] is False
+    with and_("with no job waiting, the commands meant for that state answer as before"):
+        again, _ = answers(bash_call, idle)
+        assert again == expected(idle)
 
 
 def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job(home, chats):
