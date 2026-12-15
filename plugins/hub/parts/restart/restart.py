@@ -30,7 +30,9 @@ ready, that counts as a no for that kind of run. It counts however old it is,
 and also with restart.ask_first off. The no stands until the user types in
 the chat or a ready of its own goes through after it. After the user typed
 there, the chat is asked again, and it is still not stopped until it answers
-ready (lib/hub/restart_answers.py).
+ready (lib/hub/restart_answers.py). When auto mode refused the coordinator's
+dispose of a chat, a shutdown leaves that chat, even after its ready, until
+the user types in it.
 
 The safety rules: with restart.ask_first on, a chat is stopped only when it
 answered ready. restart.idle_without_answer can skip the question for an idle
@@ -261,6 +263,7 @@ USER_TYPED = "the user typed in it again, so it is still in use"
 REFUSED = ("auto mode refused its ready, which counts as a no until the user types in it or a ready of its own "
            "goes through")
 ASKED_AGAIN = "it is asked again, since the user typed in it after its ready was refused"
+CLOSE_REFUSED = "auto mode refused the coordinator's close of it, so it stays open until the user types in it"
 # Reasons that hold a chat other than the caller at once: a person is at it, or it said no, so waiting would keep
 # the others down.
 ASKED = "it is asked first"
@@ -1007,6 +1010,8 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
         elif refused:
             entry["action"], entry["why"] = "leave", REFUSED
+        elif shutdown and not entry["caller"] and restart_answers.close_refused_at(data) is not None:
+            entry["action"], entry["why"] = "leave", CLOSE_REFUSED
         elif not entry["caller"] and not answered and restart_answers.asked_again(data, run_kind, answered):
             # The user typed in it after the refusal. It is asked again, and only its own ready may stop it.
             entry["action"], entry["why"] = "leave", ASKED_AGAIN

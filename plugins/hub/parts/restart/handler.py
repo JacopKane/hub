@@ -18,6 +18,11 @@ agents, or a ready for another chat's session. The hook gives no answer, so
 the chat never hears that it should try again. marks_refusals in the record
 says that the chat runs a hub that keeps these marks.
 
+When auto mode refuses a chat's own `chats dispose`, each chat that call
+named gets the time in its record as close_refused, by the same rules. Then
+neither dispose nor a shutdown closes that chat, even after its ready, until
+the user types in it. So a refused close never comes back by another route.
+
 With restart.gap_steps on, a prompt in a chat that an armed gap step waits
 for gets one line saying so: once per arm, then at most every 30 minutes
 (gap_steps.reminders). A step that would be refused, as after a hub update,
@@ -46,10 +51,11 @@ KINDS = ("restart", "shutdown")
 def handle(event, hook_input, flags, answer):
     if event == "PermissionDenied":
         mark_refused_ready(hook_input)
+        mark_refused_close(hook_input)
         return
     if event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         sessions.note(event, hook_input)
-    log ={"transcript_path": hook_input["transcript_path"]} if isinstance(hook_input.get("transcript_path"), str) \
+    log = {"transcript_path": hook_input["transcript_path"]} if isinstance(hook_input.get("transcript_path"), str) \
         else {}
     if event == "SessionStart" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         sessions.update(hook_input["session_id"], marks_refusals=True, **log)
@@ -92,20 +98,58 @@ def option_values(words):
     return values
 
 
+def refused_command(hook_input):
+    """The command of the chat's own Bash call that auto mode refused with a real verdict, else None."""
+    tool_input = hook_input.get("tool_input")
+    if not hook_input.get("session_id") or hook_input.get("agent_id") or hook_input.get("tool_name") != "Bash" \
+            or no_verdict(hook_input.get("reason") or "") or not isinstance(tool_input, dict):
+        return None
+    return tool_input.get("command")
+
+
 def mark_refused_ready(hook_input):
     """Keep the time auto mode refused the chat's own ready, so it counts as a no."""
     session = hook_input.get("session_id")
-    tool_input = hook_input.get("tool_input")
-    if not session or hook_input.get("agent_id") or hook_input.get("tool_name") != "Bash" \
-            or no_verdict(hook_input.get("reason") or "") or not isinstance(tool_input, dict):
+    command = refused_command(hook_input)
+    if command is None:
         return
-    kinds = refused_kinds(tool_input.get("command"), session)
+    kinds = refused_kinds(command, session)
     data = sessions.record(session) if kinds else None
     if data is None:
         return
     old = data.get("ready_refused") if isinstance(data.get("ready_refused"), dict) else {}
     now = time.time()
     sessions.update(session, ready_refused={**old, **{kind: now for kind in kinds}}, marks_refusals=True)
+
+
+def disposed_chats(command):
+    """The chats a command closes with the step's chats dispose, or with chats_cli.py dispose, each once."""
+    found = [words[2:] for words in step_calls.step_words(command) if words[:2] == ["chats", "dispose"]]
+    found += [words[1:] for words in step_calls.step_words(command, script="chats_cli.py") if words[:1] == ["dispose"]]
+    return list(dict.fromkeys(word for words in found for word in words))
+
+
+def chat_session(chat, rows):
+    """The session of a chat named by its session id or by its name, or None when no one chat matches."""
+    if sessions.SAFE_ID.search(chat):
+        return None
+    if sessions.record(chat) is not None:
+        return chat
+    found = {row["sessionId"] for row in rows or [] if isinstance(row, dict) and row.get("pid")
+             and isinstance(row.get("sessionId"), str) and sessions.same_name(row.get("name"), chat)}
+    return found.pop() if len(found) == 1 else None
+
+
+def mark_refused_close(hook_input):
+    """Keep the time auto mode refused the chat's own dispose in each chat it named, so nothing closes them."""
+    command = refused_command(hook_input)
+    chats = disposed_chats(command) if command else []
+    if not chats:
+        return
+    rows = sessions.listing() if any(sessions.record(chat) is None for chat in chats) else []
+    now = time.time()
+    for session in filter(None, (chat_session(chat, rows) for chat in chats)):
+        sessions.update(session, close_refused=now)
 
 
 def release_lines(flags, hook_input):

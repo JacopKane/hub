@@ -2503,3 +2503,16 @@ def test_a_chat_whose_ready_auto_mode_refused_is_never_stopped_without_its_own_r
         assert restarted["DOCS"].startswith(NOT_ANSWERED) and "refused" in restarted["DOCS"], restarted
         assert ASKED_AGAIN in shut["DOCS"], shut
         assert world.record("DOCS")["pid"] == pid and touched(world, "DOCS") == []
+
+
+def test_the_doctor_names_an_idle_chat_with_nothing_to_lose_that_a_restart_would_not_ask(world):
+    with given("DOCS and WEB run in tmux panes, DOCS is idle with nothing to lose, and WEB has typed text"):
+        world.status("WEB", "half a thought", ".typed")
+        world.start("DOCS", "tmux")
+        world.start("WEB", "tmux")
+    with when("the user runs hub doctor"):
+        line = restart_lines(world)[0]
+    with then("the note says both could come back, that DOCS would not be asked, and that WEB is asked first"):
+        assert "could bring back DOCS (tmux), WEB (tmux)." in line, line
+        assert "DOCS is idle with nothing to lose and would not be asked. Each other one is asked first." in line, line
+        assert world.home.errors() == ""

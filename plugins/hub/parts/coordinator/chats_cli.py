@@ -40,11 +40,16 @@ never starts a second copy of one chat.
 `chats dispose` closes the coordinator's idle chats in one restart shutdown,
 which chats resume undoes. Each chat is a session id or the name of one live
 chat, also one started outside hub, and a name that more than one live chat
-has is refused. A chat is stopped only after it has said it is
-ready to close. Until then dispose prints the message that asks it. When
+has is refused. A chat is stopped when it has said it is ready to close.
+With restart.idle_without_answer at always, the default, a chat that gave no
+answer is also stopped when restart's plan finds it idle with nothing to
+lose, and the shutdown checks it again before the stop. Any other chat gets
+the message that asks it. When
 auto mode refused the chat's ready, that is its no: dispose stops nothing,
 says to keep it open and tell the user, and asks it again only after the user
-types in it (lib/hub/restart_answers.py). Dispose
+types in it (lib/hub/restart_answers.py). When auto mode refused the
+coordinator's own dispose of a chat, dispose and a shutdown leave that chat,
+even after its ready, and print no ask, until the user types in it. Dispose
 refuses the coordinator itself, a chat the coordinator did not start, bring
 back or give work to, a chat that is not live, a name with a comma, and a name
 another chat shares, background chats included. A chat open in several tabs
@@ -411,6 +416,22 @@ def dispose_answer(session, answered):
             restart_answers.asked_again(record, "shutdown", answered))
 
 
+def unasked_sessions(restart, rows, named):
+    """The sessions of the named chats that a shutdown would stop without a question now, since they are idle with
+    nothing to lose. None while restart.idle_without_answer does not allow that for a shutdown. restart's own
+    shutdown checks each one again before its stop."""
+    values = restart.flag_values(os.getcwd())
+    if not named or not restart.may_skip_question(values, "shutdown"):
+        return set()
+    caller = next((data["session"] for data in sessions.live_coordinators()), None)
+    options = restart.parser().parse_args(["shutdown", "--only", ",".join(name for _, name in named),
+                                           *(["--caller", caller] if caller else [])])
+    options.shutdown = True
+    sessions_named = {session for session, _ in named}
+    return {row["session"] for row in restart.plan(options, values, rows)
+            if row.get("unasked") and row["session"] in sessions_named}
+
+
 def shut_down(ready, restart_path):
     """Mark each ready chat as disposed, then stop them all in one restart shutdown. Returns its exit code."""
     path = files.state_path(idle_chats.STATE)
@@ -463,12 +484,19 @@ def dispose(chats):
         return 1
     shutdown_answers = restart.answers("shutdown")
     named = [(session, dispose_row(rows, session)["name"]) for session in passed]
+    looked = [(session, name, restart_answers.close_refused_at(sessions.record(session)) is not None,
+               *dispose_answer(session, shutdown_answers.get(session))) for session, name in named]
+    # A chat with no ready, no refusal and no new ask closes without a question when it is idle with nothing to lose.
+    unanswered = [(session, name) for session, name, close_refused, answered, refused_stands, again in looked
+                  if not (close_refused or refused_stands or again or (answered or {}).get("answer") == "ready")]
+    unasked = unasked_sessions(restart, rows, unanswered)
     ready = []
-    for session, name in named:
-        answered, refused_stands, again = dispose_answer(session, shutdown_answers.get(session))
-        if refused_stands:
+    for session, name, close_refused, answered, refused_stands, again in looked:
+        if close_refused:
+            print(dispose_ask(session, name, restart_path, "idle_dispose_close_refused.md"))
+        elif refused_stands:
             print(dispose_ask(session, name, restart_path, "idle_dispose_refused.md"))
-        elif (answered or {}).get("answer") == "ready":
+        elif (answered or {}).get("answer") == "ready" or session in unasked:
             ready.append((session, name))
         else:
             print(*([dispose_ask(session, name, restart_path, "idle_dispose_asked_again.md")] if again else []),
