@@ -60,7 +60,8 @@ CHECK = f"{PART}.check"
 ALLOWED = f"{PART}.allowed"
 ALLOW_COMMAND = "allow-file"
 STEP_NAME = "hub_switch"  # hub's step, in the call's text or in a word after quotes are taken out
-STAND_IN_SIGNS = "$*?`["  # a word with one of these could name hub's step without its name
+STAND_IN_SIGNS = "$*?`[{"  # a word with one of these could name hub's step without its name
+OPTION_STAND_IN_SIGNS = "$`"  # an option can still carry the step's path, as env -S'python3 $S' does
 STATE_WORDS = frozenset(["notes", "state", "findings", "ledger", "roadmap", "progress", "log", "map", "todo",
                          "status", "facts", "rules"])
 PASSING_FOLDERS = frozenset(["memory", "subagents", "tool-results", "workflows"])
@@ -137,11 +138,13 @@ def change_refusal(hook_input, flags, command):
 
 def stands_in_for_step(words, segments):
     """Whether a word of the call could stand in for hub's step, such as "$S" or a pattern like hub_[s]witch.py:
-    a word before allow-file in its own simple command that is not an option, or any word of another simple
-    command, since a pipe, a set -- or a $( ) can carry the verb and the step's path from one to the other."""
-    before = [word for word in words[:words.index(ALLOW_COMMAND)] if not word.startswith("-")]
-    others = [word for segment in segments if segment is not words for word in segment]
-    return any(sign in word for word in before + others for sign in STAND_IN_SIGNS)
+    a word before allow-file in its own simple command, or any word of another simple command, since a pipe,
+    a set -- or a $( ) can carry the verb and the step's path from one to the other. An option before
+    allow-file counts only for a variable or a backtick, so --include=*.py stays harmless."""
+    before = [(word, OPTION_STAND_IN_SIGNS if word.startswith("-") else STAND_IN_SIGNS)
+              for word in words[:words.index(ALLOW_COMMAND)]]
+    others = [(word, STAND_IN_SIGNS) for segment in segments if segment is not words for word in segment]
+    return any(sign in word for word, signs in before + others for sign in signs)
 
 
 # lowering the guard: only the user's own step, or the chat that speaks for the user with their newest words
