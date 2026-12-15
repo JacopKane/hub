@@ -1,10 +1,11 @@
-"""Six rules for work that runs over several chats and days.
+"""Seven rules for work that runs over several chats and days.
 
 A paused topic must not depend on one chat's memory, so the coordinator
 writes its wait in the ledger. A test result needs its log, a fact the user
 gets needs its source, and a choice of direction needs a page. A file the
 user keeps must outlive the session, and a commit in a public repo must not
-show the user's time zone. Each rule sits once, next to its neighbours, and
+show the user's time zone. A browser tab a chat opened closes once its
+work there is done. Each rule sits once, next to its neighbours, and
 leaves with its own switch or its section's switch.
 """
 import os
@@ -25,6 +26,7 @@ HAND_BACK_LOG = "name the full path of the test log"
 # {flag: (part, text file, the neighbour it follows)}
 START_RULES = {
     "tier_rule.test_log": ("tier_rule", "test_log.md", "check_claims.md"),
+    "tier_rule.close_tabs": ("tier_rule", "close_tabs.md", "risky_steps.md"),
     "working_rules.questions.direction_page": ("working_rules", "questions_direction_page.md",
                                                "questions_question_dialog.md"),
     "working_rules.delivery.lasting_folder": ("working_rules", "delivery_lasting_folder.md",
@@ -71,6 +73,13 @@ def test_every_chat_asks_for_the_test_log_shows_directions_as_a_page_and_keeps_f
         folder = texts["working_rules.delivery.lasting_folder"]
         assert "keep or forward" in folder and "such as Downloads" in folder
         assert "never in the session's scratch folder" in folder and "cleared" in folder
+    with and_("a tab is closed once its work is done, kept only with a reason, and never one the user opened"):
+        tabs = texts["tier_rule.close_tabs"]
+        assert "Close each browser tab you opened as soon as your work there is done" in tabs
+        assert "a form you submitted" in tabs and "recorded its confirmation" in tabs
+        assert "the user may need to see it" in tabs and "which tab it is and why" in tabs
+        assert "Never close a tab the user opened or typed in." in tabs
+        assert "every agent brief" in tabs
     for flag, text in texts.items():
         with when(f"the user turns {flag} off and the next chat starts"):
             home.step("off", flag)

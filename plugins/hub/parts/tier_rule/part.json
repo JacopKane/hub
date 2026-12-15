@@ -48,6 +48,9 @@
     {"id": "risky_steps", "kind": "instruction", "default": "on", "text": "text/risky_steps.md",
      "cost": "start text",
      "does": "Gives each delete, teardown, push or merge its own small tool call, written so Claude Code's permission checks can read it, and stops at a refusal."},
+    {"id": "close_tabs", "kind": "instruction", "default": "on", "text": "text/close_tabs.md",
+     "cost": "start text",
+     "does": "Closes each browser tab a chat or agent opened once its work there is done, and keeps one open only with a reason."},
     {"id": "description_prefix", "kind": "instruction", "default": "on", "runs_in": ["claude_code"],
      "text": "text/description_prefix.md", "cost": "start text",
      "does": "An agent's description starts with its model in brackets, so the task list shows the tier."}
