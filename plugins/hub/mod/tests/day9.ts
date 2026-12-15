@@ -17,7 +17,7 @@ export const DAY9: HubScreen = /* json */ {
     "use": "",
     "parts_on": 33,
     "parts_total": 35,
-    "start_text": 12712
+    "start_text": 13160
   },
   "strip": [
     {
