@@ -47,8 +47,9 @@ DISPOSE = "chats dispose <session> [<session> ...]"
 KEEP = "chats keep <session> '<why>'"
 WAITS_ONLY = "Close a chat that has no next step or waits only on the user's answer"
 COULD_LOSE = "could lose something, such as an unsent form in a browser tab,"
-CLOSE = (f" {WAITS_ONLY} with `{STEP} {DISPOSE}`, and tell the user in one line. Dispose tells you what to ask a chat "
-         "that has not said it is ready, and closes the ready ones together. "
+CLOSE = (f" {WAITS_ONLY} with `{STEP} {DISPOSE}`, and tell the user in one line. Dispose closes together the chats that "
+         "said they are ready and the ones that are idle with nothing to lose, and tells you what to ask each other "
+         "chat. If auto mode refuses the dispose, keep the chat open and tell the user. Never close it another way. "
          f"When closing {COULD_LOSE} keep the chat open with `{STEP} {KEEP}` and tell the user why. Never do that for a "
          f"chat that has nothing left to do. {STILL_WORK} Closing a chat does not close its topic. When the user "
          f"answers, bring the chat back with `{STEP} chats resume <session>` and send it the answer.")
@@ -68,7 +69,8 @@ FILLED = {
         "messages to it need `notify_when_idle: true`, which tells you when it next goes idle. Send the same message "
         f"again with that flag added and nothing else changed. {REFUSAL_EVERY} {TURN_OFF.format(switch=SWITCH)}"),
     ("idle_dispose_ask.md", WITH_RESTART): (
-        "Nothing was stopped for WEB, because it has not said it is ready to close. Send it this message with "
+        "Nothing was stopped for WEB, because it has not said it is ready to close, and it may have something to "
+        "lose. Send it this message with "
         "`notify_when_idle: true`: \"May I close this chat? You are idle and have no next step. Write down what a "
         "later chat would need. Close the browser tabs you opened, because they can stay open after you are gone. Look "
         f"at each one first, and never close one the user opened or typed in. Then run `{RESTART} ready --for "
@@ -159,9 +161,13 @@ def test_the_coordinator_decides_about_an_idle_chat_by_itself_and_is_told_how_it
             assert DECIDE in line and USERS_OWN in line and "ask the user about it" not in line
     with and_("the prompt line says a chat comes back only when the user types or after a step"):
         assert sweep.strip().endswith(AGAIN)
-    with and_("the close line takes several sessions or names, closes the ready ones together and gives its undo"):
+    with and_("the close line takes several sessions or names, closes the ready and the unasked ones together, "
+              "never by another way after a refusal, and gives its undo"):
         assert f"with `{{{{step}}}} {DISPOSE}`, and tell the user in one line." in close
-        assert "a chat that has not said it is ready, and closes the ready ones together." in close
+        assert ("Dispose closes together the chats that said they are ready and the ones that are idle with nothing "
+                "to lose, and tells you what to ask each other chat.") in close
+        assert "If auto mode refuses the dispose, keep the chat open and tell the user. Never close it another way." \
+            in close
         assert "bring the chat back with `{{step}} chats resume <session>` and send it the answer." in close
     with and_("the close line closes a chat that has no next step or waits only on the user's answer"):
         assert close.startswith(WAITS_ONLY + " with")
