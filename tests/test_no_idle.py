@@ -1740,3 +1740,26 @@ def test_a_chat_whose_ready_was_refused_is_never_closed_without_a_question_but_a
             assert home.errors() == ""
     finally:
         world.close()
+
+
+def test_a_refused_dispose_by_name_marks_every_chat_the_name_could_mean_and_no_other(home, chats):
+    from test_restart import refuse
+
+    with given("HUB coordinates. The live chats are named 'api docs', DOCS, web.app, Café, BLOG, and SHOP twice"):
+        hub_coordinates(home, chats)
+        named_chats = {SESSIONS["API"]: "api docs", SESSIONS["DOCS"]: "DOCS", SESSIONS["WEB"]: "web.app",
+                       SESSIONS["MAIL"]: "Café", SESSIONS["BLOG"]: "BLOG", SESSIONS["SHOP"]: "SHOP",
+                       SECOND_API: "SHOP"}
+        for session in named_chats:
+            chats.start(session)
+        listing(chats, *(idle(chats, name, session=session) for session, name in named_chats.items()))
+    with when("auto mode refuses HUB's own dispose of 'api docs', web.app, Café and SHOP by name"):
+        refuse(home, "HUB", f"""{step(home)} chats dispose "api docs" web.app 'Café' SHOP""")
+    with then("the chat named 'api docs', web.app, Café and both chats named SHOP are marked, and DOCS and BLOG "
+              "are not"):
+        def marked(session):
+            with open(os.path.join(home.state, "sessions", session + ".json")) as handle:
+                return "close_refused" in json.load(handle)
+        assert {named_chats[session] + ":" + session[-2:] for session in named_chats if marked(session)} == {
+            "api docs:a4", "web.app:a2", "Café:a6", "SHOP:a8", "SHOP:c6"}
+        assert home.errors() == ""

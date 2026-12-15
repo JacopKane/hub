@@ -270,6 +270,7 @@ ASKED = "it is asked first"
 NOT_ANSWERED = "it did not answer ready"
 UNASKED = "it is idle with nothing to lose, so it is not asked"
 CHANGED = "it was to stop without a question, but "  # held at once, as it was never asked
+REFUSED_CALL = "a tool call that auto mode refused waits for the user"
 HOLD_COUNTS = 12 * 3600  # a chat that answered hold this recently is asked again, never stopped without a question
 SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN, "exit-dialog": DIALOG_SCREEN,
                   "draft": "it has an unsent feedback draft", "typed-text": TYPED,
@@ -277,7 +278,8 @@ SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN
 OUTSIDE_TOOL = re.compile(rb'"name":\s*"mcp__')  # a tool call's name in a chat's log, as Claude Code writes it
 LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, and whether it found an outside tool
 RELAY = None  # the permission relay's store, once loaded
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED, ASKED_AGAIN)
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED, ASKED_AGAIN,
+           CLOSE_REFUSED)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -844,20 +846,44 @@ def relay_waits(session):
         if record.get("kind") == store.PROMPT:
             return "a permission prompt in it waits for the user"
         if "refusals" not in record or store.open_refusal(record):
-            return "a tool call that auto mode refused waits for the user"
+            return REFUSED_CALL
     return None
 
 
 def open_task_sessions():
-    """The sessions with an open task, none while the task list is off."""
+    """The sessions with an open task, none while the task list is off. A task file that can not be read raises
+    OSError or ValueError, as it may hide an open task."""
     flags = resolve.current()["tools"]["claude_code"]["flags"]
     if not (flags.get("task_list") or {}).get("runs"):
         return set()
-    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
+    folder = tasks.Store(files.state_path("task_list")).tasks_dir
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return set()
+    found = []
+    for name in (name for name in names if name.endswith(".json")):
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                task = json.load(handle)
+        except FileNotFoundError:
+            continue  # the task went from the list after the folder was read
+        if not isinstance(task, dict):
+            raise ValueError(f"the task file {name} holds no task")
+        found.append(task)
+    return idle_chats.busy_sessions(found)
 
 
 def has_timer(session):
-    """Whether a prompt on the chat's own schedule has not come yet."""
+    """Whether a prompt on the chat's own schedule has not come yet. A schedule file that is there but can not be
+    read raises OSError or ValueError, as it may hide a timer."""
+    path = scheduled_prompts.path_for(session)
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            noted = json.load(handle)
+        if not isinstance(noted, dict) or not all(isinstance(entry, dict) and scheduled_prompts.FIELDS <= set(entry)
+                                                  for entry in noted.values()):
+            raise ValueError("the schedule file holds an entry hub can not read")
     return any(entry["left"] is None and not entry.get("came") for entry in scheduled_prompts.noted_for(session))
 
 
@@ -914,15 +940,27 @@ def why_ask(entry, since=None, look=True):
             return "a message came to it after the plan"
     if entry.get("status") != "idle":
         return f"the chat listing shows it {entry.get('status') or 'with no state'}"
+    # The relay lets a refusal go an hour after the chat stopped, but this mark stays until a prompt comes.
+    refused_call = restart_answers.number(data.get("refused_call_at"))
+    if refused_call is not None and refused_call >= (restart_answers.number(data.get("prompted")) or 0):
+        return REFUSED_CALL
     try:
         waiting = relay_waits(session)
     except Exception:  # noqa: BLE001 - a relay that can not be read may hide a wait
         waiting = "the permission relay could not be read"
     if waiting:
         return waiting
-    if session in open_task_sessions():
+    try:
+        busy = session in open_task_sessions()
+    except Exception:  # noqa: BLE001 - a task list that can not be read may hide an open task
+        return "the task list could not be read"
+    if busy:
         return "it has an open task"
-    if has_timer(session):
+    try:
+        timer = has_timer(session)
+    except Exception:  # noqa: BLE001 - a schedule file that can not be read may hide a timer
+        return "its schedule could not be read"
+    if timer:
         return "a prompt on its schedule has not come yet"
     if look:
         screen = terminal.screen(entry["location"])
@@ -1485,13 +1523,16 @@ class Run:
 
     def refused_since(self, row):
         """REFUSED when auto mode refused the chat's ready for this kind of run after the ready the plan counted.
-        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Both hold the chat."""
+        CLOSE_REFUSED in a shutdown when auto mode refused the coordinator's close of it, even after the plan.
+        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Each holds the chat."""
         if row["caller"]:
             return None
         kind = "shutdown" if self.shutdown else "restart"
         answered = {"answer": "ready", "for": kind, "time": row.get("answered_at")} \
             if row.get("answered_at") else None
         record = sessions.record(row["session"])
+        if self.shutdown and restart_answers.close_refused_at(record) is not None:
+            return CLOSE_REFUSED
         if restart_answers.refused_at(record, kind, answered) is not None:
             return REFUSED
         return ASKED_AGAIN if restart_answers.asked_again(record, kind, answered) else None
@@ -1798,7 +1839,10 @@ class Run:
             self.forget(row)
             return "its tab did not answer when /exit was typed; /exit may be in its input box, check it by hand"
         box = self.box(row, "/exit")
-        again = self.why_not_safe(row) if box == "/exit" else None
+        try:
+            again = self.why_not_safe(row) if box == "/exit" else None
+        except Exception as error:  # noqa: BLE001 - a check that fails holds the chat, and /exit is taken back
+            again = f"hub could not check it again ({type(error).__name__})"
         if box == "/exit" and (not again or again in (TYPED, TYPING)):
             row["sent"] = True
             return None if terminal.press(location, "enter") else self.return_failed(row)

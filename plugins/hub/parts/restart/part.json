@@ -9,7 +9,7 @@
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},
     "SessionEnd": {"tools": []},
-    "PermissionDenied": {"tools": ["Bash"]}
+    "PermissionDenied": {"tools": []}
   },
   "does": "Restarts the running chats, each in its own terminal under its own name, and the calling chat last.",
   "children": [

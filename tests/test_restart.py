@@ -2124,13 +2124,14 @@ def ready_command(home, *words):
 
 
 def refuse(home, name, command, reason="[Destructive or Unwanted Actions] The command changes the state of "
-                                        "another session.", agent=None):
-    """Auto mode refuses a Bash call of that chat, fed the way Relay.blocked in test_permission_relay.py feeds one."""
+                                        "another session.", agent=None, tool_name="Bash", tool_input=None):
+    """Auto mode refuses a Bash call of that chat, or a call of tool_name with tool_input, fed the way Relay.blocked
+    in test_permission_relay.py feeds one."""
     data = load_fixture("claude_code", "PreToolUse.Bash.json")
     for key in ("tool_name", "tool_input", "tool_use_id"):
         data.pop(key, None)
-    data.update(hook_event_name="PermissionDenied", session_id=SESSIONS[name], cwd=home.work, tool_name="Bash",
-                tool_input={"command": command}, tool_use_id=f"toolu_refused_{time.time_ns()}",
+    data.update(hook_event_name="PermissionDenied", session_id=SESSIONS[name], cwd=home.work, tool_name=tool_name,
+                tool_input=tool_input or {"command": command}, tool_use_id=f"toolu_refused_{time.time_ns()}",
                 permission_mode="auto", reason=reason)
     if agent:
         data["agent_id"] = agent
@@ -2515,4 +2516,102 @@ def test_the_doctor_names_an_idle_chat_with_nothing_to_lose_that_a_restart_would
     with then("the note says both could come back, that DOCS would not be asked, and that WEB is asked first"):
         assert "could bring back DOCS (tmux), WEB (tmux)." in line, line
         assert "DOCS is idle with nothing to lose and would not be asked. Each other one is asked first." in line, line
+        assert world.home.errors() == ""
+
+
+def open_task(world, name):
+    """A running task of the chat on hub's task list, kept as the task list keeps one."""
+    folder = os.path.join(world.home.state, "task_list", "tasks")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "task1.json")
+    with open(path, "w") as handle:
+        json.dump({"id": "task1", "state": "running", "owner": {"session": SESSIONS[name]}}, handle)
+    return path
+
+
+def permission_prompt(home, name):
+    """A permission prompt opens in the chat, fed the way Relay.ask in test_permission_relay.py feeds one."""
+    data = load_fixture("claude_code", "PreToolUse.Bash.json")
+    data.pop("tool_use_id", None)
+    data.update(hook_event_name="PermissionRequest", session_id=SESSIONS[name], cwd=home.work, tool_name="Bash",
+                tool_input={"command": "rm -rf build"}, permission_mode="default", permission_suggestions=[])
+    return home.send("claude_code", "PermissionRequest", data)
+
+
+def test_a_chat_in_any_unclear_state_is_asked_and_a_broken_task_or_schedule_file_counts_as_unclear(world):
+    with given("the task list is on. The listing shows API busy, DOCS has an open task, a permission prompt waits "
+               "in WEB, the schedule file of MAIL is broken, hub has no log path for CI, the log of BLOG can not be "
+               "read, and NEWS is idle with nothing to lose"):
+        world.home.step("on", "task_list")
+        for name in ("API", "DOCS", "WEB", "MAIL", "CI", "BLOG", "NEWS"):
+            world.start(name, "tmux")
+        set_busy(world, "API")
+        task = open_task(world, "DOCS")
+        permission_prompt(world.home, "WEB")
+        set_timer(world, "MAIL")
+        with open(os.path.join(world.home.state, "scheduled_prompts", SESSIONS["MAIL"] + ".json"), "w") as handle:
+            handle.write('{"1": {"digest": "d1", "start": "Check')
+        change_record(world, "CI", lambda data: data.pop("transcript_path", None))
+        change_record(world, "BLOG", lambda data: data.update(transcript_path=world.home.work))
+    with when("the restart is planned"):
+        plan = read_plan(world)
+    with then("each of them is asked, with its reason"):
+        reasons = {"API": "listing shows it busy", "DOCS": "open task", "WEB": "permission prompt",
+                   "MAIL": "schedule could not be read", "CI": "where its log is", "BLOG": "log could not be read"}
+        for name, words in reasons.items():
+            assert plan[name]["why"].startswith(ASKED) and words in plan[name]["why"], plan[name]
+            assert not plan[name].get("unasked"), plan[name]
+    with and_("NEWS would restart without a question"):
+        assert plan["NEWS"].get("unasked") is True, plan["NEWS"]
+    with when("the task file is cut off, and the restart is planned again"):
+        with open(task, "w") as handle:
+            handle.write('{"id": "task1", "state": "runn')
+        plan = read_plan(world)
+    with then("NEWS is asked too, since hub can not tell whether it has an open task"):
+        assert plan["NEWS"]["why"].startswith(ASKED) and "task list could not be read" in plan["NEWS"]["why"], plan
+        assert world.home.errors() == ""
+
+
+def test_a_refused_tool_call_asks_its_chat_until_its_next_prompt_even_once_the_relay_lets_it_go(world):
+    with given("auto mode refused a web fetch in API, the relay has since dropped its record of it, and DOCS is idle"):
+        for name in ("API", "DOCS"):
+            world.start(name, "tmux")
+        refuse(world.home, "API", None, tool_name="WebFetch", tool_input={"url": "https://example.com/build"})
+        waiting = os.path.join(world.home.state, "relay", "waiting")
+        assert os.listdir(waiting), "the relay kept no record of the refusal"
+        for file_name in os.listdir(waiting):
+            os.unlink(os.path.join(waiting, file_name))
+    with when("the restart is planned"):
+        plan = read_plan(world)
+    with then("API is asked, because its refused call may still wait for the user, and DOCS is not"):
+        assert plan["API"]["why"].startswith(ASKED) and "refused" in plan["API"]["why"], plan["API"]
+        assert plan["DOCS"].get("unasked") is True, plan["DOCS"]
+    with when("a message comes to API, and the restart is planned again"):
+        message_comes(world.home, "API")
+        plan = read_plan(world)
+    with then("API would restart without a question, as its thread went on"):
+        assert plan["API"].get("unasked") is True, plan["API"]
+        assert world.home.errors() == ""
+
+
+def test_a_close_refused_after_the_shutdown_was_planned_holds_the_chat_even_with_its_ready(world):
+    with given("API and WEB answered ready for a shutdown, API is busy, and DOCS is idle with nothing to lose"):
+        for name in ("API", "WEB", "DOCS"):
+            world.start(name, "tmux")
+        for name in ("API", "WEB"):
+            world.answer(name, "ready", "--for", "shutdown")
+        set_busy(world, "API")
+        pids = {name: world.record(name)["pid"] for name in ("WEB", "DOCS")}
+    with when("a shutdown waits for API, auto mode refuses HUB's dispose of WEB and DOCS, and API's turn ends"):
+        begun = world.begin("--wait", "0.5", verb="shutdown")
+        wait_for(lambda: "API: waiting, busy" in run_log(begun), "the run to wait on API")
+        step = "python3 -I " + os.path.join(world.home.plugin, "lib", "hub_switch.py")
+        refuse(world.home, "HUB", f"{step} chats dispose {SESSIONS['WEB']} {SESSIONS['DOCS']}")
+        end_turn(world, "API")
+        _started, _report, results = world.finish(begun)
+    with then("API stopped, and WEB and DOCS run untouched, held for the refused close"):
+        assert results["API"].startswith("stopped"), results
+        for name, pid in pids.items():
+            assert "refused" in results[name] and "close" in results[name], results
+            assert world.record(name)["pid"] == pid and touched(world, name) == [], name
         assert world.home.errors() == ""

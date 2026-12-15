@@ -15,8 +15,10 @@ own calls reach them, never an agent's. The same rules find another script by
 its file name, given as script, such as restart.py in a chat's refused ready.
 """
 import re
+import shlex
 
 SCRIPT = "hub_switch.py"
+OPERATORS = ";&|()<>"
 SESSION = re.compile(r"[A-Za-z0-9_-]+")
 ASSIGNED = re.compile(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=([^\n;&]*)")
 PYTHON = r"""(?:[^\s;&|()<>'"]*/)?python[0-9.]*(?:[ \t]+-[A-Za-z]+)*[ \t]+"""
@@ -63,6 +65,28 @@ def step_words(command, script=SCRIPT):
         return []
     return [[unquoted(word) for word in found.group(1).split()]
             for found in run_pattern(command, script).finditer(command)]
+
+
+def step_args(command, script=SCRIPT):
+    """The arguments of each run of the script, as the shell splits them, up to the end of that shell command. So a
+    quoted name with a space in it stays one word. When the quotes do not close on the run's line, the words are
+    split as step_words splits them."""
+    if not isinstance(command, str) or script not in command:
+        return []
+    found_args = []
+    for found in run_pattern(command, script).finditer(command):
+        lexer = shlex.shlex(command[found.start(1):].split("\n", 1)[0], posix=True, punctuation_chars=OPERATORS)
+        lexer.whitespace_split = True
+        words = []
+        try:
+            for word in lexer:
+                if word and set(word) <= set(OPERATORS):
+                    break  # the end of this shell command
+                words.append(word)
+        except ValueError:
+            words = [unquoted(word) for word in found.group(1).split()]
+        found_args.append(words)
+    return found_args
 
 
 def runs_step(command):
