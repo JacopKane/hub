@@ -1,0 +1,1 @@
+A chat asks hub to schedule the job {title} in the chat {target}. It runs every {every} at first, next at {next}. After each run, that chat picks the next gap from what the run found, between {min} and {max}. The job runs {hours}. Add it to the schedule? The work it sends: {work}

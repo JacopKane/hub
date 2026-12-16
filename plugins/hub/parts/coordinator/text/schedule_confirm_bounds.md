@@ -1,0 +1,1 @@
+Chats ask hub to let {count} scheduled jobs set their own pace. After each run, the job's chat picks the next gap from what the run found, inside the range below. Add them all? Do not add keeps every job as it is.
