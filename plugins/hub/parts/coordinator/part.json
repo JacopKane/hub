@@ -16,7 +16,7 @@
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},
     "chats": {"script": "chats_cli.py", "does": "closed named chats that may own a topic, with chats find, chats resume, chats dispose and chats keep. Resume starts nothing when the chat listing fails, so it never opens a second copy of a running chat. Dispose closes one or more idle chats safely. Keep records why an idle chat stays open, so the idle sweep leaves it alone for up to 12 hours"},
-    "schedule": {"script": "schedule_cli.py", "does": "recurring jobs the coordinator sends to other chats, with schedule add, list and remove, and the start and done marks a chat runs for its job. The chat of a self-paced job picks its next gap with done --next"},
+    "schedule": {"script": "schedule_cli.py", "does": "recurring jobs the coordinator sends to other chats, with schedule add, list and remove, and the start and done marks a chat runs for its job. The chat of a self-paced job picks its next gap with done --next. For a job that already runs, its own chat asks for a range with schedule bounds"},
     "ledger": {"script": "ledger_cli.py", "does": "adds a line to a section of a ledger, or removes finished lines, under a lock, so two chats that write at once never lose a line. The first line makes a missing ledger, but only in the project folder of the chat that runs it"}
   },
   "does": "One chat the user talks to, which forwards work to the chat that owns it and relays questions back.",

@@ -1,8 +1,10 @@
-"""The coordinator's schedule step: add, pick, take, sent, start, done, decide, list, remove and the resume worker.
+"""The coordinator's schedule step: add, bounds, pick, take, sent, start, done, decide, list, remove and the resume
+worker.
 
 The mod runs `take --session <its chat> --json` every 30 seconds in the coordinator chat. It sends what take
 hands out with $.session.send, saves each result with `sent`, and shows the add dialog take names, whose answer
-comes back through `pick`. A chat that gets a job runs `start` and `done`. Every change is made under the
+comes back through `pick`. A job's own chat asks for a range with `bounds`, and one dialog shows every waiting
+range. A chat that gets a job runs `start` and `done`. Every change is made under the
 schedule lock, and the alarm lock is taken only inside it. The pure core is lib/hub/schedule.py.
 """
 import argparse
@@ -263,9 +265,11 @@ def alarms_set(fires, events, flags, now):
 
 
 def dialog(events):
+    """The dialog take names: a proposed job first, else one dialog for every waiting range, else None."""
     proposed = [event for event in events if event.get("proposed")]
     if not proposed:
-        return None
+        waiting = schedule.ranges_waiting(events)
+        return ranges_dialog(waiting) if waiting else None
     event = proposed[0]
     if schedule.is_paced(event):
         bounds, now = event["bounds"], clock.epoch()
@@ -401,6 +405,82 @@ def add(args):
     return 0
 
 
+def bounds_refusal(key, **values):
+    return refused(schedule.table_text("schedule_bounds_refusals", key, **values))
+
+
+def chat_name(session):
+    """The name of a chat in the listing, or "" when it has none. Read before the schedule lock, since the listing
+    may run a command."""
+    if not session:
+        return ""
+    return (sessions.row_for(sessions.listing(max_age=0) or [], session) or {}).get("name") or ""
+
+
+def bounds(args):
+    """A range that a job which already runs asks for. Only the job's own chat may propose it, and it is saved as
+    proposed_bounds, which changes nothing until the owner picks Add. A new range for a job whose range already
+    waits takes its place."""
+    pace, problem = pace_of(args)
+    if problem:
+        return refused(problem)
+    every, asked = pace
+    caller = own_session()
+    name = chat_name(caller)
+    with files.locked(schedule.LOCK):
+        event = schedule.read_event(args.event)
+        if not schedule.is_event(event):
+            return refused(f"hub's schedule has no job {files.one_line(args.event)}.")
+        if not caller or caller != event.get("session"):
+            return bounds_refusal("other_chat", job=event["id"])
+        if event.get("deadline"):
+            return bounds_refusal("deadline", job=event["id"])
+        if event.get("proposed"):
+            return bounds_refusal("proposed", job=event["id"])
+        waiting = schedule.ranges_waiting(schedule.read_events())
+        if event["id"] not in {other["id"] for other in waiting} and len(waiting) >= schedule.RANGES_WAITING:
+            return bounds_refusal("full", count=schedule.RANGES_WAITING)
+        proposer = schedule.clean_line(name or event["target"], schedule.TITLE_CELLS)  # the job's chat by default
+        proposal = dict(asked, every=every, proposer=proposer, at=clock.epoch())
+        schedule.write_event(dict(event, proposed_bounds=proposal))
+    print(schedule.say("schedule_bounds_proposed", event=event["id"]))
+    return 0
+
+
+def ranges_dialog(waiting):
+    """One dialog for every waiting range: a head for one or many, then one line per job with the chat that asked."""
+    head = schedule.table_text("schedule_confirm_bounds", "one") if len(waiting) == 1 else \
+        schedule.table_text("schedule_confirm_bounds", "many", count=len(waiting))
+    lines = [schedule.say("schedule_confirm_bounds_line", title=event["title"], target=event["target"],
+                          proposer=event["proposed_bounds"]["proposer"],
+                          every=schedule.gap_text(event["proposed_bounds"]["every"]),
+                          min=schedule.gap_text(event["proposed_bounds"]["min"]),
+                          max=schedule.gap_text(event["proposed_bounds"]["max"]),
+                          hours=schedule.hours_text(event["proposed_bounds"].get("hours"))) for event in waiting]
+    return {"id": schedule.ranges_id(waiting), "text": "\n".join([head, *lines]),
+            "buttons": [schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")]}
+
+
+def ranges_pick(dialog_id, label):
+    """The owner's answer in the dialog for the waiting ranges. Add applies every range at once, and Do not add keeps
+    every job as it is and clears the ranges. When the ranges changed after the dialog showed, either answer changes
+    nothing, and the next dialog shows them all."""
+    add_label, reject_label = schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")
+    with files.locked(schedule.LOCK):
+        waiting = schedule.ranges_waiting(schedule.read_events())
+        if not waiting:
+            return refused(f"hub's schedule has no proposed job {files.one_line(dialog_id)}.")
+        if label not in (add_label, reject_label):
+            return refused(f"The dialog has no button {label!r}.")
+        if dialog_id != schedule.ranges_id(waiting):
+            return bounds_refusal("changed")
+        now = clock.epoch()
+        for event in waiting:
+            kept = {key: value for key, value in event.items() if key != "proposed_bounds"}
+            schedule.write_event(schedule.range_added(event, now, ZONE) if label == add_label else kept)
+    return 0
+
+
 def pick(event_id, label):
     """The owner's answer in the add dialog, which the mod runs outside any tool call.
 
@@ -410,6 +490,8 @@ def pick(event_id, label):
     if files.in_tool_call():
         print(schedule.say("schedule_pick_refusal"), file=sys.stderr)
         return 1
+    if event_id.startswith(schedule.RANGES_PREFIX):
+        return ranges_pick(event_id, label)
     with files.locked(schedule.LOCK):
         event = schedule.read_event(event_id)
         if event is None or not event.get("proposed"):
@@ -653,6 +735,11 @@ def main(argv):
         command.add_argument(name, required=True)
     for name in ("--cron", "--every", "--min", "--max", "--hours", "--deadline"):
         command.add_argument(name)
+    command = verbs.add_parser("bounds")
+    command.add_argument("event")
+    for name in ("--every", "--min", "--max"):
+        command.add_argument(name, required=True)
+    command.add_argument("--hours")
     command = verbs.add_parser("take")
     command.add_argument("--session", required=True)
     command.add_argument("--json", action="store_true")
@@ -684,6 +771,7 @@ def main(argv):
         return 0
     actions = {
         "add": lambda: add(args),
+        "bounds": lambda: bounds(args),
         "pick": lambda: pick(args.event, args.label),
         "sent": lambda: sent(args.fire, args.attempt, args.result),
         "start": lambda: start(args.subject),

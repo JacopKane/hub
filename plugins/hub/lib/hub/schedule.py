@@ -7,7 +7,9 @@ take hands out and the alarms the records call for. The records live in <state>/
   last_slot, created}. A proposed job runs only after the owner picks Add. A self-paced job has an empty cron and
   also bounds {min, max, hours}, period, next_at, period_why, period_at, period_by (owner, chat or hub) and
   quiet_runs. Its chat picks each next gap inside the bounds at `done --next`, and only the owner's Add sets the
-  bounds. A job with bounds ignores its cron line, so a cron line kept there only serves an older hub.
+  bounds. A job with bounds ignores its cron line, so a cron line kept there only serves an older hub. A job that
+  already runs may hold proposed_bounds {every, min, max, hours, proposer, at}, a range its own chat asked for,
+  which changes nothing until the owner's Add.
 - fires.jsonl, one JSON line per change of one run of a job (a fire); the newest line per id wins. A fire id is
   <event id>-<slot as UTC %Y%m%d%H%M>.
 
@@ -15,6 +17,7 @@ Every change happens under the schedule lock (LOCK). The alarms lock is taken on
 other way. The step that runs the core is parts/coordinator/schedule_cli.py.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -44,6 +47,8 @@ DEADLINE_CELLS = 80  # the longest deadline, which the add dialog and the late n
 SHORTEST_GAP = 1800  # seconds; no self-paced job's gap or bounds may be shorter
 LONGEST_GAP = 60 * 86400  # seconds; nor longer, so one Add can not approve a job that runs away
 QUIET_RUNS = 3  # runs in a row with no gap picked, after which hub doubles the gap
+RANGES_WAITING = 6  # the most proposed ranges that wait at once, so one dialog shows them all
+RANGES_PREFIX = "bounds:"  # the id of the dialog for the waiting ranges starts with it
 WHY_CELLS = 120  # the longest reason for a gap, as list shows it
 HISTORY_LINE_CELLS = 120  # the longest done line a self-paced run text quotes from an earlier run
 HISTORY_RUNS = 3  # the earlier runs a self-paced run text quotes
@@ -467,6 +472,36 @@ def approved(event, now, zone=""):
     return dict(event, proposed=False, last_slot=now, period_by="owner", period_at=now,
                 next_at=next_time(now, event["period"], event["bounds"].get("hours"), zone),
                 period_why=table_text("schedule_period_reasons", "added"))
+
+
+def ranges_waiting(events):
+    """The jobs that already run and hold a range their chat proposed, in the order read_events gives."""
+    return [event for event in events if isinstance(event.get("proposed_bounds"), dict) and not event.get("proposed")]
+
+
+def ranges_id(waiting):
+    """The ranges that wait for the owner's Add, at most RANGES_WAITING, shown in one dialog. Its id is bounds: and
+    the first 6 hex of a digest over each job id and its range, so a range added or changed after the dialog showed
+    makes that dialog's answer change nothing."""
+    pairs = sorted([event["id"], event["proposed_bounds"]] for event in waiting)
+    digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode("utf-8")).hexdigest()
+    return RANGES_PREFIX + digest[:6]
+
+
+def range_added(event, now, zone=""):
+    """The job after the owner's Add of its proposed range. A self-paced job keeps its next time. A fixed job keeps
+    its cron line, which hub ignores while the job has bounds, and first runs at its next cron time."""
+    proposal = event["proposed_bounds"]
+    added = {key: value for key, value in event.items() if key != "proposed_bounds"}
+    added.update(bounds={"min": proposal["min"], "max": proposal["max"], "hours": proposal.get("hours")},
+                 period=proposal["every"], quiet_runs=0, period_by="owner", period_at=now)
+    if is_paced(event):
+        return dict(added, period_why=table_text("schedule_period_reasons", "added"))
+    try:
+        first = next_time_of(event, now, zone)
+    except ValueError:
+        first = next_time(now, proposal["every"], proposal.get("hours"), zone)
+    return dict(added, next_at=first, period_why=table_text("schedule_period_reasons", "converted"))
 
 
 def fire_id(event_id, slot):
