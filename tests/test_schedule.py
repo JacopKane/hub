@@ -1902,6 +1902,7 @@ def test_a_range_for_jobs_that_already_run_waits_for_the_owners_one_add_and_the_
         assert propose(garden, compost, "--every", "7d", "--min", "3d", "--max", "14d").returncode == 0
         weekly = take(home, hub.session)["dialog"]
         at(home, "2026-12-14T08:30:00Z")
+        assert listed_job(home, compost)["next"] == "Mon 21 Dec 09:00"
         home.step_from_mod("schedule", "pick", weekly["id"], "Add")
         assert job(home, compost)["next_at"] == utc("2026-12-14T08:00:00Z")
         [turn] = [send for send in take(home, hub.session)["sends"] if send["fire"].startswith(compost)]

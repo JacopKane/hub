@@ -490,7 +490,8 @@ def ranges_id(waiting):
 
 def range_added(event, now, zone=""):
     """The job after the owner's Add of its proposed range. A self-paced job keeps its next time. A fixed job keeps
-    its cron line, which hub ignores while the job has bounds, and first runs at its next cron time."""
+    its cron line, which hub ignores while the job has bounds. Its first run is the next cron time after its last
+    run, so a time missed before the Add runs at once."""
     proposal = event["proposed_bounds"]
     added = {key: value for key, value in event.items() if key != "proposed_bounds"}
     added.update(bounds={"min": proposal["min"], "max": proposal["max"], "hours": proposal.get("hours")},
@@ -498,7 +499,7 @@ def range_added(event, now, zone=""):
     if is_paced(event):
         return dict(added, period_why=table_text("schedule_period_reasons", "added"))
     try:
-        first = next_time_of(event, now, zone)
+        first = next_slots(parse_cron(event["cron"]), event.get("last_slot") or now, 1, zone)[0]
     except ValueError:
         first = next_time(now, proposal["every"], proposal.get("hours"), zone)
     return dict(added, next_at=first, period_why=table_text("schedule_period_reasons", "converted"))
@@ -732,7 +733,7 @@ def next_time_of(event, now, zone=""):
     """The job's next run: next_at for a self-paced job, else its next cron slot. Raises ValueError."""
     if is_paced(event):
         return event.get("next_at")
-    return next_slots(parse_cron(event["cron"]), event.get("last_slot") or now, 1, zone)[0]
+    return next_slots(parse_cron(event["cron"]), max(now, event.get("last_slot") or now), 1, zone)[0]
 
 
 def next_run(events, now, zone=""):
