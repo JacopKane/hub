@@ -73,7 +73,7 @@ TABLES = {
     "schedule_bounds_refusals.md": {"floor": ["shortest", "longest", "period"], "order": ["min", "max"],
                                     "start": ["every", "min", "max"], "hours": ["hours"], "deadline": ["job"],
                                     "proposed": ["job"], "both": [], "every_deadline": [], "full": ["count"],
-                                    "changed": []},
+                                    "changed": [], "range_needed": [], "range_with_cron": []},
     "schedule_period_reasons.md": {"added": [], "converted": [], "quiet": ["runs"], "longest": ["runs"]},
     "schedule_confirm_bounds.md": {"one": [], "many": ["count"]},
     "schedule_band_paced.md": {"one": ["title", "target", "next", "every", "why"],
@@ -264,7 +264,8 @@ def test_the_owner_sees_each_range_and_who_asked_for_it_before_one_add_covers_th
         assert new == ("A chat asks hub to schedule the job Read the garden sensors in the chat GARDEN. It runs every "
                        "3h at first, next at Thu 17 Dec 11:00. After each run, that chat picks the next gap from what "
                        "the run found, between 2h and 24h. The job runs only from 08:00 to 20:00. Any later change "
-                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: Read the garden sensors and report new readings.")
+                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: "
+                       "Read the garden sensors and report new readings.")
     with and_("each batch line names its job, the chat it runs in and the chat that asked for it"):
         assert lines == ["Water plan in GARDEN, asked by GARDEN. It starts with a gap of 8h, stays between 2h and 24h, "
                          "and runs only from 08:00 to 20:00.",
