@@ -142,10 +142,11 @@ OTHER_SESSION = re.compile(r"Claude session|Remote Control|cloud session")
 # "pick" in it.
 QUOTING = re.compile(r"\\\n|['\"\\]")  # what the shell takes out of a word, as in the setup guard
 SCHEDULE_PICK = re.compile(r"schedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:pick\b|\$)")
-SCHEDULE_ADD = re.compile(r"schedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:add\b|\$)")
-# The add verb anywhere in the call, so a first word in a variable can not hide a proposal. It is lowercase
-# only, since the pick step's answer is "Add".
-ADD_WORD = re.compile(r"\badd\b")
+SCHEDULE_ADD = re.compile(r"schedule(?:_cli\.py)?(?:\s*,\s*|\s+)(?:(?:add|bounds)\b|\$)")
+# The add or range verb anywhere in the call, so a first word in a variable can not hide a proposal. It is
+# lowercase only, since the pick step's answer is "Add". A range dialog's id starts with the range verb, so a pick
+# of it counts too.
+ADD_WORD = re.compile(r"\b(?:add|bounds)\b")
 SCHEDULE_SCRIPT = "schedule_cli"  # a call that names the script and picks may propose through it
 OWNER_TYPES = ["worker", "builder", "general-purpose", "claude"]  # the option's default
 COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
@@ -511,9 +512,10 @@ def resume_first(hook_input, flags, answer):
 
 
 def may_add_a_job(command):
-    """Whether the call holds the words of the pick step while it could add a job: a proposed job waits for the
-    owner's answer, or the same call could propose one, which a call with the add verb anywhere counts as. With no
-    such job the step changes nothing. A failed read of the jobs counts as a waiting job."""
+    """Whether the call holds the words of the pick step while it could add a job or a range: a proposed job or
+    range waits for the owner's answer, or the same call could propose one, which a call with the add or range verb
+    anywhere counts as. With neither waiting the step changes nothing. A failed read of the jobs counts as a waiting
+    job."""
     if "pick" not in command:
         return False
     plain = QUOTING.sub("", command)
@@ -522,7 +524,7 @@ def may_add_a_job(command):
     if SCHEDULE_ADD.search(plain) or ADD_WORD.search(plain) or SCHEDULE_SCRIPT in plain:
         return True
     try:
-        return any(event.get("proposed") for event in schedule.read_events())
+        return any(event.get("proposed") or event.get("proposed_bounds") for event in schedule.read_events())
     except Exception:  # noqa: BLE001, the guard stays strict when it can not tell
         return True
 

@@ -66,6 +66,7 @@ ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
 ANSWER_LATER = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_later.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
+SCHEDULE_RANGE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_bounds_waits.md")
 ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
 COORDINATOR_FLAG = "coordinator.name"
 SCHEDULE_FLAG = "coordinator.schedule"
@@ -628,8 +629,8 @@ def part_text(path):
 # what else waits on the user, the proposed jobs and the blocked alarms
 
 def schedule_rows(flags=None):
-    """The jobs a chat proposed that wait for the user's Add or Skip in the coordinator's dialog, as read-only
-    waiting rows, oldest first. Each one names the job by its title and the chat it would run in.
+    """The jobs and ranges a chat proposed that wait for the user's Add or Skip in the coordinator's dialog, as
+    read-only waiting rows, oldest first. Each one names the job by its title and the chat it would run in.
 
     Only that click ends such a row, so no `board task` verb changes it. None show while the schedule is off,
     because then no dialog could end them. A broken job file is left out, as the schedule itself leaves it out,
@@ -646,11 +647,16 @@ def schedule_rows(flags=None):
         return []
     rows = []
     for event in events:
-        if event.get("proposed") is not True:
+        proposed_range = event.get("proposed_bounds")
+        if event.get("proposed") is True:
+            text, asked = SCHEDULE_WAITS, event.get("created")
+        elif isinstance(proposed_range, dict):
+            text, asked = SCHEDULE_RANGE_WAITS, proposed_range.get("at")
+        else:
             continue
         title = clean(event["title"])
-        created = {key: event["created"] for key in ("time", "asked") if is_number(event.get("created"))}
-        rows.append({"text": part_text(SCHEDULE_WAITS).format(job=title), "name": title, "state": "needs_you",
+        created = {key: asked for key in ("time", "asked") if is_number(asked)}
+        rows.append({"text": part_text(text).format(job=title), "name": title, "state": "needs_you",
                      "from": "schedule", "job": event["id"], "chat": clean(event["target"], 80, NAME_CELLS),
                      **created})
     return rows

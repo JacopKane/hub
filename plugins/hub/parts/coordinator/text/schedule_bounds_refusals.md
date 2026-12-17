@@ -10,3 +10,4 @@ full={count} ranges already wait for the owner's Add, so this one was not saved.
 changed=The ranges changed after the dialog showed, so nothing was added. The next dialog shows them all.
 range_needed=A job with --every also needs --min and --max, so nothing was saved.
 range_with_cron=--min, --max and --hours go only with --every, so nothing was saved.
+other_chat=Only the chat the job {job} runs in may propose its range, so nothing was saved.
