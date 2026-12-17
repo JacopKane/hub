@@ -732,7 +732,7 @@ def next_time_of(event, now, zone=""):
     """The job's next run: next_at for a self-paced job, else its next cron slot. Raises ValueError."""
     if is_paced(event):
         return event.get("next_at")
-    return next_slots(parse_cron(event["cron"]), max(now, event.get("last_slot") or now), 1, zone)[0]
+    return next_slots(parse_cron(event["cron"]), event.get("last_slot") or now, 1, zone)[0]
 
 
 def next_run(events, now, zone=""):

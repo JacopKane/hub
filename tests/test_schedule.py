@@ -1866,6 +1866,46 @@ def test_a_range_for_jobs_that_already_run_waits_for_the_owners_one_add_and_the_
         assert job(home, water)["bounds"] == converted["bounds"] and "proposed_bounds" not in job(home, water)
         assert board_waits(home) == []
         assert take(home, hub.session)["dialog"] is None
+    with and_("Do not add with two ranges waiting keeps both jobs as they are and clears the set"):
+        keys = ("bounds", "period", "next_at", "cron")
+        before = {event_id: {key: job(home, event_id).get(key) for key in keys} for event_id in (rain, pond)}
+        for event_id in (rain, pond):
+            assert propose(garden, event_id, "--every", "12h", "--min", "6h", "--max", "5d").returncode == 0
+        pair = take(home, hub.session)["dialog"]
+        assert pair["text"].startswith("Chats ask hub to let 2 scheduled jobs set their own pace.")
+        home.step_from_mod("schedule", "pick", pair["id"], "Do not add")
+        for event_id in (rain, pond):
+            assert {key: job(home, event_id).get(key) for key in keys} == before[event_id]
+            assert "proposed_bounds" not in job(home, event_id)
+        assert board_waits(home) == [] and take(home, hub.session)["dialog"] is None
+    with and_("a chat that proposes while six ranges wait is refused, unless it replaces its own waiting range"):
+        for event_id in (water, sensors, rain, pond, vents):
+            assert propose(garden, event_id, "--every", "1d", "--min", "12h", "--max", "3d").returncode == 0
+        assert propose(shop, shed, "--every", "7d", "--min", "3d", "--max", "14d").returncode == 0
+        refused_seventh = propose(garden, hedge, "--every", "7d", "--min", "3d", "--max", "14d")
+        assert refused_seventh.returncode == 1
+        assert "6 ranges already wait for the owner's Add, so this one was not saved." in refused_seventh.stderr
+        assert "proposed_bounds" not in job(home, hedge)
+        replaced = propose(garden, water, "--every", "12h", "--min", "4h", "--max", "2d")
+        assert replaced.returncode == 0, replaced.stderr
+        full_set = take(home, hub.session)["dialog"]
+        assert full_set["text"].startswith("Chats ask hub to let 6 scheduled jobs set their own pace.")
+        assert ("Water plan in GARDEN, asked by GARDEN. It starts with a gap of 12h, stays between 4h and 2d, and "
+                "runs at any hour.") in full_set["text"].split("\n")
+        assert "a gap of 1d, stays between 12h and 3d" not in "\n".join(
+            line for line in full_set["text"].split("\n") if line.startswith("Water plan"))
+        home.step_from_mod("schedule", "pick", full_set["id"], "Do not add")
+        assert board_waits(home) == []
+    with and_("a weekly job whose cron time passes between its last run and the owner's Add gets that missed time "
+              "as its first run, not one a week later"):
+        compost = added(home, hub, "Compost turn", "GARDEN", "0 9 * * 1", "Turn the compost.")
+        assert propose(garden, compost, "--every", "7d", "--min", "3d", "--max", "14d").returncode == 0
+        weekly = take(home, hub.session)["dialog"]
+        at(home, "2026-12-14T08:30:00Z")
+        home.step_from_mod("schedule", "pick", weekly["id"], "Add")
+        assert job(home, compost)["next_at"] == utc("2026-12-14T08:00:00Z")
+        [turn] = [send for send in take(home, hub.session)["sends"] if send["fire"].startswith(compost)]
+        assert turn["fire"] == f"{compost}-202612140800"
 
 
 def test_a_job_the_owner_could_not_read_whole_in_the_dialog_is_never_proposed(home, chats):
