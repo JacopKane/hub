@@ -1,1 +1,2 @@
-Chats ask hub to let {count} scheduled jobs set their own pace. After each run, the job's chat picks the next gap from what the run found, inside the range below. Add them all? Do not add keeps every job as it is.
+one=A chat asks hub to let this scheduled job set its own pace. After each run, the job's chat picks the next gap from what the run found, inside its range. Any later change to its range or hours needs a new Add. Add it? Do not add keeps the job as it is.
+many=Chats ask hub to let {count} scheduled jobs set their own pace. After each run, a job's chat picks the next gap from what the run found, inside that job's range. Any later change to a range or its hours needs a new Add. Add them all? Do not add keeps every job as it is.

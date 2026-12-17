@@ -55,7 +55,6 @@ PLACEHOLDERS = {
     "schedule_waits.md": ["job"],
     # A job that sets its own pace inside a range the owner adds once. Nothing reads these yet.
     "schedule_confirm_adaptive.md": ["title", "target", "every", "next", "min", "max", "hours", "work"],
-    "schedule_confirm_bounds.md": ["count"],
     "schedule_confirm_bounds_line.md": ["title", "target", "proposer", "every", "min", "max", "hours"],
     "schedule_work_adaptive.md": ["fire", "title", "attempt", "fire", "every", "min", "max", "hours", "history",
                                   "fire", "runs", "max", "work"],
@@ -76,6 +75,7 @@ TABLES = {
                                     "proposed": ["job"], "both": [], "every_deadline": [], "full": ["count"],
                                     "changed": []},
     "schedule_period_reasons.md": {"added": [], "converted": [], "quiet": ["runs"], "longest": ["runs"]},
+    "schedule_confirm_bounds.md": {"one": [], "many": ["count"]},
     "schedule_band_paced.md": {"one": ["title", "target", "next", "every", "why"],
                                "many": ["count", "title", "target", "next", "every", "why"]},
 }
@@ -242,8 +242,8 @@ def test_a_self_paced_run_shows_its_range_and_past_runs_as_data_and_asks_its_cha
         assert done in work and work.index("close the browser tabs you opened for it") < work.index(done)
     with and_("it says where the next run lands, how to keep the gap, and that silence slows the job to the most"):
         assert "or at the start of the hours when that falls outside them." in work
-        assert "To keep the gap, leave out --next and --why. After 3 such runs in a row, hub doubles the gap, up to " \
-               "24h." in work
+        assert "To keep the gap, give it again with a reason. Without --next and --why it stays for now, and after 3 " \
+               "such runs in a row hub doubles it, up to 24h." in work
     with when("the first run has no history yet"):
         first = fill("schedule_work_adaptive.md", history=row("schedule_work_history.md", "none"))
     with then("it says so in place of the list"):
@@ -258,12 +258,13 @@ def test_the_owner_sees_each_range_and_who_asked_for_it_before_one_add_covers_th
                       every="8h", min="2h", max="24h", hours=row("schedule_hours.md", "window")),
                  fill("schedule_confirm_bounds_line.md", title="Seed order", target="SHOP", proposer="PLANNER",
                       every="7d", min="3d", max="14d", hours=row("schedule_hours.md", "any"))]
-        batch = fill("schedule_confirm_bounds.md")
+        batch = row("schedule_confirm_bounds.md", "many", count=2)
+        single = row("schedule_confirm_bounds.md", "one")
     with then("the add dialog names the job, the chat, the first gap and time, the range and the hours, then asks"):
         assert new == ("A chat asks hub to schedule the job Read the garden sensors in the chat GARDEN. It runs every "
                        "3h at first, next at Thu 17 Dec 11:00. After each run, that chat picks the next gap from what "
-                       "the run found, between 2h and 24h. The job runs only from 08:00 to 20:00. Add it to the "
-                       "schedule? The work it sends: Read the garden sensors and report new readings.")
+                       "the run found, between 2h and 24h. The job runs only from 08:00 to 20:00. Any later change "
+                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: Read the garden sensors and report new readings.")
     with and_("each batch line names its job, the chat it runs in and the chat that asked for it"):
         assert lines == ["Water plan in GARDEN, asked by GARDEN. It starts with a gap of 8h, stays between 2h and 24h, "
                          "and runs only from 08:00 to 20:00.",
@@ -271,7 +272,11 @@ def test_the_owner_sees_each_range_and_who_asked_for_it_before_one_add_covers_th
                          "and runs at any hour."]
     with and_("the batch asks once for all of them, and its reject button keeps the jobs"):
         assert batch.startswith("Chats ask hub to let 2 scheduled jobs set their own pace.")
-        assert batch.endswith("Add them all? Do not add keeps every job as it is.")
+        assert batch.endswith("Any later change to a range or its hours needs a new Add. Add them all? Do not add "
+                              "keeps every job as it is.")
+        assert "that job's range" in batch and "the range below" not in batch
+        assert single.startswith("A chat asks hub to let this scheduled job set its own pace.")
+        assert single.endswith("needs a new Add. Add it? Do not add keeps the job as it is.")
         assert fill("schedule_confirm_reject.md") == "Do not add"
     with and_("a proposed range changes nothing until the Add, and it waits on the board like a proposed job"):
         assert fill("schedule_bounds_proposed.md").endswith("It applies only after the owner picks Add in the dialog "
