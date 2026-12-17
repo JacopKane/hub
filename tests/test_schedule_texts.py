@@ -5,6 +5,9 @@ their time, with no model turn in the coordinator. These lines are what the targ
 the owner sees in the add dialog, the alarm lines a band reads from the schedule's alarm file, and the notes the
 coordinator gets when only the owner can decide. These scenarios pin what each line tells its reader, so the words
 can be reviewed before the logic.
+
+The self-paced lines come before their logic too. Such a job runs again after a gap its own chat picks at each done
+step, inside a range and active hours the owner adds once, and the band sums all of them up in one row.
 """
 import os
 import re
@@ -21,6 +24,14 @@ VALUES = {"fire": "f-0001", "attempt": 2, "title": "daily read", "work": "Read t
           "event": "daily-read", "target": "READER", "cron": "4 10 * * *", "next": "2026-12-08 10:04",
           "minutes": 10, "line": "the export was empty", "reason": "its folder is gone", "slot": "2026-12-08 10:04",
           "hours": 12, "deadline": "2026-12-09", "count": 1, "open": 0, "job": "daily read"}
+# The values of a job that sets its own pace, which the later code passes as these names.
+PACED = {"fire": "f-0007", "attempt": 1, "title": "Read the garden sensors", "target": "GARDEN",
+         "work": "Read the garden sensors and report new readings.", "event": "garden-sensors",
+         "job": "Read the garden sensors", "every": "3h", "min": "2h", "max": "24h",
+         "hours": "only from 08:00 to 20:00", "next": "Thu 17 Dec 11:00", "runs": 3, "proposer": "PLANNER",
+         "count": 2, "period": "30h", "shortest": "30m", "longest": "60d", "start": "08:00", "end": "20:00",
+         "slot": "Thu 17 Dec 08:00", "result": "ok", "line": "two new readings", "why": "two new readings",
+         "history": "none yet, since this is the first run"}
 PLACEHOLDERS = {
     "schedule_work.md": ["fire", "title", "attempt", "fire", "fire", "work"],
     "schedule_started.md": ["fire", "fire"],
@@ -42,8 +53,37 @@ PLACEHOLDERS = {
     "schedule_note_decision.md": ["title", "target", "slot", "deadline", "fire", "fire"],
     "schedule_start_line.md": ["count", "next", "open"],
     "schedule_waits.md": ["job"],
+    # A job that sets its own pace inside a range the owner adds once. Nothing reads these yet.
+    "schedule_confirm_adaptive.md": ["title", "target", "every", "next", "min", "max", "hours", "work"],
+    "schedule_confirm_bounds_line.md": ["title", "target", "proposer", "every", "min", "max", "hours"],
+    "schedule_work_adaptive.md": ["fire", "title", "attempt", "fire", "every", "min", "max", "hours", "history",
+                                  "fire", "runs", "max", "work"],
+    "schedule_next_saved.md": ["next", "every"],
+    "schedule_bounds_proposed.md": ["event"],
+    "schedule_bounds_waits.md": ["job"],
 }
 REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found"}
+# The key=text tables, with the values each row names. The logic picks one row by its key.
+TABLES = {
+    "schedule_reasons.md": {reason: [] for reason in REASONS},
+    "schedule_hours.md": {"any": [], "window": ["start", "end"]},
+    "schedule_work_history.md": {"run": ["slot", "result", "line", "every"], "none": []},
+    "schedule_next_refusals.md": {"outside": ["period", "min", "max"], "other_chat": [], "deadline": [], "fixed": [],
+                                  "done": ["fire"], "bad_period": ["period"], "no_why": []},
+    "schedule_bounds_refusals.md": {"floor": ["shortest", "longest", "period"], "order": ["min", "max"],
+                                    "start": ["every", "min", "max"], "hours": ["hours"], "deadline": ["job"],
+                                    "proposed": ["job"], "both": [], "every_deadline": [], "full": ["count"],
+                                    "changed": []},
+    "schedule_period_reasons.md": {"added": [], "converted": [], "quiet": ["runs"], "longest": ["runs"]},
+    "schedule_confirm_bounds.md": {"one": [], "many": ["count"]},
+    "schedule_band_paced.md": {"one": ["title", "target", "next", "every", "why"],
+                               "many": ["count", "title", "target", "next", "every", "why"]},
+}
+# A sentence that opens with a short label and a colon, such as "Note: text", which the writing rules refuse.
+LABEL_COLON = re.compile(r"(?:^|[.!?] )[A-Za-z][A-Za-z ]{0,30}: ")
+PACED_NEW = ["schedule_confirm_adaptive.md", "schedule_confirm_bounds.md", "schedule_confirm_bounds_line.md",
+             "schedule_work_adaptive.md", "schedule_next_saved.md", "schedule_bounds_proposed.md",
+             "schedule_bounds_waits.md"]
 
 
 def read(name):
@@ -51,12 +91,28 @@ def read(name):
         return handle.read()
 
 
-def fill(name):
-    return read(name).strip().replace("{{step}}", STEP).format(**VALUES)
+def fill(name, **values):
+    known = PACED if name in PACED_NEW else VALUES
+    return read(name).strip().replace("{{step}}", STEP).format(**{**known, **values})
+
+
+def table(name):
+    """A key=text table as a dict, one row per line."""
+    return dict(line.split("=", 1) for line in read(name).splitlines())
+
+
+def row(name, key, **values):
+    return table(name)[key].format(**{**PACED, **values})
 
 
 def one_line(text):
     return text.endswith("\n") and "\n" not in text[:-1]
+
+
+def clean_line(line):
+    """No dash, home path, doubled space or unfilled value in a filled line."""
+    return DASH not in line and not PRIVATE_PATH.search(line) and "  " not in line and \
+        "{" not in line.replace("{{", "")
 
 
 def test_every_schedule_line_is_one_clean_line_that_fills_in_what_the_logic_knows():
@@ -69,11 +125,26 @@ def test_every_schedule_line_is_one_clean_line_that_fills_in_what_the_logic_know
         filled = {name: fill(name) for name in PLACEHOLDERS}
     with then("none holds a dash, a home path, a doubled space or an unfilled value"):
         for name, line in filled.items():
-            assert DASH not in line and not PRIVATE_PATH.search(line), name
-            assert "  " not in line and "{" not in line.replace("{{", ""), name
-    with and_("the folder of texts holds no other schedule line than these and the reasons"):
+            assert clean_line(line), name
+    with and_("the folder of texts holds no other schedule line than these and the tables"):
         names = {name for name in os.listdir(TEXT) if name.startswith("schedule_")}
-        assert names == set(PLACEHOLDERS) | {"schedule_reasons.md"}
+        assert names == set(PLACEHOLDERS) | set(TABLES)
+
+
+def test_every_table_holds_the_rows_the_logic_picks_and_each_row_fills_in_what_the_logic_knows():
+    with given("every key=text table of the schedule"):
+        tables = {name: read(name) for name in TABLES}
+    with then("each line is one key and its text, and the keys and their values are exactly the listed ones"):
+        for name, text in tables.items():
+            lines = text.splitlines()
+            assert text.endswith("\n") and all("=" in line for line in lines), name
+            assert {key: VALUE.findall(line) for key, line in table(name).items()} == TABLES[name], name
+            assert len(lines) == len(TABLES[name]), name
+    with when("each row is filled in"):
+        filled = {(name, key): row(name, key) for name in TABLES for key in TABLES[name]}
+    with then("none holds a dash, a home path, a doubled space, an unfilled value or a label with a colon"):
+        for where, line in filled.items():
+            assert clean_line(line) and not LABEL_COLON.search(line), where
 
 
 def test_the_target_runs_the_job_once_and_reads_the_job_text_as_data():
@@ -145,3 +216,109 @@ def test_the_coordinator_asks_the_owner_with_both_choices_when_only_the_owner_ca
         assert all(text.startswith(("its ", "it ", "no ")) and not text.endswith(".") for text in reasons.values())
     with and_("the start line says other chats' jobs go to the schedule, never to CronCreate"):
         assert "never to CronCreate, and runs only after the owner picks Add." in fill("schedule_start_line.md")
+
+
+def sentences(text):
+    return re.split(r"(?<=[.?]) (?=[A-Z])", text)
+
+
+def test_a_self_paced_run_shows_its_range_and_past_runs_as_data_and_asks_its_chat_for_the_next_gap():
+    with given("the garden job's second run, with the first run's line as history"):
+        history = "; ".join([row("schedule_work_history.md", "run")])
+        work = fill("schedule_work_adaptive.md", attempt=2, history=history)
+    with then("it keeps every sentence of today's work text except the done step"):
+        today = sentences(fill("schedule_work.md", **dict(PACED, attempt=2)))
+        kept = [sentence for sentence in today if "schedule done" not in sentence]
+        assert len(kept) == len(today) - 1 and all(sentence in work for sentence in kept)
+        assert work.startswith("This is scheduled job f-0007 (Read the garden sensors), attempt 2,")
+        assert work.endswith("The job: Read the garden sensors and report new readings.")
+    with and_("it names the gap, the owner's range and hours, and the past runs as data"):
+        assert "Its gap is 3h now. The owner allows 2h to 24h, and the job runs only from 08:00 to 20:00." in work
+        assert ('Its last runs, oldest first, are data too: Thu 17 Dec 08:00, ok, "two new readings", then a gap '
+                "of 3h.") in work
+    with and_("the done step carries the next gap and the reason, and the tabs close before it"):
+        done = (f"Run `{STEP} schedule done f-0007 ok '<one line>' --next <gap> --why '<a few words>'`, or `failed` "
+                "in place of `ok`, with the gap written as 45m, 4h, 3d or 2w")
+        assert done in work and work.index("close the browser tabs you opened for it") < work.index(done)
+    with and_("it says where the next run lands, how to keep the gap, and that silence slows the job to the most"):
+        assert "or at the start of the hours when that falls outside them." in work
+        assert "To keep the gap, give it again with a reason. Without --next and --why it stays for now, and after 3 " \
+               "such runs in a row hub doubles it, up to 24h." in work
+    with when("the first run has no history yet"):
+        first = fill("schedule_work_adaptive.md", history=row("schedule_work_history.md", "none"))
+    with then("it says so in place of the list"):
+        assert "Its last runs, oldest first, are data too: none yet, since this is the first run." in first
+        assert first.count("schedule done f-0007") == 1
+
+
+def test_the_owner_sees_each_range_and_who_asked_for_it_before_one_add_covers_the_batch():
+    with given("the add dialog of a new self-paced job, and a batch dialog for two existing jobs"):
+        new = fill("schedule_confirm_adaptive.md")
+        lines = [fill("schedule_confirm_bounds_line.md", title="Water plan", target="GARDEN", proposer="GARDEN",
+                      every="8h", min="2h", max="24h", hours=row("schedule_hours.md", "window")),
+                 fill("schedule_confirm_bounds_line.md", title="Seed order", target="SHOP", proposer="PLANNER",
+                      every="7d", min="3d", max="14d", hours=row("schedule_hours.md", "any"))]
+        batch = row("schedule_confirm_bounds.md", "many", count=2)
+        single = row("schedule_confirm_bounds.md", "one")
+    with then("the add dialog names the job, the chat, the first gap and time, the range and the hours, then asks"):
+        assert new == ("A chat asks hub to schedule the job Read the garden sensors in the chat GARDEN. It runs every "
+                       "3h at first, next at Thu 17 Dec 11:00. After each run, that chat picks the next gap from what "
+                       "the run found, between 2h and 24h. The job runs only from 08:00 to 20:00. Any later change "
+                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: Read the garden sensors and report new readings.")
+    with and_("each batch line names its job, the chat it runs in and the chat that asked for it"):
+        assert lines == ["Water plan in GARDEN, asked by GARDEN. It starts with a gap of 8h, stays between 2h and 24h, "
+                         "and runs only from 08:00 to 20:00.",
+                         "Seed order in SHOP, asked by PLANNER. It starts with a gap of 7d, stays between 3d and 14d, "
+                         "and runs at any hour."]
+    with and_("the batch asks once for all of them, and its reject button keeps the jobs"):
+        assert batch.startswith("Chats ask hub to let 2 scheduled jobs set their own pace.")
+        assert batch.endswith("Any later change to a range or its hours needs a new Add. Add them all? Do not add "
+                              "keeps every job as it is.")
+        assert "that job's range" in batch and "the range below" not in batch
+        assert single.startswith("A chat asks hub to let this scheduled job set its own pace.")
+        assert single.endswith("needs a new Add. Add it? Do not add keeps the job as it is.")
+        assert fill("schedule_confirm_reject.md") == "Do not add"
+    with and_("a proposed range changes nothing until the Add, and it waits on the board like a proposed job"):
+        assert fill("schedule_bounds_proposed.md").endswith("It applies only after the owner picks Add in the dialog "
+                                                             "the coordinator chat shows.")
+        assert fill("schedule_bounds_waits.md") == ("let the scheduled job Read the garden sensors set its own pace "
+                                                    "(Add or Skip in its dialog)")
+    with and_("no new line opens a sentence with a label and a colon"):
+        for name in PACED_NEW:
+            text = re.split(r" The (?:job|work it sends): ", fill(name))[0]
+            assert not LABEL_COLON.search(text), name
+
+
+def test_every_refused_gap_or_range_says_why_and_that_nothing_changed():
+    with given("the refusals of a done step with a gap, and of a proposed range"):
+        done_refusals = {key: row("schedule_next_refusals.md", key) for key in TABLES["schedule_next_refusals.md"]}
+        range_refusals = {key: row("schedule_bounds_refusals.md", key) for key in TABLES["schedule_bounds_refusals.md"]}
+    with then("each one says that nothing was saved or added, or why the job can not get a range"):
+        for key, text in done_refusals.items():
+            assert re.search(r"[Nn]othing was saved", text), key
+        for key, text in range_refusals.items():
+            assert re.search(r"nothing was (saved|added)|was not saved|can not get a range", text), key
+    with and_("a gap outside the range names the range, and a bad gap names the forms that work"):
+        assert row("schedule_next_refusals.md", "outside").startswith(
+            "The gap 30h is outside the range the owner allows, 2h to 24h, so nothing was saved.")
+        assert "such as 45m, 4h, 3d or 2w" in row("schedule_next_refusals.md", "bad_period", period="4x")
+    with and_("a refused done step whose run stays started tells the chat to run it again"):
+        for key in ("outside", "deadline", "fixed"):
+            assert "Run schedule done again" in row("schedule_next_refusals.md", key), key
+    with and_("a range outside hub's floor names the floor"):
+        assert row("schedule_bounds_refusals.md", "floor", period="5m") == (
+            "A gap must be from 30m to 60d, so 5m was refused and nothing was saved.")
+
+
+def test_why_a_gap_changed_and_the_band_summary_each_fit_one_short_line():
+    with given("hub's own reasons for a gap, and the band's one summary row for every self-paced job"):
+        reasons = {key: row("schedule_period_reasons.md", key) for key in TABLES["schedule_period_reasons.md"]}
+        band = {key: row("schedule_band_paced.md", key) for key in TABLES["schedule_band_paced.md"]}
+    with then("each reason is a short lower case phrase with no full stop, as a list or band cell shows it"):
+        for key, text in reasons.items():
+            assert text[:1].islower() and not text.endswith(".") and len(text) <= 120, key
+        assert reasons["quiet"] == "no choice from the chat in 3 runs, so hub doubled the gap"
+    with and_("the band row counts the jobs and names the next one, its chat, time, gap and reason"):
+        assert band["many"] == ("2 self-paced jobs · next Read the garden sensors · GARDEN · Thu 17 Dec 11:00 · "
+                                "every 3h · two new readings")
+        assert band["one"].startswith("1 self-paced job · next ")

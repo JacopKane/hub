@@ -1,0 +1,10 @@
+floor=A gap must be from {shortest} to {longest}, so {period} was refused and nothing was saved.
+order=The shortest gap {min} is longer than the longest gap {max}, so nothing was saved.
+start=The first gap {every} is outside the range {min} to {max}, so nothing was saved.
+hours=Active hours must start and end on the same day, such as 08:00-20:00, so {hours} was refused and nothing was saved.
+deadline=The job {job} has a deadline, so its times stay fixed and it can not get a range.
+proposed=The job {job} still waits for the owner's Add, so it can not get a range yet.
+both=A job needs either --cron or --every, not both, so nothing was saved.
+every_deadline=A job with --every can not have a --deadline, so nothing was saved.
+full={count} ranges already wait for the owner's Add, so this one was not saved. Propose it again after the owner answers.
+changed=The ranges changed after the dialog showed, so nothing was added. The next dialog shows them all.
