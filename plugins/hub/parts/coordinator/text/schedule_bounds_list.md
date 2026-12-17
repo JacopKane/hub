@@ -1,0 +1,1 @@
+{min} to {max}, {hours}

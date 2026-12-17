@@ -204,7 +204,8 @@ def hours_text(hours):
 
 
 def bounds_text(bounds):
-    return f"{gap_text(bounds['min'])} to {gap_text(bounds['max'])}, {hours_text(bounds.get('hours'))}"
+    return say("schedule_bounds_list", min=gap_text(bounds["min"]), max=gap_text(bounds["max"]),
+               hours=hours_text(bounds.get("hours")))
 
 
 def pace_problem(every, shortest, longest):
@@ -262,14 +263,14 @@ def next_time(start, period, hours, zone=""):
 
 def history_text(event, fires, zone=""):
     """The job's last HISTORY_RUNS done runs, oldest first, each with its cleaned and cut line and the gap set after
-    it, for its run text."""
+    it, for its run text. A line's double quotes turn single, so it can not end hub's quotes around it."""
     runs = sorted((fire for fire in fires.values() if fire["event"] == event["id"] and fire["state"] == "done"),
                   key=lambda fire: fire["slot"])[-HISTORY_RUNS:]
     if not runs:
         return table_text("schedule_work_history", "none")
     return "; ".join(table_text("schedule_work_history", "run", slot=slot_text(fire["slot"], zone),
                                 result=fire.get("result") or "ok",
-                                line=clean_line(fire.get("line"), HISTORY_LINE_CELLS),
+                                line=files.in_quotes(clean_line(fire.get("line"), HISTORY_LINE_CELLS)),
                                 every=gap_text(fire.get("every") or event["period"])) for fire in runs)
 
 
@@ -287,7 +288,8 @@ def picked_gap(event, gap, why, now, zone=""):
 def quiet_fallback(event, now, zone=""):
     """The job after a run that reached done with no gap picked.
 
-    quiet_runs counts the runs in a row that reached done without --next, failed ones too. A done --next sets it to
+    quiet_runs counts the runs in a row that their own chat ended without --next, failed ones too. A plain done from
+    any other chat ends the run but is not counted here, so it can not push the gap out. A done --next sets it to
     0, and a run that never reaches done neither counts nor resets it. At QUIET_RUNS hub doubles the gap, up to the
     longest, counts the next run from now, and starts the count again. When the gap already is the longest, hub
     only says so and starts the count again."""

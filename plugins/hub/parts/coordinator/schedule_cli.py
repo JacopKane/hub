@@ -470,14 +470,16 @@ def next_refusal(key, **values):
 
 def ended(fire, event, result, line, gap, why, caller, now):
     """(exit code, lines, the fire, the job) for a run's done step. A self-paced job's chat may pick the next gap
-    with gap and why, and a run that ends without them counts as quiet. A refused pick returns no records, so
-    nothing is saved, the run stays started and the chat runs done again."""
+    with gap and why. A run that its own chat ends without them counts as quiet. Any other chat may still end the
+    run, but its plain done step does not count toward the quiet fallback, so it can not push the gap out. A
+    refused pick returns no records, so nothing is saved, the run stays started and the chat runs done again."""
+    own_chat = bool(caller) and caller in (fire.get("session"), (event or {}).get("session"))
     fire_id = fire["id"]
     paced = bool(event) and schedule.is_paced(event)
     if gap is not None:
         if fire["state"] == "done":
             return (*next_refusal("done", fire=fire_id), None, None)
-        if not caller or caller not in (fire.get("session"), (event or {}).get("session")):
+        if not own_chat:
             return (*next_refusal("other_chat"), None, None)
         if (event or {}).get("deadline"):
             return (*next_refusal("deadline"), None, None)
@@ -486,7 +488,7 @@ def ended(fire, event, result, line, gap, why, caller, now):
         event, refusal = schedule.picked_gap(event, gap, why, now, ZONE)
         if refusal:
             return 1, [refusal], None, None
-    elif paced and fire["state"] != "done":
+    elif paced and own_chat and fire["state"] != "done":
         event = schedule.quiet_fallback(event, now, ZONE)
     if fire.get("reopened"):  # under the lock, so no take starts the shutdown before the answer is there
         ready_to_close(fire)
@@ -502,8 +504,9 @@ def ended(fire, event, result, line, gap, why, caller, now):
 
 
 def done(fire_id, result, line, gap=None, why=None):
-    """Save a run's end. --next and --why come together or not at all, and only the run's own chat may give them."""
-    if (gap is None) != (why is None):
+    """Save a run's end. --next and --why come together or not at all, and only the run's own chat may give them.
+    A why with nothing printable in it counts as no why."""
+    if (gap is None) != (why is None) or (why is not None and not files.one_line(why)):
         return refused(next_refusal("no_why")[1][0])
     seconds = None
     if gap is not None:
@@ -511,7 +514,7 @@ def done(fire_id, result, line, gap=None, why=None):
             seconds = schedule.parse_gap(gap)
         except ValueError:
             return refused(next_refusal("bad_period", period=files.one_line(gap))[1][0])
-    caller = own_session() if gap is not None else None
+    caller = own_session()
     with files.locked(schedule.LOCK):
         now = clock.epoch()
         fire = schedule.read_fires().get(fire_id)

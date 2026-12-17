@@ -61,6 +61,8 @@ PLACEHOLDERS = {
     "schedule_next_saved.md": ["next", "every"],
     "schedule_bounds_proposed.md": ["event"],
     "schedule_bounds_waits.md": ["job"],
+    # The range and hours of a self-paced job, as schedule list shows them.
+    "schedule_bounds_list.md": ["min", "max", "hours"],
 }
 REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found"}
 # The key=text tables, with the values each row names. The logic picks one row by its key.
@@ -83,7 +85,7 @@ TABLES = {
 LABEL_COLON = re.compile(r"(?:^|[.!?] )[A-Za-z][A-Za-z ]{0,30}: ")
 PACED_NEW = ["schedule_confirm_adaptive.md", "schedule_confirm_bounds.md", "schedule_confirm_bounds_line.md",
              "schedule_work_adaptive.md", "schedule_next_saved.md", "schedule_bounds_proposed.md",
-             "schedule_bounds_waits.md"]
+             "schedule_bounds_waits.md", "schedule_bounds_list.md"]
 
 
 def read(name):
