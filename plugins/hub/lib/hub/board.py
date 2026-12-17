@@ -83,6 +83,9 @@ NAME_CELLS = 40  # a chat or machine name is cut to this many terminal cells
 TEXT_CHARS = 120  # a question, a task or a strip reason is cut to this many characters
 WAIT_CHARS = 60  # what a row waits for outside the board is cut to this many characters
 LONG_CHARS = 600  # a waiting row's question or its answer is cut to this many characters
+PACED_TEXT = "schedule_band_paced"  # the summary row's text table in the coordinator's texts
+PACED_TITLE_CHARS = 40  # the band's self-paced summary row cuts a job's title to this many characters
+PACED_WHY_CHARS = 60  # and its reason for the gap, which another chat wrote, to this many
 HIDDEN = ("Cc", "Cf", "Cs")  # control, format and surrogate characters, such as escapes and direction overrides
 
 
@@ -628,23 +631,29 @@ def part_text(path):
 
 # what else waits on the user, the proposed jobs and the blocked alarms
 
-def schedule_rows(flags=None):
-    """The jobs and ranges a chat proposed that wait for the user's Add or Skip in the coordinator's dialog, as
-    read-only waiting rows, oldest first. Each one names the job by its title and the chat it would run in.
-
-    Only that click ends such a row, so no `board task` verb changes it. None show while the schedule is off,
-    because then no dialog could end them. A broken job file is left out, as the schedule itself leaves it out,
-    and a setup that can not be read shows none. flags are the resolved flags, read here when they are None.
-    """
+def schedule_events(flags=None):
+    """The schedule's jobs, or none while the schedule is off. A broken job file is left out, as the schedule itself
+    leaves it out, and a setup that can not be read gives none. flags are the resolved flags, read here when they
+    are None."""
     try:
         if flags is None:
             from . import resolve  # only a caller without the flags pays for resolving them
             flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
         if not mail.runs(flags, SCHEDULE_FLAG):
             return []
-        events = schedule.read_events()
+        return schedule.read_events()
     except Exception:  # noqa: BLE001  the schedule's files and the setup never break the board
         return []
+
+
+def schedule_rows(flags=None, events=None):
+    """The jobs and ranges a chat proposed that wait for the user's Add or Skip in the coordinator's dialog, as
+    read-only waiting rows, oldest first. Each one names the job by its title and the chat it would run in.
+
+    Only that click ends such a row, so no `board task` verb changes it. None show while the schedule is off,
+    because then no dialog could end them. events are schedule_events(flags), read here when they are None.
+    """
+    events = schedule_events(flags) if events is None else events
     rows = []
     for event in events:
         proposed_range = event.get("proposed_bounds")
@@ -660,6 +669,35 @@ def schedule_rows(flags=None):
                      "from": "schedule", "job": event["id"], "chat": clean(event["target"], 80, NAME_CELLS),
                      **created})
     return rows
+
+
+def paced_job(event):
+    """One self-paced job as the band's summary row needs it, with its title, chat and reason cleaned to one line
+    each, or None when the job is proposed, paused or not self-paced. Raises ValueError, TypeError or OverflowError
+    when a field is broken."""
+    if event.get("proposed") or event.get("paused") or not schedule.is_paced(event):
+        return None
+    next_at, period = event.get("next_at"), event.get("period")
+    if not is_number(next_at) or not is_number(period) or period <= 0:
+        raise ValueError("a self-paced job needs a next time and a gap")
+    return {"job": event["id"], "title": clean(event["title"], PACED_TITLE_CHARS),
+            "chat": clean(event["target"], 80, NAME_CELLS), "next_at": next_at,
+            "next": schedule.slot_text(next_at), "every": schedule.gap_text(int(period)),
+            "why": clean(event.get("period_why"), PACED_WHY_CHARS) or "-"}
+
+
+def paced_jobs(events):
+    """The approved self-paced jobs that are not paused, soonest first. A job with a broken field is left out, so
+    it never breaks the band."""
+    found = []
+    for event in events:
+        try:
+            job = paced_job(event)
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+        if job is not None:
+            found.append(job)
+    return sorted(found, key=lambda job: job["next_at"])
 
 
 def blocked_alarms():
@@ -849,7 +887,8 @@ def load(at=None, notice=True, unread=None, flags=None):
     strip = [{"mark": "!", "text": f"{card['name']} asks", "why": now_text(card, words=False), "time": card["age"],
               "buttons": ["open"], "chat": card["name"]} for card in ordered_cards if card["state"] == "needs_you"]
     strip += [dict(line, time=at - line.get("time", at), buttons=[]) for line in reversed(kept_strip(at))]
-    jobs = schedule_rows(flags)
+    events = schedule_events(flags)
+    jobs = schedule_rows(flags, events)
     columns = []
     for state in COLUMNS:
         tasks = [dict(task, chat=card["name"]) for card in ordered_cards for task in card["tasks"]
@@ -861,7 +900,8 @@ def load(at=None, notice=True, unread=None, flags=None):
                                if not ended_long_ago(task, at)]
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
             "columns": columns, "ended": ended_chats(cards, at, here, ledgers), "schedule": jobs,
-            "alarms_blocked": blocked_alarms(), "listing_age": max(0, time.time() - listing_time)}
+            "paced": paced_jobs(events), "alarms_blocked": blocked_alarms(),
+            "listing_age": max(0, time.time() - listing_time)}
 
 
 def chat_runs(record, row, here):
@@ -1029,8 +1069,9 @@ def band_tasks(data):
     never show, and neither does a waiting row put off to a later time until that time. A chat that ended adds
     only its waiting rows, after the live chats' ones, and names no next task. The jobs that wait for the user's
     Add come after those, each under the chat it would run in. Blocked alarms stay on the alarm row. At most
-    BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts. None when
-    nothing has a row.
+    BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts. The
+    self-paced jobs then share one summary row (paced_row), which that count leaves out. None when nothing has a
+    row.
     """
     table = icons()
     at = data.get("time") if is_number(data.get("time")) else now()
@@ -1043,12 +1084,28 @@ def band_tasks(data):
              for task in chat["shown_tasks"] if task.get("state") == "needs_you" and not needs_you.put_off(task, at)]
     jobs = [(task, {"name": task["chat"], "shown_tasks": []}) for task in data.get("schedule", [])]
     found = found[:waiting] + ended + jobs + found[waiting:]
-    if not found:
+    summary = paced_row(data.get("paced") or [])
+    if not found and summary is None:
         return None
     lines = [(band_task_line(task, card, table), task["state"]) for task, card in found[:BAND_TASK_ROWS]]
+    lines += [] if summary is None else [(summary, "queued")]
     rows = [{"line": line, "cells": cells(line), "state": state} for line, state in lines]
     more = sum(1 for task, _ in found[BAND_TASK_ROWS:] if is_open(task))
     return {"rows": rows, "more": more, "more_line": f"+{more} more · {MORE_TASKS}" if more > 0 else None}
+
+
+def paced_row(paced):
+    """One line for all the self-paced jobs, which counts them and names the soonest one, its chat, its next time,
+    its gap and the reason for it. None when no such job runs, or when the text can not be read."""
+    if not paced:
+        return None
+    soonest = paced[0]
+    try:
+        return schedule.table_text(PACED_TEXT, "one" if len(paced) == 1 else "many", count=len(paced),
+                                   title=soonest["title"], target=soonest["chat"], next=soonest["next"],
+                                   every=soonest["every"], why=soonest["why"])
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
 
 
 # words and glyphs
