@@ -61,6 +61,8 @@ PLACEHOLDERS = {
     "schedule_next_saved.md": ["next", "every"],
     "schedule_bounds_proposed.md": ["event"],
     "schedule_bounds_waits.md": ["job"],
+    # The range and hours of a self-paced job, as schedule list shows them.
+    "schedule_bounds_list.md": ["min", "max", "hours"],
 }
 REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found"}
 # The key=text tables, with the values each row names. The logic picks one row by its key.
@@ -73,7 +75,7 @@ TABLES = {
     "schedule_bounds_refusals.md": {"floor": ["shortest", "longest", "period"], "order": ["min", "max"],
                                     "start": ["every", "min", "max"], "hours": ["hours"], "deadline": ["job"],
                                     "proposed": ["job"], "both": [], "every_deadline": [], "full": ["count"],
-                                    "changed": []},
+                                    "changed": [], "range_needed": [], "range_with_cron": []},
     "schedule_period_reasons.md": {"added": [], "converted": [], "quiet": ["runs"], "longest": ["runs"]},
     "schedule_confirm_bounds.md": {"one": [], "many": ["count"]},
     "schedule_band_paced.md": {"one": ["title", "target", "next", "every", "why"],
@@ -83,7 +85,7 @@ TABLES = {
 LABEL_COLON = re.compile(r"(?:^|[.!?] )[A-Za-z][A-Za-z ]{0,30}: ")
 PACED_NEW = ["schedule_confirm_adaptive.md", "schedule_confirm_bounds.md", "schedule_confirm_bounds_line.md",
              "schedule_work_adaptive.md", "schedule_next_saved.md", "schedule_bounds_proposed.md",
-             "schedule_bounds_waits.md"]
+             "schedule_bounds_waits.md", "schedule_bounds_list.md"]
 
 
 def read(name):
@@ -264,7 +266,8 @@ def test_the_owner_sees_each_range_and_who_asked_for_it_before_one_add_covers_th
         assert new == ("A chat asks hub to schedule the job Read the garden sensors in the chat GARDEN. It runs every "
                        "3h at first, next at Thu 17 Dec 11:00. After each run, that chat picks the next gap from what "
                        "the run found, between 2h and 24h. The job runs only from 08:00 to 20:00. Any later change "
-                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: Read the garden sensors and report new readings.")
+                       "to this range or its hours needs a new Add. Add it to the schedule? The work it sends: "
+                       "Read the garden sensors and report new readings.")
     with and_("each batch line names its job, the chat it runs in and the chat that asked for it"):
         assert lines == ["Water plan in GARDEN, asked by GARDEN. It starts with a gap of 8h, stays between 2h and 24h, "
                          "and runs only from 08:00 to 20:00.",

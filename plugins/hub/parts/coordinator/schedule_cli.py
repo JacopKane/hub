@@ -159,7 +159,7 @@ def settled(fires, events, caller, now, hours):
         event = events[fire["event"]]
         session = live_session(event, rows)
         if session:
-            record, send = schedule.handed_out(fire, event, session, caller, now)
+            record, send = schedule.handed_out(fire, event, session, caller, now, checked, ZONE)
             changed[fire["id"]] = record
             sends.append(send)
         elif not restart_busy():
@@ -267,6 +267,16 @@ def dialog(events):
     if not proposed:
         return None
     event = proposed[0]
+    if schedule.is_paced(event):
+        bounds, now = event["bounds"], clock.epoch()
+        text = schedule.say("schedule_confirm_adaptive", title=event["title"], target=event["target"],
+                            every=schedule.gap_text(event["period"]),
+                            next=schedule.slot_text(schedule.next_time(now, event["period"], bounds.get("hours"),
+                                                                       ZONE), ZONE),
+                            min=schedule.gap_text(bounds["min"]), max=schedule.gap_text(bounds["max"]),
+                            hours=schedule.hours_text(bounds.get("hours")), work=event["work"])
+        return {"id": event["id"], "text": text,
+                "buttons": [schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")]}
     try:
         upcoming = schedule.slot_text(schedule.next_slots(schedule.parse_cron(event["cron"]), clock.epoch(), 1,
                                                           ZONE)[0], ZONE)
@@ -329,6 +339,32 @@ def target_session(target):
     return (closed_chat(target, rows) or {}).get("session")
 
 
+def refused(line):
+    print(line, file=sys.stderr)
+    return 1
+
+
+def pace_of(args):
+    """(first gap, bounds) from --every, --min, --max and --hours, and None, or None and the refusal line."""
+    if args.min is None or args.max is None:
+        return None, schedule.table_text("schedule_bounds_refusals", "range_needed")
+    gaps = []
+    for written in (args.every, args.min, args.max):
+        try:
+            gaps.append(schedule.parse_gap(written))
+        except ValueError:
+            return None, schedule.table_text("schedule_next_refusals", "bad_period", period=files.one_line(written))
+    every, shortest, longest = gaps
+    problem = schedule.pace_problem(every, shortest, longest)
+    if problem:
+        return None, problem
+    try:
+        hours = schedule.parse_hours(args.hours) if args.hours else None
+    except ValueError:
+        return None, schedule.table_text("schedule_bounds_refusals", "hours", hours=files.one_line(args.hours))
+    return (every, {"min": shortest, "max": longest, "hours": hours}), None
+
+
 def add(args):
     title, target, work, deadline = (files.one_line(value) for value in
                                      (args.title, args.target, args.work, args.deadline or ""))
@@ -336,18 +372,29 @@ def add(args):
     if problem:
         print(f"The job was not added, because {problem}.", file=sys.stderr)
         return 1
-    try:
-        cron = schedule.parse_cron(args.cron)
-        schedule.next_slots(cron, clock.epoch(), 1, ZONE)
-    except ValueError as error:
-        print(f"The cron line {args.cron!r} does not work, because {error}.", file=sys.stderr)
-        return 1
+    if bool(args.cron) == bool(args.every):
+        return refused(schedule.table_text("schedule_bounds_refusals", "both"))
+    pace = None
+    if args.every:
+        if deadline:
+            return refused(schedule.table_text("schedule_bounds_refusals", "every_deadline"))
+        pace, problem = pace_of(args)
+        if problem:
+            return refused(problem)
+    elif args.min or args.max or args.hours:
+        return refused(schedule.table_text("schedule_bounds_refusals", "range_with_cron"))
+    else:
+        try:
+            cron = schedule.parse_cron(args.cron)
+            schedule.next_slots(cron, clock.epoch(), 1, ZONE)
+        except ValueError as error:
+            return refused(f"The cron line {args.cron!r} does not work, because {error}.")
     session = target_session(target)
     if session is None:
         print(f"No live or closed chat named {target} was found, so the job was not added.", file=sys.stderr)
         return 1
-    event = schedule.new_event(title, target, session, work, " ".join(args.cron.split()),
-                               deadline or None, clock.epoch())
+    event = schedule.new_event(title, target, session, work, " ".join((args.cron or "").split()),
+                               deadline or None, clock.epoch(), pace)
     with files.locked(schedule.LOCK):
         schedule.write_event(event)
     print(schedule.say("schedule_proposed", event=event["id"]))
@@ -369,7 +416,7 @@ def pick(event_id, label):
             print(f"hub's schedule has no proposed job {event_id}.", file=sys.stderr)
             return 1
         if label == schedule.say("schedule_confirm_add"):
-            schedule.write_event(dict(event, proposed=False, last_slot=clock.epoch()))
+            schedule.write_event(schedule.approved(event, clock.epoch(), ZONE))
         elif label == schedule.say("schedule_confirm_reject"):
             schedule.remove_event(event_id)
         else:
@@ -406,15 +453,82 @@ def ready_to_close(fire):
         files.write_json(path, {"answer": "ready", "for": "shutdown", "jobs_may_stop": False, "time": time.time()})
 
 
-def done(fire_id, result, line):
-    def change(fire, now):
-        if fire.get("reopened"):  # under the lock, so no take starts the shutdown before the answer is there
-            ready_to_close(fire)
-        lost = [fire["lost"]] if fire.get("lost") else []  # the saved options the chat lost when hub reopened it
-        report = " ".join([files.one_line(line), *lost]).strip()
-        record = dict(fire, state="done", result=result, line=report, done_at=now)
-        return record, 0, " ".join([f"Scheduled job {fire_id} is saved as {result}.", *lost])
-    return changed_fire(fire_id, change)
+def own_session():
+    """The calling chat's session by the ledger step's own rule: Claude Code's variable in a tool call first, else
+    its parent process. The step runs under python -I, so ledger_cli.py loads from its file."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger_cli.py")
+    spec = importlib.util.spec_from_file_location("hub_ledger_part", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.own_session()
+
+
+def next_refusal(key, **values):
+    return 1, [schedule.table_text("schedule_next_refusals", key, **values)]
+
+
+def ended(fire, event, result, line, gap, why, caller, now):
+    """(exit code, lines, the fire, the job) for a run's done step. A self-paced job's chat may pick the next gap
+    with gap and why. A run that its own chat ends without them counts as quiet. Any other chat may still end the
+    run, but its plain done step does not count toward the quiet fallback, so it can not push the gap out. A
+    refused pick returns no records, so nothing is saved, the run stays started and the chat runs done again."""
+    own_chat = bool(caller) and caller in (fire.get("session"), (event or {}).get("session"))
+    fire_id = fire["id"]
+    paced = bool(event) and schedule.is_paced(event)
+    if gap is not None:
+        if fire["state"] == "done":
+            return (*next_refusal("done", fire=fire_id), None, None)
+        if not own_chat:
+            return (*next_refusal("other_chat"), None, None)
+        if (event or {}).get("deadline"):
+            return (*next_refusal("deadline"), None, None)
+        if not paced:
+            return (*next_refusal("fixed"), None, None)
+        event, refusal = schedule.picked_gap(event, gap, why, now, ZONE)
+        if refusal:
+            return 1, [refusal], None, None
+    elif paced and own_chat and fire["state"] != "done":
+        event = schedule.quiet_fallback(event, now, ZONE)
+    if fire.get("reopened"):  # under the lock, so no take starts the shutdown before the answer is there
+        ready_to_close(fire)
+    lost = [fire["lost"]] if fire.get("lost") else []  # the saved options the chat lost when hub reopened it
+    report = " ".join([files.one_line(line), *lost]).strip()
+    record = dict(fire, state="done", result=result, line=report, done_at=now,
+                  **({"every": event["period"]} if paced else {}))
+    lines = [" ".join([f"Scheduled job {fire_id} is saved as {result}.", *lost])]
+    if gap is not None:
+        lines.append(schedule.say("schedule_next_saved", next=schedule.slot_text(event["next_at"], ZONE),
+                                  every=schedule.gap_text(event["period"])))
+    return 0, lines, record, event if paced else None
+
+
+def done(fire_id, result, line, gap=None, why=None):
+    """Save a run's end. --next and --why come together or not at all, and only the run's own chat may give them.
+    A why with nothing printable in it counts as no why."""
+    if (gap is None) != (why is None) or (why is not None and not files.one_line(why)):
+        return refused(next_refusal("no_why")[1][0])
+    seconds = None
+    if gap is not None:
+        try:
+            seconds = schedule.parse_gap(gap)
+        except ValueError:
+            return refused(next_refusal("bad_period", period=files.one_line(gap))[1][0])
+    caller = own_session()
+    with files.locked(schedule.LOCK):
+        now = clock.epoch()
+        fire = schedule.read_fires().get(fire_id)
+        if fire is None:
+            return refused(f"hub's schedule has no run {fire_id}.")
+        event = schedule.readable_json(schedule.event_path(fire["event"]))
+        code, lines, record, changed_event = ended(fire, event if schedule.is_event(event) else None, result, line,
+                                                   seconds, why, caller, now)
+        if changed_event is not None and changed_event != event:  # the job first: a stop between leaves the run open
+            schedule.write_event(changed_event)
+        if record is not None and record != fire:
+            schedule.save_fires([record], now)
+    print("\n".join(lines), file=sys.stdout if code == 0 else sys.stderr)
+    return code
 
 
 def decide(fire_id, choice):
@@ -457,11 +571,30 @@ def resume_worker(fire_id):
     return changed_fire(fire_id, change)
 
 
+def next_text(event, now):
+    try:
+        upcoming = schedule.next_time_of(event, now, ZONE)
+    except (ValueError, KeyError, TypeError):
+        upcoming = None
+    return schedule.slot_text(upcoming, ZONE) if upcoming else "-"
+
+
+def pace_columns(event):
+    """A self-paced job's gap, bounds, last reason and when it changed, each cleaned to one line."""
+    if not schedule.is_paced(event):
+        return {}
+    changed = event.get("period_at")
+    return {"every": schedule.gap_text(event["period"]), "bounds": schedule.bounds_text(event["bounds"]),
+            "why": schedule.clean_line(event.get("period_why"), schedule.WHY_CELLS),
+            "changed": schedule.slot_text(changed, ZONE) if changed else "-"}
+
+
 def listed():
-    events, fires = schedule.read_events(), schedule.read_fires()
-    rows = [{"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
-             "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
-             "open": [fire["id"] for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]}
+    events, fires, now = schedule.read_events(), schedule.read_fires(), clock.epoch()
+    rows = [dict({"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
+                  "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
+                  "next": next_text(event, now), **pace_columns(event),
+                  "open": [fire["id"] for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]})
             for event in events]
     print(json.dumps(rows, indent=2, ensure_ascii=False))
     return 0
@@ -470,11 +603,17 @@ def listed():
 def paused(event, pause_it, now):
     """The event paused, or running again from now on so the slots it slept through never run.
 
-    Running a job again that was not paused changes nothing, so no unclaimed slot is lost.
+    A self-paced job runs again one gap from now, inside its active hours. Running a job again that was not paused
+    changes nothing, so no unclaimed slot is lost.
     """
     if pause_it:
         return dict(event, paused=True)
-    return dict(event, paused=False, last_slot=now) if event.get("paused") else event
+    if not event.get("paused"):
+        return event
+    if schedule.is_paced(event):
+        return dict(event, paused=False, last_slot=now,
+                    next_at=schedule.next_time(now, event["period"], event["bounds"].get("hours"), ZONE))
+    return dict(event, paused=False, last_slot=now)
 
 
 def pause(event_id, pause_it):
@@ -510,9 +649,10 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="schedule")
     verbs = parser.add_subparsers(dest="verb", required=True)
     command = verbs.add_parser("add")
-    for name in ("--title", "--target", "--cron", "--work"):
+    for name in ("--title", "--target", "--work"):
         command.add_argument(name, required=True)
-    command.add_argument("--deadline")
+    for name in ("--cron", "--every", "--min", "--max", "--hours", "--deadline"):
+        command.add_argument(name)
     command = verbs.add_parser("take")
     command.add_argument("--session", required=True)
     command.add_argument("--json", action="store_true")
@@ -529,6 +669,8 @@ def main(argv):
     command.add_argument("fire")
     command.add_argument("result", choices=["ok", "failed"])
     command.add_argument("line", nargs="?", default="")
+    command.add_argument("--next", dest="gap")
+    command.add_argument("--why")
     command = verbs.add_parser("decide")
     command.add_argument("fire")
     command.add_argument("choice", choices=["run", "skip"])
@@ -545,7 +687,7 @@ def main(argv):
         "pick": lambda: pick(args.event, args.label),
         "sent": lambda: sent(args.fire, args.attempt, args.result),
         "start": lambda: start(args.subject),
-        "done": lambda: done(args.fire, args.result, args.line),
+        "done": lambda: done(args.fire, args.result, args.line, args.gap, args.why),
         "decide": lambda: decide(args.fire, args.choice),
         "resume-worker": lambda: resume_worker(args.subject),
         "list": listed,

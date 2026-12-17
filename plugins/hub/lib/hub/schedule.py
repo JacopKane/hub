@@ -4,7 +4,10 @@ The pure core is here: the cron subset, the slots of a cron line, the claim of m
 take hands out and the alarms the records call for. The records live in <state>/schedule:
 
 - events/<id>.json, one job: {id, title, target, session, work, cron, deadline, done_within, proposed,
-  last_slot, created}. A proposed job runs only after the owner picks Add.
+  last_slot, created}. A proposed job runs only after the owner picks Add. A self-paced job has an empty cron and
+  also bounds {min, max, hours}, period, next_at, period_why, period_at, period_by (owner, chat or hub) and
+  quiet_runs. Its chat picks each next gap inside the bounds at `done --next`, and only the owner's Add sets the
+  bounds. A job with bounds ignores its cron line, so a cron line kept there only serves an older hub.
 - fires.jsonl, one JSON line per change of one run of a job (a fire); the newest line per id wins. A fire id is
   <event id>-<slot as UTC %Y%m%d%H%M>.
 
@@ -38,6 +41,13 @@ KEEP_DAYS = 60  # days of fires a rewrite keeps
 TITLE_CELLS = 80  # the longest job title, so alarms and the start line can show it whole
 WORK_CELLS = 1000  # the longest work, so the owner reads all of it in the add dialog
 DEADLINE_CELLS = 80  # the longest deadline, which the add dialog and the late note show whole
+SHORTEST_GAP = 1800  # seconds; no self-paced job's gap or bounds may be shorter
+LONGEST_GAP = 60 * 86400  # seconds; nor longer, so one Add can not approve a job that runs away
+QUIET_RUNS = 3  # runs in a row with no gap picked, after which hub doubles the gap
+WHY_CELLS = 120  # the longest reason for a gap, as list shows it
+HISTORY_LINE_CELLS = 120  # the longest done line a self-paced run text quotes from an earlier run
+HISTORY_RUNS = 3  # the earlier runs a self-paced run text quotes
+GAP_UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 FIRE_STAMP = "%Y%m%d%H%M"
 ALARM_PREFIX = "schedule:"
 PRE_START = ("claimed", "live", "resuming", "taken", "delivered", "waiting")
@@ -147,6 +157,153 @@ def reason_text(reason):
     lines = say("schedule_reasons").splitlines()
     table = dict(line.split("=", 1) for line in lines if "=" in line)
     return table.get(reason, table["launch_failed"])
+
+
+def table_text(name, key, **values):
+    """One row of a key=text table, filled with values."""
+    table = dict(line.split("=", 1) for line in say(name).splitlines() if "=" in line)
+    return table[key].format(**values)
+
+
+def clean_line(text, cells):
+    """Text a chat wrote as one printable line of at most cells characters."""
+    line = files.one_line(text or "")
+    return line if len(line) <= cells else line[:cells - 1] + "…"
+
+
+# self-paced jobs: gaps, active hours and the next time
+
+def parse_gap(text):
+    """A gap written as 45m, 4h, 3d or 2w, in seconds. Raises ValueError."""
+    found = re.fullmatch(r"(\d{1,6})([mhdw])", str(text).strip())
+    if not found or int(found.group(1)) == 0:
+        raise ValueError(f"{text} is not a gap")
+    return int(found.group(1)) * GAP_UNITS[found.group(2)]
+
+
+def gap_text(seconds):
+    """A gap in its short written form, in whole days, hours or minutes: 3d, 4h or 45m."""
+    for unit in "dh":
+        if seconds % GAP_UNITS[unit] == 0:
+            return f"{seconds // GAP_UNITS[unit]}{unit}"
+    return f"{seconds // 60}m"
+
+
+def parse_hours(text):
+    """Active hours written as 08:00-20:00, as ["08:00", "20:00"]. They start and end on the same day. Raises
+    ValueError."""
+    found = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)", str(text).strip())
+    if not found or found.group(1, 2) >= found.group(3, 4):
+        raise ValueError(f"{text} are not active hours")
+    return [f"{found.group(1)}:{found.group(2)}", f"{found.group(3)}:{found.group(4)}"]
+
+
+def hours_text(hours):
+    return table_text("schedule_hours", "window", start=hours[0], end=hours[1]) if hours \
+        else table_text("schedule_hours", "any")
+
+
+def bounds_text(bounds):
+    return say("schedule_bounds_list", min=gap_text(bounds["min"]), max=gap_text(bounds["max"]),
+               hours=hours_text(bounds.get("hours")))
+
+
+def pace_problem(every, shortest, longest):
+    """Why a first gap and bounds can not be proposed, as one line, or None."""
+    for gap in (every, shortest, longest):
+        if not SHORTEST_GAP <= gap <= LONGEST_GAP:
+            return table_text("schedule_bounds_refusals", "floor", shortest=gap_text(SHORTEST_GAP),
+                              longest=gap_text(LONGEST_GAP), period=gap_text(gap))
+    if shortest > longest:
+        return table_text("schedule_bounds_refusals", "order", min=gap_text(shortest), max=gap_text(longest))
+    if not shortest <= every <= longest:
+        return table_text("schedule_bounds_refusals", "start", every=gap_text(every), min=gap_text(shortest),
+                          max=gap_text(longest))
+    return None
+
+
+def is_paced(event):
+    return isinstance(event.get("bounds"), dict) and bool(event.get("period"))
+
+
+def minute_of_day(text):
+    hour, minute = text.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def in_hours(seconds, hours, zone=""):
+    """Whether a time falls inside the active hours, from their start up to just before their end."""
+    moment = local_moment(seconds, zone)
+    return minute_of_day(hours[0]) <= moment.hour * 60 + moment.minute < minute_of_day(hours[1])
+
+
+def window_start(seconds, hours, zone=""):
+    """The next start of the active hours after a time that falls outside them."""
+    moment = local_moment(seconds, zone)
+    start = minute_of_day(hours[0])
+    today = local_epoch(moment.date(), start // 60, start % 60, zone)
+    return today if seconds < today else local_epoch(moment.date() + datetime.timedelta(days=1), start // 60,
+                                                      start % 60, zone)
+
+
+def next_time(start, period, hours, zone=""):
+    """The time one gap after start, moved to the next start of the active hours when it falls outside them.
+
+    A gap in whole days counts calendar days, so a daily gap keeps its hour when the clocks change. Any other gap
+    counts real hours, so the hour the clocks go back counts once. A moved time may pass the longest gap, since the
+    owner approved the hours too."""
+    if period % 86400 == 0:
+        moment = local_moment(start, zone)
+        date = moment.date() + datetime.timedelta(days=period // 86400)
+        candidate = local_epoch(date, moment.hour, moment.minute, zone) + moment.second
+    else:
+        candidate = start + period
+    return candidate if not hours or in_hours(candidate, hours, zone) else window_start(candidate, hours, zone)
+
+
+def history_text(event, fires, zone=""):
+    """The job's last HISTORY_RUNS done runs, oldest first, each with its cleaned and cut line and the gap set after
+    it, for its run text. A line's double quotes turn single, so it can not end hub's quotes around it."""
+    runs = sorted((fire for fire in fires.values() if fire["event"] == event["id"] and fire["state"] == "done"),
+                  key=lambda fire: fire["slot"])[-HISTORY_RUNS:]
+    if not runs:
+        return table_text("schedule_work_history", "none")
+    return "; ".join(table_text("schedule_work_history", "run", slot=slot_text(fire["slot"], zone),
+                                result=fire.get("result") or "ok",
+                                line=files.in_quotes(clean_line(fire.get("line"), HISTORY_LINE_CELLS)),
+                                every=gap_text(fire.get("every") or event["period"])) for fire in runs)
+
+
+def picked_gap(event, gap, why, now, zone=""):
+    """The job with the gap its chat picked at `done --next`, or the refusal line when the gap is outside the
+    bounds. The next run comes one gap after this done step, inside the active hours."""
+    bounds = event["bounds"]
+    if not bounds["min"] <= gap <= bounds["max"]:
+        return None, table_text("schedule_next_refusals", "outside", period=gap_text(gap),
+                                min=gap_text(bounds["min"]), max=gap_text(bounds["max"]))
+    return dict(event, period=gap, next_at=next_time(now, gap, bounds.get("hours"), zone),
+                period_why=clean_line(why, WHY_CELLS), period_at=now, period_by="chat", quiet_runs=0), None
+
+
+def quiet_fallback(event, now, zone=""):
+    """The job after a run that reached done with no gap picked.
+
+    quiet_runs counts the runs in a row that their own chat ended without --next, failed ones too. A plain done from
+    any other chat ends the run but is not counted here, so it can not push the gap out. A done --next sets it to
+    0, and a run that never reaches done neither counts nor resets it. At QUIET_RUNS hub doubles the gap, up to the
+    longest, counts the next run from now, and starts the count again. When the gap already is the longest, hub
+    only says so and starts the count again."""
+    quiet = (event.get("quiet_runs") or 0) + 1
+    if quiet < QUIET_RUNS:
+        return dict(event, quiet_runs=quiet)
+    longest = event["bounds"]["max"]
+    if event["period"] >= longest:
+        return dict(event, quiet_runs=0, period_by="hub", period_at=now,
+                    period_why=table_text("schedule_period_reasons", "longest", runs=QUIET_RUNS))
+    period = min(event["period"] * 2, longest)
+    return dict(event, quiet_runs=0, period=period, next_at=next_time(now, period, event["bounds"].get("hours"), zone),
+                period_by="hub", period_at=now,
+                period_why=table_text("schedule_period_reasons", "quiet", runs=QUIET_RUNS))
 
 
 # the records
@@ -291,10 +448,25 @@ def job_problem(title, target, work, deadline=""):
     return None
 
 
-def new_event(title, target, session, work, cron, deadline, now):
-    return {"id": f"{slug(title)}-{secrets.token_hex(2)}", "title": title, "target": target, "session": session,
-            "work": work, "cron": cron, "deadline": deadline, "done_within": DONE_WITHIN_MINUTES, "proposed": True,
-            "last_slot": None, "created": now}
+def new_event(title, target, session, work, cron, deadline, now, pace=None):
+    """A proposed job. pace is (first gap, bounds) for a self-paced job, which has an empty cron line."""
+    event = {"id": f"{slug(title)}-{secrets.token_hex(2)}", "title": title, "target": target, "session": session,
+             "work": work, "cron": cron, "deadline": deadline, "done_within": DONE_WITHIN_MINUTES, "proposed": True,
+             "last_slot": None, "created": now}
+    if pace:
+        every, bounds = pace
+        event.update(cron="", bounds=bounds, period=every, next_at=None, period_why=None, period_at=None,
+                     period_by=None, quiet_runs=0)
+    return event
+
+
+def approved(event, now, zone=""):
+    """The job after the owner's Add. A self-paced job runs one gap from now, inside its active hours."""
+    if not is_paced(event):
+        return dict(event, proposed=False, last_slot=now)
+    return dict(event, proposed=False, last_slot=now, period_by="owner", period_at=now,
+                next_at=next_time(now, event["period"], event["bounds"].get("hours"), zone),
+                period_why=table_text("schedule_period_reasons", "added"))
 
 
 def fire_id(event_id, slot):
@@ -319,7 +491,11 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
     decision; any other job later than catch_up_hours is skipped; else it is claimed to run once. A paused job
     claims nothing.
     """
-    if event.get("proposed") or event.get("paused") or event.get("last_slot") is None:
+    if event.get("proposed") or event.get("paused"):
+        return event, None
+    if is_paced(event):
+        return paced_claim(event, fires, now, zone)
+    if event.get("last_slot") is None:
         return event, None
     slots = slots_between(parse_cron(event["cron"]), event["last_slot"], now, zone)
     if not slots:
@@ -334,6 +510,24 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
     if late > catch_up_hours * 3600:
         return moved, new_fire(event, newest, "skipped", now, reason="late", skipped_at=now)
     return moved, new_fire(event, newest, "claimed", now)
+
+
+def paced_claim(event, fires, now, zone=""):
+    """claimed() for a self-paced job: it is due once now reaches next_at.
+
+    Time asleep folds into one run, and catch_up_hours does not skip it, since it has no fixed slot that could be
+    stale. Outside the active hours next_at moves to their next start and nothing is claimed. The fire's slot is the
+    next_at it was claimed for, so a take that stops before it saved the job still finds that fire by its id. The
+    next_at after the claim is one gap from now, and a `done --next` sets it again from the done time."""
+    due, hours = event.get("next_at"), event["bounds"].get("hours")
+    if due is None or now < due:
+        return event, None
+    if hours and not in_hours(now, hours, zone):
+        return dict(event, next_at=window_start(now, hours, zone)), None
+    moved = dict(event, next_at=next_time(now, event["period"], hours, zone), last_slot=due)
+    if fire_id(event["id"], due) in fires:
+        return moved, None
+    return moved, new_fire(event, due, "claimed", now)
 
 
 def held_for_pause(fire, now):
@@ -398,13 +592,21 @@ def ready_runs(fires, events, now, catch_up_hours):
         [fire for fire in checked if ready_to_hand_out(fire, now)]
 
 
-def handed_out(fire, event, session, caller, now):
-    """The fire as taken by this chat, and the send. Only the chat hub reopened for it still counts as reopened."""
+def handed_out(fire, event, session, caller, now, fires=None, zone=""):
+    """The fire as taken by this chat, and the send. Only the chat hub reopened for it still counts as reopened.
+    A self-paced job's text also holds its gap, its bounds and its last runs from fires."""
     attempt = fire["attempt"] + 1
     reopened = bool(fire.get("reopened")) and session == fire.get("session")
     record = dict(fire, state="taken", attempt=attempt, session=session, reopened=reopened, next_try=None,
                   lease={"session": caller, "until": now + LEASE})
-    text = say("schedule_work", fire=fire["id"], title=event["title"], attempt=attempt, work=event["work"])
+    if is_paced(event):
+        bounds = event["bounds"]
+        text = say("schedule_work_adaptive", fire=fire["id"], title=event["title"], attempt=attempt,
+                   every=gap_text(event["period"]), min=gap_text(bounds["min"]), max=gap_text(bounds["max"]),
+                   hours=hours_text(bounds.get("hours")), history=history_text(event, fires or {}, zone),
+                   runs=QUIET_RUNS, work=event["work"])
+    else:
+        text = say("schedule_work", fire=fire["id"], title=event["title"], attempt=attempt, work=event["work"])
     return record, {"fire": fire["id"], "attempt": attempt, "session": session, "text": text}
 
 
@@ -491,8 +693,15 @@ def unfinished_runs(fires, events, now):
             (fire["state"] in ("unreachable", "decision") or now - fire["claimed_at"] <= ALARM_DAYS * 86400)]
 
 
+def next_time_of(event, now, zone=""):
+    """The job's next run: next_at for a self-paced job, else its next cron slot. Raises ValueError."""
+    if is_paced(event):
+        return event.get("next_at")
+    return next_slots(parse_cron(event["cron"]), max(now, event.get("last_slot") or now), 1, zone)[0]
+
+
 def next_run(events, now, zone=""):
     """The soonest next slot of the approved jobs, or None."""
-    upcoming = [next_slots(parse_cron(event["cron"]), max(now, event.get("last_slot") or now), 1, zone)[0]
-                for event in events if not event.get("proposed")]
+    upcoming = [next_time_of(event, now, zone) for event in events if not event.get("proposed")]
+    upcoming = [slot for slot in upcoming if slot is not None]
     return min(upcoming) if upcoming else None

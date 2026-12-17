@@ -58,7 +58,7 @@ The coordinator also names where a state comes from. When it asks you to merge, 
 
 SHOP needs to know about the fix, but it is closed. API leaves a note, and SHOP hears about it when it starts. A running chat gets a notice and finishes its current step first. Scripts can leave notes too, such as a nightly check. A note never counts as your yes.
 
-HUB can also send a chat a recurring job, such as a check every Monday morning. A job starts only after you pick Add in a dialog, and it goes out only while HUB runs. If the chat is closed when the job is due, hub opens it and closes it again when the job is done, unless you typed in it or it asked to stay open. Say "turn off coordinator.schedule" to stop all recurring jobs.
+HUB can also send a chat a recurring job, such as a check every Monday morning. A job can also set its own pace inside a range you approve once, such as every 2 to 24 hours. The chat it runs in picks each next run from what the last one found. A wider range needs your Add again. A job starts only after you pick Add in a dialog, and it goes out only while HUB runs. If the chat is closed when the job is due, hub opens it and closes it again when the job is done, unless you typed in it or it asked to stay open. Say "turn off coordinator.schedule" to stop all recurring jobs.
 
 ### One status covers every job
 

@@ -8,3 +8,5 @@ both=A job needs either --cron or --every, not both, so nothing was saved.
 every_deadline=A job with --every can not have a --deadline, so nothing was saved.
 full={count} ranges already wait for the owner's Add, so this one was not saved. Propose it again after the owner answers.
 changed=The ranges changed after the dialog showed, so nothing was added. The next dialog shows them all.
+range_needed=A job with --every also needs --min and --max, so nothing was saved.
+range_with_cron=--min, --max and --hours go only with --every, so nothing was saved.
