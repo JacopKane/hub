@@ -434,13 +434,16 @@ def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_a
         in_chat(home, docs, "board", "task", "add", "post the notes", "--after", "WEB: unfollow ok")
         in_chat(home, docs, "board", "task", "add", "draft the notes", "--after", "WEB: unfollow ok")
         in_chat(home, docs, "board", "task", "now", "draft the notes")
+    with and_("a later row and a second question wait for it too, which hold up no work now"):
+        in_chat(home, docs, "board", "task", "later", "tidy the index", "--after", "WEB: unfollow ok")
+        ask(home, docs, "post time", "--after", "WEB: unfollow ok")
     with when("the user types in LOBBY"):
         first = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
     with then("the new-rows line names the steps the first row holds up, the waiting ones only, chat first"):
         rows = first.split("The rows are ")[1].split(". Their names")[0].split("; ")
         unfollow = next(row for row in rows if row.startswith('"unfollow ok" from WEB'))
         assert unfollow.endswith(', and it holds up DOCS "post the notes", WEB "morning check"'), unfollow
-        assert "draft the notes" not in first
+        assert not any(step in unfollow for step in ("draft the notes", "tidy the index", "post time"))
     with and_("the row that holds up nothing has no such mark"):
         assert "holds up" not in next(row for row in rows if row.startswith('"font choice" from WEB'))
     with and_("the line says a row that holds up work goes to a question dialog in this same turn"):

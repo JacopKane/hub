@@ -633,16 +633,16 @@ def all_waiting_rows(ledgers):
 
 
 def held_up(ledgers):
-    """{(session, name): [(chat name, step)]}: for each row, the open steps that wait for it and have not started,
-    sorted by chat and step. A waiting row named here holds up work, so it goes to the user as a dialog at once."""
+    """{(session, name): [(session, step)]}: for each row, the queued steps that wait for it. A step that runs, a
+    later row and another question are left out, as the free steps' line leaves questions out. A waiting row named
+    here holds up work, so it goes to the user as a dialog at once."""
     held = {}
-    for session, tasks in sorted(ledgers.items()):
+    for session, tasks in ledgers.items():
         for task in tasks:
-            if board.is_open(task) and task["state"] != "working":
+            if task["state"] == "queued":
                 for link in (task.get("waits") or {}).get("left", []):
-                    held.setdefault((link["session"], link["text"]), []).append(
-                        (board.chat_name(session), task["text"]))
-    return {key: sorted(steps) for key, steps in held.items()}
+                    held.setdefault((link["session"], link["text"]), []).append((session, task["text"]))
+    return held
 
 
 def waiting_rows(at):
@@ -658,8 +658,11 @@ def row_key(session, task):
 
 
 def holds_up(session, task, held):
-    """The steps a waiting row holds up, as 'chat "step"' joined by commas, or "" when it holds up none."""
-    return ", ".join(named_tasks(held.get((session, task["text"]), []), lambda step: f'{step[0]} "{step[1]}"'))
+    """The steps a waiting row holds up, as 'chat "step"' sorted by chat and step and joined by commas, or "" when it
+    holds up none. Only the chats of these steps get their names looked up."""
+    steps = sorted((board.chat_name(step_session), step)
+                   for step_session, step in held.get((session, task["text"]), []))
+    return ", ".join(named_tasks(steps, lambda step: f'{step[0]} "{step[1]}"'))
 
 
 def new_row_text(session, task, held):
