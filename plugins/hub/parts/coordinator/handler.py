@@ -16,11 +16,12 @@
   a step that waits for other rows. An outside wait that old is named. A new
   set of due rows gets the line at once, the same set every ten prompts, and a
   compaction starts over. The judgement stays in the skill. Each new row that
-  waits on the user shows once in full. While more than five wait, or the
-  oldest waited waiting_hours, four by default, one more line names them all,
-  at once when that set changes and then every ten prompts. Which waiting rows
-  it showed is kept in its own state file, so a compaction does not show them
-  again.
+  waits on the user shows once in full, with the steps that wait for it, so a
+  row that holds up work goes to a dialog at once. While more than five wait,
+  or the oldest waited waiting_hours, four by default, one more line names them
+  all, at once when that set changes and then every ten prompts. Which waiting
+  rows it showed is kept in its own state file, so a compaction does not show
+  them again.
 - verify_claims: when a coordinator question dialog or reply end asks for a
   merge, push or delete because of a state, such as "CI passes", and no
   "Checked: <source>" tag matches a Read, Bash or SendMessage call recorded
@@ -631,52 +632,83 @@ def all_waiting_rows(ledgers):
             if task["state"] == "needs_you"]
 
 
+def held_up(ledgers):
+    """{(session, name): [(chat name, step)]}: for each row, the open steps that wait for it and have not started,
+    sorted by chat and step. A waiting row named here holds up work, so it goes to the user as a dialog at once."""
+    held = {}
+    for session, tasks in sorted(ledgers.items()):
+        for task in tasks:
+            if board.is_open(task) and task["state"] != "working":
+                for link in (task.get("waits") or {}).get("left", []):
+                    held.setdefault((link["session"], link["text"]), []).append(
+                        (board.chat_name(session), task["text"]))
+    return {key: sorted(steps) for key, steps in held.items()}
+
+
 def waiting_rows(at):
-    """The rows that wait on the user now, oldest wait first, as (session, row). A row put off to a later time
-    is left out until then."""
+    """The rows that wait on the user now, oldest wait first, as (session, row), and what each holds up (held_up).
+    A row put off to a later time is left out until then."""
     ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
     rows = needs_you.counted(all_waiting_rows(ledgers), at)
-    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at))
+    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), held_up(ledgers)
 
 
 def row_key(session, task):
     return [session, task["text"], task.get("asked", task["time"])]
 
 
-def new_row_text(session, task):
-    """One new waiting row in full: its name, chat, question and options, and why it needs a look before its turn."""
+def holds_up(session, task, held):
+    """The steps a waiting row holds up, as 'chat "step"' joined by commas, or "" when it holds up none."""
+    return ", ".join(named_tasks(held.get((session, task["text"]), []), lambda step: f'{step[0]} "{step[1]}"'))
+
+
+def new_row_text(session, task, held):
+    """One new waiting row in full: its name, chat, question and options, why it needs a look before its turn, and
+    the steps it holds up."""
     options = ", ".join(f'"{option["label"]}" ({option["leads"]})' if option.get("leads") else f'"{option["label"]}"'
                         for option in task.get("options", []))
     question = board.clean(task.get("question"), NEEDS_YOU_CHARS)
     reason = board.look_reason(task, words_for_user=False)
     look = f", and it needs a look first, because {reason}" if reason else ""
-    return f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options {options}{look}'
+    steps = holds_up(session, task, held)
+    blocks = f", and it holds up {steps}" if steps else ""
+    return (f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options '
+            f'{options}{look}{blocks}')
 
 
-def piled_row(session, task):
-    """One waiting row in the pile line, as "name" (chat), with why it needs a look before its turn."""
+def piled_row(session, task, held):
+    """One waiting row in the pile line, as "name" (chat), with why it needs a look before its turn and the steps
+    it holds up."""
     reason = board.look_reason(task, words_for_user=False)
-    return f'"{task["text"]}" ({board.chat_name(session)}{f", needs a look: {reason}" if reason else ""})'
+    steps = holds_up(session, task, held)
+    return (f'"{task["text"]}" ({board.chat_name(session)}{f", needs a look: {reason}" if reason else ""}'
+            f'{f", holds up {steps}" if steps else ""})')
 
 
 def needs_you_lines(session, at, waiting_hours):
     """The lines about rows that wait on the user, and the state to keep.
 
-    Each new row shows once in full. While more than PILE_ROWS rows wait, or the oldest waited waiting_hours, the
-    pile line names them all: at once when that set changes, then every SWEEP_EVERY prompts."""
+    Each new row shows once in full, and once more when it starts to hold up work. While more than PILE_ROWS rows
+    wait, or the oldest waited waiting_hours, the pile line names them all: at once when that set changes, then every
+    SWEEP_EVERY prompts."""
     path = files.state_path(NEEDS_YOU_STATE)
     last = board.read(path)
     last = last if isinstance(last, dict) else {}
     named = last.get("named") if isinstance(last.get("named"), list) else []
-    rows = waiting_rows(at)
-    fresh = [(row_session, task) for row_session, task in rows if row_key(row_session, task) not in named]
+    told_held = last.get("held") if isinstance(last.get("held"), list) else []
+    rows, held = waiting_rows(at)
+    holding = [row_key(row_session, task) for row_session, task in rows if (row_session, task["text"]) in held]
+    fresh = [(row_session, task) for row_session, task in rows if row_key(row_session, task) not in named
+             or (row_key(row_session, task) in holding and row_key(row_session, task) not in told_held)]
     oldest = max(0, at - needs_you.waiting_since(rows[0][1], at)) if rows else 0
     piled = len(rows) > PILE_ROWS or (rows and oldest >= waiting_hours * 3600)
     keys = sorted(row_key(row_session, task) for row_session, task in rows) if piled else []
     send, pile = sweep_due_now(last.get("pile"), session, keys)
-    board.write(path, {"named": [row_key(row_session, task) for row_session, task in rows], "pile": pile})
-    lines = [part_text("needs_you_new.md", rows="; ".join(new_row_text(*item) for item in fresh))] if fresh else []
-    names = ", ".join(piled_row(*row) for row in rows)
+    board.write(path, {"named": [row_key(row_session, task) for row_session, task in rows], "pile": pile,
+                       "held": holding})
+    fresh_rows = "; ".join(new_row_text(*item, held) for item in fresh)
+    lines = [part_text("needs_you_new.md", rows=fresh_rows)] if fresh else []
+    names = ", ".join(piled_row(*row, held) for row in rows)
     return lines + ([part_text("needs_you_pile.md", count=len(rows), oldest=board.since(oldest), names=names)]
                     if send else [])
 

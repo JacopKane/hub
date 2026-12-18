@@ -419,6 +419,55 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_brings_waiting_ro
         assert home.errors() == "" and not any(DASH in context for context in broken)
 
 
+def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_and_one_that_holds_nothing_may_wait(
+        home, chats):
+    with given("LOBBY is the coordinator, and WEB and DOCS run"):
+        coordinator_on(home)
+        at(home, T)
+        chats.start("LOBBY", title="LOBBY")
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        docs = chats.start("DOCS", title="DOCS", live=True, commands=True)
+    with and_("WEB asks two rows, and its morning check and a DOCS row wait for the first, one running already"):
+        ask(home, web, "unfollow ok")
+        ask(home, web, "font choice")
+        in_chat(home, web, "board", "task", "add", "morning check", "--after", "YOU: unfollow ok")
+        in_chat(home, docs, "board", "task", "add", "post the notes", "--after", "WEB: unfollow ok")
+        in_chat(home, docs, "board", "task", "add", "draft the notes", "--after", "WEB: unfollow ok")
+        in_chat(home, docs, "board", "task", "now", "draft the notes")
+    with when("the user types in LOBBY"):
+        first = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+    with then("the new-rows line names the steps the first row holds up, the waiting ones only, chat first"):
+        rows = first.split("The rows are ")[1].split(". Their names")[0].split("; ")
+        unfollow = next(row for row in rows if row.startswith('"unfollow ok" from WEB'))
+        assert unfollow.endswith(', and it holds up DOCS "post the notes", WEB "morning check"'), unfollow
+        assert "draft the notes" not in first
+    with and_("the row that holds up nothing has no such mark"):
+        assert "holds up" not in next(row for row in rows if row.startswith('"font choice" from WEB'))
+    with and_("the line says a row that holds up work goes to a question dialog in this same turn"):
+        assert "goes to the user as a question dialog in this same turn, never as a status line" in first
+    with when("the user types again, and then WEB gives a new step a row after the question that held up nothing"):
+        again = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
+        in_chat(home, web, "board", "task", "add", "set the font", "--after", "YOU: font choice")
+        held_later = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
+        after_that = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
+    with then("no row shows again until the second one holds up work, then it shows once more with that step"):
+        assert "New rows wait on the user" not in again
+        assert '"font choice" from WEB' in held_later and 'and it holds up WEB "set the font"' in held_later
+        assert '"unfollow ok" from WEB' not in held_later
+        assert "New rows wait on the user" not in after_that
+    with when("DOCS finishes its waiting row anyway, and the user types at 4 hours"):
+        in_chat(home, docs, "board", "task", "done", "post the notes")
+        at(home, T + 4 * HOUR)
+        pile = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+    with then("the pile line names only the steps that still wait"):
+        assert '"unfollow ok" (WEB, holds up WEB "morning check")' in pile
+        assert '"font choice" (WEB, holds up WEB "set the font")' in pile
+    with and_("it brings the row that holds up work as a dialog, and lets only the other wait as a status line"):
+        assert "goes in a descriptive question dialog of at most 4 rows in this same turn" in pile
+        assert "Only rows that hold up nothing may go in one status line that does not block." in pile
+        assert home.errors() == "" and DASH not in pile + first
+
+
 def test_the_user_sets_when_waiting_and_unchanged_rows_are_named_and_a_bad_value_keeps_the_default(home, chats):
     waiting, unchanged = "coordinator.task_sweep.waiting_hours", "coordinator.task_sweep.unchanged_hours"
     piled, swept = "1 rows wait on the user, the oldest for", "On the chat board, these tasks are not done"

@@ -397,6 +397,12 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
     with and_("the relay section lists the case among its dialogs, and the sweep takes another time from hub's line"):
         dialogs = next(line for line in relay.splitlines() if "Open a blocking dialog only when" in line)
         assert "(d) An order the user gave cannot move without them." in dialogs
+    with and_("an answer that holds up a chat, a job or a coming scheduled run is a dialog at once, not a line"):
+        assert "(a) The answer holds up work." in dialogs
+        assert "a job is stopped or a coming scheduled run will fail without it" in dialogs
+        assert "Open this dialog in the same turn you learn of it, even when the chat has other work, and never " \
+               "bring it as a status line or a reminder line first." in dialogs
+        assert "The list is the default for questions that hold up nothing" in dialogs
         assert "or for the time hub's sweep line gives instead" in follow
     with and_("the installed skill holds the section, which has no em dash"):
         assert orders in installed() and DASH not in orders
