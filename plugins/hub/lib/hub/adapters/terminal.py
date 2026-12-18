@@ -269,7 +269,8 @@ def open_tab(next_to, line):
         # iTerm makes a new tab the current one and brings its window to the front, so the tab and the window that
         # were in front are selected again before the write. iTerm can have no current window, such as after its
         # front window closed while it sat behind another app, so both steps on that window sit in a try, and the
-        # write still runs.
+        # write still runs. A key the user types while the new tab is in front lands in its shell, so the write
+        # starts with Ctrl-U (character id 21), which clears the line first.
         return _iterm(next_to["session"], 'try\n'
                                           '     set kept_window to current window\n'
                                           '    end try\n'
@@ -279,7 +280,8 @@ def open_tab(next_to, line):
                                           '    try\n'
                                           '     select kept_window\n'
                                           '    end try\n'
-                                          f'    tell current session of new_tab to write text {_applescript_string(typed)}')
+                                          '    tell current session of new_tab to write text '
+                                          f'((character id 21) & {_applescript_string(typed)})')
     return False
 
 

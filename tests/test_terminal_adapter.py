@@ -197,6 +197,28 @@ def test_a_new_window_whose_shell_reads_one_key_first_still_runs_the_whole_line(
         assert written.read_text().strip() == str(folder)
 
 
+def test_a_key_typed_into_a_new_iterm_tab_before_the_line_does_not_break_the_line(fakes, tmp_path, tmux_server):
+    with given("an iTerm session whose tabs are shells in a private tmux server"):
+        tmux(tmux_server, "new-session", "-d", "-x", "200", "-y", "20", "sh")
+        tmux(tmux_server, "set-option", "-g", "default-command", "sh")
+        pane = tmux(tmux_server, "display-message", "-p", "#{pane_id}")
+        fakes["iterm"]([["C3D4-DOCS", "/dev/ttys007", {"tmux": tmux_server, "pane": pane}]])
+        folder, written = tmp_path / "chat folder", tmp_path / "where.txt"
+        folder.mkdir()
+    with and_("the user types u while the new tab is in front, before hub types its line"):
+        (tmp_path / "fake-tools" / "stray-keys.txt").write_text("u")
+    with when("a tab is opened with a line that moves to the chat's folder and writes where it runs"):
+        line = f"cd {shlex.quote(str(folder))} && pwd > {shlex.quote(str(written))}"
+        assert terminal.open_tab({"kind": "iterm", "session": "C3D4-DOCS"}, line) is True
+    with then("the line ran whole, in the chat's folder, and not as u cd"):
+        deadline = time.time() + 10
+        while time.time() < deadline and not written.exists():
+            time.sleep(0.05)
+        new_tab = tmux(tmux_server, "list-windows", "-F", "#{window_id}").split()[-1]
+        assert written.exists(), tmux(tmux_server, "capture-pane", "-p", "-t", new_tab)
+        assert written.read_text().strip() == str(folder)
+
+
 def test_a_new_iterm_tab_opens_next_to_a_session_through_osascript(fakes):
     with given("iTerm has one session"):
         fakes["iterm"]([["C3D4-DOCS", "/dev/ttys007"]])
@@ -206,7 +228,7 @@ def test_a_new_iterm_tab_opens_next_to_a_session_through_osascript(fakes):
         script = fakes["calls"]("osascript")[-1]["args"][-1]
         assert 'if id of each_session is "C3D4-DOCS" then' in script
         assert "create tab with default profile" in script
-        assert 'write text " claude --resume \\"DOCS\\""' in script
+        assert 'write text ((character id 21) & " claude --resume \\"DOCS\\"")' in script
     with and_("a session iTerm does not have opens nothing"):
         assert terminal.open_tab({"kind": "iterm", "session": "E5F6-GONE"}, "claude") is False
 
