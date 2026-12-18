@@ -208,7 +208,7 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         line = (f"cd {shlex.quote(seeded['shop'])} && claude --resume {ORDERS} -n ORDERS "
                 f"--permission-mode auto --model {MODEL}")
         assert f'if id of each_session is "{ITERM_TAB}" then' in script
-        assert f'write text " {line}"' in script
+        assert f'write text ((character id 21) & " {line}")' in script
     with and_("it waited until the listing showed ORDERS, and prints where to send the work"):
         assert code == 0, err
         assert "ORDERS is back" in out and "SendMessage" in out

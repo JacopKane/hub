@@ -34,7 +34,9 @@ kept_tab` then makes the earlier one current again, and `select kept_window`
 brings back the window that was in front. A close drops the session from its
 window. With $HUB_FAKE_TOOLS/no-current-window there, iTerm has windows but no
 current window, so `set kept_window to current window` and `select
-kept_window` each stop the script unless a try holds them.
+kept_window` each stop the script unless a try holds them. With
+$HUB_FAKE_TOOLS/stray-keys.txt there, its text is typed into the new tab
+right after `create tab`, as keys the user types while that tab is in front.
 
 A script with `display dialog` opens hub's window for a key. What the user does
 there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
@@ -294,6 +296,9 @@ if TOOL == "osascript":
             print("execution error: The variable kept_window is not defined. (-2753)", file=sys.stderr)
             sys.exit(1)
         pane = rows_now[-1][2] if len(rows_now[-1]) > 2 else None
+        stray = os.path.join(FOLDER, "stray-keys.txt")
+        if pane and os.path.exists(stray):  # keys the user types while the new tab is in front
+            tmux("send-keys", "-t", pane["pane"], "-l", open(stray).read())
     else:
         window = window_of(wanted.group(1))
         if window:
@@ -312,18 +317,22 @@ if TOOL == "osascript":
                     print("execution error: Can't get tab of window. Invalid index. (-1719)", file=sys.stderr)
                     sys.exit(1)
             save_front()
-    text = re.search(r'write text "((?:[^"\\]|\\.)*)"( newline NO)?', script)
+    # A write is a quoted text, one key by its character id, or a key joined to a text with &.
+    text = re.search(r'write text (?:\(\(character id (\d+)\) & )?"((?:[^"\\]|\\.)*)"\)?( newline NO)?', script)
     key = re.search(r"write text \(character id (\d+)\) newline NO", script)
+    key_names = {"13": "Enter", "21": "C-u", "27": "Escape", "127": "BSpace"}
     if "contents of each_session" in script:
         print(tmux("capture-pane", "-p", "-t", pane["pane"]) if pane else "", end="")
     elif key:
-        tmux("send-keys", "-t", pane and pane["pane"], {"27": "Escape", "127": "BSpace"}.get(key.group(1), "Enter"))
+        tmux("send-keys", "-t", pane and pane["pane"], key_names.get(key.group(1), "Enter"))
         print("OK")
     elif text:
-        typed = re.sub(r"\\(.)", r"\1", text.group(1))
+        if text.group(1):
+            tmux("send-keys", "-t", pane and pane["pane"], key_names.get(text.group(1), "Enter"))
+        typed = re.sub(r"\\(.)", r"\1", text.group(2))
         if typed:
             tmux("send-keys", "-t", pane and pane["pane"], "-l", typed)
-        if not text.group(2):
+        if not text.group(3):
             tmux("send-keys", "-t", pane and pane["pane"], "Enter")
         print("OK")
     else:
