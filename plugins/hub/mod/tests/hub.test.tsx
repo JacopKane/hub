@@ -6,7 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
-import { keptAfterFailure } from '../register'
+import { keptAfterFailure, submitJob } from '../register'
 import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
@@ -2678,7 +2678,8 @@ test('with no other chats, an empty task ledger or folded rows still leave the t
 
 // The coordinator's schedule: every 30 seconds the coordinator's mod takes what is due from
 // `hub schedule take`, sends each job to its chat, and saves with `hub schedule sent` whether it went
-// out. The hooks below stand for the step's schedule verbs and for Claude Code's session.send.
+// out. The hooks below stand for the step's schedule verbs and for Claude Code's session.send and
+// prompt.submit.
 const SCHEDULE_TICK = 30000
 
 type ScheduleSend = { fire: string; attempt: number; session: string; text: string }
@@ -2763,8 +2764,9 @@ test('the coordinator sends each due job every 30 seconds, even in a main turn, 
   expect(scheduleCalls(calls)).toEqual([
     TAKE,
     `schedule sent ${INSTA_SEND.fire} 1 delivered`,
-    `schedule sent ${WEB_SEND.fire} 2 refused`,
-    `schedule sent ${GONE_SEND.fire} 1 refused`,
+    `schedule sent ${WEB_SEND.fire} 2 refused --reason=the recipient refused the message`,
+    // The test engine skips a hook that throws, so the call itself throws that nothing answers it.
+    `schedule sent ${GONE_SEND.fire} 1 refused --reason=no implementation for session.send`,
   ])
 
   // A main turn does not hold the schedule back, and a second session start adds no second timer.
@@ -2777,6 +2779,128 @@ test('the coordinator sends each due job every 30 seconds, even in a main turn, 
   expect(received.map(one => one.text)).toEqual([INSTA_SEND.text, INSTA_SEND.text])
   expect(scheduleCalls(calls).filter(args => args === TAKE)).toHaveLength(2)
   expect(scheduleCalls(calls).at(-1)).toBe('schedule sent daily-read-1a2b-202612090904 1 delivered')
+})
+
+// A job for the coordinator's own chat. Claude Code refuses a session.send to the sending chat, so the mod
+// submits the job as a prompt, and prompt.submit answers only once the prompt entered the chat.
+const OWN_SEND: ScheduleSend = { fire: 'garden-check-7a8b-202612080904', attempt: 1, session: HUB_SESSION, text: 'Read the garden sensors.' }
+
+type Submitted = { text: string; asUser: unknown; enter: () => void; drop: (reason: string) => void; fail: () => void }
+
+// Each submitted prompt waits until the test lets it enter, drops it or makes it throw.
+function promptsThatWait(on: On) {
+  const submitted: Submitted[] = []
+  on('prompt.submit', (_, e) =>
+    new Promise((resolve, reject) => {
+      submitted.push({
+        text: e.text,
+        asUser: (e.origin as { asUser?: true }).asUser ?? (e as { asUser?: true }).asUser,
+        enter: () => resolve({ text: e.text }),
+        drop: reason => resolve({ drop: reason }),
+        fail: () => reject(new Error('prompt.submit broke')),
+      })
+    }),
+  )
+  return submitted
+}
+
+test("a job for the coordinator's own chat is submitted there as hub's prompt, and other chats' jobs do not wait for it", async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const received = chatsThatReceive(on)
+  const submitted = promptsThatWait(on)
+  const { calls, clock } = await startRelay($, on, answer)
+
+  fake.sends = [OWN_SEND, INSTA_SEND]
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  const saved = [TAKE, `schedule sent ${OWN_SEND.fire} 1 delivered`, `schedule sent ${INSTA_SEND.fire} 1 delivered`]
+  expect(submitted.map(one => [one.text, one.asUser])).toEqual([[OWN_SEND.text, undefined]])
+  expect(received.map(one => one.text)).toEqual([INSTA_SEND.text])
+  expect(scheduleCalls(calls)).toEqual(saved)
+
+  // The next take runs while the prompt still waits, and nothing more is saved once it enters.
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  submitted[0].enter()
+  await clock.settle()
+  expect(submitted).toHaveLength(1)
+  expect(scheduleCalls(calls)).toEqual([...saved, TAKE])
+})
+
+test("a prompt that Claude Code drops or fails in the coordinator's own chat is saved as refused, after the delivered save", async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const submitted = promptsThatWait(on)
+  let release = () => {}
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { calls, clock } = await startRelay($, on, async args => {
+    if (args[1] === 'sent' && args[4] === 'delivered' && args[3] === '1') {
+      await held
+    }
+    return answer(args)
+  })
+
+  fake.sends = [OWN_SEND]
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  submitted[0].drop('a Stop stands')
+  await clock.settle()
+  expect(scheduleCalls(calls)).toEqual([TAKE, `schedule sent ${OWN_SEND.fire} 1 delivered`])
+  release()
+  await clock.settle()
+  expect(scheduleCalls(calls).slice(2)).toEqual([`schedule sent ${OWN_SEND.fire} 1 refused --reason=a Stop stands`])
+
+  // The step hands the job out again, and this time the call throws long after the save.
+  fake.sends = [{ ...OWN_SEND, attempt: 2 }]
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  submitted[1].fail()
+  await clock.settle()
+  expect(scheduleCalls(calls).slice(3)).toEqual([
+    TAKE,
+    `schedule sent ${OWN_SEND.fire} 2 delivered`,
+    `schedule sent ${OWN_SEND.fire} 2 refused --reason=no implementation for prompt.submit`,
+  ])
+})
+
+test("on a Claude Code that can not submit a prompt, the coordinator's own job ends as refused and nothing throws", async () => {
+  for (const prompt of [undefined, {}]) {
+    const calls: string[][] = []
+    const run = async (argv: string[]) => {
+      calls.push(argv)
+      return ok('')
+    }
+    await submitJob({ plugin: { root: '/hub' }, process: { run }, prompt } as never, OWN_SEND)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const saved = scheduleCalls(calls)
+    expect(saved).toHaveLength(2)
+    expect(saved[0]).toBe(`schedule sent ${OWN_SEND.fire} 1 delivered`)
+    expect(saved[1]).toMatch(/^schedule sent garden-check-7a8b-202612080904 1 refused --reason=.*submit/)
+  }
+})
+
+test('a refused send carries a short reason with no control characters, and no reason at all when there is none', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const submitted = promptsThatWait(on)
+  const { calls, clock } = await startRelay($, on, answer)
+
+  const reasons = ['', '\u0000\n', 'held\u0000by\na hook\u001b[31m', 'x'.repeat(4000)]
+  fake.sends = reasons.map((_, place) => ({ ...OWN_SEND, attempt: place + 1 }))
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(submitted).toHaveLength(reasons.length)
+  for (const [place, reason] of reasons.entries()) {
+    submitted[place].drop(reason)
+    await clock.settle()
+  }
+  const refused = calls.map(argv => argv.slice(4)).filter(args => args.includes('refused'))
+  expect(refused).toEqual([
+    ['sent', OWN_SEND.fire, '1', 'refused'],
+    ['sent', OWN_SEND.fire, '2', 'refused'],
+    ['sent', OWN_SEND.fire, '3', 'refused', '--reason=held by a hook [31m'],
+    ['sent', OWN_SEND.fire, '4', 'refused', `--reason=${'x'.repeat(500)}`],
+  ])
 })
 
 test('the add dialog shows only while the coordinator is idle, one at a time, and its answer is picked once', async ($, on) => {

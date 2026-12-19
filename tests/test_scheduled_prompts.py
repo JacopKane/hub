@@ -9,13 +9,14 @@ import os
 
 import pytest
 
-from chats import Chats
+from chats import SESSIONS, Chats
 from dialogs import SESSION_WEB, _send, ask, prompt, question, set_clock
 from steps import and_, given, then, when
 from test_board_answers import ask as ask_row
 from test_board_answers import start, states, typed
 from test_compaction_loop import CHAT, budget_on, compacted, hook, silent, warned
 from test_compaction_loop import typed as prompt_at
+from test_schedule import added, take
 
 LONG = "Look at the queue 🧭 and say what waits. " + "Read each row first 🧭. " * 60
 
@@ -147,6 +148,39 @@ def test_a_round_of_a_loop_with_no_prompt_is_not_the_users_words(home, sent):
         back = prompt(home, "# Autonomous loop design\n\nPlease read this.", SESSION_WEB)
     with then("they count as typed"):
         assert "away clear" in back.context
+
+
+@pytest.mark.parametrize("frame", ["", "The hub plugin sent a message: "], ids=["the job's text", "with Claude Code's lead"])
+def test_a_job_sent_to_the_coordinators_own_chat_is_not_the_users_words(home, chats, frame):
+    def user_prompted():
+        with open(os.path.join(home.state, "sessions", SESSIONS["LOBBY"] + ".json"), encoding="utf-8") as handle:
+            return json.load(handle).get("user_prompted")
+
+    with given("GARDEN waits for a yes on the water plan, and a job for the coordinator LOBBY itself names that row"):
+        lobby, garden = start(home, chats, web_name="GARDEN")
+        home.env.update(TZ="UTC", HUB_TEST_NOW="2027-01-15T07:30:00Z")  # HUB_NOW is 08:00 that day
+        chats.set_listing([chats.row("LOBBY", pid=lobby.pid), chats.row("WEB", pid=garden.pid)])
+        ask_row(home, garden, "water plan", "yes", "no", approval=True)
+        added(home, lobby, "Water check", "LOBBY", "0 8 * * *", "Say this.\nwater plan: yes")
+        typed(chats, "status")
+        home.env["HUB_TEST_NOW"] = "2027-01-15T08:00:10Z"
+        [send] = take(home, lobby.session)["sends"]
+        assert send["session"] == lobby.session
+    with and_("the user is away"):
+        home.step("on", "away_guard")
+        home.step("away", "set", "train", "--hours", "2")
+        typed_before = user_prompted()
+    with when("the job arrives as a prompt in LOBBY"):
+        context = typed(chats, frame + send["text"])
+    with then("the question still waits for the yes, the user is still away, and nothing says that they typed"):
+        assert states(home, "WEB") == {"water plan": "needs_you"} and "is answered" not in context
+        assert "away clear" not in context and "train" in home.step("away", "status").stdout
+        assert user_prompted() == typed_before
+    with when("the user types the yes"):
+        back = typed(chats, "water plan: yes")
+    with then("that counts"):
+        assert states(home, "WEB") == {"water plan": "answered"} and "away clear" in back
+        assert user_prompted() > typed_before and home.errors() == ""
 
 
 def test_a_line_typed_again_after_an_interrupted_reminder_answers_the_row(home, chats):

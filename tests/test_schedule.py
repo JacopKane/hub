@@ -286,7 +286,7 @@ def test_an_added_job_waits_for_the_owner_then_reaches_its_open_chat_once_per_sl
     with when("the coordinator starts again after a restart"):
         restarted = chats.start("HUB", title="HUB")
     with then("its start line names the job and its next run"):
-        assert "hub's schedule holds 1 jobs for other chats. The next runs at Wed 9 Dec 10:04" in restarted.context
+        assert "hub's schedule holds 1 jobs. The next runs at Wed 9 Dec 10:04" in restarted.context
         assert "schedule add`, never to CronCreate" in restarted.context
     with and_("the next day's slot goes out once more, as a new fire"):
         at(home, "2026-12-09T09:04:10Z")
@@ -1330,8 +1330,8 @@ def test_a_closed_chat_is_found_by_any_name_and_the_start_line_counts_only_jobs_
         tool_call(home, "schedule", "pause", cart)
         after = chats.start("HUB", title="HUB").context
     with then("the start line counts the run only while its job is there, and only the jobs that run"):
-        assert "holds 3 jobs for other chats. The next runs at Wed 9 Dec 10:04, and 1 runs are not finished" in before
-        assert "holds 1 jobs for other chats. The next runs at Mon 14 Dec 08:47, and 0 runs are not finished" in after
+        assert "holds 3 jobs. The next runs at Wed 9 Dec 10:04, and 1 runs are not finished" in before
+        assert "holds 1 jobs. The next runs at Mon 14 Dec 08:47, and 0 runs are not finished" in after
     with when("the last job is paused too"):
         tool_call(home, "schedule", "pause", orders)
     with then("the start line names no next run"):
@@ -1404,6 +1404,81 @@ def test_pausing_a_job_also_holds_its_run_that_waits_to_go_out(home, chats):
         [send] = take(home, hub.session)["sends"]
     with then("only Wednesday's run goes out"):
         assert send["fire"] == f"{daily}-202612090904" and send["attempt"] == 1
+
+
+def test_a_job_for_the_coordinators_own_chat_runs_once_and_a_dropped_one_goes_back_to_waiting(home, chats):
+    with given("HUB runs with an approved daily water check for its own chat"):
+        hub, _ = started(home, chats)
+        daily = added(home, hub, "Water check", "HUB", DAILY, "Read the water plan.")
+    with when("the slot comes, and the mod queues the job in HUB and saves it at once"):
+        at(home, "2026-12-08T09:04:10Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+        at(home, "2026-12-08T09:07:00Z")  # past the lease
+    with then("no later take hands it out again"):
+        assert send["session"] == hub.session
+        assert take(home, hub.session) == EMPTY_TAKE
+    with when("Claude Code drops the queued prompt"):
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused", "--reason=a Stop stands")
+    with then("the run waits a minute with the reason, which the list shows, and then goes out once more"):
+        record = fire(home, send["fire"])
+        assert (record["state"], record["refused"]) == ("waiting", "a Stop stands")
+        [row] = json.loads(tool_call(home, "schedule", "list").stdout)
+        assert row["refused"] == {send["fire"]: "a Stop stands"}
+        assert take(home, hub.session) == EMPTY_TAKE
+        at(home, "2026-12-08T09:08:10Z")
+        [again] = take(home, hub.session)["sends"]
+        assert (again["fire"], again["attempt"]) == (send["fire"], 2)
+    with when("that one is delivered and HUB starts it, and a late drop of either attempt is saved"):
+        home.step_from_mod("schedule", "sent", send["fire"], "2", "delivered")
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused", "--reason=too late")
+        assert (fire(home, send["fire"])["state"], fire(home, send["fire"])["refused"]) == ("delivered", None)
+        tool_call(home, "schedule", "start", send["fire"])
+        home.step_from_mod("schedule", "sent", send["fire"], "2", "refused", "--reason=too late")
+    with then("the job stays started, with no reason left, so it runs once"):
+        record = fire(home, send["fire"])
+        assert (record["id"], record["state"], record["refused"]) == (f"{daily}-202612080904", "started", None)
+        tool_call(home, "schedule", "done", send["fire"], "ok", "read")
+        assert take(home, hub.session) == EMPTY_TAKE
+
+
+@pytest.mark.parametrize("reason, shown", [
+    ([], None),
+    (["--reason="], None),
+    (["--reason=\x1b\n \t"], None),
+    (["--reason=--no such {chat}"], "--no such {chat}"),
+    (["--reason=the chat\nis \x1b[31mgone\u202e"], "the chat is [31mgone"),
+    (["--reason=" + "x" * 4000], "x" * 119 + "…"),
+], ids=["none", "empty", "only control characters", "starts with a dash", "control characters", "very long"])
+def test_the_reason_a_send_was_refused_is_kept_as_one_short_line_and_told_in_the_alarm(home, chats, reason, shown):
+    with given("GARDEN has an approved daily job"):
+        hub, _ = started(home, chats, "GARDEN")
+        added(home, hub, "Water check", "GARDEN", DAILY, "Read the water plan.")
+    with when("its send is refused"):
+        at(home, "2026-12-08T09:04:10Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused", *reason)
+    with then("the run keeps the reason, and the list shows it when there is one"):
+        assert fire(home, send["fire"])["refused"] == shown
+        [row] = json.loads(tool_call(home, "schedule", "list").stdout)
+        assert row["refused"] == ({send["fire"]: shown} if shown else {})
+    with when("the next try 11 minutes later is refused too"):
+        at(home, "2026-12-08T09:15:20Z")
+        take(home, hub.session)
+        home.step_from_mod("schedule", "sent", send["fire"], "2", "refused", *reason)
+        take(home, hub.session)
+    with then("the alarm tells the reason, as far as an alarm line goes, or the likely causes when there is none"):
+        [alarm] = alarm_of(home, "not_started")
+        told = f'The scheduled job Water check could not be sent to GARDEN, because "{shown}".' if shown else \
+            "The scheduled job Water check in GARDEN has not started after 10 minutes. The chat may be busy, waiting at a permission "
+        assert alarm["text"] == told[:120] and home.errors() == ""
+    with when("a later try is delivered, and the chat does not start it"):
+        at(home, "2026-12-08T09:17:00Z")
+        take(home, hub.session)
+        home.step_from_mod("schedule", "sent", send["fire"], "3", "delivered")
+        take(home, hub.session)
+    with then("the alarm says only that it has not started"):
+        assert "has not started after 10 minutes" in alarm_of(home, "not_started")[0]["text"]
 
 
 # self-paced jobs: the chat a job runs in picks its next gap inside the range the owner added

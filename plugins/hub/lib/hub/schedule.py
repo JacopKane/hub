@@ -653,8 +653,10 @@ def alarm_for(fire, event, now, catch_up_hours, zone=""):
             "subject": fire["id"]}
     day = ALARM_DAYS * 86400
     if state in PRE_START and now - fire["claimed_at"] > START_WITHIN:
-        return dict(base, kind="not_started", level="warning", ends_at=fire["claimed_at"] + day,
-                    text=say("schedule_alarm_not_started", title=title, target=target, minutes=START_WITHIN // 60))
+        text = say("schedule_alarm_refused", title=title, target=target, reason=fire["refused"]) \
+            if fire.get("refused") else \
+            say("schedule_alarm_not_started", title=title, target=target, minutes=START_WITHIN // 60)
+        return dict(base, kind="not_started", level="warning", ends_at=fire["claimed_at"] + day, text=text)
     done_within = event.get("done_within") or DONE_WITHIN_MINUTES
     if state == "started" and now - fire["started_at"] > done_within * 60:
         return dict(base, kind="not_done", level="error", ends_at=fire["started_at"] + day,
