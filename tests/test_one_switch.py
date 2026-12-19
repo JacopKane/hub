@@ -385,9 +385,10 @@ def test_the_manifests_schemas_and_hooks_files_agree():
             return {event for part in parts.parts if tool in part.runs_in
                     for event, spec in part.handlers.items() if tree.handler_runs_in(spec, tool)}
         assert handled_in("claude_code") and handled_in("claude_code") <= claude_events
-    with and_("the marketplace names the one plugin"):
+    with and_("the marketplace names the one plugin, with the same description as the plugin itself"):
         with open(os.path.join(REPO, ".claude-plugin", "marketplace.json")) as handle:
             market = json.load(handle)
         assert [plugin["name"] for plugin in market["plugins"]] == ["hub"]
-        assert os.path.isfile(os.path.join(REPO, "plugins", "hub", ".claude-plugin", "plugin.json"))
+        with open(os.path.join(REPO, "plugins", "hub", ".claude-plugin", "plugin.json")) as handle:
+            assert market["plugins"][0]["description"] == json.load(handle)["description"]
         assert not os.path.lexists(os.path.join(REPO, ".cursor-plugin"))
