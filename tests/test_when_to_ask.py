@@ -3,13 +3,14 @@
 The hooks and the state files are real, and the clock is set. LOBBY is the coordinator, and GARDEN is a chat that
 asks. Each check reads which rows a line names, in order.
 """
+import json
 import os
 import re
 import time
 
 import pytest
 
-from chats import Chats
+from chats import SESSIONS, Chats
 from steps import and_, given, then, when
 from test_board_kinds import coordinator_on, in_chat
 from test_orphaned_copy_no_build import OLD_VERSION, from_copy, mark_orphaned, put_old_copy
@@ -223,3 +224,61 @@ def test_a_coordinator_on_a_replaced_copy_tells_the_user_once_and_again_at_each_
         fresh = typed(chats, "hello")
     with then("the line is gone"):
         assert "This chat still runs hub" not in fresh and home.errors() == ""
+
+
+@pytest.mark.parametrize("reason, silent_minutes", [("asleep", 120), (OLD_SILENCE, 1)])
+def test_a_return_is_told_once_at_the_first_prompt_while_the_clock_runs(home, chats, reason, silent_minutes):
+    with given("a row waits, the user saw it, and an away state still has 10 hours to go"):
+        garden = start_chats(home, chats)
+        ask(home, garden, "water plan")
+        typed(chats, "status")
+        for name in ("HUB_NOW", "HUB_TEST_NOW"):  # from here the clock runs, so each reading of it is later
+            home.env.pop(name)
+        now = time.time()
+        last = now - silent_minutes * 60
+        home.write_json(os.path.join(home.state, "last_active.json"), {"at": last, "prompt": last})
+        home.write_json(os.path.join(home.state, "away.json"),
+                        {"since": now - 7200, "until": now + 36000, "reason": reason})
+    with when("the user types three times"):
+        named = [rows_in(typed(chats, words), DIALOG) for words in ("good morning", "next", "thanks")]
+    with then("only the first prompt names the row"):
+        assert named == [["water plan"], [], []] and away_status(home) == "not away" and home.errors() == ""
+
+
+def test_what_is_no_return_names_nothing_and_a_row_the_dialog_did_not_ask_is_not_lost(home, chats):
+    with given("the user is at the desk, and GARDEN asks two rows that hold up nothing"):
+        garden = start_chats(home, chats)
+        typed(chats, "hello")
+        ask(home, garden, "prune")
+        ask(home, garden, "water plan")
+    with when("10 hours later a claude -p run sends the first prompt in LOBBY"):
+        clock_at(home, 10 * HOUR)
+        path = os.path.join(home.state, "sessions", SESSIONS["LOBBY"] + ".json")
+        with open(path) as handle:
+            record = json.load(handle)
+        home.write_json(path, dict(record, args=["claude", "-p", "count the beds"]))
+        printed = typed(chats, "count the beds")
+        home.write_json(path, record)
+    with then("that is no return, since nobody typed"):
+        assert rows_in(printed, DIALOG) == [] and away_status(home) != "not away"
+    with when("the user answers a dialog whose question only happens to hold the name of a row"):
+        home.write_json(os.path.join(home.state, "coordinator_needs_you.json"), {"named": [], "held": []})
+        answer = answered(chats, "May I prune the rose hedge?")
+        after = typed(chats, "next")
+    with then("the other row is named for a dialog, and the next prompt shows the one that was left out"):
+        assert rows_in(answer, DIALOG) == ["water plan"] and rows_in(after, LISTED) == ["prune"]
+    with when("the clock is set back 8 hours, and the user is back after 3 more"):
+        clock_at(home, 2 * HOUR)
+        typed(chats, "the clock was wrong")
+        clock_at(home, 5 * HOUR)
+        corrected = typed(chats, "back again")
+    with then("that return is told too"):
+        assert sorted(rows_in(corrected, DIALOG)) == ["prune", "water plan"]
+    with when("away_guard is off, a row starts to hold up work, and 10 more hours pass"):
+        home.step("off", "away_guard")
+        holds_up(home, garden, "prune", "compost turn")
+        clock_at(home, 15 * HOUR)
+        off = typed(chats, "good morning")
+    with then("hub knows of no return, so it names only the row that holds up work"):
+        assert rows_in(off, DIALOG) == ["prune"] and rows_in(typed(chats, "thanks"), DIALOG) == []
+        assert home.errors() == ""

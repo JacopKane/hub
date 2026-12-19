@@ -681,7 +681,9 @@ def needs_you_lines(at, came_back=None, asked=""):
 
     came_back is when the user last came back, on their own prompt or answer, else None. A return no line told yet
     names every row for a dialog, the ones that hold up work first, but none that asked, a dialog's words, holds.
-    Otherwise each row is named for a dialog once it holds up work, and any other new row shows once for the list."""
+    Such a row counts as told only when a line told it before, since the dialog may have asked something else.
+    With no such return, each row is named for a dialog once it holds up work, and any other new row shows once for
+    the list."""
     path = files.state_path(NEEDS_YOU_STATE)
     last = board.read(path)
     last = last if isinstance(last, dict) else {}
@@ -690,15 +692,17 @@ def needs_you_lines(at, came_back=None, asked=""):
     rows, held = waiting_rows(at)
     holding = [row for row in rows if (row[0], row[1]["text"]) in held]
     others = [row for row in rows if row not in holding]
-    if (came_back or 0) > told_return:
-        dialog = [row for row in holding + others
-                  if not re.search(needs_you.name_pattern(row[1]["text"]), needs_you.plain(asked))]
+    skipped = []
+    if came_back and came_back != told_return:
+        skipped = [row for row in rows if re.search(needs_you.name_pattern(row[1]["text"]), needs_you.plain(asked))]
+        dialog = [row for row in holding + others if row not in skipped]
         listed = []
     else:
         dialog = [row for row in holding if row_key(*row) not in told["held"]]
         listed = [row for row in others if row_key(*row) not in told["named"]]
-    board.write(path, {"named": [row_key(*row) for row in rows], "held": [row_key(*row) for row in holding],
-                       "returned": max(came_back or 0, told_return)})
+    now_told = {name: [row_key(*row) for row in group if row not in skipped or row_key(*row) in told[name]]
+                for name, group in (("named", rows), ("held", holding))}
+    board.write(path, dict(now_told, returned=came_back or told_return))
     return [part_text(name, rows="; ".join(new_row_text(*row, held) for row in named))
             for name, named in (("ask_now.md", dialog), ("needs_you_new.md", listed)) if named]
 

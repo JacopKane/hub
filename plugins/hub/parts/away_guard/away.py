@@ -115,10 +115,10 @@ def set_flag(reason, hours=DEFAULT_HOURS, since=None):
     return now
 
 
-def clear():
+def clear(now=None):
     """End the away state now. The end time stays, so idle time counts from it."""
     record = stored()
-    now = clock.epoch()
+    now = clock.epoch() if now is None else now
     until = _number(record, "until")
     if until is not None and until > now:
         files.write_json(files.state_path(STATE), dict(record, until=now))
@@ -136,7 +136,7 @@ def user_is_here(options, prompt):
         came_back = 0
     silent = now - last_active().get("at", now) > options.idle_minutes * 60
     if silent or stored().get("reason") == OLD_SILENCE:
-        clear()
+        clear(now)  # a later end would look like one more return
     until = _number(stored(), "until")
     if silent or (until is not None and came_back < until <= now):
         came_back = now
