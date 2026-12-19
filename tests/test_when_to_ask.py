@@ -168,7 +168,8 @@ def test_a_return_in_another_chat_is_kept_for_the_coordinator_and_a_dialog_answe
         answer = answered(chats, "Which way for the water plan?")
     with then("the other row is named right after that answer, without the one the dialog asked, and only once"):
         assert rows_in(answer, DIALOG) == ["compost turn"] and away_status(home) == "not away"
-        assert rows_in(typed(chats, "next"), DIALOG) == [] and home.errors() == ""
+        following = typed(chats, "next")
+        assert rows_in(following, DIALOG) == rows_in(following, LISTED) == [] and home.errors() == ""
 
 
 def test_a_long_day_at_the_desk_lists_light_questions_once_and_names_only_what_starts_to_hold_up_work(home, chats):
