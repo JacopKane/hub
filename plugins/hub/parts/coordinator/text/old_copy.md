@@ -1,0 +1,1 @@
+This chat still runs hub {version}, and that copy is no longer the installed one. Questions that a newer hub added can not open here. Tell the user, and offer to restart this chat with the restart skill.

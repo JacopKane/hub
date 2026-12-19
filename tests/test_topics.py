@@ -205,7 +205,7 @@ def test_the_status_rules_come_with_the_coordinator_and_the_style_and_each_turns
     with and_("a quiet topic gets a question in the status round, only when the coordinator is unsure, and never closes by itself"):
         quiet = next(line for line in keep.splitlines() if "marks a topic as quiet" in line)
         assert "In the status round" in quiet and "ask nothing" in quiet and "unsure" in quiet
-        assert "one question dialog" in quiet
+        assert "Put them on the list as one question, since nothing waits for it." in quiet and "dialog" not in quiet
         answer = next(line for line in keep.splitlines() if "dismissed dialog" in line)
         assert "closes nothing" in answer and "topics close '<topic>'" in answer and "topics open '<topic>'" in answer
         assert "only when there is news" in keep

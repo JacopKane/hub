@@ -2,12 +2,13 @@
 
 A row can wait for other rows, or for something outside the board. hub works out which steps are free, draws the
 waits for a phone, and lets a public step go on only after a clear yes from the user. Chats are real stand-in
-processes with invented names, LOBBY is the coordinator, and the clock is HUB_NOW.
+processes with invented names, LOBBY is the coordinator, and at() sets the clock.
 """
 import json
 import os
 import re
 import shlex
+import time
 import unicodedata
 
 import pytest
@@ -34,6 +35,7 @@ def chats(home):
 
 def at(home, moment):
     home.env["HUB_NOW"] = str(moment)
+    home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
 
 
 def start(home, chats, *names):
@@ -398,13 +400,11 @@ def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
     with then("the band and the prompt name the question and why it needs a look, also days later"):
         why = "a step before it was dropped"
         assert f"page colour · GUIDE · waits on you · {why}" in band(home)
-        first = typed(chats, "status")
-        assert '"page colour" from GUIDE' in first and f"it needs a look first, because {why}" in first
-        for days in (1, 3):
+        for days in (0, 1, 3):  # on the later days the user is back after a long silence, so the prompt names it again
             at(home, T + days * DAY)
-            os.remove(os.path.join(home.state, "coordinator_needs_you.json"))  # or the same rows show every ten prompts
+            prompt = typed(chats, "status")
             assert f"page colour · GUIDE · waits on you · {why}" in band(home)
-            assert f'"page colour" (GUIDE, needs a look: {why})' in typed(chats, "status")
+            assert '"page colour" from GUIDE' in prompt and f"it needs a look first, because {why}" in prompt
     with when("no coordinator runs, and DOCS records the user's yes that another question waits for"):
         task(home, guide, "drop", "page colour")
         lobby.end()

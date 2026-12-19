@@ -22,6 +22,6 @@
     {"id": "hold_not_urgent", "kind": "behavior", "default": "on", "signals": ["noted"], "cost": "per use",
      "does": "While the user is away, a dialog still opens, and the chat gets one line saying the user may answer late."},
     {"id": "release_on_return", "kind": "behavior", "default": "on", "signals": ["reminded"], "cost": "per use",
-     "does": "After a silent stretch, the next typed prompt asks the chat to judge from the user's words whether they are back. When off, any typed prompt ends the silence."}
+     "does": "While a set away state lasts, a typed prompt asks the chat to judge from the user's words whether they are back. A prompt or dialog answer after idle_minutes of silence always ends the state, with no question."}
   ]
 }
