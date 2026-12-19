@@ -48,6 +48,7 @@ PLACEHOLDERS = {
     "schedule_alarm_unreachable.md": ["title", "target", "reason"],
     "schedule_alarm_decision.md": ["title", "target", "slot"],
     "schedule_alarm_skipped.md": ["title", "target", "slot", "hours"],
+    "schedule_alarm_refused.md": ["title", "target", "reason"],
     "schedule_note_title.md": [],
     "schedule_note_unreachable.md": ["target", "title", "fire", "reason", "fire", "fire"],
     "schedule_note_decision.md": ["title", "target", "slot", "deadline", "fire", "fire"],

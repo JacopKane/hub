@@ -1137,10 +1137,11 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
 }
 
 // The coordinator's schedule. In the coordinator chat the mod takes the due jobs from the step every
-// SCHEDULE_TICK, also during a main turn, so no job waits for the chat to go idle. It sends each job to its
-// chat and saves whether it went out. A failed send is saved as refused, so the step hands the job out again.
-// The add dialog waits until the chat is idle. Its answer runs `schedule pick` from here, outside any tool
-// call, because the step takes a pick from nowhere else.
+// SCHEDULE_TICK, also during a main turn, so no job for another chat waits for this one to go idle. It sends
+// each job to its chat and saves whether it went out. A job for the coordinator's own chat is submitted there as
+// a prompt, which Claude Code holds until the chat is idle. A failed send is saved as refused with its reason,
+// so the step hands the job out again. The add dialog waits until the chat is idle. Its answer runs
+// `schedule pick` from here, outside any tool call, because the step takes a pick from nowhere else.
 const SCHEDULE_TICK = 30000
 let scheduleTimer: Timer | null = null
 let taking = false
@@ -1171,7 +1172,8 @@ async function takeSchedule($: EngineInterface) {
   }
   taking = true
   try {
-    const answer = await scheduleTake($, await $.session.id())
+    const session = await $.session.id()
+    const answer = await scheduleTake($, session)
     if (answer === null) {
       return
     }
@@ -1181,7 +1183,11 @@ async function takeSchedule($: EngineInterface) {
     }
     // One at a time, so each send is saved before the next goes out.
     for (const send of answer.sends) {
-      await saveSent($, send, await sendJob($, send))
+      if (send.session === session) {
+        await submitJob($, send)
+      } else {
+        await saveSent($, send, await sendJob($, send))
+      }
     }
     if (answer.dialog !== null && !jobsPutOff.has(answer.dialog.id)) {
       await offerJob($, answer.dialog)
@@ -1205,17 +1211,53 @@ async function scheduleTake($: EngineInterface, session: string): Promise<HubSch
   }
 }
 
-async function sendJob($: EngineInterface, send: HubScheduleSend): Promise<'delivered' | 'refused'> {
+// Why a send did not go out. null means it went out, and '' that it was refused with no reason given.
+type Refused = string | null
+
+async function sendJob($: EngineInterface, send: HubScheduleSend): Promise<Refused> {
   try {
     const sent = await $.session.send({ to: { sessionId: send.session }, text: send.text })
-    return sent.isDelivered ? 'delivered' : 'refused'
-  } catch {
-    return 'refused'
+    return sent.isDelivered ? null : sent.reason
+  } catch (error) {
+    return refusal(error)
   }
 }
 
-async function saveSent($: EngineInterface, send: HubScheduleSend, result: 'delivered' | 'refused') {
-  await runStep($, ['schedule', 'sent', send.fire, String(send.attempt), result])
+// A job for the coordinator's own chat, which Claude Code refuses as a session.send. The submitted prompt
+// enters only once the chat is idle, so the job is saved as delivered while it waits, as a send to another
+// chat is. One that is dropped later is saved as refused, always after the delivered save.
+export async function submitJob($: EngineInterface, send: HubScheduleSend) {
+  const entering = submitted($, send.text)
+  const saved = saveSent($, send, null)
+  void (async () => {
+    try {
+      const refused = await entering
+      if (refused !== null) {
+        await saved.catch(() => {})
+        await saveSent($, send, refused)
+      }
+    } catch {
+      // The refusal could not be saved. The run stays delivered, and the alarm for a job that never started names it.
+    }
+  })()
+  await saved
+}
+
+// Never asUser, so the model reads the job as hub's and not as the user's own words. On a Claude Code without
+// this call it throws, which counts as refused. Claude Code does not load a mod that looks for the call first.
+async function submitted($: EngineInterface, text: string): Promise<Refused> {
+  try {
+    return (await $.prompt.submit({ text })).drop ?? null
+  } catch (error) {
+    return refusal(error)
+  }
+}
+
+// A control character, such as a NUL, can stop the step from starting, so the reason goes without them.
+async function saveSent($: EngineInterface, send: HubScheduleSend, refused: Refused) {
+  const reason = (refused ?? '').slice(0, 500).replace(/\p{C}/gu, ' ').trim()
+  const result = refused === null ? ['delivered'] : ['refused', ...(reason === '' ? [] : [`--reason=${reason}`])]
+  await runStep($, ['schedule', 'sent', send.fire, String(send.attempt), ...result])
 }
 
 async function offerJob($: EngineInterface, dialog: HubRelayDialog) {

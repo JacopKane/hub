@@ -2,7 +2,8 @@
 worker.
 
 The mod runs `take --session <its chat> --json` every 30 seconds in the coordinator chat. It sends what take
-hands out with $.session.send, saves each result with `sent`, and shows the add dialog take names, whose answer
+hands out with $.session.send, or with $.prompt.submit when the job is for the coordinator's own chat, which Claude
+Code refuses as a send. It saves each result with `sent`, and shows the add dialog take names, whose answer
 comes back through `pick`. A job's own chat asks for a range with `bounds`, and one dialog shows every waiting
 range. A chat that gets a job runs `start` and `done`. Every change is made under the
 schedule lock, and the alarm lock is taken only inside it. The pure core is lib/hub/schedule.py.
@@ -507,13 +508,18 @@ def pick(event_id, label):
     return 0
 
 
-def sent(fire_id, attempt, result):
+def sent(fire_id, attempt, result, reason=None):
+    """Save how a send went. A delivered run can still be refused, because the mod saves a job for the coordinator's
+    own chat as delivered once it is queued, and Claude Code may drop it later."""
     def change(fire, now):
-        if fire["state"] != "taken" or fire["attempt"] != attempt:
+        if fire["attempt"] != attempt:
             return None, 0, None
-        if result == "delivered":
-            return dict(fire, state="delivered"), 0, None
-        return dict(fire, state="waiting", next_try=now + schedule.RETRY), 0, None
+        if result == "delivered" and fire["state"] == "taken":
+            return dict(fire, state="delivered", refused=None), 0, None
+        if result == "refused" and fire["state"] in ("taken", "delivered"):
+            return dict(fire, state="waiting", next_try=now + schedule.RETRY,
+                        refused=schedule.clean_line(reason, schedule.WHY_CELLS) or None), 0, None
+        return None, 0, None
     return changed_fire(fire_id, change)
 
 
@@ -673,11 +679,13 @@ def pace_columns(event):
 
 def listed():
     events, fires, now = schedule.read_events(), schedule.read_fires(), clock.epoch()
-    rows = [dict({"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
-                  "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
-                  "next": next_text(event, now), **pace_columns(event),
-                  "open": [fire["id"] for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]})
-            for event in events]
+    rows = []
+    for event in events:
+        open_runs = [fire for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]
+        rows.append({"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
+                     "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
+                     "next": next_text(event, now), **pace_columns(event), "open": [fire["id"] for fire in open_runs],
+                     "refused": {fire["id"]: fire["refused"] for fire in open_runs if fire.get("refused")}})
     print(json.dumps(rows, indent=2, ensure_ascii=False))
     return 0
 
@@ -750,6 +758,7 @@ def main(argv):
     command.add_argument("fire")
     command.add_argument("attempt", type=int)
     command.add_argument("result", choices=["delivered", "refused"])
+    command.add_argument("--reason")
     for verb in ("start", "resume-worker", "remove"):
         verbs.add_parser(verb).add_argument("subject")
     command = verbs.add_parser("done")
@@ -773,7 +782,7 @@ def main(argv):
         "add": lambda: add(args),
         "bounds": lambda: bounds(args),
         "pick": lambda: pick(args.event, args.label),
-        "sent": lambda: sent(args.fire, args.attempt, args.result),
+        "sent": lambda: sent(args.fire, args.attempt, args.result, args.reason),
         "start": lambda: start(args.subject),
         "done": lambda: done(args.fire, args.result, args.line, args.gap, args.why),
         "decide": lambda: decide(args.fire, args.choice),

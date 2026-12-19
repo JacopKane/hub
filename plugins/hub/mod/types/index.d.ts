@@ -186,8 +186,9 @@ export type HubRelayNext =
   | { hub: false }
   | { hub: true; waiting: number; waiting_ids: string[]; dialog: HubRelayDialog | null }
 
-// What `schedule take --json` hands the coordinator's mod: each due job for another chat, with its fire and
-// attempt for `schedule sent`, and the oldest proposed job's add dialog, whose answer goes to `schedule pick`.
+// What `schedule take --json` hands the coordinator's mod: each due job with the session of its chat,
+// which can be the coordinator's own, its fire and attempt for `schedule sent`, and the oldest proposed job's
+// add dialog, whose answer goes to `schedule pick`.
 export type HubScheduleSend = { fire: string; attempt: number; session: string; text: string }
 
 export type HubScheduleTake = { coordinator: boolean; sends: HubScheduleSend[]; dialog: HubRelayDialog | null }

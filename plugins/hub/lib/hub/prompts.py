@@ -42,6 +42,10 @@ CUTS = re.compile("|".join([re.escape(mark) for mark in NOT_TYPED if mark != MES
 # Not in NOT_TYPED, because key removal cuts a typed message at those marks wherever they stand.
 LOOP_ROUNDS = ("# Autonomous loop check", "# Autonomous loop tick", "# /loop tick ")
 
+# The start of a scheduled job that hub's mod submits in the coordinator's own chat, alone and behind the words Claude
+# Code puts before a plugin's prompt. Not in NOT_TYPED either, for the same reason as LOOP_ROUNDS.
+OWN_JOBS = ("This is scheduled job ", "The hub plugin sent a message")
+
 # The start of what Claude Code writes in a transcript for a ! command, for a command of its own such as /model, for
 # the output of both, and for a turn the user stopped. Each has the same record as a typed prompt. A skill the user
 # starts with words behind it begins with <command-message> and is not here, since those words are the user's.
@@ -55,7 +59,7 @@ COMMAND_WORDS = re.compile(r"<command-args>(.*)</command-args>", re.DOTALL)
 
 def typed(prompt):
     return not (isinstance(prompt, str) and prompt.lstrip().startswith(
-        NOT_TYPED + LOOP_ROUNDS + COMMANDS_AND_INTERRUPTS))
+        NOT_TYPED + LOOP_ROUNDS + OWN_JOBS + COMMANDS_AND_INTERRUPTS))
 
 
 def typed_part(prompt):
