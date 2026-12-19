@@ -5,7 +5,7 @@
     {
       "name": "hub",
       "source": "./plugins/hub",
-      "description": "One settings file for the parts of your Claude Code setup, each with its own switch."
+      "description": "Autonomous AI, for the brave. You talk to one chat. It passes your orders to your other Claude Code chats, follows each job to its end and brings back only what needs you. Every part except the small core has its own switch."
     }
   ]
 }

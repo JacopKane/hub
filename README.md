@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/JacopKane/hub/actions/workflows/ci.yml/badge.svg)](https://github.com/JacopKane/hub/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-You talk to one chat, and hub brings back only what needs you.
+**Autonomous AI, for the brave.**
+
+You talk to one chat. It passes your orders to the chats and agents that do the work, follows each job to its end, and brings back only what needs you.
 
 hub is an open source plugin for Claude Code. It is for people who run several Claude Code chats at once. The coordinator chat is the main purpose of hub. It is on by default and waits until you name one chat HUB with `/rename HUB`. From then on you talk only to the coordinator chat, and every other chat takes its orders from it. Permission prompts still need you in that chat's own window. With only one chat, the coordinator changes nothing for you.
 

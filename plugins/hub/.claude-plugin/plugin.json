@@ -1,7 +1,7 @@
 {
   "name": "hub",
-  "version": "0.20.149",
-  "description": "One settings file for the parts of your Claude Code setup, each with its own switch.",
+  "version": "0.20.150",
+  "description": "Autonomous AI, for the brave. You talk to one chat. It passes your orders to your other Claude Code chats, follows each job to its end and brings back only what needs you. Every part except the small core has its own switch.",
   "author": {"name": "JacopKane"},
   "license": "MIT",
   "types": "./mod/types/index.d.ts"
