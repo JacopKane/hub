@@ -44,8 +44,17 @@ def test_as_a_hub_user_away_when_claude_asks_me_a_question_it_reaches_me_with_at
         assert reaches_with_note(ask(home, [question()]))
         assert "away" in home.step("away", "status").stdout
 
-    with when("Alex types a prompt"):
-        back = prompt(home, "I am at my desk again, show me the open questions.")
+    with when("Alex types a prompt after that silence"):
+        returned = prompt(home, "I am at my desk again, show me the open questions.")
+    with then("he is back with no away clear, the chat has nothing to judge, and dialogs open with no note"):
+        assert "away clear" not in returned.context
+        assert home.step("away", "status").stdout.strip() == "not away"
+        desk = ask(home, [question()])
+        assert desk.ran and desk.context == ""
+
+    with when('Alex runs hub away set "lunch", and types a note within the hour'):
+        home.step("away", "set", "lunch", "--hours", "2")
+        back = prompt(home, "Still at lunch, add the footer test too.")
     with then("the chat is asked to judge from his words whether he is back, and told questions are never held"):
         assert f"python3 -I {os.path.join(home.plugin, 'lib', 'hub_switch.py')} away clear" in back.context
         assert "Questions to the user are never held." in back.context
@@ -184,5 +193,7 @@ def test_a_print_run_and_a_dialog_that_closed_by_itself_are_no_sign_of_the_user(
         assert printed.context == "" and "train" in ask(home, [question()]).context
     with when("he types himself"):
         back = prompt(home, "check the build")
-    with then("the chat is asked to judge"):
-        assert "away clear" in back.context
+    with then("he was silent for over an hour, so his own prompt ends the away state"):
+        assert "away clear" not in back.context
+        assert home.step("away", "status").stdout.strip() == "not away"
+        assert ask(home, [question()]).context == ""

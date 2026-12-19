@@ -376,15 +376,15 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         relay, follow = section("coordinator.instructions.relay"), section("coordinator.instructions.follow_through")
     with then("an order nobody can move becomes a dialog in the same turn, with all the user needs to answer it"):
         assert orders.startswith(heading), "the skill has no section about stuck orders"
-        assert "open a question dialog in the same turn" in orders
+        assert "it is work that waits, so it gets a dialog now" in orders
         for given_part in ("in the user's words", "what blocks it", "the options", "your recommendation"):
             assert given_part in orders, given_part
-    with and_("the orders that hub's two lines name get a dialog, or stay in every status, with no fixed time"):
-        assert "When hub counts the rows that wait on the user, each order among them gets a dialog too." in orders
+    with and_("an order that hub names as unchanged stays in every status, with no fixed time"):
         assert "stays in every status until it moves" in orders
         assert not re.search(r"\d|hour|\bday\b", orders)
-    with and_("a state is asked about once, and a dismissed dialog counts"):
-        assert "no second dialog for the same order until its state changes" in orders
+    with and_("a state is asked about once, and again after the user was away, and a dismissed dialog counts"):
+        assert "no second dialog for the same order until its state changes or the user comes back after being " \
+               "away." in orders
         assert "A dialog the user dismissed counts as shown." in orders
     with and_("words such as later only put an order in a sequence, and that rule is written once"):
         assert "As the answer to a question, such a word is never a yes." in orders
@@ -395,14 +395,15 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "in a sequence and never off" in orders and "Only a date or time the user names defers it." in orders
         assert shipped.casefold().count("when you are free") == 1 and shipped.count("next safe point") == 1
     with and_("the relay section lists the case among its dialogs, and the sweep takes another time from hub's line"):
-        dialogs = next(line for line in relay.splitlines() if "Open a blocking dialog only when" in line)
-        assert "(d) An order the user gave cannot move without them." in dialogs
-    with and_("an answer that holds up a chat, a job or a coming scheduled run is a dialog at once, not a line"):
-        assert "(a) The answer holds up work." in dialogs
-        assert "a job is stopped or a coming scheduled run will fail without it" in dialogs
-        assert "Open this dialog in the same turn you learn of it, even when the chat has other work, and never " \
-               "bring it as a status line or a reminder line first." in dialogs
-        assert "The list is the default for questions that hold up nothing" in dialogs
+        dialogs = next(line for line in relay.splitlines() if "in one of two ways" in line)
+        assert "work waits for the answer, such as a chat, a scheduled job or an order the user gave" in dialogs
+    with and_("a question whose wait costs something is a dialog now, at any hour, and so is each one on a return"):
+        assert "Open a question dialog now when waiting costs something, at any hour." in dialogs
+        assert "or when a late answer would lose money, data or a date" in dialogs
+        assert "When the user is back after being away, bring every open question that way." in dialogs
+    with and_("everything else goes on the list, and no line asks whether to open a dialog"):
+        assert "Everything else goes on the list." in dialogs and "one line at the end of each status" in dialogs
+        assert "Never ask whether to open one" in relay and "Open a blocking dialog only when" not in shipped
         assert "or for the time hub's sweep line gives instead" in follow
     with and_("the installed skill holds the section, which has no em dash"):
         assert orders in installed() and DASH not in orders

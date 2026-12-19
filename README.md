@@ -70,7 +70,7 @@ Ask HUB how things are going. You get one table, and each row names the task, it
 | Help page update | DOCS | Done | None |
 | Currency on the order page | SHOP | Running | Try it with an old order |
 
-HUB also looks at jobs that have been open for a day or more, and tells you about the stuck ones. When an order of yours is stuck, it is told to ask you in a dialog right away, and to ask again only when something changed. Two settings change when hub reminds it, `coordinator.task_sweep.unchanged_hours` for jobs that do not move and `coordinator.task_sweep.waiting_hours` for questions that wait on you. It is told to call a job that builds something for you done only when it was checked on real data and the result reached you.
+HUB also looks at jobs that have been open for a day or more, and tells you about the stuck ones. A question that holds up work, such as a stuck order of yours, comes to you as a dialog right away. Any other question goes on a list, and the open ones come as a dialog when you are back after being away. The setting `coordinator.task_sweep.unchanged_hours` changes when hub reminds it of jobs that do not move. It is told to call a job that builds something for you done only when it was checked on real data and the result reached you.
 
 ### Your other chats stay in view
 

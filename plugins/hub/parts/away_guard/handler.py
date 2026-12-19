@@ -3,10 +3,10 @@
 Away mode never refuses a question or a dialog to the user. PreToolUse on
 AskUserQuestion lets the dialog open and adds one line for the chat: the
 user is away and may answer late, so it keeps working on what does not need
-the answer. A typed prompt and a dialog answer mark the user active. After
-a silent stretch they turn the silence into a set away state instead of
-ending it. While the user is away, each typed prompt asks the chat to judge
-from the user's words whether they are back. Prompts from other sessions and
+the answer. A typed prompt or a dialog answer after idle_minutes of silence
+means that the user is back, and it ends every away state. Within that time a
+state that was set stays, and each typed prompt asks the chat to judge from
+the user's words whether they are back. Prompts from other sessions and
 from the harness count as nothing, and so do the prompt of a claude -p run,
 where nobody types, and a dialog that closed by itself. The state and its
 files are in away.py.
@@ -52,14 +52,6 @@ def note_text(away, state, options):
     return NOTE.format(state=now)
 
 
-def to_flag(away, state):
-    """A silent stretch becomes a set away state at the user's next prompt or answer."""
-    if state and state["kind"] == "idle":
-        away.set_flag("silent, with no prompt or answer", since=state["since"])
-        return away.flag()
-    return state
-
-
 def handle(event, hook_input, flags, answer):
     away = away_module()
     options = away.Options.from_values(flags.value)
@@ -76,19 +68,14 @@ def handle(event, hook_input, flags, answer):
         result = hook_input.get("tool_response")
         if isinstance(result, dict) and result.get("afkTimeoutMs"):
             return  # the dialog closed by itself while the user was away
-        if flags.runs(f"{PART}.release_on_return"):
-            to_flag(away, away.current(options))
-        away.mark_active(prompt=False)
+        away.user_is_here(options, prompt=False)
     elif event == "UserPromptSubmit":
         prompt = hook_input.get("prompt")
         if not isinstance(prompt, str) or not prompts.from_user(hook_input) \
                 or sessions.is_print_run((sessions.record(hook_input.get("session_id")) or {}).get("args")):
             return
-        if not flags.runs(f"{PART}.release_on_return"):
-            away.mark_active(prompt=True)
-            return
-        state = to_flag(away, away.current(options))
-        away.mark_active(prompt=True)
-        if state and state["kind"] == "flag":
+        away.user_is_here(options, prompt=True)
+        state = away.flag()
+        if state and flags.runs(f"{PART}.release_on_return"):
             answer.signal(f"{PART}.release_on_return", "reminded")
             answer.add_context(BACK.format(since=away.show(state["since"], options), reason=state["reason"]))

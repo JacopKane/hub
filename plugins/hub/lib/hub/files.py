@@ -29,7 +29,8 @@ OLD_STATE_NAME = "hubctl"
 # now, the band's state line, which only counted the parts on, the Cursor link, since hub no longer
 # serves Cursor, four flags no code ever read (three tuner switches and the band's setup line), the
 # permission relay's guard, which refused calls that named the relay's folder, the coordinator's work
-# guard, which only refused calls, the tier guard, and the choice between two looks of the roadmap.
+# guard, which only refused calls, the tier guard, the choice between two looks of the roadmap, and the
+# hours after which a pile of questions came up.
 # Loading the settings leaves them out, and the next write drops them.
 DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every_seconds",
                  "status_band.notices.keep_hours", "status_band.state",
@@ -39,7 +40,7 @@ DROPPED_FLAGS = ("core.terminal_link", "queue.flush_job", "queue.flush_job.every
                  "tuner.tune.unused_days", "status_band.setup_ready", "permission_relay.guard",
                  "coordinator.work_guard", "coordinator.work_guard.allowed", "tier_rule.guard",
                  "tier_rule.guard.allowed", "chat_board.tasks.auto_close", "chat_board.instructions.auto_close_rule",
-                 "tuner.tune.offers", "coordinator.roadmap.look")
+                 "tuner.tune.offers", "coordinator.roadmap.look", "coordinator.task_sweep.waiting_hours")
 # Parts hub removed. A settings file may still name any flag under them, so those go the same way.
 DROPPED_PARTS = ("link_check", "pr_test_gate", "public_text_gate", "review_loop", "self_protection",
                  "sentry_write_gate", "slack_write_gate", "question_check", "queue", "handback_cap", "chrome_lock",

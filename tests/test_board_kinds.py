@@ -355,7 +355,7 @@ def test_an_older_install_upgrades_cleanly_and_rows_the_old_timer_closed_still_r
         assert not [name for name in OLD_FLAGS if name in home.settings()["flags"]]
 
 
-def test_the_coordinator_names_stale_work_never_later_rows_and_brings_waiting_rows_once_then_as_a_pile(home, chats):
+def test_the_coordinator_names_stale_work_never_later_rows_and_lists_each_waiting_row_once(home, chats):
     with given("the coordinator and the chat board are on, LOBBY is the coordinator, and WEB runs"):
         coordinator_on(home)
         at(home, T)
@@ -374,35 +374,23 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_brings_waiting_ro
         for name in names:
             assert f'"{name}" from WEB' in first and f"Which way for {name}?" in first
         assert '"go on" (the work goes on)' in first and '"stop" (nothing changes)' in first
-    with and_("5 fresh rows bring no pile line"):
-        assert "rows wait on the user, the oldest for" not in first
-    with when("the user types again, and again at 3 hours 59 minutes"):
-        second = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
-        at(home, T + 4 * HOUR - 60)
-        early = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
-    with then("no row is shown again, and no pile line comes yet"):
-        assert "New rows wait on the user" not in second + early
-        assert "rows wait on the user, the oldest for" not in second + early
-    with when("the user types at 4 hours"):
+    with and_("no row holds up work, so no line asks for a dialog"):
+        assert "Open a question dialog now" not in first
+    with when("the user types again, and eleven times more when the rows are 4 hours old"):
+        later = [chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context]
         at(home, T + 4 * HOUR)
-        pile = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with then("the pile line comes at once, names all five with the oldest age, and says never ask whether to ask"):
-        assert "5 rows wait on the user, the oldest for 4h, named" in pile
-        assert all(f'"{name}" (WEB)' in pile for name in names)
-        assert "Never ask whether to ask." in pile
-    with when("the user types nine more prompts, then a tenth"):
-        quiet = [chats.send("LOBBY", "UserPromptSubmit", prompt=f"round {number}").context for number in range(9)]
-        tenth = chats.send("LOBBY", "UserPromptSubmit", prompt="round 9").context
-    with then("the pile line waits nine prompts and comes back on the tenth"):
-        assert not any("rows wait on the user, the oldest for" in context for context in quiet)
-        assert "5 rows wait on the user, the oldest for 4h" in tenth
+        later += [chats.send("LOBBY", "UserPromptSubmit", prompt=f"round {number}").context for number in range(11)]
+    with then("no row is shown again, for the list or for a dialog"):
+        assert not any(f'"{name}" from WEB' in context for context in later for name in names)
+        assert not any("New rows wait on the user" in context or "Open a question dialog now" in context
+                       for context in later)
     with when("the clock goes back an hour before the rows, WEB asks a sixth row, and the user types"):
         at(home, T - HOUR)
         ask(home, web, "budget cap")
         sixth = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with then("the sixth row shows once, and 6 rows bring the pile line at once with no negative age"):
+    with then("the sixth row alone shows for the list, and six open rows bring no dialog line"):
         assert '"budget cap" from WEB' in sixth and '"deck order" from WEB' not in sixth
-        assert "6 rows wait on the user, the oldest for 0m" in sixth and "-" not in sixth.split("oldest for ")[1][:4]
+        assert "New rows wait on the user" in sixth and "Open a question dialog now" not in sixth
     with when("two days later the user types"):
         at(home, T + 2 * DAY)
         stale = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
@@ -410,13 +398,14 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_brings_waiting_ro
         assert 'WEB "ship the export" (2d)' in stale
         assert "tidy the notes" not in stale and 'WEB "deck order" (' not in stale
         assert "closes in" not in stale
-    with when("a ledger breaks, and the user types again"):
+    with when("a ledger breaks, WEB asks a seventh row, and the user types again"):
         with open(os.path.join(home.state, "board", "tasks", "half.json"), "w", encoding="utf-8") as handle:
             handle.write('{"tasks": [{"text": "cut')
-        broken = [chats.send("LOBBY", "UserPromptSubmit", prompt=f"again {number}").context for number in range(10)]
-    with then("the pile line still comes within ten prompts, with no error and no em dash"):
-        assert any("6 rows wait on the user" in context for context in broken)
-        assert home.errors() == "" and not any(DASH in context for context in broken)
+        ask(home, web, "sign color")
+        broken = chats.send("LOBBY", "UserPromptSubmit", prompt="again").context
+    with then("the new row still shows, with no error and no em dash"):
+        assert '"sign color" from WEB' in broken and '"deck order" from WEB' not in broken
+        assert home.errors() == "" and DASH not in broken + first
 
 
 def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_and_one_that_holds_nothing_may_wait(
@@ -439,46 +428,47 @@ def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_a
         ask(home, docs, "post time", "--after", "WEB: unfollow ok")
     with when("the user types in LOBBY"):
         first = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with then("the new-rows line names the steps the first row holds up, the waiting ones only, chat first"):
-        rows = first.split("The rows are ")[1].split(". Their names")[0].split("; ")
-        unfollow = next(row for row in rows if row.startswith('"unfollow ok" from WEB'))
+    with then("the dialog line names the first row alone, with the steps it holds up, the waiting ones only, chat first"):
+        assert "Open a question dialog now, in this same turn" in first
+        unfollow = first.split("rows that wait on the user: ")[1].split(". Each one holds up work")[0]
+        assert unfollow.startswith('"unfollow ok" from WEB') and unfollow.count('" from ') == 1, unfollow
         assert unfollow.endswith(', and it holds up DOCS "post the notes", WEB "morning check"'), unfollow
         assert not any(step in unfollow for step in ("draft the notes", "tidy the index", "post time"))
-    with and_("the row that holds up nothing has no such mark"):
-        assert "holds up" not in next(row for row in rows if row.startswith('"font choice" from WEB'))
-    with and_("the line says a row that holds up work goes to a question dialog in this same turn"):
-        assert "goes to the user as a question dialog in this same turn, never as a status line" in first
+    with and_("the row that holds up nothing goes on the list, with no such mark"):
+        listed = first.split("The rows are ")[1].split(". Their names")[0]
+        assert '"font choice" from WEB' in listed
+        assert "holds up" not in listed and "unfollow ok" not in listed
     with when("the user types again, and then WEB gives a new step a row after the question that held up nothing"):
         again = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
         in_chat(home, web, "board", "task", "add", "set the font", "--after", "YOU: font choice")
         held_later = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
         after_that = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
-    with then("no row shows again until the second one holds up work, then it shows once more with that step"):
-        assert "New rows wait on the user" not in again
+    with then("no row shows again until the second one holds up work, then it is named for a dialog once, with that step"):
+        assert not any(line in again + after_that for line in ("New rows wait on the user", "Open a question dialog now"))
+        assert "Open a question dialog now" in held_later and "New rows wait on the user" not in held_later
         assert '"font choice" from WEB' in held_later and 'and it holds up WEB "set the font"' in held_later
         assert '"unfollow ok" from WEB' not in held_later
-        assert "New rows wait on the user" not in after_that
-    with when("DOCS finishes its waiting row anyway, and the user types at 4 hours"):
+    with when("DOCS finishes its waiting row anyway, and the user is back after being away"):
         in_chat(home, docs, "board", "task", "done", "post the notes")
-        at(home, T + 4 * HOUR)
-        pile = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with then("the pile line names only the steps that still wait"):
-        assert '"unfollow ok" (WEB, holds up WEB "morning check")' in pile
-        assert '"font choice" (WEB, holds up WEB "set the font")' in pile
-    with and_("it brings the row that holds up work as a dialog, and lets only the other wait as a status line"):
-        assert "goes in a descriptive question dialog of at most 4 rows in this same turn" in pile
-        assert "Only rows that hold up nothing may go in one status line that does not block." in pile
-        assert home.errors() == "" and DASH not in pile + first
+        home.step("away", "set", "lunch")
+        home.step("away", "clear")
+        back = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+    with then("the dialog line names both rows, each with only the steps that still wait"):
+        rows = back.split("rows that wait on the user: ")[1].split(". Each one holds up work")[0].split("; ")
+        unfollow, font = (next(row for row in rows if row.startswith(f'"{name}" from WEB'))
+                          for name in ("unfollow ok", "font choice"))
+        assert unfollow.endswith(', and it holds up WEB "morning check"'), unfollow
+        assert font.endswith(', and it holds up WEB "set the font"'), font
+        assert home.errors() == "" and DASH not in back + first
 
 
-def test_the_user_sets_when_waiting_and_unchanged_rows_are_named_and_a_bad_value_keeps_the_default(home, chats):
-    waiting, unchanged = "coordinator.task_sweep.waiting_hours", "coordinator.task_sweep.unchanged_hours"
-    piled, swept = "1 rows wait on the user, the oldest for", "On the chat board, these tasks are not done"
+def test_the_user_sets_when_unchanged_rows_are_named_and_a_bad_value_keeps_the_default(home, chats):
+    unchanged, swept = "coordinator.task_sweep.unchanged_hours", "On the chat board, these tasks are not done"
 
     def typed(hours):
         at(home, T + hours * HOUR)
         return chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with given("LOBBY is the coordinator, WEB works on one row and asks one, and the user saw both"):
+    with given("LOBBY is the coordinator, and WEB works on one row"):
         coordinator_on(home)
         nudge = read(os.path.join(home.plugin, "parts", "coordinator", "text", "start_nudge.md")).strip()
         nudge = nudge.format(name="LOBBY")
@@ -486,41 +476,31 @@ def test_the_user_sets_when_waiting_and_unchanged_rows_are_named_and_a_bad_value
         chats.start("LOBBY", title="LOBBY")
         web = chats.start("WEB", title="WEB", live=True, commands=True)
         in_chat(home, web, "board", "task", "now", "ship the export")
-        ask(home, web, "deck order")
-        assert '"deck order" from WEB' in typed(0)
-    with when("the user types 3 hours later, with both times at their defaults"):
+    with when("the user types 3 hours later, with the time at its default"):
         early = typed(3)
-    with then("neither row is named"):
-        assert piled not in early and swept not in early
-    with when("the user sets the waiting time to 2 hours"):
-        home.step("set", waiting, "2")
-        lowered = typed(3)
-    with then("the waiting row is named at 3 hours, and the unchanged row still waits for its own time"):
-        assert f'{piled} 3h, named "deck order" (WEB)' in lowered and swept not in lowered
-    with when("the user sets the unchanged time to 2 hours too"):
+    with then("the row is not named"):
+        assert swept not in early
+    with when("the user sets the time to 2 hours"):
         home.step("set", unchanged, "2")
-        both = typed(3)
+        lowered = typed(3)
     with then("the sweep names the row, and its line gives the time the user set and no other"):
-        assert f'{swept} and have not changed for 2h or more: WEB "ship the export" (3h).' in both
-        assert "a day or more" not in both and "24h" not in both
-    with when("the user raises both times to 48 hours, and types after 30"):
-        home.step("set", waiting, "48")
+        assert f'{swept} and have not changed for 2h or more: WEB "ship the export" (3h).' in lowered
+        assert "a day or more" not in lowered and "24h" not in lowered
+    with when("the user raises the time to 48 hours, and types after 30"):
         home.step("set", unchanged, "48")
         raised = typed(30)
-    with then("neither row is named"):
-        assert piled not in raised and swept not in raised
+    with then("the row is not named"):
+        assert swept not in raised
     for bad in ("soon", 0, -2, True, None, [5]):
-        with when(f"the settings file holds {bad!r} for both times"):
+        with when(f"the settings file holds {bad!r} for the time"):
             data = home.settings()
-            for flag_id in (waiting, unchanged):
-                data["flags"][flag_id] = {"by": "user", "value": bad}
+            data["flags"][unchanged] = {"by": "user", "value": bad}
             home.write_json(home.user_file, data)
-            quiet, four, day = typed(3), typed(4), typed(24)
-        with then("both lines come at their defaults, 4 and 24 hours, and the other lines stay"):
-            assert piled not in quiet and swept not in quiet, bad
-            assert piled + " 4h" in four and swept not in four, bad
+            quiet, day = typed(3), typed(24)
+        with then("the line comes at its default, 24 hours, and the other lines stay"):
+            assert swept not in quiet, bad
             assert 'have not changed for 24h or more: WEB "ship the export" (1d).' in day, bad
-            assert all(nudge in line for line in (quiet, four, day)), bad
+            assert nudge in quiet and nudge in day, bad
             assert home.errors() == "", bad
     with when("the unchanged time is 2 hours, and WEB adds a row that waits for something outside the board"):
         home.step("set", unchanged, "2")
@@ -529,13 +509,12 @@ def test_the_user_sets_when_waiting_and_unchanged_rows_are_named_and_a_bad_value
         outside = typed(3)
     with then("the sweep names that row at the time the user set too"):
         assert 'WEB "print the sign" (3h, waits for the printer)' in outside
-    with when("the settings file holds an endless time for both"):
+    with when("the settings file holds an endless time"):
         data = home.settings()
-        for flag_id in (waiting, unchanged):
-            data["flags"][flag_id] = {"by": "user", "value": float("inf")}
+        data["flags"][unchanged] = {"by": "user", "value": float("inf")}
         home.write_json(home.user_file, data)
         month, later = typed(719), typed(721)
-    with then("both rows are still named after 720 hours, the most a user can set"):
+    with then("the row is still named after 720 hours, the most a user can set"):
         assert swept not in month
         assert "have not changed for 720h or more" in later and '"ship the export"' in later
         assert home.errors() == ""

@@ -8,7 +8,9 @@ The user is away while a set away state lasts, during the quiet hours until
 they type, or after idle_minutes with no typed prompt and no dialog answer.
 Idle time counts from the later of the last activity and the end of the last
 away state, so a state that just ended does not turn straight into silence.
-The files live in hub's state folder: away.json and last_active.json. A
+A typed prompt or a dialog answer after such a silence ends every away state.
+The files live in hub's state folder: away.json, last_active.json and
+last_return.json, the time the user last came back. A
 broken file means not away, so a broken file never holds a question.
 """
 import datetime
@@ -26,6 +28,8 @@ from hub.clock import local as zoned_time  # noqa: E402
 PART = "away_guard"
 STATE = "away.json"
 ACTIVE = "last_active.json"
+RETURN = "last_return.json"  # its own file, since an older hub rewrites last_active.json
+OLD_SILENCE = "silent, with no prompt or answer"  # a state an older hub wrote when the user came back
 DEFAULT_HOURS = 12
 IDLE_MINUTES = 60
 UNREADABLE_HOURS = ("hub can not read the hours in away_guard.quiet_hours, so no hours count as away. Set them in "
@@ -111,13 +115,34 @@ def set_flag(reason, hours=DEFAULT_HOURS, since=None):
     return now
 
 
-def clear():
+def clear(now=None):
     """End the away state now. The end time stays, so idle time counts from it."""
     record = stored()
-    now = clock.epoch()
+    now = clock.epoch() if now is None else now
     until = _number(record, "until")
     if until is not None and until > now:
         files.write_json(files.state_path(STATE), dict(record, until=now))
+
+
+def user_is_here(options, prompt):
+    """The user typed a prompt (prompt=True) or answered a dialog. Returns when they last came back, or 0.
+
+    They come back when they were silent over the idle limit, or when an away state ended since their last return. A
+    second call for the same prompt finds neither, so one return counts once."""
+    now = clock.epoch()
+    try:
+        came_back = _number(files.read_json(files.state_path(RETURN), {}), "at") or 0
+    except (OSError, ValueError):
+        came_back = 0
+    silent = now - last_active().get("at", now) > options.idle_minutes * 60
+    if silent or stored().get("reason") == OLD_SILENCE:
+        clear(now)  # a later end would look like one more return
+    until = _number(stored(), "until")
+    if silent or (until is not None and came_back < until <= now):
+        came_back = now
+        files.write_json(files.state_path(RETURN), {"at": now})
+    mark_active(prompt)
+    return came_back
 
 
 def wall_time(moment, days, minutes, options, fold=0):
