@@ -239,7 +239,7 @@ def test_a_saved_choice_of_a_look_changes_nothing_and_shows_nowhere(home, chats)
     with when("the user undoes the change, sets a look again, and then changes another value"):
         undone = [home.step("undo", *line, check=False) for line in ((), ("look00000001",))]
         again = home.step("set", LOOK, "b", check=False)
-        home.step("set", "coordinator.task_sweep.waiting_hours", "8")
+        home.step("set", "coordinator.task_sweep.unchanged_hours", "8")
     with then("undo says that hub no longer has it, a new look is refused, and the settings file holds it no more"):
         for result in undone:
             assert result.returncode == 1 and f"{LOOK}, which hub no longer has" in result.stderr, result.stderr
