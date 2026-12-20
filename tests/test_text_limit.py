@@ -11,6 +11,7 @@ from test_board_instructions import step_words
 from test_parts_on_by_default import switches
 from test_start_text_and_links import add_part, front_matter, session_start
 
+# Every user pays for this text in every chat. A raise waits for a maintainer's yes (CONTRIBUTING.md).
 ALWAYS_LOADED_LIMIT = 19_000
 
 
@@ -50,8 +51,9 @@ def over_the_limit(count):
             f"{count - ALWAYS_LOADED_LIMIT:,} more than the limit of {ALWAYS_LOADED_LIMIT:,}. Every user pays for "
             "this text in every chat, so make room in this pull request. Move text that only some chats need into a "
             "skill, or shorten older text and list each cut in the pull request, with the place where its meaning "
-            "still is. Raise ALWAYS_LOADED_LIMIT only when the new text is worth more than the room it takes, and "
-            "say why in the pull request.")
+            "still is. Raise ALWAYS_LOADED_LIMIT only when making room is not enough and the new text is worth more "
+            "than the room it takes. A raise waits for a maintainer's yes, so ask for it in the pull request with the "
+            "old limit, the new limit and what the new text adds.")
 
 
 def test_the_text_hub_loads_into_every_chat_stays_under_its_limit(home):
@@ -84,6 +86,9 @@ def test_the_text_hub_loads_into_every_chat_stays_under_its_limit(home):
         message = over_the_limit(len(with_rule))
         assert f"hub loads {len(with_rule):,} characters" in message and f"limit of {ALWAYS_LOADED_LIMIT:,}" in message
         assert "into a skill" in message and "list each cut" in message and "Raise ALWAYS_LOADED_LIMIT" in message
+    with then("the message says a raise waits for a maintainer's yes, asked with the old limit, the new one and why"):
+        assert "a maintainer's yes" in message
+        assert "the old limit, the new limit and what the new text adds" in message
     with when("the rule moves into the body of a new skill"):
         shutil.rmtree(os.path.join(home.plugin, "parts", "garden_rules"))
         add_part(home, "water_plan", {"family": "learning", "kind": "skill", "default": "on",

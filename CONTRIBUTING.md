@@ -1,6 +1,6 @@
 # Contributing to hub
 
-Every change reaches `main` through a pull request. `main` takes squash merges only. A PR needs no approval, but three checks must pass against the latest `main`: `linux`, `macos` and `privacy`.
+Every change reaches `main` through a pull request. `main` takes squash merges only. Three checks must pass against the latest `main`: `linux`, `macos` and `privacy`. A PR needs no approval, unless it raises the text limit (see below).
 
 ## Before you open a PR
 
@@ -106,7 +106,7 @@ Three parts start on although they change something outside hub. `remote_control
 
 hub's start text loads into every chat, and so do the name and description of each of its skills and agents. Every user pays for that text in every chat. `tests/test_text_limit.py` counts it with every switch on, and fails when it passes `ALWAYS_LOADED_LIMIT`. It leaves out the `hub_style` output style, which starts off, and the lines hub adds only when it has something to say, such as unread mail.
 
-When it fails, make room in the same PR. Move text that only some chats need into a skill, because only the skill's name and description load into every chat. Or shorten older text, and list each cut in the PR body with the place where its meaning still is. Raise the limit only when the new text is worth more than the room it takes, and say why in the PR body. A PR that makes the text shorter lowers the limit by the same amount.
+When it fails, make room in the same PR. Move text that only some chats need into a skill, because only the skill's name and description load into every chat. Or shorten older text, and list each cut in the PR body with the place where its meaning still is. Raise the limit only when making room is not enough and the new text is worth more than the room it takes. A raise waits for a maintainer's yes, because every user pays for it in every chat. Ask for it in the PR body, with the old limit, the new limit and what the new text adds. A PR that makes the text shorter lowers the limit by the same amount.
 
 ## Every control works from the coordinator chat
 
