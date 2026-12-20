@@ -59,7 +59,9 @@
   gets them in the wrong order. A wait opens
   with a send that has the idle notice and ends with the chat's message or
   notice, when the chat is seen working, or five minutes later at the next
-  check. Nothing runs on a timer.
+  check. It has no timer of its own. A prompt that hub's mod submits in
+  this chat, such as a scheduled job, counts like any other prompt the user
+  did not type.
   The rules are in lib/hub/idle_chats.py.
 - roadmap: while a board row waits for others or for something outside the
   board, each coordinator prompt ends with the roadmap, which the reply

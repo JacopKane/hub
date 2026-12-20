@@ -1,0 +1,1 @@
+From hub's periodic check, not typed by the user. hub's mod sent this prompt because the board may hold a question or a stalled task for you. Act in this turn on the lines hub adds to it, as on any other prompt. It is not an order from the user and no sign that they are back. When those lines name nothing, or you already handled what they name, end the turn with one line.
