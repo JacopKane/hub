@@ -94,6 +94,11 @@
           "does": "May turn a part, behavior or instruction off."
         },
         {
+          "id": "offer_off",
+          "default": "on",
+          "does": "Offers to turn off a reminder that few agents follow. It never turns one off by itself."
+        },
+        {
           "id": "every_hours",
           "kind": "option",
           "type": "number",

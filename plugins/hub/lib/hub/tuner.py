@@ -4,6 +4,7 @@
     run_if_due(cwd, tool)  the filter at a session start, at most once per tuner.tune.every_hours
                            and only when the log has new lines since the last run
     decide(answer, cwd)    {"pick": [flag ids]} from the model; only candidates land, by the tuner
+    open_offers(flags, oldest)  the offers to turn off a reminder few agents follow. Only the user takes one
     ask(cwd)               the model request for the mod's side call, and the mod's mark
     mod_decides(flags)     whether the mod takes the candidates, so the chat does not get them
     give_back(since)       the mod's side call gave up on the list it tried, so the next chat gets it
@@ -20,13 +21,14 @@ protect.py). Each rule is a named constant, so its test can name it.
 import json
 import os
 
-from . import build, changes, files, history, protect, resolve, tree as tree_module
+from . import build, changes, files, history, protect, resolve, signals, tree as tree_module
 
 SIGNALS = "signals.jsonl"
 FOLDER = "tuner"
 PENDING = os.path.join(FOLDER, "pending.json")
 LAST_RUN = os.path.join(FOLDER, "last-run.json")
 NOTICES = os.path.join(FOLDER, "notices.json")
+TURN_OFF_OFFERS = os.path.join(FOLDER, "turn-off-offers.json")
 # The mod writes this mark each time it asks. With a fresh mark, the chat does not get the candidates.
 SIDE_CALL = os.path.join(FOLDER, "side-call.json")
 SIDE_CALL_FRESH_DAYS = 14
@@ -40,6 +42,11 @@ NOTICE_TRIES = 5  # the chat starts a notice that fails by itself gets before hu
 # A check the user went past often enough is turned off.
 WENT_PAST_MIN_WARNINGS = 10
 WENT_PAST_SHARE = 0.8
+# A reminder that few of the judged agents followed is offered to the user, and never turned off by hub. Agents also
+# end by chance soon after a useless reminder, about a quarter of them, so the limit is a third.
+RARELY_FOLLOWED_MIN = 30
+RARELY_FOLLOWED_SHARE = 1 / 3
+OFFER_AGAIN_DAYS = 30
 TOOLS = ("claude_code",)
 
 
@@ -99,6 +106,54 @@ def went_past(flag_id, signal_counts):
     return None
 
 
+def rarely_followed(node, signal_counts):
+    """Why to offer turning the flag off, or None. Only a flag whose own manifest lists not_followed is judged."""
+    followed, ignored = signal_counts.get("followed", 0), signal_counts.get("not_followed", 0)
+    judged = followed + ignored
+    if "not_followed" not in node.signals or judged < RARELY_FOLLOWED_MIN or followed / judged > RARELY_FOLLOWED_SHARE:
+        return None
+    count = f"only {followed}" if followed else "none"
+    return f"{count} of {judged} agents handed back within {signals.HAND_BACK_STEPS} replies"
+
+
+def to_offer(flags):
+    """{flag: reason} of the reminders hub may offer to turn off now."""
+    tree = tree_module.load(files.PARTS_DIR)
+    found = {}
+    for flag_id, signal_counts in counts(signal_lines()).items():
+        record, node = flags.get(flag_id), tree.get(flag_id)
+        if record is None or not may_change(record, node) or changes.taken_back(flag_id, "off"):
+            continue
+        reason = rarely_followed(node, signal_counts)
+        if reason:
+            found[flag_id] = reason
+    return found
+
+
+def stored_offers():
+    """{flag: the time its offer was made}, without the damaged ones."""
+    since = stored(TURN_OFF_OFFERS).get("offers")
+    return {flag: time for flag, time in since.items() if has_time({"time": time})} if isinstance(since, dict) else {}
+
+
+def renew_offers(flags):
+    """Keep each offer for OFFER_AGAIN_DAYS, so a share near the limit does not make it new again and again."""
+    oldest = resolve.epoch() - OFFER_AGAIN_DAYS * 86400
+    kept = {flag: since for flag, since in stored_offers().items() if resolve.seconds(since) > oldest}
+    files.write_json(files.state_path(TURN_OFF_OFFERS),
+                     {"offers": {**dict.fromkeys(to_offer(flags), resolve.now()), **kept}})
+
+
+def open_offers(flags, oldest):
+    """The offers made since oldest, in seconds, that still hold for these flags, as {flag, reason, since}."""
+    if not flags.get("tuner.tune.offer_off", {}).get("runs"):
+        return []
+    offers = {flag: since for flag, since in stored_offers().items() if resolve.seconds(since) >= oldest}
+    reasons = to_offer(flags) if offers else {}  # the band asks often, so the log is read only for an open offer
+    return [{"flag": flag, "reason": reasons[flag], "since": since} for flag, since in sorted(offers.items())
+            if flag in reasons]
+
+
 def tool_flags(cwd, tool):
     return resolve.current(cwd)["tools"][tool]["flags"]
 
@@ -138,6 +193,8 @@ def run_if_due(cwd, tool):
         found = candidates(cwd, tool)
         files.write_json(files.state_path(LAST_RUN), {"time": resolve.now(), "signals": len(signal_lines())})
         files.write_json(files.state_path(PENDING), {"time": resolve.now(), "candidates": found})
+        if flags.get("tuner.tune.offer_off", {}).get("runs"):
+            renew_offers(flags)
     return found
 
 

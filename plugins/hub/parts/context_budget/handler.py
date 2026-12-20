@@ -14,6 +14,11 @@ to brief_point.max. Agents whose model starts with a name in skip_models get
 no hand-back reminder. After a compaction an agent gets the path of its full
 transcript.
 
+Each hand-back reminder is judged once per agent, for the tuner. The agent
+ends within signals.HAND_BACK_STEPS more replies (followed), or it goes on
+(not_followed). An agent that is compacted or stopped before that is not
+judged, and neither is one still below the point its brief sets.
+
 Once a day per project, the main chat is told when the ledger file or the
 memory folder beside its transcript outgrows the store_size limits: the
 ledger's size and its lines whose first date is old, the size of MEMORY.md,
@@ -32,7 +37,7 @@ import os
 import re
 import time
 
-from hub import alarms, clock, files, keys, prompts, sessions
+from hub import alarms, clock, files, keys, prompts, sessions, signals
 from hub.clock import local as zoned_time
 
 PART = "context_budget"
@@ -202,6 +207,8 @@ def handle(event, hook_input, flags, answer):
         except OSError:
             return
         return
+    if event == "SubagentStop" and hook_input.get("agent_id"):
+        agent_ended(hook_input["agent_id"], answer)
     if event != "PreToolUse":
         return
     try:
@@ -216,6 +223,7 @@ def check(path, hook_input, flags, answer):
     is_agent = bool(hook_input.get("agent_id"))
     key = hook_input.get("agent_id") or hook_input.get("session_id") or os.path.basename(path)
     name = state_file(key)
+    fired, late = [], []
     with files.locked(name + ".lock"):
         if not os.path.exists(files.state_path(name)):
             prune(files.state_path(STATE))
@@ -227,9 +235,18 @@ def check(path, hook_input, flags, answer):
             state["size"] = found[-1][0]
             state["model"] = found[-1][1] or state.get("model")
             state["steps"] += len(found)
+        if is_agent:
+            fired = agent_reminders(state, before_size, before_steps, bool(found), flags)
+            late = settle(state, fired, compacted)
         files.write_json(files.state_path(name), state)
     if is_agent:
-        agent_reminders(state, before_size, before_steps, bool(found), flags, answer)
+        if fired:
+            answer.add_context(AGENT_TEXT.format(size=state["size"] // 1000, steps=state["steps"],
+                                                 flags=", ".join(fired)))
+        for flag in fired:
+            answer.signal(flag, "reminded")
+        for flag in late:
+            answer.signal(flag, "not_followed")
         if compacted and flags.runs(f"{PART}.compaction_note"):
             answer.add_context(NOTE_TEXT.format(path=path, flag=f"{PART}.compaction_note"))
             answer.signal(f"{PART}.compaction_note", "noted")
@@ -243,11 +260,12 @@ def check(path, hook_input, flags, answer):
         store_reminder(os.path.dirname(path), flags, answer)
 
 
-def agent_reminders(state, before_size, before_steps, grew, flags, answer):
+def agent_reminders(state, before_size, before_steps, grew, flags):
+    """The flags whose reminder this agent gets now."""
     model = str(state.get("model") or "")
     skipped = flags.value(f"{PART}.skip_models") or []
     if not grew or any(start and model.startswith(str(start)) for start in skipped):
-        return
+        return []
     fired = []
     tokens = f"{PART}.agent_tokens"
     if flags.runs(tokens):
@@ -260,11 +278,42 @@ def agent_reminders(state, before_size, before_steps, grew, flags, answer):
     if flags.runs(steps) and crossed(before_steps, state["steps"], number(flags, f"{steps}.at"),
                                      number(flags, f"{steps}.every")):
         fired.append(steps)
-    if fired:
-        answer.add_context(AGENT_TEXT.format(size=state["size"] // 1000, steps=state["steps"],
-                                             flags=", ".join(fired)))
+    return fired
+
+
+def asked_flags(state):
+    """{flag: the step of its first reminder, or None once it is judged} of one agent."""
+    asked = state["asked"] if isinstance(state.get("asked"), dict) else {}
+    return {flag: step for flag, step in asked.items() if step is None or isinstance(step, int)}
+
+
+def settle(state, fired, compacted):
+    """Note the reminders of this call, and return the flags the agent did not follow in time."""
+    asked = asked_flags(state)
+    if compacted:  # the summary may have lost the reminder
+        asked = {flag: step for flag, step in asked.items() if step is None}
+    if state["size"] >= state["point"]:  # below the point its brief sets, the agent may go on
         for flag in fired:
-            answer.signal(flag, "reminded")
+            asked.setdefault(flag, state["steps"])
+    late = [flag for flag, step in asked.items()
+            if step is not None and state["steps"] - step >= signals.HAND_BACK_STEPS]
+    state["asked"] = {**asked, **dict.fromkeys(late)}
+    return late
+
+
+def agent_ended(agent_id, answer):
+    """An agent that ends with an open reminder followed it."""
+    name = state_file(agent_id)
+    if not os.path.exists(files.state_path(name)):
+        return
+    with files.locked(name + ".lock"):
+        state = read_state(name)
+        followed = [flag for flag, step in asked_flags(state).items() if step is not None]
+        if followed:
+            state["asked"] = {**asked_flags(state), **dict.fromkeys(followed)}
+            files.write_json(files.state_path(name), state)
+    for flag in followed:
+        answer.signal(flag, "followed")
 
 
 # the ledger and memory size reminder

@@ -198,7 +198,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
 | core | Holds the settings, the dispatcher and the private words list. The PR body check, `pr-check`, looks for those words and names the line. Nothing checks commits, PR titles, comments or files for them | on | Always on |
-| tuner | Sets hub up on the first run and may offer a part that is off. After that, it can turn off a warning you keep going past, though no part that comes with hub uses this yet | on | "turn off the tuner" |
+| tuner | Sets hub up on the first run and may offer a part that is off. After that, it checks whether agents hand back after hub's context reminders, and offers to turn off a reminder that few of them follow. That needs your yes. It can also turn off a warning you keep going past, though no part that comes with hub uses this yet | on | "turn off the tuner" |
 | hub_style | An output style with a status block, short replies and linked sources. It starts off because it would replace the output style you picked in Claude Code | off | "turn on the hub style" |
 | humanize | Hands writing work to your own writing skill, or says how to add one | on | "turn off humanize" |
 | pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks every frame that differs from the one before for private data, uploads the file as a GitHub attachment after you order it, and embeds it with a caption | on | "turn off pr_gif" |

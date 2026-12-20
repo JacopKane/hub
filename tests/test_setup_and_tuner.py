@@ -843,6 +843,189 @@ def test_when_the_side_call_gives_up_the_next_chat_gets_the_list_once_and_the_mo
         assert screen_tuner(home)["pending"] == 0
 
 
+# The offer to turn off a reminder that few agents follow
+
+REMINDER = "context_budget.agent_tokens"
+
+
+def seed_outcomes(home, followed, not_followed, flag=REMINDER, reminded=0):
+    """Made-up lines in the signal log, in the shape the context budget writes them."""
+    with open(os.path.join(home.state, "signals.jsonl"), "a") as handle:
+        for name, count in (("reminded", reminded), ("followed", followed), ("not_followed", not_followed)):
+            for _ in range(count):
+                handle.write(json.dumps({"flag": flag, "event": "PreToolUse", "signal": name,
+                                         "time": home.env["HUB_TEST_NOW"]}) + "\n")
+
+
+def turn_off_offers(home):
+    strip = json.loads(home.step("screen", "--json").stdout)["strip"]
+    return [line for line in strip if line["id"].startswith("turn-off:")]
+
+
+def offered_reminder(home):
+    """A set-up machine on day 1 with the offer open. Returns its strip line."""
+    on_day(home, 1)
+    set_up(home)
+    seed_outcomes(home, followed=10, not_followed=20)
+    session_start(home)
+    [offer] = turn_off_offers(home)
+    return offer
+
+
+def test_hub_offers_to_turn_off_a_reminder_once_thirty_agents_were_judged_and_a_third_or_less_followed(home):
+    with given("a set-up machine whose filter runs every six hours, with 29 judged agents, 9 of which followed"):
+        on_day(home, 1)
+        set_up(home)
+        home.step("set", "tuner.tune.every_hours", "6")
+        settings = home.settings()
+        seed_outcomes(home, followed=9, not_followed=20, reminded=40)
+        session_start(home)
+    with then("there is no offer, however many reminders had no outcome"):
+        assert turn_off_offers(home) == []
+    with when("two more agents follow, so 11 of 31 did"):
+        on_day(home, 2)
+        seed_outcomes(home, followed=2, not_followed=0)
+        session_start(home)
+    with then("there is still no offer"):
+        assert turn_off_offers(home) == []
+    with when("two more do not follow, so 11 of 33 did, and a chat starts"):
+        on_day(home, 3)
+        seed_outcomes(home, followed=0, not_followed=2)
+        context = context_of(session_start(home))
+    with then("the strip has one offer with its reason and two buttons, and the band draws it"):
+        offer = {"id": f"turn-off:{REMINDER}:2026-11-03T10:00:00Z", "kind": "offer", "mark": "-",
+                 "time": "2026-11-03T10:00:00Z", "text": f"hub could turn off {REMINDER}",
+                 "reason": "only 11 of 33 agents handed back within 10 replies",
+                 "buttons": [{"label": "Turn off", "args": ["off", REMINDER]},
+                             {"label": "Keep", "args": ["pin", REMINDER]}]}
+        assert turn_off_offers(home) == [offer]
+        assert band_line(band_read(home)) == offer
+    with and_("hub changed nothing by itself, and no chat and no model is asked to decide"):
+        assert home.settings() == settings and home.show("--all")["flags"][REMINDER]["runs"]
+        assert "tuner decide" not in context and REMINDER not in context
+        assert pending(home) == [] and tuner_ask(home)["candidates"] == []
+    with when("one more agent follows, so the share is over the limit, and the filter runs"):
+        on_day(home, 3, hour=17)
+        seed_outcomes(home, followed=1, not_followed=0)
+        session_start(home)
+    with then("the offer is gone"):
+        assert turn_off_offers(home) == []
+    with when("the share falls under the limit again the next morning"):
+        on_day(home, 4, hour=9)
+        seed_outcomes(home, followed=0, not_followed=3)
+        session_start(home)
+    with then("the same offer is back and not a new one, with the new counts"):
+        assert turn_off_offers(home) == [dict(offer, reason="only 12 of 37 agents handed back within 10 replies")]
+    with when("the user gives no answer for two days"):
+        on_day(home, 5)
+        seed_outcomes(home, followed=0, not_followed=1)
+        session_start(home)
+    with then("the offer left the strip, and the reminder still runs"):
+        assert turn_off_offers(home) == [] and home.show("--all")["flags"][REMINDER]["runs"]
+    with when("thirty days passed since the offer"):
+        home.env["HUB_TEST_NOW"] = "2026-12-03T10:00:00Z"
+        seed_outcomes(home, followed=0, not_followed=1)
+        session_start(home)
+    with then("hub offers it once more"):
+        assert [line["id"] for line in turn_off_offers(home)] == [f"turn-off:{REMINDER}:2026-12-03T10:00:00Z"]
+    with when("the log holds 30 agents and none followed, and what hub kept of the offer is damaged"):
+        with open(os.path.join(home.state, "tuner", "turn-off-offers.json"), "w") as handle:
+            handle.write('{"offers": [3, {"flag": "' + REMINDER + '", "since": 5}]}')
+        os.unlink(os.path.join(home.state, "signals.jsonl"))
+        seed_outcomes(home, followed=0, not_followed=30, reminded=90)
+        home.env["HUB_TEST_NOW"] = "2026-12-04T10:00:00Z"
+        session_start(home)
+    with then("the offer is made again and says none"):
+        [line] = turn_off_offers(home)
+        assert line["reason"] == "none of 30 agents handed back within 10 replies"
+
+
+@pytest.mark.parametrize("said", ["turn off, then undo", "keep", "keep in a chat"])
+def test_each_answer_to_the_offer_ends_it_for_good_and_undo_brings_the_reminder_back(home, said):
+    with given("an open offer to turn off the reminder"):
+        turn_off, keep = [button["args"] for button in offered_reminder(home)["buttons"]]
+    if said == "turn off, then undo":
+        with when("the user takes Turn off"):
+            home.step(*turn_off)
+        with then("the reminder is off, and the offer is gone"):
+            assert not home.show("--all")["flags"][REMINDER]["runs"] and turn_off_offers(home) == []
+        with when("the user takes the undo"):
+            [change] = [line for line in home.history() if line.get("flag") == REMINDER]
+            home.step("undo", change["id"])
+        with then("it is on again and pinned"):
+            assert home.settings()["flags"][REMINDER] == {"value": "on", "by": "user"}
+    elif said == "keep":
+        with when("the user takes Keep"):
+            home.step(*keep)
+    else:
+        with when("the user says keep it in a chat, which follows the switch skill"):
+            with open(os.path.join(PLUGIN, "skills", "switch", "SKILL.md")) as handle:
+                assert '- For "keep X" or "keep X as it is", use `pin <flag>`.' in handle.read()
+            say_in_a_chat(home, *keep)
+    with when("the next day many more agents do not follow, and a chat starts"):
+        on_day(home, 2)
+        seed_outcomes(home, followed=0, not_followed=40)
+        session_start(home)
+    with then("the reminder runs, and hub does not offer it again"):
+        assert home.show("--all")["flags"][REMINDER]["runs"] and turn_off_offers(home) == []
+
+
+def test_only_a_reminder_the_user_left_alone_is_offered_and_never_a_protection_or_a_gate(home):
+    project = os.path.join(home.work, ".hub", "hub.json")
+    with given("as many ignored outcomes for a guard, a check of a gate, a flag with no outcome of its own and the "
+               "reminder"):
+        on_day(home, 1)
+        set_up(home)
+        dash_check_on_by_setup(home)
+        for flag in ("setup_guard", "demo_gate.dashes", "coordinator.resume_first", "no_such.flag", REMINDER):
+            seed_outcomes(home, followed=0, not_followed=40, flag=flag)
+        session_start(home)
+    with then("only the reminder is offered"):
+        assert [line["buttons"][0]["args"] for line in turn_off_offers(home)] == [["off", REMINDER]]
+    with when("a project file sets the reminder"):
+        home.write_json(project, {"version": 1, "flags": {REMINDER: {"by": "user", "value": "on"}}})
+    with then("it is not offered there"):
+        assert turn_off_offers(home) == []
+    with when("that file goes"):
+        os.unlink(project)
+    with then("it is offered again"):
+        assert len(turn_off_offers(home)) == 1
+    with when("the user's own settings pin it on"):
+        home.switch_on(REMINDER)
+    with then("it is not offered"):
+        assert turn_off_offers(home) == []
+    with given("every part that comes with hub, and the made-up gate"):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from hub import protect, tree, tuner
+        nodes = tree.load(os.path.join(home.plugin, "parts")).nodes.values()
+        ignored = {"not_followed": 40}
+        judged = [node for node in nodes if tuner.rarely_followed(node, ignored)]
+    with then("the rule takes exactly the flags whose own manifest lists not_followed, and the two reminders are there"):
+        assert judged == [node for node in nodes if "not_followed" in node.data.get("signals", [])]
+        assert {REMINDER, "context_budget.steps"} <= {node.id for node in judged}
+    with and_("none of them is a protection, sits in a gates part or can stop a call"):
+        for node in judged:
+            assert not protect.is_protected(node) and node.part.family != "gates", node.id
+            assert not {"blocked", "refused"} & set(node.signals), node.id
+
+
+def test_with_the_offer_switch_off_neither_the_band_nor_show_has_the_offer(home):
+    with given("an open offer, which hub's show lists too"):
+        words = offered_reminder(home)["text"]
+        assert words in home.step("show").stdout
+    with when("setup runs again"):
+        setup(home, "--answer", os.path.join(ANSWERS, "nothing.json"))
+        summary = setup(home, "--reply", "{}").stdout
+    with then("its list of parts that stay off leaves the reminder out, because it is on"):
+        assert "Works now" in summary and words not in summary
+    with when("the user switches these offers off"):
+        home.step("off", "tuner.tune.offer_off")
+    with then("the offer is in neither"):
+        assert turn_off_offers(home) == [] and words not in home.step("show").stdout
+        shown = band_line(band_read(home))
+        assert shown is None or shown["text"] != words
+
+
 # The setup skill
 SETUP_SKILL = os.path.join(PLUGIN, "skills", "hub-setup", "SKILL.md")
 SKILL_STEP = "python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py"

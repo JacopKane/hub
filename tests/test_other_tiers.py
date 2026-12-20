@@ -637,6 +637,90 @@ def test_the_budget_finds_an_agent_transcript_by_its_usual_path_and_stays_quiet_
             assert result.ran and "135k context" in result.context
 
 
+def agent_stop(home, agent_id):
+    """The end of an agent, through the shell check that starts the dispatcher."""
+    data = load_fixture("claude_code", "SubagentStop.json")
+    data.update(cwd=home.work, transcript_path=main_transcript(home), agent_id=agent_id,
+                agent_transcript_path=agent_transcript_path(home, agent_id))
+    home.run(["sh", os.path.join(home.plugin, "lib", "hub", "pre_check.sh"), "SubagentStop"], stdin=json.dumps(data))
+
+
+def test_each_reminded_agent_is_judged_at_most_once_by_whether_it_ends_within_ten_replies(home):
+    tokens, steps = "context_budget.agent_tokens", "context_budget.steps"
+
+    def outcomes(flag=tokens):
+        return [signal for signal in budget_signals(home, flag) if signal != "reminded"]
+
+    def reminded_agent(agent_id, brief="Do the job.", context=135000):
+        transcript = agent_transcript(home, agent_id, brief)
+        transcript.step(context)
+        assert f"({tokens})" in tool_call(home, agent_id).context
+        return transcript
+
+    with given("hub is installed, and an agent got its reminder"):
+        home.install()
+        stubborn = "a0000000000000021"
+        transcript = reminded_agent(stubborn)
+    with when("it takes nine more replies"):
+        transcript.steps_at(9, 140000)
+        tool_call(home, stubborn)
+    with then("it is not judged yet"):
+        assert outcomes() == []
+    with when("it takes the tenth, which also brings its second reminder, then ten more, and ends"):
+        transcript.step(185000)
+        assert "185k context" in tool_call(home, stubborn).context
+        assert outcomes() == ["not_followed"]
+        transcript.steps_at(10, 186000)
+        tool_call(home, stubborn)
+        agent_stop(home, stubborn)
+    with then("it counts once, as not followed"):
+        assert outcomes() == ["not_followed"]
+    with when("a second agent ends three replies after its reminder, and its end comes twice"):
+        quick = "a0000000000000022"
+        reminded_agent(quick).steps_at(3, 136000)
+        tool_call(home, quick)
+        agent_stop(home, quick)
+        agent_stop(home, quick)
+    with then("it counts once, as followed"):
+        assert outcomes() == ["not_followed", "followed"]
+    with when("a third agent is compacted after its reminder, goes on for ten replies and ends"):
+        compacted = "a0000000000000023"
+        transcript = reminded_agent(compacted)
+        transcript.compaction()
+        transcript.steps_at(10, 60000)
+        tool_call(home, compacted)
+        agent_stop(home, compacted)
+    with and_("a fourth agent is still at work five replies after its reminder"):
+        running = "a0000000000000024"
+        reminded_agent(running).steps_at(5, 136000)
+        tool_call(home, running)
+    with and_("a fifth agent, whose brief allows 170k, is reminded at the 150k cap, goes on to 165k and ends"):
+        allowed = "a0000000000000025"
+        reminded_agent(allowed, "Hand-back point: 170k", context=155000).steps_at(12, 165000)
+        tool_call(home, allowed)
+        agent_stop(home, allowed)
+    with and_("an agent that hub never saw ends"):
+        agent_stop(home, "a0000000000000026")
+    with then("none of them is judged"):
+        assert outcomes() == ["not_followed", "followed"]
+    with when("the stored reminder of the agent still at work is damaged, and it goes on"):
+        path = os.path.join(home.state, "context_budget", f"{running}.json")
+        state = json.loads(read(path))
+        assert state["asked"]
+        home.write_json(path, dict(state, asked={tokens: "soon"}))
+        tool_call(home, running)
+    with then("hub drops the damaged entry, and nothing failed"):
+        assert json.loads(read(path))["asked"] == {} and home.errors() == ""
+    with when("an agent with a small context gets the step reminder and ends"):
+        many_steps = "a0000000000000027"
+        agent_transcript(home, many_steps).steps_at(150, 50000)
+        assert f"({steps})" in tool_call(home, many_steps).context
+        agent_stop(home, many_steps)
+    with then("the step reminder counts as followed, the size reminder is untouched, and nothing failed"):
+        assert outcomes(steps) == ["followed"] and outcomes() == ["not_followed", "followed"]
+        assert home.errors() == ""
+
+
 # the ledger and memory size reminder
 
 DAY = 24 * 3600
