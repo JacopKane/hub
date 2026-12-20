@@ -7,6 +7,7 @@
   "runs_in": ["claude_code"],
   "handlers": {
     "PreToolUse": {"tools": []},
+    "SubagentStop": {"tools": []},
     "PreCompact": {"tools": [], "needs": ["context_budget.compaction_loop"]},
     "SessionStart": {"tools": [], "needs": ["context_budget.compaction_loop"]},
     "UserPromptSubmit": {"tools": [], "needs": ["context_budget.compaction_loop"]},
@@ -18,7 +19,7 @@
       "id": "agent_tokens",
       "kind": "behavior",
       "default": "on",
-      "signals": ["reminded"],
+      "signals": ["reminded", "followed", "not_followed"],
       "cost": "per use",
       "does": "Asks an agent to hand back at the next safe point when its context passes a set size, and again after each gap.",
       "children": [
@@ -46,7 +47,7 @@
       "id": "steps",
       "kind": "behavior",
       "default": "on",
-      "signals": ["reminded"],
+      "signals": ["reminded", "followed", "not_followed"],
       "cost": "per use",
       "does": "Asks an agent to hand back after many steps, even when its context is still small.",
       "children": [

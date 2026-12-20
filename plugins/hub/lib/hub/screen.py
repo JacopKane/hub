@@ -25,7 +25,8 @@ Core has no family row and is left out of the counts. The header counts from
 the manifests, so its total follows each new part. A line leaves the strip
 when the user acts on it. A change, undo or update line also leaves after
 status_band.notices.keep_minutes, and an offer after a day, since only the
-strip takes or declines it. An undo still works later through its id.
+strip takes or declines it. An offer to turn a reminder off comes back
+after 30 days, until the user answers it. An undo still works later through its id.
 """
 import calendar
 import importlib.util
@@ -126,7 +127,7 @@ def update_lines(changes):
                     "buttons": [{"label": "Show", "args": ["show"], "prints": True}]}]
 
 
-def strip(keep_minutes, now=None, away_since=None):
+def strip(keep_minutes, now=None, away_since=None, flags=None):
     """While the user is away, every change made since they left stays too, so they see it when they are back."""
     now = now or resolve.epoch()
     oldest = now - keep_minutes * 60 if away_since is None else min(now - keep_minutes * 60, away_since)
@@ -157,6 +158,11 @@ def strip(keep_minutes, now=None, away_since=None):
                       "reason": offer.get("reason", ""),
                       "buttons": [{"label": "Turn on", "args": ["on", offer["id"]]},
                                   {"label": "No", "args": ["no", offer["id"]]}]})
+    for offer in tuner.open_offers(flags or {}, oldest_offer):
+        lines.append({"id": f"turn-off:{offer['flag']}:{offer['since']}", "kind": "offer", "mark": "-",
+                      "time": offer["since"], "text": f"hub could turn off {offer['flag']}", "reason": offer["reason"],
+                      "buttons": [{"label": "Turn off", "args": ["off", offer["flag"]]},
+                                  {"label": "Keep", "args": ["pin", offer["flag"]]}]})
     summary = files.read_state("update-summary.json", {"changes": []})
     lines += update_lines([change for change in summary.get("changes", []) if seconds(change.get("since")) >= oldest])
     # Newest first. Within one second, a later history line is newer.
@@ -364,7 +370,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "header": {"machine": socket.gethostname().split(".")[0], "use": profile.get("use", ""),
                    "parts_on": sum(1 for part in parts if flags[part.id]["runs"]), "parts_total": len(parts),
                    "start_text": apply.cost(tool)["total"]["start_text"]},
-        "strip": strip(keep, away_since=since_away),
+        "strip": strip(keep, away_since=since_away, flags=flags),
         "band": band(flags, keep),
         "away": since_away,
         "board": board_zones(band(flags, keep), flags),

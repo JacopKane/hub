@@ -323,7 +323,8 @@ def summary(cwd, changed, background=None):
                                            for line in changed]
     if background:
         lines += ["", BACKGROUND_NOTED.format(background=background)]
-    offered = [entry for entry in model["strip"] if entry["kind"] == "offer"]
+    # An offer to turn something off has the mark -. It is on, so it does not belong in this list.
+    offered = [entry for entry in model["strip"] if entry["kind"] == "offer" and entry["mark"] == "+"]
     if offered:
         lines += ["", "Offered. These stay off until you say yes:"] + [f"- {entry['text']}" for entry in offered]
     lines += ["", "Ask for any change in plain words, such as \"turn off scout\"."]
