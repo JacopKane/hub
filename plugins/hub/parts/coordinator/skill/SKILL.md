@@ -66,7 +66,7 @@ In every command you write, put names, titles and words from a chat or the user 
 
 - When neither you nor a chat can move an order the user gave, it is work that waits, so it gets a dialog now. Give the order in the user's words, what blocks it, the options and your recommendation.
 - Give each open order a board row when its chat has none, because hub's reminders name only rows. An order that hub names as unchanged stays in every status until it moves, while any other exception shows only once.
-- Open no second dialog for the same order until its state changes or the user comes back after being away. A dialog the user dismissed counts as shown.
+- Open no second dialog for the same order until its state changes, the user comes back after being away, or hub's line names its row for a dialog again. A dialog the user dismissed counts as shown.
 - Words such as "later", "soon" or "when you are free" put an order in a sequence and never off. It starts at the next safe point, and its row is queued, never a later row. Only a date or time the user names defers it. Keep that date in the row's name, and bring the order back in the first status after it has come.
 - As the answer to a question, such a word is never a yes. When an order with such a word spends money, goes public, merges or cannot be undone, ask when.
 <!-- hub:end -->

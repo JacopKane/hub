@@ -382,9 +382,10 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
     with and_("an order that hub names as unchanged stays in every status, with no fixed time"):
         assert "stays in every status until it moves" in orders
         assert not re.search(r"\d|hour|\bday\b", orders)
-    with and_("a state is asked about once, and again after the user was away, and a dismissed dialog counts"):
-        assert "no second dialog for the same order until its state changes or the user comes back after being " \
-               "away." in orders
+    with and_("a state is asked about once, and again after the user was away or when hub names it again, and a "
+              "dismissed dialog counts"):
+        assert "no second dialog for the same order until its state changes, the user comes back after being " \
+               "away, or hub's line names its row for a dialog again." in orders
         assert "A dialog the user dismissed counts as shown." in orders
     with and_("words such as later only put an order in a sequence, and that rule is written once"):
         assert "As the answer to a question, such a word is never a yes." in orders
