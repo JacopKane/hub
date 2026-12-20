@@ -35,7 +35,9 @@ UNNAMED = "00000000-0000-4000-8000-0000000000b5"
 BILLING = "00000000-0000-4000-8000-0000000000b6"
 BROKEN = "00000000-0000-4000-8000-0000000000b7"
 AUDIT = "00000000-0000-4000-8000-0000000000b9"
-ITERM_TAB = "00000000-0000-4000-8000-0000000000c1"
+GARDEN = "00000000-0000-4000-8000-0000000000ba"
+WATER_PLAN = "00000000-0000-4000-8000-0000000000bb"
+ITERM_TAB ="00000000-0000-4000-8000-0000000000c1"
 MODEL = "claude-opus-4-5"
 SENTINELS = ["zebracorn", "quokkafern", "marmotlilac", "ibexplume", "okapimint"]
 SWITCH = "coordinator.resume_first"
@@ -180,15 +182,15 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         first = chats.tool("LOBBY", "Agent", WORKER, permission_mode="auto")
     with then("it is refused once and its input is never rewritten"):
         assert first.refused and updated(first) is None
-    with and_("the reason lists the newest ORDERS first, with its id, last activity, own folder and size"):
+    with and_("the reason lists the newest ORDERS, with its id, last activity, own folder and size"):
         orders_row = (f"ORDERS (session {ORDERS}, active 1 hour ago, folder {seeded['shop']}, "
                       f"{size_text(seeded['orders'])})")
         assert orders_row in first.reason
-        assert first.reason.index("ORDERS") < first.reason.index("BILLING (session")
         assert "not a safety refusal" in first.reason and "chats resume <session>" in first.reason
         assert f"turn off {SWITCH}" in first.reason
-    with and_("SHOP, WEB, the unnamed chat, the older ORDERS and the subagent are left out"):
-        for absent in ("SHOP", "WEB", UNNAMED, ORDERS_OLDER, "HELPER"):
+    with and_("BILLING, which the job does not name, SHOP, WEB, the unnamed chat, the older ORDERS and the subagent "
+              "are left out"):
+        for absent in ("BILLING", "SHOP", "WEB", UNNAMED, ORDERS_OLDER, "HELPER"):
             assert absent not in first.reason
     with when("LOBBY sends the same call again"):
         again = chats.tool("LOBBY", "Agent", WORKER, permission_mode="auto")
@@ -238,6 +240,55 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         assert launch == {"args": ["--bg", "--resume", ORDERS, "--permission-mode", "auto", "--model", MODEL],
                           "cwd": seeded["shop"]}
         assert "ORDERS is back" in out
+
+
+def test_only_a_closed_chat_the_job_names_stops_a_fresh_start(home, chats):
+    with given("LOBBY coordinates, and GARDEN and WATER PLAN closed an hour and two hours ago"):
+        lobby_coordinates(home, chats)
+        garden, water = folder_of(home, "garden"), folder_of(home, "water")
+        seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+        seed(home, water, WATER_PLAN, [user(WATER_PLAN, water), assistant(WATER_PLAN, water),
+                                       title(WATER_PLAN, "WATER PLAN")], 2 * HOUR)
+        chats.set_listing([])
+    with when("LOBBY starts a worker for a seed order, which names neither chat"):
+        unrelated = chats.tool("LOBBY", "Agent", {"description": "[sonnet] Place the seed order",
+                                                  "subagent_type": "worker",
+                                                  "prompt": "Order seeds for acme and report."})
+    with then("it runs, since no closed chat owns that job"):
+        assert unrelated.ran and updated(unrelated) is None
+    with when("LOBBY starts workers whose words only come near a name, and one with no words at all"):
+        near_misses = [chats.tool("LOBBY", "Agent", job) for job in (
+            {"description": "[sonnet] Write gardening notes", "subagent_type": "worker",
+             "prompt": "Write a water report for acme."},
+            {"description": "", "subagent_type": "worker", "prompt": ""},
+        )]
+        launch = chats.tool("LOBBY", "Bash", {"command": 'claude -n SEEDS "Place the seed order"'})
+    with then("each runs, since gardening is not GARDEN and water alone is not WATER PLAN"):
+        assert all(result.ran for result in near_misses) and launch.ran
+    with when("in the same prompt, LOBBY starts a worker whose job names GARDEN"):
+        named = chats.tool("LOBBY", "Agent", {"description": "[sonnet] Fix the garden sensor job",
+                                              "subagent_type": "worker",
+                                              "prompt": "The garden sensor job in GARDEN stopped. Fix it."})
+    with then("it is refused once and suggests GARDEN alone, since WATER PLAN is not named"):
+        assert named.refused
+        assert f"GARDEN (session {GARDEN}, active 1 hour ago, folder {garden}," in named.reason
+        assert "WATER PLAN" not in named.reason and WATER_PLAN not in named.reason
+    with when("LOBBY sends the same call again"):
+        again = chats.tool("LOBBY", "Agent", {"description": "[sonnet] Fix the garden sensor job",
+                                              "subagent_type": "worker",
+                                              "prompt": "The garden sensor job in GARDEN stopped. Fix it."})
+    with then("it runs"):
+        assert again.ran
+    with when("a new prompt, and LOBBY launches a chat named for the closed WATER PLAN"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="the water plan")
+        water_launch = chats.tool("LOBBY", "Bash", {"command": 'claude -n "WATER PLAN" "Check the water plan"'})
+    with then("it is refused with WATER PLAN, and GARDEN is left out"):
+        assert water_launch.refused and f"WATER PLAN (session {WATER_PLAN}," in water_launch.reason
+        assert "GARDEN" not in water_launch.reason
+    with when("LOBBY runs chats find for a word that names neither chat"):
+        found = home.step("chats", "find", "seed")
+    with then("find still lists both closed chats, the most recent first"):
+        assert [line.split("\t")[0] for line in found.stdout.splitlines()] == ["GARDEN", "WATER PLAN"]
 
 
 def test_two_resumes_of_one_chat_start_it_once_from_its_newest_transcript(home, chats):

@@ -31,11 +31,12 @@
   refused instead. Topic chats are never checked.
 - resume_first: when the coordinator starts a work agent (a type in
   owner_types, or none) or a new named chat with a `claude -n` launch in
-  Bash, and closed named chats were active in the last days, the first such
-  call in a user prompt is refused with those chats, so a chat that owned
-  the work comes back instead. A `chats find` or `chats resume` the
-  coordinator ran itself in that prompt lets every start run, and so does
-  the resend. The rules are in lib/hub/closed_chats.py.
+  Bash, and the call's words name a closed named chat that was active in
+  the last days, the first such call in a user prompt is refused with
+  those chats, so a chat that owned the work comes back instead. A `chats
+  find` or `chats resume` the coordinator ran itself in that prompt lets
+  every start run, and so does the resend. The rules are in
+  lib/hub/closed_chats.py.
 - idle_sweep: the coordinator's chats are the ones it started with a
   `claude -n` launch, brought back with chats resume, or sent work with the
   idle notice. The coordinator is never one of them. Their record is kept
@@ -87,8 +88,8 @@ the tool-call marker does not help. The question guard refuses a topic
 chat's dialog,
 verify_claims.block_once, when on, refuses the coordinator's first
 unchecked claim in a user prompt, and resume_first refuses its first fresh
-start. Any error lets the call run (the dispatcher logs it; resume_first
-logs only the error's type). A slow or failing chat
+start that names a closed chat. Any error lets the call run (the dispatcher
+logs it; resume_first logs only the error's type). A slow or failing chat
 listing lets the dialog open and leaves one line in the doctor log.
 
 The part is on by default, so its hooks sleep while no chat has the
@@ -485,8 +486,11 @@ def check_resume_first(hook_input, flags, answer):
     if listed is None:  # with no listing, every running chat would show as closed
         return
     now = clock.epoch()
-    rows = closed_chats.closed_chats(closed_chats.projects_folder(), now, closed_chats.call_words(words),
-                                     closed_chats.live_names(listed), days, coordinator_name(flags))
+    call = closed_chats.call_words(words)
+    found = closed_chats.closed_chats(closed_chats.projects_folder(), now, call, closed_chats.live_names(listed),
+                                      days, coordinator_name(flags))
+    # Only a closed chat the call names stops it. ranked also adds recent chats the call does not name, for chats find.
+    rows = [row for row in found if closed_chats.names_call(row["name"], call)]
     if not rows or not pass_mark(session):
         return
     answer.signal(RESUME_FIRST, "blocked")
