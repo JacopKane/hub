@@ -102,6 +102,12 @@ A part or a switch inside it starts off only when running it unasked would spend
 
 Three parts start on although they change something outside hub. `remote_control` writes two Claude Code settings, so you can follow new chats from claude.ai or the Claude app. `brew_update` writes an env setting, after which Claude Code runs `brew upgrade` by itself, as it already updates a native install by itself. `self_update` turns on Claude Code's auto-update for hub's marketplace, because a fix that waits for two typed commands does not reach most users. Each of them says what it did or is asked about in setup, and each has a switch.
 
+## Text that loads into every chat has a limit
+
+hub's start text loads into every chat, and so do the name and description of each of its skills and agents. Every user pays for that text in every chat. `tests/test_text_limit.py` counts it with every switch on, and fails when it passes `ALWAYS_LOADED_LIMIT`. It leaves out the `hub_style` output style, which starts off, and the lines hub adds only when it has something to say, such as unread mail.
+
+When it fails, make room in the same PR. Move text that only some chats need into a skill, because only the skill's name and description load into every chat. Or shorten older text, and list each cut in the PR body with the place where its meaning still is. Raise the limit only when the new text is worth more than the room it takes, and say why in the PR body. A PR that makes the text shorter lowers the limit by the same amount.
+
 ## Every control works from the coordinator chat
 
 Every control a part offers must work from the coordinator chat. That means turning the part on or off, its kill switch, and any change it protects. The user should never have to type in one topic chat's own window, except to answer a permission prompt there.
