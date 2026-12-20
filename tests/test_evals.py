@@ -341,6 +341,51 @@ def test_the_shared_home_guard_also_stops_a_scaffold_when_a_folder_hub_writes_to
     with then("the guard follows the link and stops, naming the variable"):
         assert linked.returncode != 0 and linked.stdout == ""
         assert "stopped. XDG_CONFIG_HOME is " in linked.stderr
+    with when("no variable is set, and the config folder beside HOME is a link that points into the repo"):
+        (tmp_path / "config").symlink_to(REPO)
+        linked = load_guard()
+    with then("the guard checks that folder too, and stops"):
+        assert linked.returncode != 0 and linked.stdout == ""
+        assert "stopped. CLAUDE_CONFIG_DIR is " in linked.stderr
+
+
+def test_every_eval_scaffold_sets_hub_up_where_the_run_s_chat_reads_it_and_refuses_a_real_home(
+        home, tmp_path, monkeypatch):
+    with given("a copy of the evals and the plugin, and fake system tools on PATH"):
+        monkeypatch.setenv("PATH", home.env["PATH"])
+        copy = tmp_path / "hub"
+        shutil.copytree(os.path.join(REPO, "evals"), copy / "evals", ignore=shutil.ignore_patterns("no-mods", "results"))
+        shutil.copytree(os.path.join(REPO, "plugins", "hub"), copy / "plugins" / "hub",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        subprocess.run(["bash", str(copy / "evals" / "hub_skill_without_mods" / "make-copy.sh")], check=True)
+        scaffolds = sorted(path.parent / "scaffold.sh" for path in (copy / "evals").rglob("case.yaml"))
+        assert len(scaffolds) >= 12 and all(script.is_file() for script in scaffolds)
+    wrong = []
+    for script in scaffolds:
+        name = str(script.parent.relative_to(copy / "evals"))
+        with when(f"{name} runs the way claude plugin eval starts it, with home, config and tmp side by side"):
+            run = tmp_path / ("run-" + script.parent.name)
+            for folder in ("home", "config", "tmp", "workspace"):
+                (run / folder).mkdir(parents=True)
+            environment = {"PATH": home.env["PATH"], "HUB_FAKE_TOOLS": home.env["HUB_FAKE_TOOLS"], "TERM": "dumb",
+                           "HOME": str(run / "home"), "TMPDIR": str(run / "tmp")}
+            done = subprocess.run(["bash", str(script)], cwd=run / "workspace", env=environment, capture_output=True,
+                                  text=True)
+        with then("it finishes, and hub's agents are in config, where the run's chat looks, not in home"):
+            if done.returncode != 0:
+                wrong.append(f"{name} exits {done.returncode}. {done.stderr.strip()}")
+            elif not (run / "config" / "agents" / "hub-tuner.md").is_file() or (run / "home" / ".claude").exists():
+                wrong.append(f"{name} puts hub's agents outside config")
+        for variable in ("HOME", *FOLDER_VARIABLES):
+            with when(f"{name} runs with {variable} outside every temporary folder"):
+                refused = run_with_a_home_outside_temp(str(script), tmp_path, variable)
+            with then("it stops and writes nothing"):
+                try:
+                    assert_refused(refused)
+                except AssertionError:
+                    wrong.append(f"{name} does not refuse {variable} outside temp")
+    with then("no scaffold failed any of these checks"):
+        assert not wrong, "\n".join(wrong)
 
 
 KEY_IS_NOT_STORED = os.path.join(REPO, "evals", "key_is_not_stored")
