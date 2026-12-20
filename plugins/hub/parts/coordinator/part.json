@@ -60,7 +60,7 @@
       "default": "on",
       "text": "text/resume_first_refusal.md",
       "cost": "per use",
-      "does": "Before the coordinator starts a new work agent or chat, it checks the closed named chats that were active in the last 30 days by default, so the chat that owned the work comes back instead. The first new start in each user prompt is held back once with that list, unless the coordinator already ran chats find.",
+      "does": "Before the coordinator starts a new work agent or chat, it checks the closed named chats that were active in the last 30 days by default, so the chat that owned the work comes back instead. The first new start in each user prompt that names one of those chats is held back once with the chats it names, unless the coordinator already ran chats find.",
       "children": [
         {"id": "days", "kind": "option", "type": "number", "default": 30,
          "does": "How many days back a closed chat still counts."},
