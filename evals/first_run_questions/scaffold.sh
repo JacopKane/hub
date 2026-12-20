@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the empty workspace with HOME set to the run's own home.
 # Makes a git repo with a remote and a CI file, then applies hub,
-# so ~/.claude/agents already holds the tuner agent and no hub.json exists yet.
+# so the run's agents folder already holds the tuner agent and no hub.json exists yet.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 

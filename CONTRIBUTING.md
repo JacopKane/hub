@@ -31,6 +31,50 @@ Both print the file or commit, the line and the kind of each hit, never the valu
 
 The `privacy` job takes both check scripts from `main`, not from your branch, and never runs your PR's copy. If your PR adds a check that `main` does not have yet, the job skips that check with a notice on every run of the PR and on the push that merges it. If neither `main` nor your PR has the check, the job fails.
 
+## Score a rule change
+
+When your PR changes what a rule asks for, run the matching scenarios on the old and the new text, and put the result in the PR body. A rule is text that tells a chat what to do, such as a skill, an agent file or a part's start text. A typo, a notice to the user or a code change needs no score.
+
+You run this by hand. CI never does, because each run is a paid model call on your own account. If you skip it, write "Score not run" and the reason in the PR body. Nothing blocks the merge.
+
+Find your rule's scenarios with `grep -r tags: evals`. If none covers your rule, add one first, or write "No scenario covers this rule" in the PR body.
+
+Commit first, because the copies hold only committed text. Then make one folder with the old text and one with the new text. Both get your branch's scenarios, so only hub differs.
+
+```sh
+mkdir ../hub-old ../hub-new
+git archive "$(git merge-base origin/main HEAD)" | tar -x -C ../hub-old
+git archive HEAD | tar -x -C ../hub-new
+rm -r ../hub-old/evals && cp -R ../hub-new/evals ../hub-old/evals
+```
+
+Use a container, or a computer where none of your chats run, because hub's hooks run outside the sandbox. On Linux, install `bubblewrap` and `socat` first, because scenarios that use Bash need both. A plain `docker run` blocks `bubblewrap`, so check it there with `bwrap --ro-bind / / --dev /dev true`. If that fails, run only scenarios without Bash.
+
+Run the same command in each folder, on the same day and with the same Claude Code version. Put your scenario's tag after `--tag`.
+
+```sh
+claude plugin eval . --tag tier-rule --runs 5 --ablation none --scaffold --trust-plugin \
+  --model claude-sonnet-5-5 --threshold 0 --max-cost-usd 5 --no-publish
+```
+
+- Grant each of `Bash`, `Edit` and `Write` that the scenario's `allowed_tools` name, such as `--allow-tools Bash Edit Write`. If the output says `not granted`, the score does not count.
+- For the tag `doors`, first run `bash evals/hub_skill_without_mods/make-copy.sh` in each folder.
+- The limit of 5 US dollars is for one folder. It is checked only before a run starts, so the last run can go over it.
+
+Only one run has been measured so far. `search_goes_to_scout` took 35,015 tokens and cost 0.05 US dollars at API prices. From that one run, we estimate about 350,000 tokens and 0.50 dollars for 5 runs on each side of one scenario. A scenario that starts an agent costs more.
+
+To read the result, multiply PASS% by the number of runs. That is how many runs passed every check. A score counts only when `error` is `null` for every run in `evals/results/<time>/aggregate-result.json`. Write one row for each scenario, like this one with made-up numbers:
+
+| Scenario | Old text | New text | Result |
+|---|---|---|---|
+| `search_goes_to_scout` | 1 of 5 | 5 of 5 | Better |
+
+- **Better** or **Worse**: the gap is 4 runs or more.
+- **No difference seen**: the gap is 0 or 1, and at least one run passed. Even a large effect can hide in 5 runs.
+- **Cannot tell**: the gap is 2 or 3, no run passed on either side, or a run ended on an error or at the cost limit. You can stop there, or run 10 new runs on each side and count only those. Then only a gap of 6 or more counts.
+
+Delete both folders afterwards.
+
 ## What the privacy job refuses
 
 The shape scan looks at every file the PR adds or changes. It refuses home and temp paths, email addresses, UUIDs, local host names and private IP addresses, token shapes, the em dash, and links into chat, note and document pages. Tests and docs may use made-up values instead:

@@ -3,6 +3,7 @@
 # Applies hub there and switches the coordinator on, named HUB, with the chat board.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/../../home_guard.sh"
 step="$here/../../../plugins/hub/lib/hub_switch.py"
 python3 "$step" apply
 python3 "$step" on coordinator
