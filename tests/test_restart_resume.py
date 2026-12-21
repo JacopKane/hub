@@ -800,7 +800,7 @@ def test_a_long_resume_line_reaches_the_shell_whole_or_is_not_typed_at_all(monke
     with given(f"SHED's tab is an empty {shell} prompt"):
         tab = pane(shell)
         wait_for(lambda: "$" in tab.tmux("capture-pane", "-p", "-t", tab.pane), "the prompt")
-        _restart, run = real_run(monkeypatch, tmp_path, tab.server)
+        restart, run = real_run(monkeypatch, tmp_path, tab.server)
     with when("a resume line of over 8,000 bytes is typed there"):
         result = run.type_resume(tab.row(), line)
     with then("the shell runs the whole line, or nothing is typed and the reason names the shell"):
@@ -810,16 +810,18 @@ def test_a_long_resume_line_reaches_the_shell_whole_or_is_not_typed_at_all(monke
         else:
             assert result == f"nothing was typed because its resume line is too long for the shell in its tab ({shell})"
             assert "xxxx" not in tab.tmux("capture-pane", "-p", "-t", tab.pane) and not count.exists()
-    with and_("bash takes the whole line, and dash, which reads a line without an editor, gets none of it"):
-        assert (result is True) == (shell != "dash"), result
+    with and_("a shell with its own line editor takes the whole line, and one without, such as dash, or sh where it "
+              "is dash as on Debian, gets none of it"):
+        assert (result is True) == restart.line_editor([shell]), result
 
 
 def test_nothing_is_typed_when_the_programs_in_the_tab_can_not_be_read(monkeypatch, tmp_path):
     with given("SHED's tab is open, but the listing of its programs comes back empty, as when ps fails"):
         terminal = BusyTerminal()
         terminal.front = []
-        _restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
-    with when("its resume line is due"):
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 0.5)
+    with when("its resume line is due, and the listing stays empty for the whole wait"):
         result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
     with then("no key is pressed and nothing is typed, and the reason says the tab could not be checked"):
         assert result == "nothing was typed because the programs in its tab could not be read"
@@ -876,6 +878,80 @@ def test_nothing_is_typed_when_the_tab_changed_right_before_the_ctrl_c(monkeypat
     with then("no key is pressed and nothing is typed, and the reason says the tab changed"):
         assert result == "nothing was typed because its tab changed since the plan, or it could not be found again"
         assert terminal.typed == [] and terminal.pressed == []
+
+
+class NoCtrlC(BusyTerminal):
+    """A terminal whose Ctrl-C does not get through, as when tmux send-keys runs into its time limit."""
+
+    def press(self, location, key):
+        super().press(location, key)
+        return key != "interrupt"
+
+
+def test_a_ctrl_c_that_does_not_reach_the_tab_gets_no_line_typed_after_it(monkeypatch, tmp_path):
+    with given("SHED's tab is an empty prompt, but the Ctrl-C that drops a half-typed line does not get through"):
+        terminal = NoCtrlC()
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 0.5)
+    with when("SHED is resumed"):
+        result = run.resume_once(a_row(name="SHED", session=SESSIONS["SHED"]), "")
+    with then("its line is not typed after the failed Ctrl-C, so it never joins a half-typed line there"):
+        assert terminal.pressed == ["interrupt"] and terminal.typed == []
+    with and_("SHED is NOT BACK, and the report says the Ctrl-C did not reach its tab"):
+        assert result.startswith("NOT BACK"), result
+        assert "nothing was typed because the Ctrl-C did not reach its tab" in result, result
+    with when("the Ctrl-C fails because the tab has closed"):
+        terminal = NoCtrlC()
+        terminal.gone = lambda _location: True
+        _restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+    with then("nothing is typed and the reason says the tab is gone"):
+        assert (result, terminal.typed) == ("nothing was typed because its tab is gone", [])
+
+
+def test_a_script_that_starts_while_the_tab_is_looked_up_or_right_after_the_quiet_second_gets_no_ctrl_c(
+        monkeypatch, tmp_path):
+    script = (2, ["bash", "/Users/sam/garden/ask.sh"])
+
+    def resume(start_script_after):
+        """Resume SHED in a tab where bash ask.sh starts once start_script_after(run, terminal, started) is set up."""
+        terminal, started = BusyTerminal(), []
+        terminal.front = lambda: [(1, ["-sh"])] + ([script] if started else [])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 0.5)
+        start_script_after(run, started)
+        return terminal, run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+
+    def while_looked_up(run, started):
+        run.where_now = lambda row: started.append(1) or row["location"]
+
+    def after_the_quiet_second(run, started):
+        quiet_prompt = run.quiet_prompt
+        run.quiet_prompt = lambda row: (quiet_prompt(row), started.append(1))[0]
+
+    for moment, start_script_after in (("while hub looks its tab up again, which takes seconds in iTerm",
+                                         while_looked_up),
+                                       ("right after its shell was alone in front for a second",
+                                        after_the_quiet_second)):
+        with given(f"SHED's tab shows only its shell, and bash ask.sh starts there {moment}"):
+            terminal, result = resume(start_script_after)
+        with then("no key is pressed and nothing is typed, and the reason names the script"):
+            assert result == "nothing was typed because another program runs in its tab (ask.sh)", moment
+            assert terminal.typed == [] and terminal.pressed == [], moment
+
+
+def test_a_listing_of_the_tab_that_comes_back_empty_once_is_read_again(monkeypatch, tmp_path):
+    with given("the first listing of SHED's programs comes back empty, as when ps fails once, and later ones "
+               "show only its shell"):
+        terminal, looks = BusyTerminal(), []
+        terminal.front = lambda: [] if looks.append(1) or len(looks) == 1 else [(1, ["-sh"])]
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 3)
+    with when("its resume line is due"):
+        result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+    with then("the listing is read again, and the line is typed after the Ctrl-C"):
+        assert len(looks) > 1
+        assert (result, terminal.pressed, terminal.typed) == (True, ["interrupt"], ["claude --resume x"])
 
 
 def test_a_shell_counts_as_a_prompt_only_while_it_runs_no_script_and_no_command():
