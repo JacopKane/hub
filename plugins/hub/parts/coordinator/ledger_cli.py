@@ -250,17 +250,27 @@ def learned(arguments, path):
         raise Refused(text("lesson_no_rule", rule=lessons.first_words(arguments.rule), file=rules))
     on_day = today()
     line = lessons.learned_line(on_day, name, shown, arguments.rule, arguments.when, proofs)
+    if not reads_back(line, home):
+        raise Refused(text("lesson_unstored", file=rules))
     replaced = []
 
     def change(ledger_text):
-        kept = lessons.without(ledger_text, section, name)
-        replaced[:] = [kept != ledger_text]
-        return added(kept, section, None, line)
+        replaced[:] = lessons.lesson_lines(ledger_text, section, name)
+        return added(lessons.without(ledger_text, section, name), section, None, line)
 
     write(path, change, may_create(path))
     day_of_check = on_day + datetime.timedelta(days=lessons.LESSON_DAYS)
     said = text("learned", name=name, section=section, path=path, day=day_of_check.isoformat())
-    return said + (" " + text("learned_again") if replaced and replaced[0] else "")
+    gone = [board.clean(old, None) for old in replaced]
+    return "\n".join([said + " " + text("learned_again"), *gone]) if gone else said
+
+
+def reads_back(line, home):
+    """Whether `ledger lessons` would find the rule from the stored line, the same way lesson_blocks checks it.
+    Quoting folds runs of spaces and turns a double quote into ', so a stored path can name another file."""
+    match = lessons.LEARNED.match(line)
+    real_home = os.path.realpath(home)
+    return bool(match) and lessons.holds_rule(lessons.full_path(match.group(3), real_home), match.group(4), home)
 
 
 def lesson_blocks(path):

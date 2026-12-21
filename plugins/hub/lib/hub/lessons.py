@@ -69,15 +69,24 @@ def names_in(lines):
     return {match.group(2) for match in map(HEAD.match, lines) if match and match.group(1) == "Learned"}
 
 
-def without(ledger_text, section, name):
-    """The ledger without the lesson's Learned line and the correction lines that name it in that section."""
-    kept, current = [], ""
+def lesson_marks(ledger_text, section, name):
+    """[(line, whether it is the lesson's Learned line or a correction line that names it in that section)]."""
+    marks, current = [], ""
     for line in ledger_text.split("\n"):
         current = line[3:].strip() if line.startswith("## ") else current
         match = HEAD.match(line.strip())
-        if not (current == section and match and match.group(2) == name):
-            kept.append(line)
-    return "\n".join(kept)
+        marks.append((line, bool(current == section and match and match.group(2) == name)))
+    return marks
+
+
+def without(ledger_text, section, name):
+    """The ledger without the lesson's Learned line and the correction lines that name it in that section."""
+    return "\n".join(line for line, of_lesson in lesson_marks(ledger_text, section, name) if not of_lesson)
+
+
+def lesson_lines(ledger_text, section, name):
+    """The lines without() takes out, as they stand."""
+    return [line for line, of_lesson in lesson_marks(ledger_text, section, name) if of_lesson]
 
 
 def ageless(lines):
@@ -121,12 +130,12 @@ def to_look_at(ledger_text, rule_found, today, texts):
     a line of the step's texts.
     """
     blocks = []
-    for _, lines in sections(ledger_text):
+    for section, lines in sections(ledger_text):
         lessons, corrections, broken = entries(lines)
         for name, lesson in lessons.items():
             kind, count = verdict(lesson, corrections, rule_found(lesson.group(3), lesson.group(4)), today)
             if kind:
-                blocks.append(block(lesson, kind, count, texts))
+                blocks.append(block(section, lesson, kind, count, texts))
         blocks += [texts("lesson_broken", start=start_of(line)) for line in broken]
     return blocks
 
@@ -141,17 +150,19 @@ def plural(count, one, many):
     return f"{count} {one if count == 1 else many}"
 
 
-def block(lesson, kind, count, texts):
+def block(section, lesson, kind, count, texts):
+    """The section is named in the first line, so a keep from another chat records the lesson in the same section."""
     from hub import board
     name, since, when = lesson.group(2), lesson.group(1), lesson.group(5)
-    file, rule = (board.in_quotes(board.clean(value, VALUE_CHARS)) for value in (lesson.group(3), lesson.group(4)))
+    file, rule, section = (board.in_quotes(board.clean(value, VALUE_CHARS))
+                           for value in (lesson.group(3), lesson.group(4), section))
     proofs = ", ".join(quoted(proof) for proof in re.findall(r'"([^"]*)"', lesson.group(6)))
-    first = {"gone": lambda: texts("lesson_gone", name=name, file=file),
-             "hurt": lambda: texts("lesson_hurt", name=name, date=since,
+    first = {"gone": lambda: texts("lesson_gone", name=name, section=section, file=file),
+             "hurt": lambda: texts("lesson_hurt", name=name, section=section, date=since,
                                    objections=plural(count, "objection", "objections")),
-             "no effect": lambda: texts("lesson_no_effect", name=name, date=since,
+             "no effect": lambda: texts("lesson_no_effect", name=name, section=section, date=since,
                                         corrections=plural(count, "more correction", "more corrections")),
-             "unclear": lambda: texts("lesson_unclear", name=name, days=count)}[kind]()
+             "unclear": lambda: texts("lesson_unclear", name=name, section=section, days=count)}[kind]()
     where = texts("lesson_rule", rule=rule, file=file, when=board.in_quotes(board.clean(when, VALUE_CHARS)),
                   proofs=proofs)
     last = {"hurt": "lesson_ask_hurt", "no effect": "lesson_ask"}.get(kind, "lesson_tell")

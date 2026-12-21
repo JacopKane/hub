@@ -1,1 +1,1 @@
-{name}: no effect. The ledger notes {corrections} about it since {date}.
+{name} in "{section}": no effect. The ledger notes {corrections} about it since {date}.
