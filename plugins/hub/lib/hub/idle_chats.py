@@ -9,7 +9,7 @@ file:
 
     {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
      "first": {session: {"message", "time"}}, "held": bool, "launching": {name: time},
-     "names": {name: {"prompt", "time"}},
+     "names": {name: {"prompt", "time"}}, "set_aside": path or None,
      "chats": {session: {"name", "wait", "acted", "kind", "raised", "raised_at", "idle", "missing", "worked",
                          "kept"}}}
 
@@ -41,6 +41,14 @@ the coordinator's for MISSING_SECONDS and is never named meanwhile. After that
 it is dropped, so the file does not grow. A chat that dispose closed is missing
 too, and counts again when it comes back in that time.
 
+A file that holds no JSON object, such as one cut off by a full disk or
+changed by a sync tool, is kept under a dated name beside it before the blank
+state replaces it (read_state). set_aside holds that name until the next
+prompt, which tells the coordinator once, since a send or a chats command
+that reads the file first can not. An empty file is a blank state with no
+copy. Until the coordinator gives each earlier chat a step with the idle
+notice, that chat does not count as its own.
+
 A chat stays open for a reason after the coordinator ran chats keep, which puts
 {"why", "time"} in kept, or after the chat itself answered hold to a restart or
 shutdown ask, which restart stores (lib/hub/restart_answers.py). Both follow one
@@ -62,16 +70,18 @@ nothing to lose.
 A wait ends when the chat's message or idle notice reaches a prompt, when the
 chat is seen working, or WAIT_SECONDS after the send at the next check. There
 is no timer: checks run only on the coordinator's own prompts, sends and turn
-ends. The functions here are pure. The edge that reads the listing, the clock
-and the file is in the coordinator's handler and chats_cli.
+ends. The functions here are pure, except read_state, which reads the file
+and sets a damaged one aside. The edge that reads the listing and the clock is
+in the coordinator's handler and chats_cli.
 """
+import contextlib
 import functools
 import hashlib
 import json
 import re
 import shlex
 
-from hub import sessions
+from hub import files, sessions
 
 STATE = "coordinator_idle.json"
 LOCK = "coordinator_idle.lock"
@@ -129,7 +139,36 @@ def cleaned(data):
                           if isinstance(name, str) and number(at) is not None},
             "names": {name: mark for name, mark in names.items() if isinstance(name, str) and isinstance(mark, dict)
                       and number(mark.get("prompt")) is not None and number(mark.get("time")) is not None},
-            "chats": {session: clean_chat(chat) for session, chat in chats.items() if isinstance(session, str)}}
+            "chats": {session: clean_chat(chat) for session, chat in chats.items() if isinstance(session, str)},
+            "set_aside": data.get("set_aside") if isinstance(data.get("set_aside"), str) else None}
+
+
+def own_copy(path, name):
+    """Whether name is one that read_state could have given a copy of the file at path: the path, ".broken-" and
+    digits. Any other value in the file goes into no context, since a sync tool or another program may have put it
+    there."""
+    start = path + files.BROKEN_MARK
+    return isinstance(name, str) and name.startswith(start) and re.fullmatch(r"[0-9]+", name[len(start):]) is not None
+
+
+def read_state(path):
+    """The stored state, cleaned. Call it while holding LOCK.
+
+    A file that holds no JSON object is kept under a dated name first, since the write that follows would replace
+    it, and the blank state names that copy in set_aside. When the rename fails, the state is blank with no copy, so
+    the next write still replaces the file and no hook call stops on it."""
+    try:
+        stored = files.read_json(path)
+    except ValueError:  # cut off, empty or not UTF-8
+        stored = None
+    if isinstance(stored, dict):
+        state = cleaned(stored)
+        return dict(state, set_aside=state["set_aside"] if own_copy(path, state["set_aside"]) else None)
+    from hub import board  # only a damaged file needs it, and restart loads this module without it
+    aside = None
+    with contextlib.suppress(OSError):
+        aside = board.put_aside(path)
+    return dict(cleaned(None), set_aside=aside)
 
 
 # the listing

@@ -464,8 +464,8 @@ def write_ledger(session, tasks, changed=None):
 
 
 def put_aside(path):
-    """Keep a ledger file that holds no JSON object under another name, since the next write would replace it.
-    Returns that name, or None when the file is fine or missing."""
+    """Keep a ledger or other state file that holds no JSON object under another name, since the next write would
+    replace it. Returns that name, or None when the file is fine, empty or missing."""
     aside = files.set_aside_damaged(path, lambda data: isinstance(data, dict), now())
     if aside:
         drop_old_copies(path)
@@ -473,7 +473,7 @@ def put_aside(path):
 
 
 def drop_old_copies(path):
-    """Delete the set aside copies of a ledger that are older than 30 days, but never one of the newest three."""
+    """Delete the set aside copies of a file that are older than 30 days, but never one of the newest three."""
     oldest = now() - COPIES_DAYS * 86400
     for copy in files.set_aside_copies(path)[:-COPIES_KEPT]:
         if int(copy.rpartition("-")[2]) < oldest:
