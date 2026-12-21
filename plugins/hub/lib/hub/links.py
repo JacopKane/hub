@@ -141,10 +141,13 @@ def links_on_disk():
             if root:
                 found[path] = {"path": path, "part": part, "kind": kind, "type": "link", "target": target, "root": root}
         for name, script in PROGRAMS.get(part, {}).items():
-            path, target = files.state_path(name), os.path.join(files.PARTS_DIR, part, script)
-            if os.path.islink(path) and os.readlink(path) == target:
+            path = files.state_path(name)
+            target = os.readlink(path) if os.path.islink(path) else None
+            # As for the agent links, a target in the copy from before an update counts, so apply points it here.
+            root = target and copy_root(target, part, script)
+            if root:
                 found[path] = {"path": path, "part": part, "kind": "program", "type": "link", "target": target,
-                               "root": files.PLUGIN_ROOT}
+                               "root": root}
     return list(found.values())
 
 
