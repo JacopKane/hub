@@ -11,7 +11,8 @@
     "SessionEnd": {"tools": []},
     "Stop": {"tools": []},
     "PreToolUse": {"tools": ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]},
-    "PostToolUse": {"tools": ["AskUserQuestion", "Bash", "SendMessage", "Skill"]}
+    "PostToolUse": {"tools": ["AskUserQuestion", "Bash", "SendMessage", "Skill"]},
+    "PostToolUseFailure": {"tools": ["Bash"]}
   },
   "commands": {
     "topics": {"script": "topics_cli.py", "does": "the coordinator's open topics and their badges, with topics open and topics close"},

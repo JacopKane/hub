@@ -412,3 +412,103 @@ def drawing(ledgers, at, every=False):
     shown = {marks[key] for _, key in drawn} | ({"then"} if any(place for place, _ in drawn) else set())
     legend = ["  ".join(words()[name] for name in names if name in shown) for names in LEGEND_LINES]
     return "\n\n".join("\n".join(lines) for lines in [*blocks, [line for line in legend if line]] if lines)
+
+
+# the news: what changed on the roadmap since the coordinator last showed it
+
+NEWS_ORDER = ("your_turn", "can_start", "running", "done", "dropped", "waits")
+NEWS_LINES = 4  # more changes than this show the first three and a count
+NO_STATE = ["", [], ""]
+
+
+def step_state(ledgers, key, at):
+    """[mark, left, outside] of one step: its mark word, done, dropped, waits or gone, the [session, name] of each
+    row it still waits for, and its wait outside the board, "" when it has none."""
+    session, text = key
+    task = newest(ledgers.get(session, (0, []))[1], text)
+    if task is None:
+        return ["gone", [], ""]
+    if not board.is_open(task):
+        return ["dropped" if task["state"] in ("dropped", "closed") else "done", [], ""]
+    mark = task.get("waits", {})
+    held = mark.get("state") != "free"
+    left = sorted([link["session"], link["text"]] for link in mark.get("left", [])) if mark and held else []
+    outside = (task.get("after", {}).get("outside") or {}).get("text", "") \
+        if mark.get("state") in ("waits", "look") else ""
+    return [mark_word(task, False, at) or "waits", left, outside]
+
+
+def step_states(ledgers, keys, at):
+    """{(session, name): step_state} for each key."""
+    return {tuple(key): step_state(ledgers, tuple(key), at) for key in keys}
+
+
+def as_rows(states):
+    """The states as plain JSON rows [session, name, mark, left, outside], in a fixed order."""
+    return sorted([session, text, *state] for (session, text), state in states.items())
+
+
+def from_rows(value):
+    """The states of as_rows, or None when the value is not a list. A row that can not be read is left out."""
+    if not isinstance(value, list):
+        return None
+
+    def readable(row):
+        return isinstance(row, list) and len(row) == 5 and all(isinstance(part, str) for part in row[:3]) and \
+            isinstance(row[3], list) and isinstance(row[4], str) and \
+            all(isinstance(link, list) and len(link) == 2 and all(isinstance(part, str) for part in link)
+                for link in row[3])
+
+    return {(row[0], row[1]): [row[2], row[3], row[4]] for row in value if readable(row)}
+
+
+def changes(old, new):
+    """[(kind, key, wait)] for each step whose mark moved to one the user cares about, each new wait for a row,
+    and each new wait outside the board. wait is a (session, name) link, the outside text, or None."""
+    def of(key, state):
+        mark, left, outside = state
+        before = old.get(key, NO_STATE)
+        moved = [(mark, key, None)] if mark in NEWS_ORDER[:-1] and mark != before[0] else []
+        links = [("waits", key, tuple(link)) for link in left if link not in before[1]]
+        return moved + links + ([("waits", key, outside)] if outside and outside != before[2] else [])
+
+    return [change for key, state in sorted(new.items()) for change in of(key, state)]
+
+
+def step_label(ledgers, key, names):
+    """"YOU: name" for a step that waits on the user, else the chat's short name and the step's name."""
+    task = newest(ledgers.get(key[0], (0, []))[1], key[1]) or {}
+    yours = "question" in task or task.get("state") == "needs_you"
+    return f"{words()['you'] if yours else names.get(key[0], key[0])}: {safe_text(key[1])}"
+
+
+def news_lines(ledgers, found):
+    """The lines that tell the changes, the user's turn first. Past NEWS_LINES, the first three and a count."""
+    sessions = {key[0] for _, key, wait in found} | {wait[0] for _, _, wait in found if isinstance(wait, tuple)}
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
+
+    def label_of(wait):
+        return step_label(ledgers, wait, names) if isinstance(wait, tuple) else safe_text(wait or "")
+
+    lines = [(NEWS_ORDER.index(kind), step_label(ledgers, key, names), label_of(wait), kind)
+             for kind, key, wait in found]
+    shown = [words()["news_" + kind].format(step=label, wait=wait) for _, label, wait, kind in sorted(lines)]
+    if len(shown) <= NEWS_LINES:
+        return shown
+    return shown[:NEWS_LINES - 1] + [words()["more_changes"].format(count=len(shown) - NEWS_LINES + 1),
+                                     words()["see_map"]]
+
+
+def applied(shown, before, after):
+    """shown with the steps a call changed set to their state after it, so the coordinator never hears of its own
+    change. A step that is gone after the call leaves shown."""
+    moved = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
+    kept = {key: state for key, state in shown.items() if key not in moved}
+    return {**kept, **{key: after[key] for key in moved if key in after}}
+
+
+def counts(found):
+    """{"ended", "started", "got_free"}: how many steps ended, started and got free. New waits are not counted."""
+    kinds = [kind for kind, _, _ in found]
+    return {"ended": kinds.count("done") + kinds.count("dropped"), "started": kinds.count("running"),
+            "got_free": kinds.count("can_start") + kinds.count("your_turn")}

@@ -122,8 +122,8 @@ def test_a_job_over_three_chats_frees_itself_and_the_users_step_is_quiet_until_i
     with then("the roadmap shows the chain, and the question stays off the band"):
         assert roadmap(home) == chain("● SHOP: cart", "SHOP: test cart", "YOU: publish page",
                                       "DOCS: announce page") + "\n\n● running\n↓ then"
-        prompt, _, drawn = typed(chats, "status").partition("Some steps wait for others")
-        assert "publish page" not in band(home) + prompt and "YOU: publish page" in drawn
+        prompt = typed(chats, "status")
+        assert "publish page" not in band(home) + prompt and "Some steps wait for others" not in prompt
     with when("SHOP ends both its steps"):
         at(home, T + HOUR)
         freed = task(home, shop, "done", "cart")

@@ -22,6 +22,8 @@ VALUES = {
     "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name_in_shell", "session_in_shell"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
+    "roadmap_news.md": (COORDINATOR_TEXT, ["news"]),
+    "roadmap_count.md": (COORDINATOR_TEXT, ["count"]),
     "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
 }
@@ -31,6 +33,8 @@ WORDS = {
     "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
     "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
+    "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
+    "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
 }
 LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
@@ -38,7 +42,7 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
 FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "roadmap_copy.md",
-                    "answer_early.md")
+                    "answer_early.md", "roadmap_news.md", "roadmap_count.md")
 
 
 def read(folder, name):
