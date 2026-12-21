@@ -103,8 +103,157 @@ def test_after_a_night_away_the_first_typed_prompt_names_every_waiting_row_for_a
     with then("every waiting row is named, the one that holds up work first, and the user is not away"):
         assert rows_in(morning, DIALOG) == ["seed order", "water plan"]
         assert away_status(home) == "not away" and "away clear" not in morning
-    with and_("the next prompt repeats nothing"):
-        assert rows_in(typed(chats, "and the weather?"), DIALOG) == [] and home.errors() == ""
+    with and_("the next prompt names again only the row that holds up work, since no dialog asked it after the return"):
+        assert rows_in(typed(chats, "and the weather?"), DIALOG) == ["seed order"]
+    with and_("a dialog that asks it ends that"):
+        answered(chats, "Which way for the seed order?")
+        assert rows_in(typed(chats, "and now?"), DIALOG) == [] and home.errors() == ""
+
+
+def test_a_question_that_holds_up_work_is_named_for_a_dialog_until_a_dialog_asks_it(home, chats):
+    with given("the user is at the desk, GARDEN asks two rows, and a step waits for one of them by its chat's name"):
+        garden = start_chats(home, chats)
+        typed(chats, "status")
+        ask(home, garden, "seed order")
+        ask(home, garden, "bed size")
+        in_chat(home, garden, "board", "task", "add", "water plan", "--after", "GARDEN: seed order")
+    with when("a chat's message comes"):
+        first = message(chats)
+    with then("the row that holds up work is named for a dialog, and the other row goes on the list"):
+        assert rows_in(first, DIALOG) == ["seed order"] and rows_in(first, LISTED) == ["bed size"]
+        assert 'holds up GARDEN "water plan"' in first
+    with when("LOBBY answers in plain text with no dialog, is compacted, and more prompts come"):
+        chats.send("LOBBY", "Stop")
+        chats.send("LOBBY", "SessionStart", source="compact")
+        later = [message(chats), typed(chats, "what is open?")]
+    with then("each prompt names the row that holds up work again, and never the row that holds up nothing"):
+        assert [rows_in(context, DIALOG) for context in later] == [["seed order"], ["seed order"]]
+        assert not any(rows_in(context, LISTED) for context in later)
+    with when("a dialog asks the row, and the user answers with a question of their own"):
+        answered(chats, "Which way for the seed order?")
+        after = [message(chats), typed(chats, "and now?")]
+    with then("no prompt names it for a dialog again, though the row still waits"):
+        assert not any(rows_in(context, DIALOG) for context in after)
+        assert "seed order" in in_chat(home, garden, "board", "tasks") and home.errors() == ""
+
+
+def shown(chats, words, **response):
+    """A coordinator dialog that opens, and then is answered or closes by itself when response is given. Each dialog
+    has its own call id, since hub gives a call id it saw before the answer it stored for it."""
+    dialog = {"questions": [{"question": words, "header": "Garden",
+                             "options": [{"label": "go on", "description": "the work goes on"}]}]}
+    chats.calls += 1
+    call = f"toolu_garden_dialog_{chats.calls}"
+    opened = chats.tool("LOBBY", "AskUserQuestion", dialog, tool_use_id=call)
+    if response:
+        chats.send("LOBBY", "PostToolUse", "AskUserQuestion", dialog, tool_use_id=call,
+                   tool_response=dict({"questions": dialog["questions"]}, **response))
+    return opened
+
+
+@pytest.mark.parametrize("away_guard", ["on", "off"])
+def test_a_dismissed_dialog_counts_as_asked_but_a_refused_one_or_one_that_closed_by_itself_at_the_desk_does_not(
+        home, chats, away_guard):
+    with given("the user is at the desk, the claim check holds a dialog back once, and a job waits for a row"):
+        garden = start_chats(home, chats)
+        home.step(away_guard, "away_guard")
+        home.step("set", "coordinator.verify_claims.block_once", "on")
+        ask(home, garden, "seed order")
+        holds_up(home, garden, "seed order", "garden sensor job")
+        assert rows_in(typed(chats, "status"), DIALOG) == ["seed order"]
+    with when("a dialog that names the row is refused by the claim check"):
+        refused = shown(chats, "GARDEN is ready, publish the seed order?")
+    with then("the next prompt names the row again"):
+        assert refused.refused and rows_in(typed(chats, "and now?"), DIALOG) == ["seed order"]
+        home.step("set", "coordinator.verify_claims.block_once", "off")
+    with when("five minutes later a dialog names it and closes by itself while the user is at the desk"):
+        clock_at(home, 5)
+        closed = shown(chats, "Which way for the seed order?", afkTimeoutMs=60000)
+    with then("no return will come to name it, so the next prompt names it again"):
+        assert not closed.refused and rows_in(message(chats), DIALOG) == ["seed order"]
+    with when("a dialog names the row at the start of its second line, and the user dismisses it"):
+        dismissed = shown(chats, "Two things first.\nSeed order: which supplier?")
+    with then("no prompt names it for a dialog again, though the row still waits"):
+        assert not dismissed.refused
+        assert rows_in(message(chats), DIALOG) == [] and rows_in(typed(chats, "and now?"), DIALOG) == []
+        assert "seed order" in in_chat(home, garden, "board", "tasks") and home.errors() == ""
+
+
+def test_a_dialog_counts_for_a_row_only_when_it_holds_the_row_name_which_the_line_says_to_put_in(home, chats):
+    with given("the user is at the desk, and GARDEN asks a row whose question does not hold its name, for a job"):
+        garden = start_chats(home, chats)
+        in_chat(home, garden, "board", "task", "ask", "seed order", "--question", "Which supplier, north or south?",
+                "--option", "north", "the beds get the early seeds", "--option", "south", "nothing changes")
+        holds_up(home, garden, "seed order", "garden sensor job")
+    with when("the user types"):
+        first = typed(chats, "status")
+    with then("the row is named for a dialog, and the line says to put each row's name, as quoted, in its question"):
+        assert rows_in(first, DIALOG) == ["seed order"]
+        assert "Write each row's name, as quoted here, into its question." in first
+    with when("a dialog copies only the row's question, and the user answers it"):
+        shown(chats, "Which supplier, north or south?", answers={"Which supplier, north or south?": "north"})
+    with then("that dialog does not count, so the next prompt names the row again"):
+        assert rows_in(typed(chats, "and now?"), DIALOG) == ["seed order"]
+    with when("a dialog holds the row's name in its question, and the user answers it"):
+        asked = "Seed order: which supplier, north or south?"
+        shown(chats, asked, answers={asked: "north"})
+    with then("no prompt names it for a dialog again, though the row still waits"):
+        assert rows_in(message(chats), DIALOG) == [] and rows_in(typed(chats, "thanks"), DIALOG) == []
+        assert "seed order" in in_chat(home, garden, "board", "tasks") and home.errors() == ""
+
+
+def test_a_row_asked_while_it_held_up_a_job_is_named_again_when_a_later_job_waits_after_it(home, chats):
+    with given("the user is at the desk, and a dialog asked a row while it held up the garden sensor job"):
+        garden = start_chats(home, chats)
+        ask(home, garden, "seed order")
+        holds_up(home, garden, "seed order", "garden sensor job")
+        assert rows_in(typed(chats, "status"), DIALOG) == ["seed order"]
+        shown(chats, "Which way for the seed order?", answers={"Which way for the seed order?": "go on"})
+        assert rows_in(typed(chats, "and now?"), DIALOG) == []
+    with when("the garden sensor job is dropped, so the row holds up nothing, and the user types"):
+        in_chat(home, garden, "board", "task", "drop", "garden sensor job")
+        quiet = typed(chats, "anything left?")
+    with then("the row is not named for a dialog, though it still waits"):
+        assert rows_in(quiet, DIALOG) == [] and "seed order" in in_chat(home, garden, "board", "tasks")
+    with when("GARDEN adds the water plan after the same row, and the user types"):
+        holds_up(home, garden, "seed order", "water plan")
+        later = typed(chats, "and the plan?")
+    with then("the row is named for a dialog again, since the earlier dialog asked it for another job"):
+        assert rows_in(later, DIALOG) == ["seed order"] and home.errors() == ""
+
+
+FAILS_AT_EVERY_DIALOG = {"$schema": "../../../../schema/part.schema.json", "id": "demo_chat", "family": "chats",
+                         "kind": "hook", "default": "on", "runs_in": ["claude_code"],
+                         "handlers": {"PreToolUse": {"tools": ["AskUserQuestion"]}},
+                         "does": "A made-up chat part for the tests, which fails at every dialog."}
+
+
+def test_a_dialog_that_a_second_copy_of_hub_runs_again_still_names_its_row_after_it_closes_by_itself(home, chats):
+    with given("the user is at the desk, a made-up part fails at every dialog, and a job waits for a row"):
+        garden = start_chats(home, chats)
+        part = os.path.join(home.plugin, "parts", "demo_chat")
+        os.makedirs(part)
+        home.write_json(os.path.join(part, "part.json"), FAILS_AT_EVERY_DIALOG)
+        with open(os.path.join(part, "handler.py"), "w") as handle:
+            handle.write("def handle(event, hook_input, flags, answer):\n    raise RuntimeError('planted failure')\n")
+        home.step("apply")
+        ask(home, garden, "seed order")
+        holds_up(home, garden, "seed order", "garden sensor job")
+        assert rows_in(typed(chats, "status"), DIALOG) == ["seed order"]
+    with when("a dialog names the row, and a second copy of hub gets the same call, which runs every part again "
+              "since a part failed"):
+        dialog = {"questions": [{"question": "Which way for the seed order?", "header": "Garden",
+                                 "options": [{"label": "go on", "description": "the work goes on"}]}]}
+        opening = chats.input("LOBBY", "PreToolUse", "AskUserQuestion", dialog, tool_use_id="toolu_garden_twice")
+        runs = [home.send("claude_code", "PreToolUse", opening, errors_expected=True) for _ in range(2)]
+    with then("the dialog opens both times, and the failure is logged"):
+        assert not any(run.refused for run in runs) and home.errors().count("dispatch demo_chat\n") == 2
+        os.remove(os.path.join(home.state, "errors.log"))
+    with when("the dialog closes by itself while the user is at the desk"):
+        chats.send("LOBBY", "PostToolUse", "AskUserQuestion", dialog, tool_use_id="toolu_garden_twice",
+                   tool_response={"questions": dialog["questions"], "afkTimeoutMs": 60000})
+    with then("the next prompt names the row again, as after one run"):
+        assert rows_in(message(chats), DIALOG) == ["seed order"] and home.errors() == ""
 
 
 def test_a_note_on_the_way_keeps_an_announced_state_and_its_end_is_a_return(home, chats):
@@ -165,8 +314,8 @@ def test_a_return_in_another_chat_is_kept_for_the_coordinator_and_a_dialog_answe
         ask(home, garden, "compost turn")
         typed(chats, "ok")
         clock_at(home, 30 * HOUR)
-        answer = answered(chats, "Which way for the water plan?")
-    with then("the other row is named right after that answer, without the one the dialog asked, and only once"):
+        answer = answered(chats, "Two things.\nWater plan: which way?")
+    with then("the next row is named after that answer, but not the one the dialog asked at a line's start, and once"):
         assert rows_in(answer, DIALOG) == ["compost turn"] and away_status(home) == "not away"
         following = typed(chats, "next")
         assert rows_in(following, DIALOG) == rows_in(following, LISTED) == [] and home.errors() == ""
@@ -198,6 +347,9 @@ def test_a_long_day_at_the_desk_lists_light_questions_once_and_names_only_what_s
         held = message(chats)
     with then("only the row that still waits and holds up work is named for a dialog"):
         assert rows_in(held, DIALOG) == ["compost plan"] and rows_in(held, LISTED) == []
+    with and_("it is named again until a dialog asks it"):
+        assert rows_in(typed(chats, "ok"), DIALOG) == ["compost plan"]
+        answered(chats, "Which way for the compost plan?")
         assert rows_in(typed(chats, "ok"), DIALOG) == []
     with then("hub shows the dropped option nowhere, and logs no error"):
         assert "waiting_hours" not in str(home.show("--all")) and home.errors() == ""
@@ -281,5 +433,7 @@ def test_what_is_no_return_names_nothing_and_a_row_the_dialog_did_not_ask_is_not
         clock_at(home, 15 * HOUR)
         off = typed(chats, "good morning")
     with then("hub knows of no return, so it names only the row that holds up work"):
-        assert rows_in(off, DIALOG) == ["prune"] and rows_in(typed(chats, "thanks"), DIALOG) == []
-        assert home.errors() == ""
+        assert rows_in(off, DIALOG) == ["prune"] and rows_in(typed(chats, "thanks"), DIALOG) == ["prune"]
+    with and_("a dialog that asks it ends that"):
+        answered(chats, "May I prune the rose hedge?")
+        assert rows_in(typed(chats, "thanks"), DIALOG) == [] and home.errors() == ""

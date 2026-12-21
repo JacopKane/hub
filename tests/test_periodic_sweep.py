@@ -14,7 +14,7 @@ from chats import SESSIONS, Chats
 from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_board_kinds import in_chat
-from test_when_to_ask import DIALOG, HOUR, LISTED, ask, away_status, clock_at, holds_up, message, rows_in, \
+from test_when_to_ask import DIALOG, HOUR, LISTED, ask, away_status, clock_at, holds_up, message, rows_in, shown, \
     start_chats, typed
 
 STALE = "have not changed for"  # the task sweep line names stalled rows with these words
@@ -77,14 +77,25 @@ def state_file(home, name):
     return os.path.join(home.state, name)
 
 
-def asked_by_a_dialog(home):
-    """The question lines' state as a newer hub writes it once a coordinator dialog asked the rows it named for a
-    dialog: their keys move from held to asked."""
-    with open(state_file(home, "coordinator_needs_you.json"), encoding="utf-8") as handle:
+def needs_you_state_changed(home, change):
+    path = state_file(home, "coordinator_needs_you.json")
+    with open(path, encoding="utf-8") as handle:
         last = json.load(handle)
-    last["asked"] = last.pop("held")
-    with open(state_file(home, "coordinator_needs_you.json"), "w", encoding="utf-8") as handle:
-        json.dump(last, handle)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(change(last), handle)
+
+
+def asked_by_a_dialog(home):
+    """The question lines' state once a coordinator dialog asked every row the lines showed: their keys are asked too.
+    A held list an older hub left stays as it was."""
+    needs_you_state_changed(home, lambda last: dict(last, asked=list(last["named"])))
+
+
+def held_by_an_older_hub(home):
+    """The question lines' state as an older hub left it: the rows its lines named for a dialog are held, and no
+    dialog asked them, since that hub kept no asked list."""
+    needs_you_state_changed(home, lambda last: dict({key: value for key, value in last.items() if key != "asked"},
+                                                    held=list(last["named"])))
 
 
 def broken_lock(home):
@@ -195,7 +206,9 @@ def test_away_means_quiet_except_a_new_question_that_holds_up_work(home, chats):
         back = typed(chats, "good morning")
     with then("the return brings both questions, the one that holds up work first"):
         assert rows_in(back, DIALOG) == ["frost cover", "seed order"] and away_status(home) == "not away"
-    with and_("no check in the next four hours prints a prompt"):
+    with when("LOBBY opens a dialog that asks about the frost cover and the seed order"):
+        shown(chats, "Shall I order the frost cover, and is the seed order still wanted?")
+    with then("no check in the next four hours prints a prompt"):
         assert checks(home, 5 * HOUR + 15, 9 * HOUR + 5, every=30) == [] and home.errors() == ""
 
 
@@ -372,6 +385,20 @@ def test_a_question_that_a_dialog_already_asked_wakes_nothing(home, chats):
         asked_by_a_dialog(home)
     with then("no check in the next two hours wakes LOBBY"):
         assert checks(home, 2 * HOUR + 5, 4 * HOUR) == [] and home.errors() == ""
+
+
+def test_a_question_an_older_hub_only_named_for_a_dialog_still_wakes_the_coordinator(home, chats):
+    with given("the user typed good night and is away, and GARDEN's frost cover holds up its garden sensor job"):
+        garden = start_chats(home, chats)
+        typed(chats, "good night")
+        clock_at(home, 2 * HOUR)
+        ask(home, garden, "frost cover")
+        holds_up(home, garden, "frost cover", "garden sensor job")
+    with and_("an older hub's lines named it for a dialog, so its state keeps it as held, and no dialog asked it"):
+        assert rows_in(message(chats), DIALOG) == ["frost cover"]
+        held_by_an_older_hub(home)
+    with then("the check five minutes later wakes LOBBY, whose lines name the frost cover for a dialog"):
+        assert rows_in(woken(home, chats, 2 * HOUR + 5) or "", DIALOG) == ["frost cover"] and home.errors() == ""
 
 
 def test_question_lines_come_even_when_the_due_sweep_can_not_be_taken(home, chats):

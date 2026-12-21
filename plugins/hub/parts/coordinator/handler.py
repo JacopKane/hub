@@ -16,11 +16,15 @@
   a step that waits for other rows. An outside wait that old is named. A new
   set of due rows gets the line at once, the same set every ten prompts, and a
   compaction starts over. The judgement stays in the skill. A row that waits
-  on the user and holds up work is named for a question dialog at once. When
+  on the user and holds up work is named for a question dialog at once, and
+  on every prompt after that until a coordinator dialog names it. A dialog
+  counts as it opens, so one the user dismisses counts too, and one that hub
+  refuses does not. One that closes by itself counts only while the user is away. When
   the user is back after being away, which away_guard tells, their next prompt
-  or dialog answer here names every waiting row that way. Any other new row
-  shows once for the list. Which rows it showed is kept in its own state file,
-  so a compaction does not show them again.
+  or dialog answer here names every waiting row that way, and from then on a
+  row that holds up work is named until a dialog after that return names it.
+  Any other new row shows once for the list. Which rows it showed is kept in
+  its own state file, so a compaction does not show them again.
   While the chat is idle, hub's mod may submit a prompt from the periodic
   check (check_cli.py). That prompt takes the mark the check left, and names
   the stalled rows and the rows the check found waiting for hours, once.
@@ -164,7 +168,7 @@ SWEEP_NAMED = 5  # tasks the sweep line names, the oldest first
 SWEEP_TASK_CHARS = 60
 SWEEP_EVERY = 10  # prompts before the same set of due tasks is named again
 SWEEP_STATE = "coordinator_sweep.json"  # the due set the last line named, and the prompts since
-NEEDS_YOU_STATE = "coordinator_needs_you.json"  # the waiting rows a line already showed, and the last return it told
+NEEDS_YOU_STATE = "coordinator_needs_you.json"  # the rows a line showed, the rows a dialog asked, the last return
 NEEDS_YOU_CHARS = 200  # of a waiting row's question in a line
 ROADMAP_STATE = "coordinator_roadmap.json"  # the free steps a line already named
 SWEEP_DUE = (" On the chat board, these tasks are not done and have not changed for {hours}h or more: {tasks}."
@@ -689,33 +693,115 @@ def new_row_text(session, task, held):
             f'{options}{look}{blocks}')
 
 
+def named_in(rows, words):
+    """The rows whose name the words hold as whole words, such as a dialog's questions."""
+    return [row for row in rows if re.search(needs_you.name_pattern(row[1]["text"]), needs_you.plain(words))]
+
+
+def needs_you_state():
+    last = board.read(files.state_path(NEEDS_YOU_STATE))
+    return last if isinstance(last, dict) else {}
+
+
+def told_keys(last, key):
+    return last[key] if isinstance(last.get(key), list) else []
+
+
+def row_told(last, key, holds):
+    """Whether a waiting row counts as told: one that holds up work once a dialog asked it, any other once a line
+    named it. The held list of an older hub is not read, since a line that named a row for a dialog did not ask it."""
+    return key in told_keys(last, "asked" if holds else "named")
+
+
+def dialog_words(tool_input):
+    """A dialog's questions, headers, option labels and descriptions as one text, a space between each, so a name
+    at the start of a line is a whole word."""
+    listed = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    questions = [question for question in listed if isinstance(question, dict)] if isinstance(listed, list) else []
+    options = [option for question in questions if isinstance(question.get("options"), list)
+               for option in question["options"] if isinstance(option, dict)]
+    fields = [question.get(key) for question in questions for key in ("question", "header")] + \
+        [option.get(key) for option in options for key in ("label", "description")]
+    return " ".join(field for field in fields if isinstance(field, str))
+
+
+def sweep_runs_here(hook_input, flags):
+    return bool((sessions.record(hook_input.get("session_id")) or {}).get("coordinator")
+                and flags.runs(f"{PART}.task_sweep"))
+
+
+def asked_with_dialog(hook_input, last):
+    """The asked rows that still hold up work, and the rows that hold up work which this dialog names and no dialog
+    asked yet. A row that holds up nothing is left out, since a dialog may hold its name by chance."""
+    rows, held = waiting_rows(board.now())
+    holding = [row for row in rows if (row[0], row[1]["text"]) in held]
+    asked = [key for key in told_keys(last, "asked") if key in [row_key(*row) for row in holding]]
+    added = [row_key(*row) for row in named_in(holding, dialog_words(hook_input.get("tool_input")))
+             if row_key(*row) not in asked]
+    return asked, added
+
+
+def note_dialog_opens(hook_input, flags, final):
+    """A coordinator dialog that every part let through counts as it opens, so one the user dismisses counts, since
+    no PostToolUse may come for it. A refused dialog, or one that waits on a permission question, counts only when
+    it is answered. A second run of the same call, as when two copies of hub load, keeps the rows the first added."""
+    if final.refusal is not None or final.question is not None or not sweep_runs_here(hook_input, flags):
+        return
+    last = needs_you_state()
+    asked, added = asked_with_dialog(hook_input, last)
+    call = hook_input.get("tool_use_id")
+    opened = last.get("open_dialog") if isinstance(last.get("open_dialog"), dict) else {}
+    earlier = opened.get("added") if call and opened.get("id") == call and isinstance(opened.get("added"), list) else []
+    board.write(files.state_path(NEEDS_YOU_STATE),
+                dict(last, asked=asked + added, open_dialog={"id": call, "added": earlier + added}))
+
+
+def note_dialog_closes(hook_input, flags):
+    """An answered coordinator dialog counts. One that closed by itself counts only while the user is away, since
+    only their return names its rows again. Else the rows its opening added are named for a dialog again."""
+    if not sweep_runs_here(hook_input, flags):
+        return
+    last = needs_you_state()
+    asked, added = asked_with_dialog(hook_input, last)
+    response = hook_input.get("tool_response")
+    if not (isinstance(response, dict) and response.get("afkTimeoutMs")) or user_is_away(flags):
+        board.write(files.state_path(NEEDS_YOU_STATE), dict(last, asked=asked + added))
+        return
+    opened = last.get("open_dialog") if isinstance(last.get("open_dialog"), dict) else {}
+    undone = opened.get("added") if opened.get("id") == hook_input.get("tool_use_id") else []
+    undone = undone if isinstance(undone, list) else []
+    board.write(files.state_path(NEEDS_YOU_STATE), dict(last, asked=[key for key in asked if key not in undone]))
+
+
 def needs_you_lines(at, came_back=None, asked=""):
     """The lines about rows that wait on the user.
 
     came_back is when the user last came back, on their own prompt or answer, else None. A return no line told yet
     names every row for a dialog, the ones that hold up work first, but none that asked, a dialog's words, holds.
     Such a row counts as told only when a line told it before, since the dialog may have asked something else.
-    With no such return, each row is named for a dialog once it holds up work, and any other new row shows once for
-    the list."""
-    path = files.state_path(NEEDS_YOU_STATE)
-    last = board.read(path)
-    last = last if isinstance(last, dict) else {}
-    told = {key: last[key] if isinstance(last.get(key), list) else [] for key in ("named", "held")}
+    A return keeps as asked only the rows that hold up work and that asked names, so the others are named again on
+    each later prompt until a dialog asks them. With no such return, a row that holds up work is named for a
+    dialog on every prompt until a coordinator dialog names it (note_dialog_opens), and any other new row shows
+    once for the list. Keys this step does not know stay in the state."""
+    last = needs_you_state()
+    told = {key: told_keys(last, key) for key in ("named", "asked")}
     told_return = last["returned"] if isinstance(last.get("returned"), (int, float)) else 0
     rows, held = waiting_rows(at)
     holding = [row for row in rows if (row[0], row[1]["text"]) in held]
     others = [row for row in rows if row not in holding]
     skipped = []
     if came_back and came_back != told_return:
-        skipped = [row for row in rows if re.search(needs_you.name_pattern(row[1]["text"]), needs_you.plain(asked))]
+        skipped = named_in(rows, asked)
         dialog = [row for row in holding + others if row not in skipped]
         listed = []
+        still_asked = [row_key(*row) for row in skipped if row in holding]
     else:
-        dialog = [row for row in holding if row_key(*row) not in told["held"]]
-        listed = [row for row in others if row_key(*row) not in told["named"]]
-    now_told = {name: [row_key(*row) for row in group if row not in skipped or row_key(*row) in told[name]]
-                for name, group in (("named", rows), ("held", holding))}
-    board.write(path, dict(now_told, returned=came_back or told_return))
+        dialog = [row for row in holding if not row_told(last, row_key(*row), True)]
+        listed = [row for row in others if not row_told(last, row_key(*row), False)]
+        still_asked = [key for key in told["asked"] if key in [row_key(*row) for row in holding]]
+    shown = [row_key(*row) for row in rows if row not in skipped or row_key(*row) in told["named"]]
+    board.write(files.state_path(NEEDS_YOU_STATE),
+                dict(last, named=shown, asked=still_asked, returned=came_back or told_return))
     return [part_text(name, rows="; ".join(new_row_text(*row, held) for row in named))
             for name, named in (("ask_now.md", dialog), ("needs_you_new.md", listed)) if named]
 
@@ -732,11 +818,26 @@ def user_came_back(hook_input, flags):
         return None
     if not flags.runs("away_guard"):
         return 0
+    away = away_module()
+    return away.user_is_here(away.Options.from_values(flags.value), prompt="prompt" in hook_input)
+
+
+def away_module():
     spec = importlib.util.spec_from_file_location(
         "hub_coordinator_away", os.path.join(files.PARTS_DIR, "away_guard", "away.py"))
     away = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(away)
-    return away.user_is_here(away.Options.from_values(flags.value), prompt="prompt" in hook_input)
+    return away
+
+
+def user_is_away(flags):
+    """Whether away_guard runs and the user's next prompt or answer will count as a return: an away state is set,
+    or they have been silent over the idle limit. Quiet hours alone bring no return, so they do not count."""
+    if not flags.runs("away_guard"):
+        return False
+    away, now = away_module(), clock.epoch()
+    silent = now - away.last_active().get("at", now) > away.Options.from_values(flags.value).idle_minutes * 60
+    return silent or away.flag(now) is not None
 
 
 def answer_after_return(hook_input, flags, answer):
@@ -748,8 +849,7 @@ def answer_after_return(hook_input, flags, answer):
     last = board.read(files.state_path(NEEDS_YOU_STATE))
     if isinstance(last, dict) and last.get("returned") == came_back:
         return
-    asked = json.dumps((hook_input.get("tool_input") or {}).get("questions"), ensure_ascii=False)
-    answer.add_context(" ".join(needs_you_lines(board.now(), came_back, asked)))
+    answer.add_context(" ".join(needs_you_lines(board.now(), came_back, dialog_words(hook_input.get("tool_input")))))
 
 
 def old_copy_line(session, answer, came_back):
@@ -1250,6 +1350,7 @@ def handle(event, hook_input, flags, answer):
         if tool == "SendMessage":
             broadcast(hook_input, flags, answer)
         if tool == "AskUserQuestion":
+            logged(f"{PART}.task_sweep", note_dialog_closes, hook_input, flags)
             answer_after_return(hook_input, flags, answer)
         idle_sweep(event, hook_input, flags, answer)
         return
@@ -1257,6 +1358,7 @@ def handle(event, hook_input, flags, answer):
         return
     if event == "PreToolUse" and tool == "AskUserQuestion":
         question_guard(hook_input, flags, answer)
+        answer.after_all(lambda final: logged(f"{PART}.task_sweep", note_dialog_opens, hook_input, flags, final))
     verify_claims(event, hook_input, flags, answer)
     if event == "PreToolUse" and tool != "AskUserQuestion":
         delegate_nudge(hook_input, flags, answer)

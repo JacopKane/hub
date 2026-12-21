@@ -11,6 +11,7 @@ import pytest
 
 from chats import SESSIONS, Chats
 from steps import and_, given, then, when
+from test_board_kinds import dialog
 from test_board_roadmap import ARROW, DAY, EXAMPLE, HOUR, T, ask, at, chain, example, ledger, start, task, typed
 
 COPY = "Some steps wait for others, so your reply opens with the roadmap below"
@@ -95,8 +96,10 @@ def test_the_coordinator_gets_the_roadmap_on_each_prompt_and_hears_each_free_ste
         task(home, shop, "done", "test cart")
         task(home, guide, "done", "write help")
         turn = typed(chats, "status")
-    with then("the question shows once in full, in its own line and not as a free step"):
+    with then("the question shows in full, in its own line and not as a free step, until a dialog asks it"):
         assert '"publish page" from GUIDE' in turn and FREED not in turn and " ▶ YOU: publish page" in copied(turn)
+        assert '"publish page" from GUIDE' in typed(chats, "and now?")
+        dialog(chats, "May publish page go on?")
         assert '"publish page" from GUIDE' not in typed(chats, "and now?")
     with when("the user says yes"):
         last = typed(chats, "publish page: yes")
