@@ -33,4 +33,4 @@ An app joins the list only when the user asks for it in a whole sentence of thei
 {{step}} computer add "Seed Planner" --words "Add Seed Planner"
 ```
 
-That chat is the coordinator, or the chat the user types in while no coordinator runs. An agent or another chat can not add an app. When a chat needs an app that is not on the list, the coordinator asks the user in its question dialog, with "Add <App name>" as an answer to pick, and runs the command once the user picks it. Apps on hub's never list, such as Mail and System Settings, are never added. A chat's computer tools pick up the new list at their next call.
+That chat is the coordinator, or the chat the user types in while no coordinator runs. An agent or another chat can not add an app. When a chat needs an app that is not on the list, the coordinator asks the user in its question dialog, with "Add <App name>" as an answer to pick, and runs the command once the user picks it. An app on the user's own never list, `~/.local/state/claude-hub/computer-never.json`, is never added. A chat's computer tools pick up the new list at their next call.

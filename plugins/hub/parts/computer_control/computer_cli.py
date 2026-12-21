@@ -177,9 +177,9 @@ def add_app(name, words):
     if listed:
         print(f"{listed['name']} is already on the list.")
         return
-    never = {known["bundle_id"].lower() for known in launch.read_json("never-list.json")["apps"]}
+    never, _ = launch.never_list(files.state_dir())  # current_apps above refused a never list it cannot read
     if app["bundle_id"].lower() in never:
-        raise Refused(f"{app['name']} is on hub's never list, so nothing was added. A chat never gets it, also when the "
+        raise Refused(f"{app['name']} is on the never list, so nothing was added. A chat never gets it, also when the "
                       "user asks.")
     if from_a_chat():
         check_add_words(app["name"], words)

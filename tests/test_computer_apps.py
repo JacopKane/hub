@@ -15,7 +15,7 @@ import types
 from chats import SESSIONS
 from steps import and_, given, then, when
 from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_nothing_left, assert_refused, fake_driver,
-                                   records, started_launcher, text)
+                                   never_state, records, started_launcher, text)
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
@@ -173,13 +173,14 @@ def test_only_the_users_words_add_an_app_and_the_next_start_of_the_tools_uses_it
         refused(by_agent, NOT_FOR_YOU)
         assert [answer.returncode for answer in no_words] == [1] * 3 and listed(home) == DEFAULT
 
-    with when("the user asks for Mail, which is on hub's never list, and for an app that is in no folder"):
+    with when("the user's own never list names Mail, and the user asks for Mail, and for an app that is in no folder"):
+        never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         transcript(chats, "LOBBY", [typed("Add Mail")])
         mail = add(chats, "Add Mail", "Mail")
         transcript(chats, "LOBBY", [typed("Add Moon Garden")])
         unknown = add(chats, "Add Moon Garden", "Moon Garden")
     with then("neither is added, and each answer says why"):
-        refused(mail, "Mail is on hub's never list")
+        refused(mail, "Mail is on the never list")
         refused(unknown, "Moon Garden", os.path.join(home.root, "Elsewhere"))
         assert listed(home) == DEFAULT
 
@@ -323,6 +324,20 @@ def test_a_reset_that_only_narrows_needs_no_words_and_one_that_gives_back_an_app
     with then("hub's default list is back"):
         assert terminal.end() == 0 and listed(home) == DEFAULT, terminal.shown
         assert "words" not in log(home)[-1]
+
+
+def test_hub_blocks_no_app_itself_and_the_users_own_never_list_holds_also_in_their_terminal(home):
+    with given("hub is installed with cua-driver, a folder holds apps, and the user's own never list names Water Plan"):
+        home.install()
+        fake_driver(home)
+        apps_folder(home)
+        never_state(home, [app(WATER, WATER_ID)])
+    with when("the user adds Water Plan and then Mail in their own Terminal"):
+        terminal = own_terminal(home, " ; ".join(command_line(home, "add", name) for name in (WATER, "Mail")))
+        terminal.end(seconds=120)
+    with then("Water Plan is refused as on the never list, and Mail, which hub ships no block for, is added"):
+        assert f"{WATER} is on the never list" in terminal.shown, terminal.shown
+        assert listed(home) == [*DEFAULT, "Mail"], terminal.shown
 
 
 def test_the_skill_ships_with_the_part_and_says_never_to_go_around_a_refusal(home):
