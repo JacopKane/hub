@@ -104,9 +104,10 @@ deletes the chat's job folder and worktree, so the row stays when either
 could hold work, and the report says why. Before the removal, the options
 Claude Code saved for the chat are kept in restart/kept-options/<session>.json
 in the state folder, which only the user can read, so chats resume brings the
-chat back with its tool limits. When that copy can not be written, or the
-chat's rows saved different options, the rows stay. A copy is deleted when the
-chat is back, or after closed_chats.DAYS.
+chat back with its tool limits. A row that saved no options adds no limit, so
+the copy holds what the chat's other rows saved. When that copy can not be
+written, or two of the chat's rows saved different options, the rows stay. A
+copy is deleted when the chat is back, or after closed_chats.DAYS.
 
 The calling chat is checked each time one of its turns ends. While the run
 waits for it, restart/pending/<session>.json in the state folder asks hub's
@@ -2097,6 +2098,7 @@ class Run:
         again at any time. A row that is still listed after `claude rm` was not removed, whatever it printed.
         """
         refusals = {}  # entry id: why Claude Code kept it, when it said so
+        kept = None  # the saved options this removal kept, from an entry it may have removed since
         while True:
             listed = self.rows_listed(row)
             entries = [entry for entry in listed if entry.get("kind") == "background"]
@@ -2109,7 +2111,9 @@ class Run:
             for entry in entries:
                 if entry.get("id") in refusals:
                     return "Claude Code did not remove it" + refusals[entry["id"]]
-            why = self.entry_not_safe(row, entries[0]) or self.options_not_kept(row, entries)
+            why = self.entry_not_safe(row, entries[0])
+            if not why:
+                why, kept = self.options_not_kept(row, entries, kept)
             if why:
                 return why
             code, output = call(["claude", "rm", entries[0]["id"]])
@@ -2147,26 +2151,37 @@ class Run:
         return None
 
     @staticmethod
-    def options_not_kept(row, entries):
-        """None once the options Claude Code saved for the first entry are kept, or when it saved none, else why the
-        entry stays. `claude rm` deletes them with its job folder, and chats resume brings the chat back with the
-        copy. hub keeps one copy per chat, so when the chat's entries saved different options, every entry stays
-        and resume reads the first one's options as before."""
+    def options_not_kept(row, entries, kept):
+        """(None once the options Claude Code saved for the chat's entries are kept, or when none saved any, else why
+        the entries stay, the options kept so far). `claude rm` deletes them with the job folder, and chats resume
+        brings the chat back with the copy. kept is what this removal kept before, from an entry the list may no
+        longer have, or None.
+
+        hub keeps one copy per chat. An entry that saved no options adds no limit, so the copy holds the options the
+        others saved. When two entries saved different options, every entry stays, since one copy would lose a
+        limit. When none saved any, an older copy is deleted, so resume does not bring back options the chat had
+        before."""
         try:
-            states = []
+            saved = []
             for entry in entries:
                 if not isinstance(entry.get("id"), str) or not ENTRY_ID.fullmatch(entry["id"]):
-                    return "the list gives no usable id for it"
+                    return "the list gives no usable id for it", kept
                 state = files.read_text(os.path.join(links.claude_dir(), "jobs", entry["id"], "state.json"))
-                states.append(json.loads(state) if state is not None else None)
-            saved = [(state.get("respawnFlags") if isinstance(state, dict) else state) or None for state in states]
-            if any(options != saved[0] for options in saved):
-                return "its entries saved different options, and hub keeps one copy per chat"
-            if states[0] is not None:
-                keep_options(row["session"], states[0])
+                state = json.loads(state) if state is not None else None
+                options = state.get("respawnFlags") if isinstance(state, dict) else state
+                # A state.json that is not an object is kept as it is, so resume says the options can not be read.
+                saved += [(options, state)] if options or not isinstance(state, (dict, type(None))) else []
+            found = [options for options, _ in saved] + ([] if kept is None else [kept])
+            if any(options != found[0] for options in found):
+                return "its entries saved different options, and hub keeps one copy per chat", kept
+            if saved and kept is None:
+                keep_options(row["session"], saved[0][1])
+                return None, saved[0][0]
+            if not found:
+                remove(kept_path(row["session"]))
         except (OSError, ValueError, RecursionError):
-            return "hub could not keep a copy of its saved options, which the removal would delete"
-        return None
+            return "hub could not keep a copy of its saved options, which the removal would delete", kept
+        return None, kept
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
