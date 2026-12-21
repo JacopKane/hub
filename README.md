@@ -21,8 +21,8 @@ hub is early software for macOS and Linux, and an update can break things. The c
 
 ## What works today and what is planned
 
-- You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, and a switch for every part except core.
-- Own repos and a learn skill are planned. So is the sweep, which reads your sources for you. Their texts are in this repo, but you cannot turn them on yet.
+- You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, a learn skill, and a switch for every part except core.
+- Own repos are planned. So is the sweep, which reads your sources for you. Their texts are in this repo, but you cannot turn them on yet.
 
 ## What you get
 
@@ -108,7 +108,7 @@ When a script needs the key, the chat runs the script with it. If the script pri
 
 ## What starts on
 
-Thirty-four parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, and core, which holds the settings. hub's own list leaves core out of its count.
+Thirty-five parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -193,7 +193,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 34 parts and three planned parts, and how they start</summary>
+<summary>Core, 35 parts and three planned parts, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -201,6 +201,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | tuner | Sets hub up on the first run and may offer a part that is off. After that, it checks whether agents hand back after hub's context reminders, and offers to turn off a reminder that few of them follow. That needs your yes. It can also turn off a warning you keep going past, though no part that comes with hub uses this yet | on | "turn off the tuner" |
 | hub_style | An output style with a status block, short replies and linked sources. It starts off because it would replace the output style you picked in Claude Code | off | "turn on the hub style" |
 | humanize | Hands writing work to your own writing skill, or says how to add one | on | "turn off humanize" |
+| learn | A skill that turns a correction into one lasting rule in your own Claude folder, so you never say it twice. When that folder has a git remote, it is told to ask you first. If you have your own learn skill, it is told to hand the job to yours. It writes no hooks into your Claude Code settings unless you say "turn on learn hooks" | on | "turn off learn" |
 | pr_gif | A skill for a GIF or an image in a PR body or comment. It records the real product, checks every frame that differs from the one before for private data, uploads the file as a GitHub attachment after you order it, and embeds it with a caption | on | "turn off pr_gif" |
 | path_rules | Rules for UI, tests or docs, loaded the first time a matching file is opened | on | "turn off the path rules" |
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery. Its rule to save your replies as drafts on other platforms starts off, because that sends the text out of hub. Say "turn on save reply drafts" to use it | on | "turn off the working rules" |

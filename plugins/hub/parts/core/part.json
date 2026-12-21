@@ -9,6 +9,12 @@
     "claude_code"
   ],
   "does": "The settings, the dispatcher and the values other parts share.",
+  "commands": {
+    "zone": {
+      "script": "zone_cli.py",
+      "does": "says whether a chat may write a file. The first line is ok or ask. After ask comes the question for the user. It writes nothing"
+    }
+  },
   "children": [
     {
       "id": "private_words",

@@ -70,7 +70,7 @@ def test_the_readme_lists_the_main_chat_file_after_the_working_rules_and_says_it
         assert rows[names.index("| working_rules") + 1] == ROW
     with and_("the row has no em dash, and the table's summary counts the new part"):
         assert DASH not in ROW
-        assert "Core, 34 parts and three planned parts" in readme
+        assert "Core, 35 parts and three planned parts" in readme
     with and_("the README's list of the parts that start on names it"):
         start_small = next(line for line in readme.splitlines() if "parts start on" in line)
-        assert start_small.startswith("Thirty-four parts start on") and "the main chat file" in start_small
+        assert start_small.startswith("Thirty-five parts start on") and "the main chat file" in start_small

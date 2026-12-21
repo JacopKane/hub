@@ -17,7 +17,7 @@ from conftest import FIXTURES, PLUGIN, load_fixture
 from steps import and_, given, then, when
 
 ANSWERS = os.path.join(FIXTURES, "agent_answers")
-STARTING_SET = {"core", "tuner", "scout", "demo_gate", "status_band", "pr", "pr_gif", "remote_control", "coordinator", "mail",
+STARTING_SET = {"core", "learn", "tuner", "scout", "demo_gate", "status_band", "pr", "pr_gif", "remote_control", "coordinator", "mail",
                 "setup_guard", "main_chat_file", "brew_update", "state_files", "away_guard", "builder", "chat_board",
                 "chat_names", "context_budget", "critic", "humanize", "knowledge_only", "path_rules", "permission_relay",
                 "planner", "researcher", "restart", "reviewer", "task_list", "tier_rule", "worker", "working_rules",
