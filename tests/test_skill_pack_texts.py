@@ -34,6 +34,7 @@ ZONE_TEXTS = {
     ("core", "reach_listed.md"): {"zone"},
     ("core", "instead_unknown.md"): {"name", "projects"},
     ("core", "zone_question.md"): ZONE_FILL,
+    ("core", "zone_no_local.md"): ZONE_FILL | {"instead_reach"},
     ("core", "share_dry_run.md"): {"folder", "reach", "undo", "private_words", "private_paths", "secrets"},
 }
 # Other core texts, which their own scenarios pin, such as the relay input guard's refusal.
@@ -134,6 +135,12 @@ def test_the_zone_share_and_leak_texts_fill_the_values_their_logic_passes():
     with and_("it tells the user how to share later, and the chat never to write the file"):
         assert "To share it later, write it there yourself." in question
         assert "Never write to {path}." in question
+    with then("when the memory folder would be shared too, the question offers only to show the rule, or skip"):
+        no_local = read(CORE_TEXT, "zone_no_local.md")
+        options = [match[1] for match in map(OPTION_LINE.match, no_local.splitlines()) if match]
+        assert options == ["Show it here (Recommended)", "Skip"]
+        assert "share {" not in no_local.casefold()
+        assert "Never write to {path} or to {instead}." in no_local
     with then("the share dry run lists the leak check's three kinds of finding and how to take it back"):
         dry_run = read(CORE_TEXT, "share_dry_run.md")
         for heading in ("Private words", "Home and temp paths", "Secrets and chat session links"):
@@ -195,9 +202,10 @@ def test_the_learn_skill_checks_the_zone_before_each_write_and_marks_only_its_th
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
         from hub import tree
         manifests = tree.manifest_paths(PARTS)
-    with then("learn has no manifest yet, so nothing builds or links its skill"):
-        assert os.path.join(PARTS, "learn", "part.json") not in manifests
-        assert not os.path.exists(os.path.join(PARTS, "learn", "part.json"))
+    with then("learn has a manifest, and each marked section is one of its switches"):
+        assert os.path.join(PARTS, "learn", "part.json") in manifests
+        switches = {node.id for node in tree.load(PARTS).nodes.values() if node.id.startswith("learn.")}
+        assert set(LEARN_SECTIONS) <= switches
 
 
 def test_the_learn_skills_texts_are_ready_to_go_live():
@@ -237,6 +245,5 @@ def test_the_learn_skills_texts_are_ready_to_go_live():
         assert after.startswith(f"Never write to {GARDEN_PATH}.") and "MEMORY.md" in after
     with when("the folder stays on this machine instead"):
         answer = read(CORE_TEXT, "zone_ok.md").format(path=GARDEN_PATH, reach=read(CORE_TEXT, "reach_local.md").strip())
-    with then("the answer starts with ok, the one word the skill writes on, and says why"):
-        assert answer.split()[0].rstrip(".") == "ok"
-        assert answer.strip() == f"ok. {GARDEN_PATH} may be written, because its folder stays on this machine."
+    with then("the text says why, and the zone command puts the bare word ok on the line above it"):
+        assert answer.strip() == f"{GARDEN_PATH} may be written, because its folder stays on this machine."

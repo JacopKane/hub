@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 33,
-    "parts_total": 35,
+    "parts_on": 34,
+    "parts_total": 36,
     "start_text": 13364
   },
   "strip": [
@@ -655,6 +655,30 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": false,
+          "stage": null,
+          "children": []
+        }
+      ]
+    },
+    {
+      "family": "learning",
+      "parts_on": 1,
+      "parts_total": 1,
+      "parts": [
+        {
+          "id": "learn",
+          "name": "learn",
+          "depth": 0,
+          "does": "A skill that turns a correction into one lasting rule in your own Claude folder. It asks first when that folder has a git remote.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": true,
           "stage": null,
           "children": []
         }

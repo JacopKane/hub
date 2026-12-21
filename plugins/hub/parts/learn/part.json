@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "learn",
+  "family": "learning",
+  "kind": "skill",
+  "default": "on",
+  "runs_in": [
+    "claude_code"
+  ],
+  "does": "A skill that turns a correction into one lasting rule in your own Claude folder. It asks first when that folder has a git remote.",
+  "children": [
+    {
+      "id": "instructions",
+      "kind": "group",
+      "does": "The sections of the hub-learn skill.",
+      "children": [
+        {
+          "id": "hooks",
+          "kind": "instruction",
+          "default": "off",
+          "off_because": "It would let the skill write hooks into your Claude Code settings.",
+          "cost": "per use",
+          "does": "When a script can check the rule, the skill writes a hook with a test and adds it to your Claude Code settings. When the same correction comes back, it asks whether to make it a hook."
+        },
+        {
+          "id": "ledger_and_memory",
+          "kind": "instruction",
+          "default": "on",
+          "needs": [
+            "coordinator"
+          ],
+          "cost": "per use",
+          "does": "Dated state and open items go to the coordinator's ledger, never into a rules file or the memory folder. It needs the coordinator on."
+        }
+      ]
+    }
+  ]
+}
