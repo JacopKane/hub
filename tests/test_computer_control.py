@@ -118,7 +118,7 @@ def fake_driver(home):
     driver = os.path.join(folder, "cua-driver")
     shutil.copy(os.path.join(REPO, "tests", "fakes", "cua_driver.py"), driver)
     os.chmod(driver, 0o755)
-    home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin",
+    home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin", HUB_TEST_MACOS_VERSION="15.1",
                     FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
                     FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"))
     return driver
@@ -286,6 +286,13 @@ def test_the_limit_cannot_be_dropped(home):
     with then("the chat gets no tools, and the reason names both versions"):
         assert launcher.tools() == []
         assert "0.80.0" in started["instructions"] and TESTED in started["instructions"]
+        assert launcher.end() == 0
+    with when("the Mac runs macOS 14.7, where the driver's background keys can reach menu shortcuts"):
+        launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": "14.7"})
+        started = launcher.start()
+    with then("the chat gets no tools, and the reason names both macOS versions"):
+        assert launcher.tools() == []
+        assert "14.7" in started["instructions"] and "macOS 15" in started["instructions"]
         assert launcher.end() == 0
     with when("the user's own list in hub's state was changed by hand"):
         apps_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}], fingerprint="1" * 64)
@@ -483,7 +490,7 @@ def test_risky_steps_are_refused_and_the_rest_go_through(home):
         allowed = [launcher.call("click", element_token="s00000008:55", **TEXTEDIT),
                    launcher.call("click", element_token="s00000008:57", **TEXTEDIT),
                    launcher.call("click", x=40, y=60, **TEXTEDIT),
-                   launcher.call("type_text", text="water plan\n", **TEXTEDIT),
+                   launcher.call("type_text", element_token="s00000008:10", text="water plan\n", **TEXTEDIT),
                    launcher.call("launch_app", bundle_id="com.apple.TextEdit",
                                  urls=["/tmp/garden/water-plan.txt", "file:///tmp/garden/seed-order.rtf"]),
                    launcher.call("invoke_menu", path=["TextEdit", "Settings\u2026"], **TEXTEDIT),
@@ -546,21 +553,92 @@ def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_with
                   launcher.call("hotkey", keys=["cmd", "v"], target=TEXTEDIT_TARGET),
                   launcher.call("set_value", value="seed order", **TEXTEDIT)]
         shot = launcher.call("get_window_state", include_accessibility_tree=False, **TEXTEDIT)
-        after_shot = launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT)
+        after_shot = launcher.call("press_key", key="return", **TEXTEDIT)
     with then("each is refused with the way to read the elements, and only the screenshot read reached the driver"):
         for result in [*unread, after_shot]:
             assert_refused(result, "tree_format")
         assert not shot.get("isError"), text(shot)
         assert shot["structuredContent"]["tree_markdown"] == ""
         assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == ["get_window_state"]
-    with when("the chat reads the window with its elements, as its first read, then types at the same point"):
+    with when("the chat reads the window with its elements, as its first read, then types at the same point, and "
+              "then types into the text view by its row"):
         read = launcher.call("get_window_state", **TEXTEDIT)
-        typed = launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT)
-    with then("the read and the typing both go through"):
+        at_point = launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT)
+        typed = launcher.call("type_text", element_token="s00000006:10", text="seed order", **TEXTEDIT)
+    with then("the read goes through, typing at a point is refused for the row it lacks, and typing by row goes "
+              "through"):
         assert not read.get("isError"), text(read)
+        assert_refused(at_point, "element_token")
         assert not typed.get("isError"), text(typed)
         assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == [
             "get_window_state", "get_window_state", "type_text"]
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_keys_need_macos_15_known_modifiers_a_named_window_and_a_row_for_text(home):
+    with given("hub is installed with cua-driver"):
+        home.install()
+        fake_driver(home)
+    for version in ("13.6", "garden"):
+        with when(f"the Mac reports macOS {version!r}, older than 15 or a version hub cannot read"):
+            launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": version})
+            started = launcher.start()
+        with then("the chat gets no tools, and the reason names macOS 15"):
+            assert launcher.tools() == []
+            assert "macOS 15" in started["instructions"]
+            assert launcher.end() == 0
+    with given("the Mac runs macOS 15.1, and the chat read the TextEdit window with its elements"):
+        launcher = started_launcher(home)
+        read = launcher.call("get_window_state", **TEXTEDIT)
+        assert not read.get("isError"), text(read)
+        calls_before = len(records(home, "calls.jsonl"))
+    with when("the chat adds fn or hyper, which the driver drops before it presses command and Q, or a combination "
+              "with no key or two keys, with or without a row"):
+        modifiers = {"hyper": launcher.call("press_key", key="q", modifiers=["cmd", "hyper"], **TEXTEDIT),
+                     "fn": launcher.call("press_key", key="q", modifiers=["cmd", "fn"], **TEXTEDIT),
+                     "Fn": launcher.call("press_key", element_token="s00000006:10", key="q", modifiers=["Fn", "cmd"],
+                                         **TEXTEDIT),
+                     "exactly one key": launcher.call("hotkey", keys=["cmd", "hyper", "q"], **TEXTEDIT),
+                     "modifier fn": launcher.call("hotkey", keys=["cmd", "fn", "q"], **TEXTEDIT),
+                     "one key": launcher.call("hotkey", keys=["cmd", "shift"], **TEXTEDIT)}
+    with then("each is refused, naming the modifier or the one key a combination needs"):
+        for word, result in modifiers.items():
+            assert_refused(result, word)
+    with when("the chat types, presses Return or pastes naming TextEdit by its pid alone, which the driver sends to "
+              "whichever TextEdit window is in front"):
+        pid_only = [launcher.call("type_text", pid=TEXTEDIT["pid"], text="seed order"),
+                    launcher.call("press_key", pid=TEXTEDIT["pid"], key="return"),
+                    launcher.call("hotkey", pid=TEXTEDIT["pid"], keys=["cmd", "v"])]
+    with then("each is refused, asking for the window_id"):
+        for result in pid_only:
+            assert_refused(result, "window_id")
+    with when("the chat types text with no row: type_text, set_value, a letter alone, with shift, with option or "
+              "with option and shift, a space, and + which the driver presses as shift and ="):
+        no_row = [launcher.call("type_text", text="seed order", **TEXTEDIT),
+                  launcher.call("set_value", value="seed order", **TEXTEDIT),
+                  launcher.call("press_key", key="a", **TEXTEDIT),
+                  launcher.call("press_key", key="A", modifiers=["shift"], **TEXTEDIT),
+                  launcher.call("press_key", key="e", modifiers=["option"], **TEXTEDIT),
+                  launcher.call("hotkey", keys=["alt", "shift", "k"], **TEXTEDIT),
+                  launcher.call("press_key", key="space", **TEXTEDIT),
+                  launcher.call("press_key", key="+", **TEXTEDIT)]
+    with then("each is refused, naming element_token, since a read cut short may hide a focused password field"):
+        for result in no_row:
+            assert_refused(result, "element_token")
+    with and_("none of them reached the driver"):
+        assert len(records(home, "calls.jsonl")) == calls_before
+    with when("the chat types into the text view by its row, presses Return and Tab, copies, and presses control "
+              "and A, all naming the window"):
+        allowed = [launcher.call("type_text", element_token="s00000006:10", text="water plan", **TEXTEDIT),
+                   launcher.call("press_key", key="return", **TEXTEDIT),
+                   launcher.call("press_key", key="tab", **TEXTEDIT),
+                   launcher.call("hotkey", keys=["cmd", "c"], **TEXTEDIT),
+                   launcher.call("press_key", key="a", modifiers=["ctrl"], **TEXTEDIT)]
+    with then("each goes through to the driver"):
+        assert not any(result.get("isError") for result in allowed), [text(result) for result in allowed]
+        assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == [
+            "type_text", "press_key", "press_key", "hotkey", "press_key"]
         assert launcher.end() == 0
         assert_nothing_left(home)
 

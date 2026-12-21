@@ -134,6 +134,15 @@ def driver_version(driver):
     return (done.stdout.split() or [""])[-1]
 
 
+OLDEST_MACOS = 15
+
+
+def macos_major(version):
+    """The major number of a macOS version such as "15.1", or 0 when it cannot be read."""
+    head = str(version or "").split(".")[0]
+    return int(head) if head.isascii() and head.isdigit() else 0
+
+
 def readiness():
     """(driver, apps, why not). why not is None when the user has nothing to fix, as on Linux."""
     if (os.environ.get("HUB_TEST_SYSTEM") or platform.system()) != "Darwin" or not part_runs():
@@ -146,6 +155,12 @@ def readiness():
     if version != tested:
         return None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
                             f"{tested}. The computer tools stay off until they match.")
+    macos = os.environ.get("HUB_TEST_MACOS_VERSION") or platform.mac_ver()[0]
+    if macos_major(macos) < OLDEST_MACOS:
+        found = f"This Mac runs macOS {macos}" if macos else "hub could not read this Mac's macOS version"
+        return None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older versions "
+                            "the driver's keys to a background app can reach its menu shortcuts, so the tools stay "
+                            "off.")
     from hub import files
     apps, why = app_list(files.state_dir())
     return (driver, apps, None) if apps else (None, None, why or "The app list is empty.")

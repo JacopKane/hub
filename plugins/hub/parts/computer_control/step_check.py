@@ -12,15 +12,21 @@ password field. The rules:
   sleep the Mac;
 - no typing or set_value into a password field, and no typing, key press or paste without a target row
   in a window where a read showed one, whether the call names the window by its pid and window_id or by
-  its target. A password field is a row whose subrole is AXSecureTextField, or whose title, description,
-  id or placeholder says password;
+  its target. A step without a target row must name its window by window_id. A password field is a row
+  whose subrole is AXSecureTextField, or whose title, description, id or placeholder says password;
 - no typing, key press or set_value on a row, or into a window, whose last read did not list the row's
   element, since then hub cannot tell a password field from another field;
 - no press, key press, key combination or set_value on a row with those words, or on the Apple menu;
 - no menu item with those words, and nothing from the Apple menu, which can restart, shut down, log out or
   lock the Mac;
+- no type_text or set_value without a target row, and no key press without a target row that types a
+  character, which is one printable character or space with no modifier but shift or option. A read cut
+  short may leave out the password field that has the focus. Named keys such as return, tab and the
+  arrows still go without a row;
 - no key press or key combination in the foreground, since it goes to the whole Mac, where control,
   command and Q locks the screen;
+- no modifier but cmd, shift, option and control, so no fn or hyper, since the driver drops a modifier
+  it does not know and presses the rest. A hotkey names exactly one key besides its modifiers;
 - no command key with one character in the background, other than command and A, C, V, X, Z or S, and
   shift, command and Z. The driver runs such a combination as the menu item with that shortcut, in any
   menu but the Apple menu, past the menu word rules. invoke_menu runs a menu item by its path;
@@ -287,6 +293,41 @@ def menu_shortcut(name, arguments):
     return frozenset(names), key.upper()
 
 
+def modifier_refusal(name, arguments):
+    """Why a key step's modifiers are refused, or None.
+
+    The driver drops a modifier it does not know, such as hyper or fn, from the key event and posts the rest, so
+    command, hyper and Q still presses command and Q. A hotkey must name exactly one key besides its modifiers."""
+    if name == "hotkey":
+        keys = arguments.get("keys") or []
+        modifiers = [key for key in keys if key.lower() in MODIFIER_NAMES]
+        if len(keys) - len(modifiers) != 1:
+            return "A key combination must name exactly one key besides cmd, shift, option or control."
+    else:
+        modifiers = list(arguments.get("modifiers") or [])
+    unknown = next((modifier for modifier in modifiers if ascii_lower(modifier) not in SHORTCUT_MODIFIERS), None)
+    if unknown is not None:
+        return (f"The modifier {unknown} is refused. The driver drops a modifier it does not know and presses the "
+                "rest, which can run a menu item's shortcut. Use only cmd, shift, option or control.")
+    return None
+
+
+# Modifiers that still type a character on a Mac: none, shift, option, or option and shift.
+TYPING_MODIFIERS = {frozenset(), frozenset({"shift"}), frozenset({"option"}), frozenset({"option", "shift"})}
+
+
+def types_a_character(name, arguments):
+    """Whether a press_key or hotkey call types a character, as one printable character or space with no modifier
+    but shift or option. Option with a key types a letter such as é or ∑ on a Mac."""
+    found = key_and_modifiers(name, arguments)
+    if not found:
+        return False
+    key = driver_key_name(found[0])
+    printable = key == "space" or (len(key) == 1 and not key.isspace() and unicodedata.category(key) != "Cc")
+    modifiers = frozenset(SHORTCUT_MODIFIERS.get(ascii_lower(modifier)) for modifier in found[1])
+    return printable and modifiers in TYPING_MODIFIERS
+
+
 def window_target(target):
     """The pid and window_id of a call's target when it names one window, or None for any other target."""
     if not isinstance(target, dict) or target.get("kind") != "window":
@@ -299,11 +340,10 @@ def window_target(target):
 def names_window(key, arguments):
     """Whether a call's pid and window_id name the window with this (pid, window_id).
 
-    A call with no window_id names every window of its app, and a call with no pid names the window by its
-    window_id alone."""
+    A call with no pid names the window by its window_id alone. A call with no window_id names no window, since the
+    driver sends its keys to whichever window of the app is in front."""
     pid, window_id = arguments.get("pid"), arguments.get("window_id")
-    return (key == (pid, window_id) or (window_id is None and key[0] == pid)
-            or (pid is None and window_id is not None and key[1] == window_id))
+    return window_id is not None and (key == (pid, window_id) or (pid is None and key[1] == window_id))
 
 
 def window_of(windows, arguments):
@@ -374,6 +414,9 @@ def refusal(windows, name, arguments, schemas, marked=frozenset()):
     if name in KEYS and comparable(arguments.get("delivery_mode")) == "foreground":
         return ("A key press in the foreground goes to the whole Mac, where a key combination can lock the screen or "
                 "log out. Use the background mode.")
+    modifiers = modifier_refusal(name, arguments) if name in KEYS else None
+    if modifiers:
+        return modifiers
     shortcut = menu_shortcut(name, arguments) if name in KEYS else None
     if shortcut and shortcut not in ALLOWED_SHORTCUTS:
         return ("In the background, command with one character runs the menu item with that shortcut, past hub's "
@@ -386,6 +429,9 @@ def refusal(windows, name, arguments, schemas, marked=frozenset()):
         return row_refusal(windows, name, token)
     if name in TYPES:
         place = window_target(arguments["target"]) if "target" in arguments else arguments
+        if place.get("window_id") is None:
+            return ("A typing or key step without a target row must name its window by window_id, since the driver "
+                    "sends it to whichever window of the app is in front.")
         window = window_of(windows, place)
         if (window and window["secret"]) or any(names_window(key, place) for key in marked):
             return ("A read of this window showed a password field, so typing or a key press without a target row "
@@ -394,11 +440,15 @@ def refusal(windows, name, arguments, schemas, marked=frozenset()):
             return UNREAD_WINDOW
         if window["fields_unknown"]:
             return UNKNOWN_FIELDS.format(what="this window's rows")
+        if name in ("type_text", "set_value") or types_a_character(name, arguments):
+            return TYPING_NEEDS_ROW
     return None
 
 
 UNREAD_WINDOW = ("hub saw no read of this window that listed its elements, so it cannot tell a password field from "
                  "another field. Read the window again with tree_format \"both\".")
+TYPING_NEEDS_ROW = ("Typing text needs element_token, the row to type into, since a read cut short may leave out a "
+                    "password field that has the focus. Keys such as return, tab or the arrows may go without a row.")
 UNKNOWN_FIELDS = ("The last read did not list the elements of {what}, so hub cannot tell a password field from "
                   "another field. Read the window again with tree_format \"both\".")
 
