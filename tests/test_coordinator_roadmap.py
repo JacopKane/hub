@@ -467,6 +467,51 @@ def test_an_ended_chats_roadmap_steps_come_as_one_cleanup_question_counted_only_
         assert CLEANUP not in typed(chats, "and now?") and home.errors() == ""
 
 
+def test_a_cleanup_line_counts_one_step_drops_a_name_that_starts_with_a_dash_and_skips_a_chat_that_runs_by_name(
+        home, chats):
+    with given("GARDEN runs one step whose name starts with a dash, and LOBBY's compost turn waits for it"):
+        lobby, garden = start(home, chats, "GARDEN")
+        task(home, garden, "now", "--", "-mulch")
+        task(home, lobby, "add", "compost turn", "--after", "GARDEN: -mulch")
+        typed(chats, "status")
+    with when("GARDEN ends, and half an hour later the user types"):
+        chats.send("GARDEN", "SessionEnd")
+        typed(chats, "status")
+        at(home, T + 31 * 60)
+        lines = cleanup_of(typed(chats, "status"))
+    with then("the line counts one step in the singular"):
+        assert len(lines) == 1 and lines[0].startswith('Chat "GARDEN" ended with 1 step on the roadmap: -mulch.'), lines
+    with when("a new chat named GARDEN starts in another session, and the user types"):
+        chats.start("GARDEN-AGAIN", title="GARDEN", live=True)
+        quiet = typed(chats, "and now?")
+    with then("no line comes, since its steps move to the live chat, and the old GARDEN has no entry"):
+        assert CLEANUP not in quiet, quiet
+        assert "GARDEN" not in roadmap_state(home)["cleanup_seen"], roadmap_state(home)
+    with when("that chat ends too, half an hour passes, and a dialog names GARDEN"):
+        chats.send("GARDEN-AGAIN", "SessionEnd")
+        typed(chats, "status")
+        at(home, T + 63 * 60)
+        again = cleanup_of(typed(chats, "status"))
+        dialog_on(chats, "GARDEN ended. What should happen to its steps?")
+    with then("the line came back, and the dialog saved an entry for GARDEN"):
+        assert again == lines, again
+        assert "GARDEN" in roadmap_state(home)["cleanup"], roadmap_state(home)
+    with when("GARDEN's own session runs again, and the user types"):
+        chats.start("GARDEN", title="GARDEN", live=True)
+        quiet = typed(chats, "and now?")
+    with then("its entry is gone"):
+        assert CLEANUP not in quiet, quiet
+        state = roadmap_state(home)
+        assert "GARDEN" not in state["cleanup"] and "GARDEN" not in state["cleanup_seen"], state
+    with when("LOBBY runs the drop command the line gave"):
+        drop = lines[0].split("Drop them with `", 1)[1].split("`", 1)[0]
+        code, out, err = lobby.run(["sh", "-c", f"export HUB_NOW={home.env['HUB_NOW']}; {drop}"])
+    with then("the step whose name starts with a dash is dropped"):
+        assert code == 0, out + err
+        assert [row["state"] for row in ledger(home, "GARDEN")["tasks"] if row["text"] == "-mulch"] == ["dropped"]
+        assert home.errors() == ""
+
+
 def test_a_saved_choice_of_a_look_changes_nothing_and_shows_nowhere(home, chats):
     with given("a roadmap, and settings where an earlier hub saved both looks, with the change in the history"):
         lobby, shop, guide = example(home, chats)

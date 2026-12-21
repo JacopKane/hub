@@ -1087,11 +1087,14 @@ def cleanup_line(ledgers, session, steps):
     from hub import roadmap
     step = files.fill_step(files.STEP_PLACEHOLDER)
     safe = sessions.SAFE_ID.sub("", session)
-    drop = "; ".join(f"{step} board task drop {shlex.quote(name)} --session {safe}" for name in steps)
+    # -- ends the options, so a name that starts with a dash is not read as one
+    drop = "; ".join(f"{step} board task drop --session {safe} -- {shlex.quote(name)}" for name in steps)
     waiting = roadmap.waiting_on(ledgers, session)
-    return part_text("roadmap_cleanup_chat.md", chat=roadmap.safe_text(board.chat_name(session)), count=len(steps),
+    said = roadmap.words()
+    count = said["steps_one"] if len(steps) == 1 else said["steps_many"].format(count=len(steps))
+    return part_text("roadmap_cleanup_chat.md", chat=roadmap.safe_text(board.chat_name(session)), count=count,
                      steps=", ".join(roadmap.safe_text(name) for name in steps),
-                     waiting=", ".join(waiting) or roadmap.words()["no_steps"],
+                     waiting=", ".join(waiting) or said["no_steps"],
                      resume=f"{step} chats resume {safe}", drop=drop)
 
 

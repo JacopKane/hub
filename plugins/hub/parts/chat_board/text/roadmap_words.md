@@ -37,3 +37,5 @@ started=started
 got_free=got free
 list_and=and
 no_steps=none
+steps_one=1 step
+steps_many={count} steps
