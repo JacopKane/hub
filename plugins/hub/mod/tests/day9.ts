@@ -70,6 +70,7 @@ export const DAY9: HubScreen = /* json */ {
     "tasks": true,
     "problems": true,
     "unread": true,
+    "pages": true,
     "first_digit": 1,
     "keep_minutes": 5,
     "offer_keep_minutes": 1440,
@@ -81,7 +82,8 @@ export const DAY9: HubScreen = /* json */ {
     "tasks": null,
     "failed": 0,
     "unread": 0,
-    "coordinator": false
+    "coordinator": false,
+    "pages": []
   },
   "schedule": {
     "coordinator": false

@@ -14,6 +14,7 @@ import type {
   HubBand,
   HubBandFlags,
   HubBandTasks,
+  HubBoardPage,
   HubChatsZone,
   HubCommand,
   HubCommandClash,
@@ -602,6 +603,62 @@ function waitingCells(waiting: string, withChats: boolean) {
   return cellWidth(waiting) + (withChats ? GAP.length : 0)
 }
 
+// A claude.ai page address, as `board page` takes it. The step checks it again in full.
+const PAGE_ADDRESS = /https:\/\/(?:www\.)?claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/
+// Where a page named only by its slug lives. Split, so that the shape scan does not read it as a page link.
+const PAGE_HOME = 'https://claude.' + 'ai'
+const PAGE_MCP = 'mcp__claude-artifacts__'
+const PAGE_TOOLS = ['Artifact', ...['publish_version', 'publish_files', 'edit_version', 'delete_artifact'].map(name => PAGE_MCP + name)]
+const PAGE_STEP_TIMEOUT = 10000
+// hub notes a pages row with no room at most this often.
+const NO_ROOM_EVERY = 10 * 60 * 1000
+const PAGES_LABEL = 'pages'
+
+type PageInput = { tool: string; action?: string; asset?: boolean; path?: string; url?: string; title?: string; slug?: string }
+type PageResult = { url?: unknown; title?: unknown; artifact_delete?: { url?: unknown } }
+
+const asText = (value: unknown) => (typeof value === 'string' ? value : '')
+
+const pageStep = (verb: 'add' | 'drop', url: string, title = '') =>
+  url === '' ? null : ['board', 'page', verb, url, ...(title === '' ? [] : [title])]
+
+// The Artifact tool: a page publish adds, a page delete drops, and every other action changes nothing.
+function artifactStep(input: PageInput, result: PageResult) {
+  const action = input.action ?? 'publish'
+  if (action === 'publish' && input.asset !== true) {
+    return pageStep('add', asText(result.url), asText(result.title) || asText(input.title))
+  }
+  if (action === 'delete' && input.path === undefined) {
+    return pageStep('drop', asText(result.artifact_delete?.url) || asText(input.url))
+  }
+  return null
+}
+
+// The claude-artifacts tools: the page is the first address in what the tool answered. A delete that names none
+// drops the page by its slug.
+function mcpPageStep(input: PageInput, text: string) {
+  const named = text.match(PAGE_ADDRESS)?.[0] ?? ''
+  if (input.tool === `${PAGE_MCP}delete_artifact`) {
+    const slug = asText(input.slug)
+    const bySlug = PAGE_ADDRESS.test(slug) ? slug : /^[A-Za-z0-9_-]+$/.test(slug) ? `${PAGE_HOME}/artifact/${slug}` : ''
+    return pageStep('drop', named || bySlug)
+  }
+  return pageStep('add', named, asText(input.title))
+}
+
+// A terminal without links draws a title with its address after it, so each page counts both.
+const pageCells = (page: HubBoardPage) => cellWidth(page.title) + 1 + cellWidth(page.url)
+
+// The newest pages that fit after the label, then "+N" for the rest.
+function pagesThatFit(pages: HubBoardPage[], columns: number) {
+  const width = (count: number) => {
+    const more = count < pages.length ? GAP.length + cellWidth(`+${pages.length - count}`) : 0
+    return pages.slice(0, count).reduce((total, page) => total + GAP.length + pageCells(page), cellWidth(PAGES_LABEL)) + more
+  }
+  const count = [...pages.keys()].map(index => pages.length - index).find(tried => width(tried) <= columns) ?? 0
+  return { shown: pages.slice(0, count), more: count < pages.length ? `+${pages.length - count}` : null }
+}
+
 // The first names, as many as fit, then "+N" for the rest. Every chat that asks keeps its name
 // (the step sends those first), so +N only ever hides chats that do not ask. Null when not even
 // those names fit.
@@ -999,6 +1056,8 @@ const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw', 'teleport']
 // The commands that give the tab a new conversation.
 const NEW_CONVERSATION_COMMANDS = ['clear', 'branch']
 let swapsOpen = 0
+// When this session last noted that the pages row had no room, from the clock.
+let noRoomNoted = -Infinity
 
 // Asks the step what waits, when the last screen read says the relay runs here.
 async function askRelay($: EngineInterface) {
@@ -1571,6 +1630,75 @@ export const register: Register = on => {
       questionsOpen -= 1
       await noteDialogs($)
     }
+  })
+
+  // A page the chat publishes, edits or deletes goes to the board after the tool answered. The step runs later, so
+  // it never changes or holds up the result, and its refusal (a part off, a bad address) is dropped.
+  on('tool.call', { tool: PAGE_TOOLS }, async ($, e, next) => {
+    const done = await next(e)
+    if (done.deny !== undefined || done.isError === true) {
+      return done
+    }
+    const input = e as unknown as PageInput
+    const args =
+      input.tool === 'Artifact'
+        ? artifactStep(input, (done.result ?? {}) as PageResult)
+        : mcpPageStep(input, asText(done.text))
+    if (args !== null) {
+      $.clock.after(0, () => {
+        void runStep($, args, undefined, PAGE_STEP_TIMEOUT)
+          .then(ran => (ran.exitCode === 0 ? refresh($) : undefined))
+          .catch(() => undefined)
+      })
+    }
+    return done
+  })
+
+  // The pages row under the status line. With no row to spare it stays away, and hub notes that for the doctor.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const { text, maxRows, columns } = e.props
+    const screen = (await read($, band)).screen
+    const pages = screen?.band.pages === true ? screen.board?.pages ?? null : null
+    if (typeof maxRows !== 'number' || typeof columns !== 'number' || pages === null || pages.length === 0) {
+      return next(e)
+    }
+    const ownerRows = text ? text.split('\n').length : 0
+    if (ownerRows + 1 > maxRows) {
+      const time = await $.clock.now()
+      if (time - noRoomNoted >= NO_ROOM_EVERY) {
+        noRoomNoted = time
+        $.clock.after(0, () => {
+          void runStep($, ['board', 'page', 'no-room'], undefined, PAGE_STEP_TIMEOUT).catch(() => undefined)
+        })
+      }
+      return next(e)
+    }
+    const { Box, Text, Link } = $.ui.resolve(e)
+    const { shown, more } = pagesThatFit(pages, columns)
+    const titles = shown.flatMap((page, place) => [
+      <Text key={`page:gap:${place}`}>{GAP}</Text>,
+      Link === undefined ? (
+        <Text key={`page:${place}`}>{`${page.title} ${page.url}`}</Text>
+      ) : (
+        <Link key={`page:${place}`} href={page.url} label={page.title} />
+      ),
+    ])
+    return (
+      <Box flexDirection="column" width={columns}>
+        {await next(e)}
+        <Box key="pages" flexDirection="row" width={columns}>
+          <Text key="pages:label" dimColor>
+            {PAGES_LABEL}
+          </Text>
+          {titles}
+          {more !== null && (
+            <Text key="pages:more" dimColor>
+              {`${GAP}${more}`}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
   })
 
   // Open from Enter until the command ends, for /resume with a pick or with Esc.
