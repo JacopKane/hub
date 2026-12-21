@@ -138,3 +138,45 @@ def test_an_answer_forward_line_names_the_chat_the_words_the_recorder_and_the_un
     with and_("the unclear line acts on one last ask, else asks in one line which row"):
         assert "held one ask and nothing came after it, act on that ask" in unclear
         assert "ask the user in one line which row they mean" in unclear
+
+
+# The band's last row counts the task rows that did not fit, one part per kind, as a key=text table. A part shows
+# only when its count is not zero, the parts join with ", ", and " · " puts the place to see them all at the end.
+COUNT_LINE = os.path.join(BOARD_TEXT, "band_more.md")
+COUNT_PARTS = ("waits", "running", "queued")
+BAND_CELLS = 80  # a common terminal width, which the longest count line must fit
+
+
+def count_line(counts):
+    with open(COUNT_LINE, encoding="utf-8") as handle:
+        rows = dict(line.split("=", 1) for line in handle.read().splitlines())
+    keys = {"waits": "waits_one" if counts["waits"] == 1 else "waits_many", "running": "running", "queued": "queued"}
+    parts = [rows[keys[part]].format(count=counts[part]) for part in COUNT_PARTS if counts[part]]
+    return ", ".join(parts) + " · " + rows["where"]
+
+
+def test_the_bands_count_line_names_each_kind_of_hidden_row_in_one_short_line():
+    with given("the count line's table in the chat board's text folder"):
+        with open(COUNT_LINE, encoding="utf-8") as handle:
+            text = handle.read()
+        rows = dict(line.split("=", 1) for line in text.splitlines())
+    with then("it holds one row per kind and the place to see them, and only the counts are filled in"):
+        assert text.endswith("\n") and len(text.splitlines()) == len(rows)
+        assert {key: VALUE.findall(line) for key, line in rows.items()} == {
+            "waits_one": ["count"], "waits_many": ["count"], "running": ["count"], "queued": ["count"], "where": []}
+    with and_("no row has an em dash, a home path, a chat name or a short label before a colon"):
+        for line in rows.values():
+            assert DASH not in line and not PRIVATE_PATH.search(line) and "HUB" not in line
+            assert not LABEL_COLON.search(line), line
+    with when("each kind is filled with 1, 20 and 999"):
+        lines = {count: count_line({"waits": count, "running": count, "queued": count}) for count in (1, 20, 999)}
+    with then("one row waiting says waits, more than one say wait, and every part keeps its count"):
+        assert lines[1] == "+1 waits on you, +1 running, +1 queued · /hub board tasks"
+        assert lines[20] == "+20 wait on you, +20 running, +20 queued · /hub board tasks"
+    with and_("the longest line is 62 cells, so it fits an 80 cell band whole"):
+        assert lines[999] == "+999 wait on you, +999 running, +999 queued · /hub board tasks"
+        assert len(lines[999]) == 62 <= BAND_CELLS
+    with when("only queued rows are hidden"):
+        line = count_line({"waits": 0, "running": 0, "queued": 2})
+    with then("the kinds with no hidden row leave no part and no comma behind"):
+        assert line == "+2 queued · /hub board tasks"
