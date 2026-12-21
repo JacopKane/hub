@@ -1,0 +1,200 @@
+"""The computer part's commands in hub's step: the app list, and the adding and removing of an app.
+
+    computer list
+    computer add "Seed Planner" --words "<the user's words>"
+    computer remove "Seed Planner"
+    computer reset
+
+add finds the app in the Mac's app folders and reads its bundle id from its
+Info.plist, so the app does not start. From a chat, add works only with the pass
+that handler.py leaves for the chat that speaks for the user. One whole sentence
+of the user's newest message there must be the request and nothing else, such as
+"Add Seed Planner" or "please add Seed Planner to the computer apps". The words
+after --words must be in that message. In the user's own Terminal it needs no
+words. remove and reset need no words, since they only narrow what a chat
+reaches. A chat's computer tools read the list again at their next call.
+"""
+import os
+import plistlib
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import launch  # noqa: E402  it puts hub's lib on the path too
+from handler import ADD_PASS  # noqa: E402
+from hub import files  # noqa: E402
+
+FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
+LOG_LENGTH = 200  # the newest changes the list keeps
+USAGE = 'use computer list, computer add "<App name>" --words "<the user\'s words>", computer remove "<App name>" or computer reset'
+RESET = "hub's computer reset command puts back the default list."
+# The whole sentence, with a few small words around the app's name. A question is no request.
+REQUEST = re.compile(r"(?:(?:please|now) )*add (?:(?:the|my) )*([\w .&+-]+?)(?: app)?"
+                     r"(?: to (?:(?:the|my) )?(?:computer apps|computer tools|app list|apps|list))?"
+                     r"(?: (?:please|now))*[.!]*", re.IGNORECASE)
+
+
+class Refused(Exception):
+    pass
+
+
+def app_folders():
+    test_folders = os.environ.get("HUB_TEST_APP_FOLDERS")
+    return test_folders.split(os.pathsep) if test_folders else [os.path.expanduser(folder) for folder in FOLDERS]
+
+
+def bundle_id(app_path):
+    """The bundle id in the app's Info.plist, or None when it has no usable one."""
+    try:
+        with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as handle:
+            found = plistlib.load(handle).get("CFBundleIdentifier")
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        return None
+    return found if isinstance(found, str) and re.fullmatch(r"[A-Za-z0-9.-]+", found) else None
+
+
+def found_app(name):
+    """The app called name, in any letter case, from the first app folder that has it."""
+    wanted = name.lower().removesuffix(".app") + ".app"
+    for folder in app_folders():
+        try:
+            entries = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for entry in (entry for entry in entries if entry.lower() == wanted):
+            bundle = bundle_id(os.path.join(folder, entry))
+            if bundle:
+                return {"name": entry[:-len(".app")], "bundle_id": bundle}
+    raise Refused(f"No app called {name} is in {', '.join(app_folders())}, so nothing was added.")
+
+
+def list_path():
+    return os.path.join(files.state_dir(), launch.STATE_LIST)
+
+
+def current_apps():
+    apps, _, why = launch.app_list(files.state_dir())
+    if why:
+        raise Refused(f"{why} Nothing was changed. {RESET}")
+    return apps
+
+
+def current_log():
+    """The log of earlier changes, which a broken list keeps when it can be read."""
+    try:
+        data = files.read_json(list_path())
+    except (OSError, ValueError):
+        return []
+    log = data.get("log") if isinstance(data, dict) else None
+    return log if isinstance(log, list) else []
+
+
+def log_entry(change, app=None, words=None):
+    named = {"name": app["name"], "bundle_id": app["bundle_id"]} if app else {}
+    said = {"words": words} if words else {}
+    return {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "change": change, **named, **said}
+
+
+def write_list(apps, entries):
+    files.write_json(list_path(), {"apps": apps, "fingerprint": launch.fingerprint(apps),
+                                   "log": [*current_log(), *entries][-LOG_LENGTH:]})
+
+
+def matches(app, name):
+    return name.lower() in (app["name"].lower(), app["bundle_id"].lower())
+
+
+def list_apps():
+    apps = current_apps()
+    source = "hub's default list" if apps == launch.default_apps() else "the user's own list"
+    if not apps:
+        print(f"The app list is empty, so the computer tools are off. {RESET}")
+        return
+    width = max(len(app["name"]) for app in apps)
+    print(f"The computer tools work in these apps, from {source}:")
+    print("\n".join(f"  {app['name'].ljust(width)}  {app['bundle_id']}" for app in apps))
+
+
+def check_words(name, words):
+    """Refuse a chat's add unless the user's newest message there asks for exactly this."""
+    from hub import user_words
+    ask = f"Ask the user in the question dialog, with \"Add {name}\" as an answer to pick."
+    transcript = user_words.take_pass(ADD_PASS, os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    if transcript is None:
+        raise Refused("Nothing was added. Only the chat that speaks for the user adds an app, and one command adds one "
+                      "app. That chat is the coordinator, or a chat the user types in while no coordinator runs, and "
+                      "never an agent.")
+    try:
+        newest = " ".join(user_words.user_texts(transcript)[-1:])
+    except OSError:
+        newest = ""
+    if not words.strip() or " ".join(words.split()) not in " ".join(newest.split()):
+        raise Refused(f"The words after --words are not in the user's newest message here, so nothing was added. {ask}")
+    if name.lower() not in {request[1].lower() for request in user_words.requests(newest, REQUEST)}:
+        raise Refused(f"The user's newest message does not plainly ask to add {name} and nothing else, so nothing was "
+                      f"added. {ask}")
+
+
+def add_app(name, words):
+    apps = current_apps()
+    listed = next((app for app in apps if matches(app, name)), None)
+    app = listed or found_app(name)
+    listed = listed or next((known for known in apps if known["bundle_id"].lower() == app["bundle_id"].lower()), None)
+    if listed:
+        print(f"{listed['name']} is already on the list.")
+        return
+    never = {known["bundle_id"].lower() for known in launch.read_json("never-list.json")["apps"]}
+    if app["bundle_id"].lower() in never:
+        raise Refused(f"{app['name']} is on hub's never list, so nothing was added. A chat never gets it, also when the "
+                      "user asks.")
+    if files.in_tool_call() or not sys.stdin.isatty():
+        check_words(app["name"], words)
+    write_list([*apps, app], [log_entry("added", app, words)])
+    print(f"Added {app['name']} ({app['bundle_id']}) to the computer apps. A chat's computer tools reach it at their "
+          f"next call. To take it back: computer remove \"{app['name']}\"")
+
+
+def remove_app(name):
+    apps = current_apps()
+    gone = [app for app in apps if matches(app, name)]
+    if not gone:
+        print(f"{name} is not on the list, so nothing changed.")
+        return
+    kept = [app for app in apps if not matches(app, name)]
+    write_list(kept, [log_entry("removed", app) for app in gone])
+    left = "No app is left, so the computer tools are off." if not kept else \
+        "A chat's computer tools lose it at their next call."
+    print(f"Removed {', '.join(app['name'] for app in gone)} from the computer apps. {left}")
+
+
+def reset_list():
+    apps = launch.default_apps()
+    write_list(apps, [log_entry("reset")])
+    print(f"The computer apps are hub's default list again: {', '.join(app['name'] for app in apps)}.")
+
+
+def main(words):
+    try:
+        if words == ["list"]:
+            list_apps()
+        elif words == ["reset"]:
+            reset_list()
+        elif words[:1] == ["remove"] and len(words) == 2:
+            remove_app(words[1])
+        elif words[:1] == ["add"] and len(words) == 2:
+            add_app(words[1], "")
+        elif words[:1] == ["add"] and len(words) == 4 and words[2] == "--words":
+            add_app(words[1], words[3])
+        else:
+            print(f"hub: {USAGE}.", file=sys.stderr)
+            return 1
+    except Refused as error:
+        print(f"hub: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

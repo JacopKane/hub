@@ -489,8 +489,15 @@ class Server:
         return self.relay(name, arguments)
 
     def ensure_daemon(self):
-        if self.daemon is not None:
+        """Why the call can not go through, or None. A list changed since the daemon started starts it again."""
+        apps, _, why = app_list(state_folder())
+        if not apps:
+            self.stop()
+            return why or "The app list is empty."
+        if self.daemon is not None and apps == self.apps:
             return None
+        self.stop()
+        self.apps = apps
         # Held before it starts, so a stop at exit reaches a daemon that a SIGTERM caught half started.
         self.daemon = Daemon(self.driver, self.apps)
         why = self.daemon.start()

@@ -42,8 +42,8 @@
 # a Bash call with pick in it, since it checks every chat for the schedule's
 # pick step. The setup guard may skip a Bash call whose input has no git or
 # gh in it, the key store one that names no key remove, and the computer control one
-# with no cua in it, in any letter case and with any dashes between the letters,
-# since its handler drops them when it looks for the CuaDriver app. Any other
+# with no computer add and no cua in it, in any letter case and with any dashes between
+# the letters, since its handler drops them when it looks for the CuaDriver app. Any other
 # part, or an empty marker, starts the dispatcher.
 # After a call, the permission relay only removes records of answered prompts.
 # So a PostToolUse or PostToolUseFailure marker that names only the relay starts
@@ -185,7 +185,8 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
         case $input in *.[mM][dD]*|*state_files*|*allow-file*|*undo*) return 1 ;; esac ;;
       key_store)  # it acts only on hub's key remove
         case $input in *key*remove*) return 1 ;; esac ;;
-      computer_control)  # it acts only on cua-driver, or on open of the CuaDriver app or a trycua path
+      computer_control)  # it acts only on computer add, cua-driver, or open of the CuaDriver app or a trycua path
+        case $input in *computer*add*) return 1 ;; esac
         # The shell drops backslashes and quotes inside a word, so c\ua-driver and c'u'a-driver run the driver.
         # A double quote inside the command is escaped in the JSON, so tr starts only for a backslash or a '.
         bare=$input

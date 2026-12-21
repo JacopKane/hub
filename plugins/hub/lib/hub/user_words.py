@@ -1,6 +1,6 @@
 """Whether a chat speaks for the user, and what the user wrote there.
 
-The state files guard and the key store act on the user's own words. Those are
+The state files guard, the key store and the computer part act on the user's own words. Those are
 a prompt typed in the chat, or an answer picked in its question dialog, read
 from the last part of its transcript. Words that only an assistant wrote, or
 that came in a message from another chat, do not count. Like every hub check,
@@ -8,9 +8,19 @@ this is a hint, not a boundary.
 """
 import importlib.util
 import os
+import re
+import time
 
 from . import closed_chats, files, prompts, scheduled_prompts
 
+# Two letters stand before the stop, so "1." and "e.g." end no sentence. A line break alone ends none either.
+SENTENCE_END = re.compile(r"(?<=[^\W\d_]{2}[.!?])\s+")
+# The first sign of quoted or pasted text: code, quotes, > or an indented line. Nothing after it counts.
+QUOTED = re.compile(r"[`\"\u201c-\u201f\u00ab\u00bb<>]|~~~|(?<!\w)['\u2018\u2019]|['\u2019](?!\w)|^(?: {4}|\t)",
+                    re.MULTILINE)
+# A message with one of these may take the request back, as in "Remove the weather key. No, keep it."
+TAKES_BACK = re.compile(r"\b(?:no|nope|nah|not|never|leave|don.?t|wait|stop|keep|cancel|undo|instead)\b", re.IGNORECASE)
+PASS_SECONDS = 600  # a command can wait this long for the user's yes in a permission prompt
 TRANSCRIPT_TAIL = 8 * 1024 * 1024  # the user's words are looked for this far back in the transcript
 DIALOG = "AskUserQuestion"
 QUEUED = "queued_command"  # Claude Code's record of a message that came while the chat worked
@@ -104,3 +114,50 @@ def user_texts(transcript):
         if typed:
             add(typed)
     return texts
+
+
+def requests(message, request):
+    """The matches of request, each a whole sentence of the user's message that asks nothing else.
+
+    A message that may take its request back gives none. Nothing after quoted or pasted text, or after the start
+    of another chat's message, counts."""
+    message = prompts.typed_part(message)
+    if TAKES_BACK.search(message):
+        return []
+    message = message.split(prompts.MESSAGE_LEAD, 1)[0]  # here also in the middle of a line, since the change is made at once
+    quoted = QUOTED.search(message)
+    sentences = SENTENCE_END.split(message[:quoted.end()] if quoted else message)
+    found = (request.fullmatch(" ".join(sentence.replace(",", " ").split())) for sentence in sentences)
+    return [match for match in found if match]
+
+
+def pass_path(folder, session):
+    from hub import sessions  # only a command that acts on the user's words needs it
+    session = sessions.SAFE_ID.sub("", str(session or ""))
+    return files.state_path(os.path.join(folder, session + ".json")) if session else None
+
+
+def leave_pass(folder, session, transcript):
+    """The pass with which the chat that speaks for the user may run one command that needs the user's words.
+
+    The hook leaves it just before the command starts, and the command takes it. It holds the path of the chat's
+    transcript and the time, and no words of the user."""
+    path = pass_path(folder, session)
+    if path:
+        files.write_json(path, {"transcript": transcript, "time": time.time()})
+
+
+def take_pass(folder, session):
+    """The transcript's path from the chat's pass, which is then gone, or None."""
+    path = pass_path(folder, session)
+    if not path:
+        return None
+    try:
+        found = files.read_json(path)
+        os.unlink(path)  # of two commands at once, only the one that deletes it has the pass
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict) or not isinstance(found.get("transcript"), str):
+        return None
+    fresh = 0 <= time.time() - found.get("time", 0) <= PASS_SECONDS
+    return found["transcript"] if fresh else None

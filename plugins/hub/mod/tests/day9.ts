@@ -757,7 +757,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "computer_control",
           "name": "computer_control",
           "depth": 0,
-          "does": "Lets a chat use the apps on a short list, Calculator and TextEdit at first, through the computer tools. They run on a Mac through a bounded cua-driver with telemetry off. A chat may not approve a permission prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. Without cua-driver it adds no tools.",
+          "does": "Lets a chat use a short list of Mac apps with the computer tools, which run a bounded cua-driver with telemetry off. The list starts with Calculator and TextEdit, and the user adds more in their own words. A chat may not approve a permission prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. Without cua-driver it adds no tools.",
           "value": "on",
           "effective": "on",
           "runs": true,
@@ -766,7 +766,7 @@ export const DAY9: HubScreen = /* json */ {
           "relevant": true,
           "hidden_because": null,
           "cost": "",
-          "next_session": false,
+          "next_session": true,
           "stage": null,
           "children": []
         },
