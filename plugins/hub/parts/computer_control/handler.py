@@ -9,8 +9,9 @@ renamed copy of the binary, osascript, or a direct connection to the
 launcher's daemon socket.
 
 It also leaves the pass with which the chat that speaks for the user may run
-computer add once, as the key store's hook does for key remove. computer_cli.py
-takes it, and checks the words of the command against the user's newest message.
+computer add, or a computer reset that gives back apps, once, as the key store's
+hook does for key remove. computer_cli.py takes it, and checks the words of the
+command against the user's newest message.
 """
 import os
 import re
@@ -21,8 +22,8 @@ READ_ONLY = {"status", "list-tools", "describe", "help"}
 READ_ONLY_OPTIONS = {"--version", "-V", "--help", "-h"}
 WRAPPERS = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "caffeinate"}
 OPERATORS = set(";&|()<>")
-ADDS = re.compile(r"\bcomputer\W+add\b")
-ADD_PASS = "computer-add"  # the folder of the pass in hub's state, which computer_cli.py takes
+NEEDS_WORDS = re.compile(r"\bcomputer\W+(?:add|reset)\b")
+WORDS_PASS = "computer-words"  # the folder of the pass in hub's state, which computer_cli.py takes
 TEXT = ("hub refused this command. Use the computer tools (mcp__plugin_hub_computer__*), which run cua-driver "
         "bounded to the user's app list and check each step. Do not try it another way, such as with Python, "
         "osascript or a copy of the binary. If the tools are missing or refuse a step, tell the user.")
@@ -78,19 +79,19 @@ def refuses(command):
     return False
 
 
-def leave_add_pass(hook_input, flags):
+def leave_words_pass(hook_input, flags):
     from hub import user_words  # only a call that could add an app needs it
     session, transcript = hook_input.get("session_id"), hook_input.get("transcript_path")
-    user_words.take_pass(ADD_PASS, session)  # an earlier pass never serves a later call, such as one from an agent
+    user_words.take_pass(WORDS_PASS, session)  # an earlier pass never serves a later call, such as one from an agent
     if isinstance(transcript, str) and user_words.speaks_for_user(hook_input, flags):
-        user_words.leave_pass(ADD_PASS, session, transcript)
+        user_words.leave_pass(WORDS_PASS, session, transcript)
 
 
 def handle(event, hook_input, flags, answer):
     command = (hook_input.get("tool_input") or {}).get("command")
     if event != "PreToolUse" or not isinstance(command, str):
         return
-    if ADDS.search(command):
-        leave_add_pass(hook_input, flags)
+    if NEEDS_WORDS.search(command):
+        leave_words_pass(hook_input, flags)
     if refuses(command):
         answer.refuse(TEXT)

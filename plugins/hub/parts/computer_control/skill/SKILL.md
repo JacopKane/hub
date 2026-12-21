@@ -25,7 +25,7 @@ The step breaks one of the user's rules. Tell the user what was refused and why,
 {{step}} computer reset
 ```
 
-remove and reset need no words, since they only narrow what a chat reaches. reset puts back hub's default list.
+remove needs no words, since it only narrows what a chat reaches. reset puts back hub's default list. When every app on that list is still on the user's list, it needs no words. Otherwise it gives apps back, so it needs the user's own words, as add below does, such as `--words "Reset the computer apps"`.
 
 An app joins the list only when the user asks for it in a whole sentence of their newest message, such as "Add Seed Planner". The chat that speaks for the user then runs this, with the user's own words after `--words`:
 

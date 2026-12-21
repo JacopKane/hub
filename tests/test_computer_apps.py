@@ -28,6 +28,10 @@ DEFAULT = ["Calculator", "TextEdit"]
 WORDS = "please add Seed Planner to the computer apps"
 ASK = f'Ask the user in the question dialog, with "Add {SEEDS}" as an answer to pick.'
 NOT_FOR_YOU = "Only the chat that speaks for the user adds an app"
+RESET_WORDS = "Reset the computer apps"
+RESET_ASK = f'Ask the user in the question dialog, with "{RESET_WORDS}" as an answer to pick.'
+NOT_YOUR_RESET = "only the chat that speaks for the user"
+RESET_COMMAND = "computer reset"  # a refusal never sends a chat to it, since it can give back apps
 
 
 def apps_folder(home):
@@ -68,10 +72,26 @@ def run_in_chat(home, command, session):
                           env={**home.env, "AI_AGENT": CHAT_TOOL_CALL, "CLAUDE_CODE_SESSION_ID": session})
 
 
-def add(chats, words=WORDS, name=SEEDS, chat="LOBBY", **extra):
-    command = command_line(chats.home, "add", name, *([] if words is None else ["--words", words]))
+def in_chat(chats, words, chat="LOBBY", **extra):
+    """The command as a chat runs it: the real hook call first, and then the command in the chat's shell."""
+    command = command_line(chats.home, *words)
     assert chats.tool(chat, "Bash", {"command": command}, **extra).ran
     return run_in_chat(chats.home, command, SESSIONS[chat])
+
+
+def add(chats, words=WORDS, name=SEEDS, chat="LOBBY", **extra):
+    return in_chat(chats, ["add", name, *([] if words is None else ["--words", words])], chat, **extra)
+
+
+def reset(chats, words=None, chat="LOBBY", **extra):
+    return in_chat(chats, ["reset", *([] if words is None else ["--words", words])], chat, **extra)
+
+
+def app(name, bundle):
+    return {"name": name, "bundle_id": bundle}
+
+
+CALCULATOR, TEXTEDIT_APP = app("Calculator", "com.apple.calculator"), app("TextEdit", "com.apple.TextEdit")
 
 
 def one_chat(home, chats):  # noqa: F811
@@ -202,11 +222,10 @@ def test_only_the_users_words_add_an_app_and_the_next_start_of_the_tools_uses_it
         assert listed(home) == [*DEFAULT, SEEDS, WATER, SENSOR]
 
 
-def test_remove_and_reset_need_no_words_and_a_running_chat_gets_the_new_list_at_its_next_call(home, chats):  # noqa: F811
+def test_remove_needs_no_words_and_a_running_chat_gets_the_new_list_at_its_next_call(home, chats):  # noqa: F811
     with given("the user's list holds the default apps and Seed Planner, and a chat's computer tools are running"):
         one_chat(home, chats)
-        apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"},
-                          {"name": "TextEdit", "bundle_id": "com.apple.TextEdit"}, {"name": SEEDS, "bundle_id": SEEDS_ID}])
+        apps_state(home, [CALCULATOR, TEXTEDIT_APP, app(SEEDS, SEEDS_ID)])
         launcher = started_launcher(home)
         assert not launcher.call("get_window_state", **TEXTEDIT).get("isError")
         assert not launcher.call("launch_app", bundle_id=SEEDS_ID).get("isError")
@@ -237,18 +256,73 @@ def test_remove_and_reset_need_no_words_and_a_running_chat_gets_the_new_list_at_
         broken = launcher.call("get_window_state", **TEXTEDIT)
         transcript(chats, "LOBBY", [typed(f"Add {SEEDS}")])
         adding = add(chats, f"Add {SEEDS}")
-    with then("the running chat's next call is refused with the reason, and an add says how to start again"):
+    with then("the running chat's next call and the add are refused with the reason, and neither names a way around"):
         assert_refused(broken, "does not match its fingerprint")
-        refused(adding, "computer reset")
-    with when("an agent resets the list"):
-        reset = run_in_chat(home, command_line(home, "reset"), SESSIONS["LOBBY"])
+        refused(adding, "does not match its fingerprint", "Tell the user")
+        assert RESET_COMMAND not in adding.stderr and RESET_COMMAND not in text(broken)
+    with when("the user asked for a reset, and an agent of the chat runs it"):
+        transcript(chats, "LOBBY", [typed(RESET_WORDS)])
+        by_agent = reset(chats, RESET_WORDS, agent_id="a1b2c3", agent_type="worker")
+    with then("it is refused, since a reset from a broken list can give back apps, and the list stays as it is"):
+        refused(by_agent, NOT_YOUR_RESET)
+        assert [entry["name"] for entry in home.state_file("computer-apps.json")["apps"]] == ["Mail"]
+    with when("the chat runs it with the user's words"):
+        answer = reset(chats, RESET_WORDS)
         shown = home.step("computer", "list").stdout
-    with then("hub's default list is back, the log stays, and the running chat reads TextEdit again"):
-        assert reset.returncode == 0 and listed(home) == DEFAULT and "hub's default list" in shown
-        assert log(home)[-1]["change"] == "reset" and len(log(home)) == 3
+    with then("hub's default list is back, the log keeps the words, and the running chat reads TextEdit again"):
+        assert answer.returncode == 0 and listed(home) == DEFAULT and "hub's default list" in shown, answer
+        assert log(home)[-1]["change"] == "reset" and log(home)[-1]["words"] == RESET_WORDS and len(log(home)) == 3
         assert not launcher.call("get_window_state", **TEXTEDIT).get("isError")
         assert launcher.end() == 0
         assert_nothing_left(home)
+
+
+def test_a_reset_that_only_narrows_needs_no_words_and_one_that_gives_back_an_app_needs_the_users(home, chats):  # noqa: F811
+    with given("the user's list holds the default apps and Seed Planner"):
+        one_chat(home, chats)
+        apps_state(home, [CALCULATOR, TEXTEDIT_APP, app(SEEDS, SEEDS_ID)])
+    with when("an agent resets the list with no words"):
+        by_agent = reset(chats, agent_id="a1b2c3", agent_type="worker")
+    with then("hub's default list is back, since the reset gives back no app, and the log holds no words"):
+        assert by_agent.returncode == 0 and listed(home) == DEFAULT, by_agent
+        assert log(home)[-1]["change"] == "reset" and "words" not in log(home)[-1]
+
+    with given("the user took TextEdit off the list"):
+        assert home.step("computer", "remove", "TextEdit").returncode == 0 and listed(home) == ["Calculator"]
+    with when("the user asked for a reset, and an agent runs it with the user's words, and the chat with none"):
+        transcript(chats, "LOBBY", [typed(RESET_WORDS)])
+        answers = [reset(chats, RESET_WORDS, agent_id="a1b2c3", agent_type="worker"), reset(chats)]
+    with and_("the chat runs it with words the user never typed, or only asked about"):
+        for message in ("check the tests", "should I reset the computer apps?"):
+            transcript(chats, "LOBBY", [typed(message)])
+            answers.append(reset(chats, "reset the computer apps"))
+    with then("each is refused, the chat learns how to ask, and TextEdit stays off"):
+        refused(answers[0], NOT_YOUR_RESET)
+        for answer in answers[1:]:
+            refused(answer)
+            assert answer.stderr.strip().endswith(RESET_ASK), answer
+        assert listed(home) == ["Calculator"]
+        assert not any(RESET_COMMAND in answer.stderr for answer in answers), answers
+
+    with when("the list is empty"):
+        assert home.step("computer", "remove", "Calculator").returncode == 0
+        shown = home.step("computer", "list").stdout
+    with then("the list says the tools are off, and names no way around"):
+        assert "the computer tools are off" in shown and RESET_COMMAND not in shown, shown
+    with when("the coordinator runs, and the user asks it for a reset"):
+        start_coordinator(chats)
+        transcript(chats, "HUB", [typed("Please reset the computer apps.")])
+        answer = reset(chats, "reset the computer apps", chat="HUB")
+    with then("hub's default list is back, and the log holds the words"):
+        assert answer.returncode == 0 and listed(home) == DEFAULT, answer
+        assert log(home)[-1]["change"] == "reset" and log(home)[-1]["words"] == "reset the computer apps"
+    with when("the list is empty again, and the user resets it in their own Terminal, with no words"):
+        for name in DEFAULT:
+            assert home.step("computer", "remove", name).returncode == 0
+        terminal = own_terminal(home, command_line(home, "reset"))
+    with then("hub's default list is back"):
+        assert terminal.end() == 0 and listed(home) == DEFAULT, terminal.shown
+        assert "words" not in log(home)[-1]
 
 
 def test_the_skill_ships_with_the_part_and_says_never_to_go_around_a_refusal(home):
@@ -267,12 +341,12 @@ def test_the_skill_ships_with_the_part_and_says_never_to_go_around_a_refusal(hom
         assert not os.path.exists(skill)
 
 
-def test_the_hooks_start_python_for_the_computer_part_only_when_a_command_adds_an_app(home):
+def test_the_hooks_start_python_for_the_computer_part_only_when_a_command_adds_an_app_or_resets_the_list(home):
     with given("hub is installed without the parts that answer every call, and no chat has the coordinator's name"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
-    with when("a chat lists, removes and resets the apps"):
-        for words in (["list"], ["remove", SEEDS], ["reset"]):
+    with when("a chat lists the apps and removes one"):
+        for words in (["list"], ["remove", SEEDS]):
             named_call(group, "Bash", {"command": command_line(home, *words)})
     with then("Python does not start for the hooks"):
         assert group.python_starts() == 0
@@ -280,3 +354,7 @@ def test_the_hooks_start_python_for_the_computer_part_only_when_a_command_adds_a
         named_call(group, "Bash", {"command": command_line(home, "add", SEEDS, "--words", WORDS)})
     with then("it starts once"):
         assert group.python_starts() == 1
+    with when("a chat resets the list, which may give back apps"):
+        named_call(group, "Bash", {"command": command_line(home, "reset", "--words", RESET_WORDS)})
+    with then("it starts once more, to leave the pass"):
+        assert group.python_starts() == 2

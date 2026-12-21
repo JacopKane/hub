@@ -4,6 +4,7 @@
     computer add "Seed Planner" --words "<the user's words>"
     computer remove "Seed Planner"
     computer reset
+    computer reset --words "<the user's words>"
 
 add finds the app in the Mac's app folders and reads its bundle id from its
 Info.plist, so the app does not start. From a chat, add works only with the pass
@@ -11,8 +12,11 @@ that handler.py leaves for the chat that speaks for the user. One whole sentence
 of the user's newest message there must be the request and nothing else, such as
 "Add Seed Planner" or "please add Seed Planner to the computer apps". The words
 after --words must be in that message. In the user's own Terminal it needs no
-words. remove and reset need no words, since they only narrow what a chat
-reaches. A chat's computer tools read the list again at their next call.
+words. remove needs no words, since it only narrows what a chat reaches. reset
+needs none only when every app on hub's default list is already on the user's
+list, so it gives back no app. Otherwise a chat needs the pass and the user's
+words, such as "Reset the computer apps", as for add. A chat's computer tools
+read the list again at their next call.
 """
 import os
 import plistlib
@@ -23,17 +27,20 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import launch  # noqa: E402  it puts hub's lib on the path too
-from handler import ADD_PASS  # noqa: E402
+from handler import WORDS_PASS  # noqa: E402
 from hub import files  # noqa: E402
 
 FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 LOG_LENGTH = 200  # the newest changes the list keeps
-USAGE = 'use computer list, computer add "<App name>" --words "<the user\'s words>", computer remove "<App name>" or computer reset'
-RESET = "hub's computer reset command puts back the default list."
+USAGE = ('use computer list, computer add "<App name>" --words "<the user\'s words>", computer remove "<App name>" '
+         'or computer reset --words "<the user\'s words>"')
+RESET_WORDS = "Reset the computer apps"
 # The whole sentence, with a few small words around the app's name. A question is no request.
 REQUEST = re.compile(r"(?:(?:please|now) )*add (?:(?:the|my) )*([\w .&+-]+?)(?: app)?"
                      r"(?: to (?:(?:the|my) )?(?:computer apps|computer tools|app list|apps|list))?"
                      r"(?: (?:please|now))*[.!]*", re.IGNORECASE)
+RESET_REQUEST = re.compile(r"(?:(?:please|now) )*reset (?:(?:the|my) )?(?:computer apps|computer tools|app list|apps|list)"
+                           r"(?: (?:please|now))*[.!]*", re.IGNORECASE)
 
 
 class Refused(Exception):
@@ -77,7 +84,7 @@ def list_path():
 def current_apps():
     apps, _, why = launch.app_list(files.state_dir())
     if why:
-        raise Refused(f"{why} Nothing was changed. {RESET}")
+        raise Refused(f"{why} Nothing was changed. Tell the user.")
     return apps
 
 
@@ -110,31 +117,56 @@ def list_apps():
     apps = current_apps()
     source = "hub's default list" if apps == launch.default_apps() else "the user's own list"
     if not apps:
-        print(f"The app list is empty, so the computer tools are off. {RESET}")
+        print("The app list is empty, so the computer tools are off.")
         return
     width = max(len(app["name"]) for app in apps)
     print(f"The computer tools work in these apps, from {source}:")
     print("\n".join(f"  {app['name'].ljust(width)}  {app['bundle_id']}" for app in apps))
 
 
-def check_words(name, words):
-    """Refuse a chat's add unless the user's newest message there asks for exactly this."""
+def ask_the_user(answer):
+    return f"Ask the user in the question dialog, with \"{answer}\" as an answer to pick."
+
+
+def newest_words(words, answer, nothing, only):
+    """The user's newest message in this chat, when the chat has the pass and the words after --words are in it.
+
+    answer is the one the user picks in the question dialog, nothing says what did not happen, and only says
+    which chat may run the command."""
     from hub import user_words
-    ask = f"Ask the user in the question dialog, with \"Add {name}\" as an answer to pick."
-    transcript = user_words.take_pass(ADD_PASS, os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    transcript = user_words.take_pass(WORDS_PASS, os.environ.get("CLAUDE_CODE_SESSION_ID"))
     if transcript is None:
-        raise Refused("Nothing was added. Only the chat that speaks for the user adds an app, and one command adds one "
-                      "app. That chat is the coordinator, or a chat the user types in while no coordinator runs, and "
-                      "never an agent.")
+        raise Refused(f"{nothing.capitalize()}. {only} That chat is the coordinator, or a chat the user types in while "
+                      "no coordinator runs, and never an agent.")
     try:
         newest = " ".join(user_words.user_texts(transcript)[-1:])
     except OSError:
         newest = ""
     if not words.strip() or " ".join(words.split()) not in " ".join(newest.split()):
-        raise Refused(f"The words after --words are not in the user's newest message here, so nothing was added. {ask}")
+        raise Refused(f"The words after --words are not in the user's newest message here, so {nothing}. "
+                      f"{ask_the_user(answer)}")
+    return newest
+
+
+def check_add_words(name, words):
+    """Refuse a chat's add unless the user's newest message there asks for exactly this."""
+    from hub import user_words
+    newest = newest_words(words, f"Add {name}", "nothing was added",
+                          "Only the chat that speaks for the user adds an app, and one command adds one app.")
     if name.lower() not in {request[1].lower() for request in user_words.requests(newest, REQUEST)}:
         raise Refused(f"The user's newest message does not plainly ask to add {name} and nothing else, so nothing was "
-                      f"added. {ask}")
+                      f"added. {ask_the_user(f'Add {name}')}")
+
+
+def check_reset_words(words):
+    """Refuse a chat's reset that gives back apps unless the user's newest message there asks for it."""
+    from hub import user_words
+    newest = newest_words(words, RESET_WORDS, "nothing was changed",
+                          "A reset that gives back apps needs the user's words, and only the chat that speaks for "
+                          "the user has them.")
+    if not user_words.requests(newest, RESET_REQUEST):
+        raise Refused("The user's newest message does not plainly ask to reset the computer apps, so nothing was "
+                      f"changed. {ask_the_user(RESET_WORDS)}")
 
 
 def add_app(name, words):
@@ -149,8 +181,8 @@ def add_app(name, words):
     if app["bundle_id"].lower() in never:
         raise Refused(f"{app['name']} is on hub's never list, so nothing was added. A chat never gets it, also when the "
                       "user asks.")
-    if files.in_tool_call() or not sys.stdin.isatty():
-        check_words(app["name"], words)
+    if from_a_chat():
+        check_add_words(app["name"], words)
     write_list([*apps, app], [log_entry("added", app, words)])
     print(f"Added {app['name']} ({app['bundle_id']}) to the computer apps. A chat's computer tools reach it at their "
           f"next call. To take it back: computer remove \"{app['name']}\"")
@@ -169,10 +201,28 @@ def remove_app(name):
     print(f"Removed {', '.join(app['name'] for app in gone)} from the computer apps. {left}")
 
 
-def reset_list():
+def only_narrows(defaults, current):
+    """Whether putting back the default list gives a chat no app it cannot reach now. A broken list gives back all."""
+    return current is not None and {app["bundle_id"].lower() for app in defaults} <= \
+        {app["bundle_id"].lower() for app in current}
+
+
+def reset_list(words):
     apps = launch.default_apps()
-    write_list(apps, [log_entry("reset")])
+    current, _, _ = launch.app_list(files.state_dir())
+    in_chat = from_a_chat()
+    checked = in_chat and not only_narrows(apps, current)
+    if checked:
+        check_reset_words(words)
+    elif in_chat:
+        from hub import user_words
+        user_words.take_pass(WORDS_PASS, os.environ.get("CLAUDE_CODE_SESSION_ID"))  # an unused pass serves no later call
+    write_list(apps, [log_entry("reset", words=words if checked else None)])
     print(f"The computer apps are hub's default list again: {', '.join(app['name'] for app in apps)}.")
+
+
+def from_a_chat():
+    return files.in_tool_call() or not sys.stdin.isatty()
 
 
 def main(words):
@@ -180,7 +230,9 @@ def main(words):
         if words == ["list"]:
             list_apps()
         elif words == ["reset"]:
-            reset_list()
+            reset_list("")
+        elif words[:2] == ["reset", "--words"] and len(words) == 3:
+            reset_list(words[2])
         elif words[:1] == ["remove"] and len(words) == 2:
             remove_app(words[1])
         elif words[:1] == ["add"] and len(words) == 2:
