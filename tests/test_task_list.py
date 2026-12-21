@@ -935,3 +935,81 @@ def test_a_bad_chat_record_still_lets_a_question_run(tasks_on, record):
         assert result.ran
     with and_("the same chat's next prompt runs through every part without an error"):
         prompt(home, "Go on.", session=SENDER)
+
+
+# A made-up value that stands in for a key typed into a command. It is in no title, no task file and no view.
+TYPED = "made-up-value"
+TYPED_COMMANDS = [
+    ("settings and a quoted flag", f"WATER_KEY={TYPED} ./water-plan.sh --order '{TYPED}'", "water-plan.sh"),
+    ("cd first", f"cd garden && ./water-plan.sh --key {TYPED}", "water-plan.sh"),
+    ("export on a line of its own", f"export WATER_KEY={TYPED}\n./water-plan.sh", "water-plan.sh"),
+    ("a comment line first", f"# water the beds with {TYPED}\n./water-plan.sh", "water-plan.sh"),
+    ("a subshell", f"(cd garden; WATER_KEY={TYPED} bin/water-plan.sh)", "water-plan.sh"),
+    ("a for loop", f"for bed in north south; do WATER_KEY={TYPED} ./water-plan.sh $bed; done", "water-plan.sh"),
+    ("a redirect first", f"2>/dev/null WATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("wrappers and their options", f"sudo -u gardener timeout 30 caffeinate -i -w 4242 nohup env -u HOME "
+                                   f"SEED_KEY={TYPED} /usr/local/bin/seed-order --now &", "seed-order"),
+    ("only settings", f"WATER_KEY={TYPED}", ""),
+    ("an open quote", f'WATER_KEY="{TYPED} ./water-plan.sh', ""),
+]
+
+
+def typed_value_places(home, names):
+    """Each task file and each view of the task list that holds the typed value."""
+    places = []
+    for folder, _dirs, files in os.walk(store(home)):
+        for name in files:
+            with open(os.path.join(folder, name), "rb") as handle:
+                if TYPED.encode() in handle.read():
+                    places.append(os.path.relpath(os.path.join(folder, name), store(home)))
+    views = [("tasks",), ("tasks", "--plain"), ("tasks", "--json"), ("tasks", "--brief"), ("tasks", "done")]
+    views += [("tasks", "show", name) for name in names]
+    places += [" ".join(args) for args in views if TYPED in home.step(*args, check=False).stdout]
+    return places
+
+
+@pytest.mark.parametrize("command, program", [case[1:] for case in TYPED_COMMANDS],
+                         ids=[case[0] for case in TYPED_COMMANDS])
+def test_a_typed_command_never_reaches_the_task_list_which_still_names_the_program(tasks_on, command, program):
+    home = tasks_on
+    with given("a chat starts a background shell and asks to run the same command, both with no description"):
+        send(home, payload(home, "PostToolUse.Bash.background.json", tool_use_id="toolu_lab0101",
+                           tool_input={"command": command, "run_in_background": True},
+                           tool_response={"backgroundTaskId": "bwaterplan1"}))
+        send(home, payload(home, "PermissionRequest.Bash.allowed.json", tool_input={"command": command}))
+    with then("the job is named by its program, or by its key when the command names none"):
+        found = by_key(home)
+        assert found["bwaterplan1"]["title"] == (program or "bwaterplan1")
+    with and_("the prompt says which program asks, or only the tool when the command names none"):
+        (prompt_task,) = [task for task in found.values() if task["kind"] == "question"]
+        assert prompt_task["title"] == (f"Allow Bash: {program}" if program else "Bash")
+    with and_("the typed value is in no task file, and not in the list, the brief or any task shown"):
+        names = [task["title"] for task in found.values()] + list(found)
+        assert typed_value_places(home, names) == []
+
+
+def test_the_recorded_monitor_loop_with_no_description_is_named_by_its_first_program(tasks_on):
+    home = tasks_on
+    with given("the recorded Monitor call, a for loop, sent with no description"):
+        monitor = payload(home, "PostToolUse.Monitor.json")
+        monitor["tool_input"] = {key: value for key, value in monitor["tool_input"].items() if key != "description"}
+        send(home, monitor)
+    with then("the job is named echo, the first program the loop runs, and not by the loop's keyword"):
+        assert by_key(home)["bmxlmw3bp"]["title"] == "echo"
+
+
+@pytest.mark.parametrize("url, what", [
+    (f"https://gardener:{TYPED}@seeds.example.com/orders/{TYPED}/list?token={TYPED}", "Allow WebFetch: seeds.example.com"),
+    (f"no-scheme/{TYPED}", "WebFetch"),
+], ids=["a URL with a password and a token path", "a URL with no host"])
+def test_a_fetch_prompt_names_only_the_host_of_its_url(tasks_on, url, what):
+    home = tasks_on
+    with given("a chat asks to fetch a page, with no description"):
+        ask = payload(home, "PermissionRequest.Bash.allowed.json", tool_name="WebFetch",
+                      tool_input={"url": url, "prompt": "List the seed orders."})
+        send(home, ask)
+    with then("the prompt names the host only, or only the tool when the URL has no host"):
+        (task,) = listed(home)
+        assert task["title"] == what
+    with and_("the password and the token path are in no task file and in no view"):
+        assert typed_value_places(home, [task["title"], task["id"]]) == []

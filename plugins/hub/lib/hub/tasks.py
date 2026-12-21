@@ -46,10 +46,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
 import time
+import urllib.parse
 
 
 def sibling(name):
@@ -185,6 +187,92 @@ def text(value, limit=200):
     return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())[:limit]
 
 
+# A title never holds a typed command, since a key typed into it, as in KEY=value ./job.sh, would show in every
+# chat that runs /hub tasks. It holds only the program's name, or a URL's host.
+SHELL_PUNCTUATION = "();<>|&\n"
+SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Words that open a block or come before a command, such as `do` or `!`. The command after them still counts.
+SHELL_KEYWORDS = {"while", "until", "if", "elif", "then", "do", "else", "fi", "done", "esac", "!", "{", "}"}
+# Commands that only set up the ones after them, or the head of a for or case. Their whole command is skipped.
+SET_UP_COMMANDS = {"cd", "pushd", "popd", "export", "unset", "set", "source", ".", "alias", "for", "select", "case",
+                   "[", "[[", "test", "true", "false", ":"}
+# Commands that run the next one: the options that take a value, and the plain words before that command.
+WRAPPERS = {"sudo": ({"-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-T", "-D"}, 0), "env": ({"-u", "-C", "-P"}, 0),
+            "nohup": (set(), 0), "timeout": ({"-s", "-k"}, 1), "caffeinate": ({"-w", "-t"}, 0),
+            "nice": ({"-n"}, 0), "time": (set(), 0), "exec": ({"-a"}, 0), "command": (set(), 0)}
+
+
+def program_name(command, limit=60):
+    """The base name of the first program a shell command runs: water-plan.sh for
+    `cd garden && WATER_KEY=value ./water-plan.sh`. "" when no word names one, or when the command does not split
+    before that name, as with an open quote, since a guess there could give part of a value. The words are read
+    only up to that name, so a long heredoc after it costs nothing."""
+    if not isinstance(command, str):
+        return ""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION)
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True  # a new line ends a command, as ; does
+    try:
+        return text(next(filter(None, map(first_program, simple_commands(lexer))), ""), limit)
+    except ValueError:
+        return ""
+
+
+def simple_commands(words):
+    """Each word list between ;, &&, |, brackets and new lines, without redirections and their targets."""
+    current, target_next = [], False
+    for word in words:
+        if target_next:
+            target_next = False
+        elif word and set(word) <= set(SHELL_PUNCTUATION) and ("<" in word or ">" in word):
+            target_next = True
+            if current and current[-1].isdigit():
+                current.pop()  # the 2 of 2>/dev/null
+        elif word and set(word) <= set(SHELL_PUNCTUATION):
+            yield current
+            current = []
+        else:
+            current.append(word)
+    yield current
+
+
+def first_program(words):
+    """The base name of the program one simple command runs, past settings, keywords and wrappers, or ""."""
+    index = 0
+    while index < len(words):
+        word, index = words[index], index + 1
+        if SETTING.match(word) or word in SHELL_KEYWORDS:
+            continue
+        if word in SET_UP_COMMANDS:
+            return ""
+        if word in WRAPPERS:
+            index = past_options(words, index, *WRAPPERS[word])
+            continue
+        return word.rstrip("/").rsplit("/", 1)[-1]
+    return ""
+
+
+def past_options(words, index, takes_value, plain_words):
+    """Where the words go on after a wrapper's options and the plain words it takes, such as the 30 of timeout 30."""
+    while index < len(words) and words[index].startswith("-") and words[index] != "--":
+        index += 2 if words[index] in takes_value else 1
+    if index < len(words) and words[index] == "--":
+        index += 1
+    return index + plain_words
+
+
+def host_of(url, limit=120):
+    """The host of a URL, without a user, password, path or query, or ""."""
+    try:
+        return text(urllib.parse.urlsplit(url).hostname or "", limit) if isinstance(url, str) else ""
+    except ValueError:
+        return ""
+
+
+# What a permission prompt asks about, by the first field that names something: never a whole command or URL.
+PROMPT_FIELDS = (("description", text), ("command", program_name), ("file_path", text), ("url", host_of),
+                 ("pattern", text))
+
+
 # The store
 
 
@@ -300,8 +388,7 @@ def on_event(folder, event, hook_input, owner_name=""):
     elif event == "PermissionRequest" and isinstance(tool, str) and tool != "AskUserQuestion":
         key = prompt_key(session, thread, tool, tool_input)
         asked = new_task("question", key, "permission", key, {}, hook_input)
-        what = next((text(tool_input.get(field), 120) for field in ("description", "command", "file_path", "url",
-                                                                   "pattern") if text(tool_input.get(field))), "")
+        what = next(filter(None, (name_of(tool_input.get(field), 120) for field, name_of in PROMPT_FIELDS)), "")
         asked["title"] = TEXTS["permission"].format(tool=text(tool, 60), what=what) if what else text(tool, 60)
         asked["asked"]["tool"], asked["asked"]["input"] = tool, digest(tool_input)
         open_task(store, asked, owner, hook_input)
@@ -513,7 +600,7 @@ def store_exists(store):
 def new_task(kind, task_id, source, key, tool_input, hook_input):
     return {
         "id": task_id, "kind": kind, "state": "running", "outcome": None,
-        "title": text(tool_input.get("description"), 200) or text(tool_input.get("command"), 200) or key,
+        "title": text(tool_input.get("description"), 200) or program_name(tool_input.get("command")) or key,
         "detail": "", "model": None,
         "source": {"type": source, "key": key, "call": text(hook_input.get("tool_use_id"), 100)},
         "owner": {}, "opened_by": hook_input.get("agent_id") or None,
