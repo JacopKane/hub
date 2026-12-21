@@ -23,7 +23,9 @@ was. Anywhere else, or when no tab opens, it resumes in the background. When
 the terminal does not answer in time, the new tab may already hold the chat.
 Resume then starts nothing else, waits for the chat, and says to look at that
 tab if it does not show. For UNSURE_SECONDS after that, another resume of the
-chat starts nothing either, unless the listing shows it. It waits until the
+chat opens no tab, unless the listing shows it, and says when the hold ends.
+The note behind that hold is written before the terminal is asked, so a
+resume stopped while it waits holds back the next one too. It waits until the
 chat listing shows the chat and prints where to send the work.
 A chat that ran in the background before gets no flags there, since Claude Code
 would start a copy with a new session id. Without flags it wakes with the
@@ -236,12 +238,20 @@ def unsure_path(session):
     return files.state_path(os.path.join(sessions.FOLDER, session + ".resume.unsure"))
 
 
-def unsure_lately(session, now):
-    """Whether a resume of this session met a new tab that did not answer, less than UNSURE_SECONDS before now."""
+def tab_held_line(chat, seconds_left):
+    minutes = max(1, -(-int(seconds_left) // 60))
+    return (f"No tab was opened this time, because the new tab for {chat['name']} did not answer a short while ago. "
+            f"Look at that tab, or try again in about {minutes} minute{'' if minutes == 1 else 's'}.")
+
+
+def unsure_seconds_left(session, now):
+    """How long a resume of this session that met a new tab with no answer still holds back the next one, else 0.
+    A missing, broken or future note counts as none."""
     try:
-        return 0 <= now - float(files.read_text(unsure_path(session)) or "nan") < UNSURE_SECONDS
+        left = UNSURE_SECONDS - (now - float(files.read_text(unsure_path(session)) or "nan"))
     except (OSError, ValueError):
-        return False
+        return 0
+    return left if 0 < left <= UNSURE_SECONDS else 0
 
 
 def forget_unsure(session):
@@ -255,12 +265,17 @@ def launched(chat, tab_flags, flags, restart):
     """Start the chat next to the caller with tab_flags, else in the background with flags. Returns (why not, the
     copy's short id, the flags it got, whether the new tab gave no answer in time). The first two are None when there
     is none. A tab is left out when its line is not safe to type (can_be_typed). A tab that gave no answer may hold
-    the chat, so nothing starts in the background then."""
+    the chat, so nothing starts in the background then, and its note stays to hold back the next resume."""
     location = caller_location()
     row = {"kind": "interactive", "session": chat["session"], "name": chat["name"], "flags": tab_flags,
            "cwd": chat["cwd"]}
     line = sessions.resume_command(row)
-    opened = terminal.open_tab_result(location, line) if location and can_be_typed(line, tab_flags, restart) else None
+    tab = bool(location) and can_be_typed(line, tab_flags, restart)
+    if tab:  # written before the terminal is asked, so a resume stopped while it waits still holds back the next one
+        files.write_text(unsure_path(chat["session"]), str(clock.epoch()))
+    opened = terminal.open_tab_result(location, line) if tab else None
+    if tab and opened != "unsure":
+        forget_unsure(chat["session"])
     if opened in ("typed", "unsure"):
         return None, None, tab_flags, opened == "unsure"
     try:
@@ -328,8 +343,9 @@ def brought_back(chat):
         if live.get("copy"):  # the schedule reads this session too (schedule.worker_result)
             print(f"It runs with the session {live['session']}.")
         return 0
-    if unsure_lately(chat["session"], clock.epoch()):
-        return refused(tab_unsure_line(chat))
+    held = unsure_seconds_left(chat["session"], clock.epoch())
+    if held:
+        return refused(tab_held_line(chat, held))
     ended = next((row for row in rows if isinstance(row, dict) and row.get("sessionId") == chat["session"]
                   and row.get("kind") == "background"), None)
     tab_flags, background_flags, lost = resume_flags(chat, ended, restart)
@@ -337,8 +353,6 @@ def brought_back(chat):
     if problem:
         print(problem, file=sys.stderr)
         return 1
-    if unsure:  # kept past this call, since the lock ends with it and the chat may show later
-        files.write_text(unsure_path(chat["session"]), str(clock.epoch()))
     end = time.monotonic() + wait_seconds()  # stands still while the machine sleeps
     while True:
         live = running_chat(chat, sessions.listing(max_age=0), copy)
