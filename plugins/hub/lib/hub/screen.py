@@ -286,9 +286,11 @@ def board_zones(flags, all_flags=None):
 
 
 def row(node, record):
+    """A flag's row. Only a part that owns MCP servers has the key servers, so other rows stay as the mod knows them."""
     part = node.part
     name = node.id if node.parent is None else node.id[len(part.id) + 1:]
-    return {"id": node.id, "name": name, "depth": node.id.count("."), "does": node.does,
+    servers = {"servers": list(node.servers)} if node.servers else {}
+    return {**servers, "id": node.id, "name": name, "depth": node.id.count("."), "does": node.does,
             "value": record["set"], "effective": record["value"], "runs": record["runs"],
             "by": record["by"], "scope": record["scope"], "relevant": record["relevant"],
             "hidden_because": record["hidden_because"], "cost": node.data.get("cost", ""),

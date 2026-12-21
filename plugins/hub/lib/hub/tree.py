@@ -34,7 +34,9 @@ NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "ne
                "relevant_if", "signals", "cost", "text", "text_from_option", "privacy", "range",
                "stage", "off_because", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "handlers", "requires",
-                             "keeps_on_uninstall", "commands", "when_switched"}
+                             "keeps_on_uninstall", "commands", "when_switched", "servers"}
+# The file beside the parts folder where the plugin names its MCP servers. Claude Code starts each one in every chat.
+MCP_FILE = ".mcp.json"
 WHEN_SWITCHED_FIELDS = {"script", "on", "off"}
 # The step's own verbs. A part command may not take one of these names.
 CORE_VERBS = {"show", "screen", "on", "off", "set", "pin", "no", "undo", "apply", "doctor", "update",
@@ -66,6 +68,7 @@ class Node:
         self.children = []
         self.family = data.get("family", parent.family if parent else "")
         self.handlers = data.get("handlers", {}) if not parent else {}
+        self.servers = data.get("servers", []) if not parent else []
         own = data.get("runs_in")
         self.runs_in = own if own is not None else (parent.runs_in if parent else list(TOOLS))
         inherited = "guard" if parent is not None and parent.privacy == "guard" else "none"
@@ -99,6 +102,7 @@ class Node:
 class Tree:
     def __init__(self, parts):
         self.parts = parts
+        self.servers = {}  # {server name: the id of the part that owns it}, which load fills in
         self.nodes = {}
         for part in parts:
             for node in part.walk():
@@ -297,9 +301,66 @@ def load(parts_dir):
                 problems.append(f"{part.source}: {part.id}: the command {name!r} is also named by {owners[name]}")
             owners.setdefault(name, part.id)
     _check_when_switched(parts, problems, parts_dir)
+    tree.servers = _check_servers(parts, problems, os.path.dirname(parts_dir))
     if problems:
         raise TreeError(problems)
     return tree
+
+
+def plugin_servers(plugin_root, problems):
+    """The server names in the plugin's .mcp.json, [] when it has no such file, or None when the file is broken.
+
+    Claude Code also starts servers that plugin.json names under mcpServers, which no part could own, so that key
+    is a problem.
+    """
+    manifest = os.path.join(".claude-plugin", "plugin.json")
+    try:
+        with open(os.path.join(plugin_root, manifest), encoding="utf-8") as handle:
+            manifest_data = json.load(handle)
+    except (OSError, ValueError):
+        manifest_data = {}
+    if isinstance(manifest_data, dict) and "mcpServers" in manifest_data:
+        problems.append(f"{manifest}: it names MCP servers. Put them in {MCP_FILE}, where a part owns each one.")
+    path = os.path.join(plugin_root, MCP_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except ValueError as error:
+        problems.append(f"{MCP_FILE}: not valid JSON ({error})")
+        return None
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        problems.append(f"{MCP_FILE}: it needs an mcpServers map of server names")
+        return None
+    return sorted(servers)
+
+
+def _names_each_once(named):
+    return isinstance(named, list) and all(isinstance(name, str) and name for name in named) \
+        and len(set(named)) == len(named)
+
+
+def _check_servers(parts, problems, plugin_root):
+    """Each server in the plugin's .mcp.json has exactly one part that names it. Returns {server: part id}."""
+    started = plugin_servers(plugin_root, problems)
+    owners = {}
+    for part in parts:
+        named = part.data.get("servers", [])
+        if not _names_each_once(named):
+            problems.append(f"{part.source}: {part.id}: servers must be a list of server names, each named once")
+            continue
+        for server in named:
+            if server in owners:
+                problems.append(f"{part.source}: {part.id}: the server {server!r} is also named by {owners[server]}")
+                continue
+            owners[server] = part.id
+            if started is not None and server not in started:
+                problems.append(f"{part.source}: {part.id}: servers names {server!r}, which {MCP_FILE} does not have")
+    problems.extend(f"{MCP_FILE}: the server {server!r} has no part. Name it in the servers of one part."
+                    for server in started or [] if server not in owners)
+    return owners
 
 
 def _check_when_switched(parts, problems, parts_dir):

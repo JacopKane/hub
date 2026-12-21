@@ -93,13 +93,44 @@ def repo_facts(cwd):
     return repo, facts
 
 
-def mcp_servers(home):
+def claude_config(path):
+    """Claude Code's own ~/.claude.json as a dict, or {} when it is missing or broken, which hub leaves as it is."""
     try:
-        data = files.read_json(os.path.join(home, ".claude.json"), {})
-    except (OSError, ValueError):
-        return []  # Claude Code's own file, so hub leaves a broken one as it is
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
+        data = files.read_json(path, {})
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested too deep for the JSON reader
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def mcp_servers(home):
+    servers = claude_config(os.path.join(home, ".claude.json")).get("mcpServers")
     return sorted(servers) if isinstance(servers, dict) else []
+
+
+# A command or argument that starts cua-driver: the program by its path, its app or its bundle id, or an npx package.
+CUA_DRIVER = re.compile(r"(?:^|/)cua-driver(?:@[^/]*)?$|CuaDriver\.app|com\.trycua\.driver")
+
+
+def starts_cua_driver(server):
+    """Whether a server entry runs cua-driver, by its command or one of its arguments."""
+    if not isinstance(server, dict):
+        return False
+    args = server.get("args")
+    words = [server.get("command")] + (args if isinstance(args, list) else [])
+    return any(isinstance(word, str) and CUA_DRIVER.search(word) for word in words)
+
+
+def cua_driver_by_hand(path):
+    """[(server name, project folder or None)] for each cua-driver server the user added in ~/.claude.json.
+
+    Only names and folders leave here, never the rest of the file, because it holds account data.
+    """
+    data = claude_config(path)
+    projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}
+    scopes = [(None, data.get("mcpServers"))] + [(folder, entry.get("mcpServers"))
+                                                 for folder, entry in sorted(projects.items()) if isinstance(entry, dict)]
+    return [(name, folder) for folder, servers in scopes if isinstance(servers, dict)
+            for name, server in sorted(servers.items()) if starts_cua_driver(server)]
 
 
 def own_agents(home):
