@@ -525,10 +525,11 @@ def applied(shown, before, after):
 
 
 def counts(found):
-    """{"ended", "started", "got_free"}: how many steps ended, started and got free. New waits are not counted."""
+    """{"ended", "started", "got_free", "got_waits"}: how many steps ended, started, got free and got a new wait."""
     kinds = [kind for kind, _, _ in found]
     return {"ended": kinds.count("done") + kinds.count("dropped"), "started": kinds.count("running"),
-            "got_free": kinds.count("can_start") + kinds.count("your_turn")}
+            "got_free": kinds.count("can_start") + kinds.count("your_turn"),
+            "got_waits": len({key for kind, key, _ in found if kind == "waits"})}
 
 
 def count_line(found):

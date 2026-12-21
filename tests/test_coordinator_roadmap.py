@@ -559,6 +559,47 @@ def test_each_step_that_needs_a_check_reaches_the_coordinator_once_with_what_to_
         assert home.errors() == ""
 
 
+def test_a_check_that_reached_the_coordinator_reaches_it_again_after_a_compaction(home, chats):
+    with given("GARDEN drops the water plan that the seed order waits for, and the check reaches LOBBY once"):
+        lobby, garden = start(home, chats, "GARDEN")
+        task(home, garden, "now", "water plan")
+        task(home, garden, "add", "seed order", "--after", "GARDEN: water plan")
+        typed(chats, "status")
+        task(home, garden, "drop", "water plan")
+        assert check_of(typed(chats, "status")) == "GARDEN: seed order (an earlier step was dropped, check it)."
+        assert CHECK not in typed(chats, "and now?")
+    with when("LOBBY is compacted, and the user types"):
+        chats.send("LOBBY", "SessionStart", source="compact")
+        after = typed(chats, "where were we?")
+    with then("the compacted chat hears the check again, since it no longer has the earlier line"):
+        assert check_of(after) == "GARDEN: seed order (an earlier step was dropped, check it).", after
+    with and_("the prompt after that does not"):
+        assert CHECK not in typed(chats, "go on")
+    with when("a topic chat starts"):
+        chats.start("SHED", title="SHED")
+    with then("the coordinator does not hear the check again"):
+        assert CHECK not in typed(chats, "status") and home.errors() == ""
+
+
+def test_back_after_being_away_with_only_new_waits_the_count_line_names_them(home, chats):
+    with given("GARDEN runs the water plan, the seed order waits for it, and the user has seen it"):
+        lobby, garden = start(home, chats, "GARDEN")
+        task(home, garden, "now", "water plan")
+        task(home, garden, "add", "seed order", "--after", "GARDEN: water plan")
+        typed(chats, "status")
+    with when("the user is gone for three hours, and the only change is a new step that waits for the seed order"):
+        at(home, T + 3 * HOUR)
+        task(home, garden, "add", "seed tray", "--after", "GARDEN: seed order")
+        back = typed(chats, "I'm back")
+    with then("one count line names the new wait"):
+        assert count_of(back) == ('While you were away, 1 step got a new wait. '
+                                  'Say "show the map" for all steps.'), back
+        assert NEWS not in back
+    with and_("the next prompt carries neither line, and hub logs no error"):
+        again = typed(chats, "and now?")
+        assert COUNT not in again and NEWS not in again and home.errors() == "", again
+
+
 def test_a_saved_choice_of_a_look_changes_nothing_and_shows_nowhere(home, chats):
     with given("a roadmap, and settings where an earlier hub saved both looks, with the change in the history"):
         lobby, shop, guide = example(home, chats)

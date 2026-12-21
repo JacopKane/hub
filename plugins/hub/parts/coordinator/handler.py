@@ -76,7 +76,8 @@
   after the user was away. The reply puts them under its answer. The
   coordinator's own board task calls are taken in silently, from a snapshot
   before and after each call. A step that got free is named once, a step
-  that needs a check is sent once, and a chat that ended over 30 minutes ago
+  that needs a check is sent once, and again after the coordinator starts
+  again or is compacted, and a chat that ended over 30 minutes ago
   with steps on the roadmap gets a cleanup line until a dialog names it.
   That state is kept in coordinator_roadmap.json. A free question is left to
   the lines about waiting rows. The waits are worked out in lib/hub/roadmap.py. An error in
@@ -1148,6 +1149,15 @@ def roadmap_check(ledgers, answer, at):
         answer.add_context(part_text("roadmap_check.md", steps=roadmap.check_line(ledgers, fresh)))
 
 
+def forget_checks():
+    """Drop the checks already told, so a coordinator that starts again or was compacted hears each one again."""
+    with files.locked(ROADMAP_LOCK):
+        last = roadmap_state()
+        if "checked" in last:
+            rest = {key: value for key, value in last.items() if key != "checked"}
+            board.write(files.state_path(ROADMAP_STATE), rest)
+
+
 def roadmap_runs_here(hook_input, flags):
     return bool(flags.runs(ROADMAP) and (sessions.record(hook_input.get("session_id")) or {}).get("coordinator"))
 
@@ -1533,6 +1543,8 @@ def handle(event, hook_input, flags, answer):
         start_nudge(event, hook_input, flags, answer, data)
         if event == "SessionStart" and coordinator:
             forget_sweep()
+            if flags.runs(ROADMAP):
+                logged(ROADMAP, forget_checks)
             schedule_start_line(flags, answer)
         if event == "UserPromptSubmit" and coordinator:
             answer_match(hook_input, flags, answer)

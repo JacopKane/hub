@@ -35,6 +35,7 @@ count_more={count} {did}
 ended=ended
 started=started
 got_free=got free
+got_waits=got a new wait
 list_and=and
 no_steps=none
 steps_one=1 step
