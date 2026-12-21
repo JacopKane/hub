@@ -408,6 +408,12 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_lists_each_waitin
         assert home.errors() == "" and DASH not in broken + first
 
 
+def dialog(chats, question):
+    """A question dialog in LOBBY that the user answered."""
+    chats.send("LOBBY", "PostToolUse", "AskUserQuestion", {"questions": [{"question": question}]},
+               tool_response={"answers": {question: "go on"}})
+
+
 def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_and_one_that_holds_nothing_may_wait(
         home, chats):
     with given("LOBBY is the coordinator, and WEB and DOCS run"):
@@ -438,12 +444,14 @@ def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_a
         listed = first.split("The rows are ")[1].split(". Their names")[0]
         assert '"font choice" from WEB' in listed
         assert "holds up" not in listed and "unfollow ok" not in listed
-    with when("the user types again, and then WEB gives a new step a row after the question that held up nothing"):
+    with when("a dialog asks the first row, the user types again, and WEB gives a new step a row after the other"):
+        dialog(chats, "May I unfollow? (unfollow ok)")
         again = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
         in_chat(home, web, "board", "task", "add", "set the font", "--after", "YOU: font choice")
         held_later = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
+        dialog(chats, "Which font choice?")
         after_that = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
-    with then("no row shows again until the second one holds up work, then it is named for a dialog once, with that step"):
+    with then("no row shows again until the second one holds up work, then it is named for a dialog until one asks it"):
         assert not any(line in again + after_that for line in ("New rows wait on the user", "Open a question dialog now"))
         assert "Open a question dialog now" in held_later and "New rows wait on the user" not in held_later
         assert '"font choice" from WEB' in held_later and 'and it holds up WEB "set the font"' in held_later
