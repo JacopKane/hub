@@ -235,6 +235,18 @@ def today():
     return datetime.date.fromtimestamp(clock.epoch())  # in the system's time zone
 
 
+def lesson_section(ledger_text, section):
+    """The heading a lesson goes under: the section as given, or the one heading `ledger lessons` prints that way,
+    since the printed form drops hidden characters and runs of spaces, turns " into ' and cuts long titles."""
+    titles = [title for title, _ in lessons.sections(ledger_text)[1:]]
+    printed = sorted({title for title in titles if lessons.printed(title) == section})
+    if section in titles or not printed:
+        return section
+    if len(printed) > 1:
+        raise Refused(text("lesson_two_sections", section=section))
+    return printed[0]
+
+
 def learned(arguments, path):
     section, name, home = arguments.section.strip(), arguments.name.strip(), files.home()
     proofs = [proof for proof in arguments.proof if board.clean(proof)]
@@ -252,15 +264,16 @@ def learned(arguments, path):
     line = lessons.learned_line(on_day, name, shown, arguments.rule, arguments.when, proofs)
     if not reads_back(line, home):
         raise Refused(text("lesson_unstored", file=rules))
-    replaced = []
+    replaced, heading = [], [section]
 
     def change(ledger_text):
-        replaced[:] = lessons.lesson_lines(ledger_text, section, name)
-        return added(lessons.without(ledger_text, section, name), section, None, line)
+        heading[:] = [lesson_section(ledger_text, section)]
+        replaced[:] = lessons.lesson_lines(ledger_text, heading[0], name)
+        return added(lessons.without(ledger_text, heading[0], name), heading[0], None, line)
 
     write(path, change, may_create(path))
     day_of_check = on_day + datetime.timedelta(days=lessons.LESSON_DAYS)
-    said = text("learned", name=name, section=section, path=path, day=day_of_check.isoformat())
+    said = text("learned", name=name, section=heading[0], path=path, day=day_of_check.isoformat())
     gone = [board.clean(old, None) for old in replaced]
     return "\n".join([said + " " + text("learned_again"), *gone]) if gone else said
 

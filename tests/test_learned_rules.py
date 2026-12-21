@@ -323,6 +323,42 @@ def test_the_ledger_is_data_so_stored_words_are_quoted_and_cut_and_a_broken_entr
         assert not home.errors()
 
 
+def test_keep_with_the_printed_section_finds_a_heading_that_prints_differently_and_two_such_headings_are_refused(
+        home):
+    garden = "\U0001F469\u200d\U0001F33E GARDEN"  # a woman farmer: two emoji joined by a zero-width joiner
+    with given("hub as it ships, and a ledger whose section heading holds an emoji with a zero-width joiner, where "
+               "water-plan was recorded on 20 December and corrected again on 12 January"):
+        home.install()
+        rules_file(home)
+        ledger = ledger_file(home, ["# Ledger", "", f"## {garden}", "- 2026-12-18 the pump runs at six.", ""])
+        at(home, "2026-12-20")
+        learned(home, ledger, "water-plan", section=garden)
+        at(home, "2027-01-12")
+        append(home, ledger, "Correction again 2027-01-12 [water-plan] the plan left out the bed", section=garden)
+    with when("the user picks keep, and the lesson is recorded again with the section as `ledger lessons` printed it"):
+        printed = re.search(r'^water-plan in "([^"]*)": no effect\.', lessons(home, ledger), re.MULTILINE).group(1)
+        kept = learned(home, ledger, "water-plan", section=printed).stdout
+    with then("the printed section lost the joiner, yet the lesson starts again once under its own heading"):
+        assert printed == "\U0001F469\U0001F33E GARDEN"
+        assert f"Recorded the lesson water-plan in {garden} of" in kept
+        stored = read(ledger).splitlines()
+        assert [line for line in stored if line.startswith("## ")] == [f"## {garden}"]
+        assert [line for line in stored if "[water-plan]" in line] == [
+            '- Learned 2027-01-12 [water-plan] file "~/.claude/rules/garden.md" rule "Say which bed comes first" '
+            'when "a watering job starts" proof "say which bed first"']
+        assert NOTHING in lessons(home, ledger)
+    with when("a second heading prints the same way, and the lesson is kept again with the printed section"):
+        with open(ledger, "a", encoding="utf-8") as handle:
+            handle.write("\n## \U0001F469\u200d\u200d\U0001F33E GARDEN\n- 2027-01-12 the hose hangs by the shed.\n")
+        before = read(ledger)
+        twice = learned(home, ledger, "water-plan", section=printed, check=False)
+    with then("it is refused, since hub cannot tell which heading is meant, and the ledger stays the same"):
+        assert twice.returncode == 1
+        assert f'More than one section heading in the ledger reads as "{printed}"' in twice.stderr
+        assert read(ledger) == before
+        assert not home.errors()
+
+
 def test_recording_again_replaces_the_lesson_bad_calls_write_nothing_and_two_at_once_keep_both(home, monkeypatch):
     monkeypatch.setitem(SESSIONS, "GARDEN", GARDEN_SESSION)
     with given("hub as it ships, with water-plan and seed-order recorded and water-plan corrected again"):

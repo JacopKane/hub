@@ -33,9 +33,14 @@ def day(text):
         return None
 
 
-def quoted(value, chars=VALUE_CHARS):
+def printed(value):
+    """A stored value as `ledger lessons` prints it inside quotes."""
     from hub import board
-    return '"' + board.in_quotes(board.clean(value, chars)) + '"'
+    return board.in_quotes(board.clean(value, VALUE_CHARS))
+
+
+def quoted(value):
+    return '"' + printed(value) + '"'
 
 
 def first_words(rule):
@@ -152,10 +157,8 @@ def plural(count, one, many):
 
 def block(section, lesson, kind, count, texts):
     """The section is named in the first line, so a keep from another chat records the lesson in the same section."""
-    from hub import board
     name, since, when = lesson.group(2), lesson.group(1), lesson.group(5)
-    file, rule, section = (board.in_quotes(board.clean(value, VALUE_CHARS))
-                           for value in (lesson.group(3), lesson.group(4), section))
+    file, rule, section = map(printed, (lesson.group(3), lesson.group(4), section))
     proofs = ", ".join(quoted(proof) for proof in re.findall(r'"([^"]*)"', lesson.group(6)))
     first = {"gone": lambda: texts("lesson_gone", name=name, section=section, file=file),
              "hurt": lambda: texts("lesson_hurt", name=name, section=section, date=since,
@@ -163,8 +166,7 @@ def block(section, lesson, kind, count, texts):
              "no effect": lambda: texts("lesson_no_effect", name=name, section=section, date=since,
                                         corrections=plural(count, "more correction", "more corrections")),
              "unclear": lambda: texts("lesson_unclear", name=name, section=section, days=count)}[kind]()
-    where = texts("lesson_rule", rule=rule, file=file, when=board.in_quotes(board.clean(when, VALUE_CHARS)),
-                  proofs=proofs)
+    where = texts("lesson_rule", rule=rule, file=file, when=printed(when), proofs=proofs)
     last = {"hurt": "lesson_ask_hurt", "no effect": "lesson_ask"}.get(kind, "lesson_tell")
     return "\n".join((first, where, texts(last)))
 
