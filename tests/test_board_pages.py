@@ -236,10 +236,10 @@ def test_the_doctor_counts_the_pages_and_says_when_the_row_last_had_no_room(home
     with when("the mod notes that the row had no room, and three hours pass"):
         in_chat(home, found["GARDEN"], T, "board", "page", "no-room")
         home.env["HUB_NOW"] = str(T + 3 * 3600)
-    with then("the doctor names the status line as the cause, three hours ago"):
+    with then("the doctor says so, three hours ago, and how to make room"):
         text = home.step("doctor", check=False).stdout
-        assert ("note: chat_board: the pages row last had no room under the prompt 3h ago, because your status line "
-                "took every row Claude Code gives it. A shorter status line makes room for it.") in text
+        assert ("note: chat_board: the pages row last had no room under the prompt 3h ago. A shorter status line or a "
+                "taller window makes room for it.") in text
     with when("the no-room file is broken"):
         home.write_json(os.path.join(home.state, "board", "pages-no-room.json"), {"at": "soon"})
     with then("the doctor leaves the line out and still runs"):
@@ -258,3 +258,35 @@ def test_a_title_is_one_line_cut_to_forty_cells_and_a_page_with_no_title_shows_i
         titles = [page["title"] for page in screen_in(home, found["GARDEN"], T + 2)["board"]["pages"]]
         assert titles == ["000000000", "Water plan for the whole garden, every …"]
         assert not re.search(r"\s{2,}|\n", titles[1])
+
+
+def test_a_page_keeps_its_slug_and_a_delete_by_slug_drops_it_while_a_bad_slug_is_refused(home, chats):
+    water_slug = "00000000-0000-0000-0000-000000000001"
+    seed_slug = "00000000-0000-0000-0000-000000000002"
+    with given("the chat board runs, and LOBBY and GARDEN are open"):
+        board_on(home)
+        found = start(chats, "LOBBY", "GARDEN")
+    with when("GARDEN publishes the water plan with its slug, then the seed order with another, and edits the water "
+              "plan with no slug and no title"):
+        in_chat(home, found["GARDEN"], T, "board", "page", "add", WATER, "--slug", water_slug, "Water plan")
+        in_chat(home, found["GARDEN"], T + 1, "board", "page", "add", SEED, "--slug", seed_slug, "Seed order")
+        in_chat(home, found["GARDEN"], T + 2, "board", "page", "add", WATER)
+    with then("the water plan keeps its slug and its title, and LOBBY's screen shows no slug"):
+        with open(os.path.join(pages_folder(home), "00000000.json"), encoding="utf-8") as handle:
+            assert json.load(handle)["slug"] == water_slug
+        pages = screen_in(home, found["LOBBY"], T + 3)["board"]["pages"]
+        assert shown(pages) == [(WATER, "Water plan", "GARDEN"), (SEED, "Seed order", "GARDEN")]
+        assert not [page for page in pages if "slug" in page]
+    with when("GARDEN deletes the water plan by its slug, which names no address"):
+        in_chat(home, found["GARDEN"], T + 4, "board", "page", "drop", "--slug", water_slug)
+    with then("only the seed order is left on LOBBY's screen"):
+        assert shown(screen_in(home, found["LOBBY"], T + 5)["board"]["pages"]) == [(SEED, "Seed order", "GARDEN")]
+    for rule, slug in {"a title": "water plan", "an address": WATER, "a short id": "00000000",
+                       "an escape": "00000000-0000-0000-0000-00000000000\x1b"}.items():
+        with when(f"GARDEN adds and drops a page with a slug that is {rule}"):
+            added = run_in(home, found["GARDEN"], T + 6, "board", "page", "add", WATER, "--slug", slug, "Water plan")
+            dropped = run_in(home, found["GARDEN"], T + 6, "board", "page", "drop", "--slug", slug)
+        with then("the step refuses both without echoing the slug, and the board is unchanged"):
+            for code, out, err in (added, dropped):
+                assert code == 1 and "is not a page slug" in err and slug not in out + err, rule
+            assert sorted(os.listdir(pages_folder(home))) == ["000000000.json"], rule

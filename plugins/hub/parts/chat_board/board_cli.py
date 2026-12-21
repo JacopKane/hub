@@ -15,8 +15,8 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task defer <name> --until "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" [--chat <name>]
     board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
     board task list [--json] [--session <id> | --chat <name>]
-    board page add <claude.ai page address> [<title>]
-    board page drop <claude.ai page address>
+    board page add <claude.ai page address> [--slug <slug>] [<title>]
+    board page drop <claude.ai page address> | --slug <slug>
     board page no-room
 
 A row is work (now, add), later (never on the band) or needs you (ask), a
@@ -38,14 +38,17 @@ chat by its id instead, and --chat by its name on the board.
 
 hub's mod runs `board page` as a child of the chat that published, changed or
 deleted a claude.ai page. add keeps the page for two days with its title and
-its chat. With no title it keeps the title it had, else shows the page id.
-drop removes it, and no-room notes that the row under the prompt had no room.
+its chat, and its slug when --slug gives one. With no title or slug it keeps
+the ones it had, and a page with no title shows its id. drop removes it, by
+its address or by its slug, and no-room notes that the row under the prompt
+had no room.
 """
 import argparse
 import contextlib
 import copy
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -73,7 +76,11 @@ LEDGER_BUSY = "The task list did not change, because another step was still writ
 TASKS_OFF = "The task list is off. The user can turn it on by saying \"turn on chat_board.tasks\"."
 PAGES_OFF = "The board keeps no pages, so nothing changed. The user can turn it on by saying \"turn on chat_board.pages\"."
 NOT_A_PAGE = "board page did not change, because this is not a claude.ai page address."
-PAGE_USAGE = "usage: board page add <claude.ai page address> [<title>], board page drop <address> or board page no-room"
+NOT_A_SLUG = "board page did not change, because this is not a page slug."
+PAGE_USAGE = ("usage: board page add <claude.ai page address> [--slug <slug>] [<title>], "
+              "board page drop <address>, board page drop --slug <slug> or board page no-room")
+# A page slug, as the claude-artifacts tools name a page.
+PAGE_SLUG = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing changed. /hub board lists the chats."
 HEADER_LONG = ('hub did not add the waiting row "{name}", because its --header is longer than '
                f"{needs_you.HEADER_CHARS} characters. Use a shorter header or leave it out.")
@@ -485,10 +492,21 @@ def prune_pages(at):
                 os.unlink(files.state_path(os.path.join(board.PAGES, page + ".json")))
 
 
+def drop_by_slug(slug):
+    """Remove every page whose record holds this slug."""
+    for page, record in board.read_folder(board.PAGES):
+        if record.get("slug") == slug:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(files.state_path(os.path.join(board.PAGES, page + ".json")))
+
+
 def page_command(args):
     verb = args[0] if args else None
+    by_slug = verb == "drop" and args[1:2] == ["--slug"]
+    slug_given = verb == "add" and args[2:3] == ["--slug"]
     if verb not in ("add", "drop", "no-room") or (verb == "no-room" and len(args) != 1) or \
-            (verb == "drop" and len(args) != 2) or (verb == "add" and len(args) < 2):
+            (verb == "drop" and len(args) != (3 if by_slug else 2)) or (verb == "add" and len(args) < 2) or \
+            (slug_given and len(args) < 4):
         print(PAGE_USAGE, file=sys.stderr)
         return 2
     if not runs(f"{PART}.pages"):
@@ -497,6 +515,13 @@ def page_command(args):
     at = board.now()
     if verb == "no-room":
         board.write(files.state_path(board.NO_ROOM), {"at": at})
+        return 0
+    slug = args[2] if by_slug else args[3] if slug_given else None
+    if slug is not None and not PAGE_SLUG.fullmatch(slug):
+        print(NOT_A_SLUG, file=sys.stderr)  # never the slug itself, which may hold anything
+        return 1
+    if by_slug:
+        drop_by_slug(slug)
         return 0
     page = board.page_address(args[1])
     if page is None:
@@ -507,13 +532,19 @@ def page_command(args):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
         return 0
-    title = board.clean(" ".join(args[2:]), cell_limit=board.NAME_CELLS)
+    kept = board.read(path)
+    kept = kept if isinstance(kept, dict) else {}
+    title = board.clean(" ".join(args[4:] if slug_given else args[2:]), cell_limit=board.NAME_CELLS)
     if not title:
-        kept = board.read(path)
-        title = board.clean(kept.get("title"), cell_limit=board.NAME_CELLS) if isinstance(kept, dict) else ""
+        title = board.clean(kept.get("title"), cell_limit=board.NAME_CELLS)
+    if slug is None and isinstance(kept.get("slug"), str) and PAGE_SLUG.fullmatch(kept["slug"]):
+        slug = kept["slug"]
     own = board.own_session()
     chat = board.clean(board.chat_name(own), cell_limit=board.NAME_CELLS) if own else UNKNOWN_CHAT
-    board.write(path, {"url": args[1], "title": title, "chat": chat, "at": at})
+    record = {"url": args[1], "title": title, "chat": chat, "at": at}
+    if slug is not None:
+        record["slug"] = slug
+    board.write(path, record)
     prune_pages(at)
     return 0
 

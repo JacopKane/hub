@@ -61,9 +61,9 @@ def test_the_pages_row_texts_tell_where_the_row_sits_why_it_can_be_missing_and_h
         assert set(VALUE.findall(note)) == {"when"}
     with when("the logic fills it for a row that had no room three hours ago"):
         line = note.strip().format(when="3h")
-    with then("it names the status line as the cause and says how to make room, with no private path or em dash"):
-        assert line == ("the pages row last had no room under the prompt 3h ago, because your status line took every row "
-                        "Claude Code gives it. A shorter status line makes room for it.")
+    with then("it names no single cause and says how to make room, with no private path or em dash"):
+        assert line == ("the pages row last had no room under the prompt 3h ago. A shorter status line or a taller window "
+                        "makes room for it.")
         assert not PRIVATE_PATH.search(line) and DASH not in line
     with given("the README"):
         readme = read(os.path.join(REPO, "README.md"))
