@@ -2,9 +2,8 @@ hub needs the user's answer before {path} is written. It holds {zone} content, a
 
 Ask the user this one question with the question tool, word for word:
 
-{name} would go where others can read it, because its folder {reach}. Where should it go?
+{name} would go where others can read it, because its folder {reach}. To share it later, write it there yourself. Where should it go?
 - **Keep it local (Recommended)**. Writes it to {instead}, which stays on this machine.
-- **Share it**. Keeps it in {folder}. To allow that, type "share {folder}" yourself. hub then shows what its leak check finds, and remembers your answer for that folder.
 - **Skip**. Writes nothing.
 
-If the user picks Share it, write nothing yet. Wait for their own "share {folder}" message.
+Never write to {path}. If the user keeps it local, write the rule to {instead}, and add one line for it to MEMORY.md in the same folder.

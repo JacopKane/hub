@@ -1,6 +1,6 @@
 ---
 name: hub-learn
-description: Turn a correction or a new preference from the user into one lasting instruction in the right place (a rules file, a hook, a skill, an agent file or the project memory folder), so they never have to say it twice, then apply it to the work in hand. Use it when the user says "remember this", "instruct yourself", "update your instructions", "add this to your instructions", "so this never happens again", or corrects the same mistake a second time. It checks who can read a file before it writes there.
+description: Turns a correction or a new preference into one lasting rule in the right file, so the user never says it twice, and applies it now. Use it when the user says "remember this", "update your instructions" or "so this never happens again", or corrects the same mistake a second time.
 argument-hint: "[the rule, in the user's words]"
 ---
 
@@ -10,9 +10,11 @@ This skill makes a correction stick, so the user never has to say it twice. A co
 
 Read `references/batch.md` when several learnings are collected at once, for example from threads, past chats or a review.
 
+First look in your skill listing for another skill whose description says it turns corrections into lasting rules. Judge by the description, not by the name, and skip hub-learn itself. If one fits, call it with the Skill tool, give it the user's words, and follow it instead of the steps below.
+
 ## Steps
 
-1. **Pin the rule.** Quote the user's exact words with the date, and name the incident in one line. Then write the general rule behind it, not the one case. "A reviewer who knows the code outranks an automated review" holds for every reviewer. "Trust this one reviewer over the bot" holds for one.
+1. **Pin the rule.** Quote the user's exact words with the date, and name the incident in one line. Then write the general rule behind it, not the one case. "A reviewer who knows the code outranks an automated review" holds for every reviewer. "Trust this one reviewer over the bot" holds for one. If the user did not say "remember this" or similar words, show the rule and its file, and ask with the question tool before you write.
 
 2. **Pick the mechanism before writing.** Take the first that fits.
 <!-- hub:section learn.instructions.hooks -->
@@ -39,10 +41,9 @@ Read `references/batch.md` when several learnings are collected at once, for exa
 4. **Search before writing.** Search the user's CLAUDE.md, rules files and memory folder for the topic and its synonyms. If a rule already exists, sharpen it instead of adding a second one, so there is one source of truth. If the miss happened even though the rule existed, add a concrete check that would have caught it, for example "before sending, scan the draft for bare ticket ids".
 
 5. **Check who can read the file.** A rule is sync content. It may follow the user to their own devices, but no further. Before each write, run `{{step}} zone <path> --for sync` and read the first word of its answer.
-   - If the first word is `ask`, write nothing. Ask the user the zone question it printed, word for word, with the question tool. If they keep it local, write the rule to the place it offers, or to the user's own rules file. If they pick Share it, wait for their own typed "share <folder>" before you write.
-   - Any other first word means the file may go there. Write it.
-
-   hub also checks this itself. Once this skill has run in a chat, hub refuses a write to a rules file whose folder reaches further, until the user answers.
+   - If the first word is `ask`, write nothing. Ask the user the zone question it printed, word for word, with the question tool. If they keep it local, write the rule to the place it offers, in the memory file format of step 6.
+   - If the first word is `ok`, the file may go there. Write it.
+   - If the command fails or prints anything else, write nothing and tell the user the check did not run.
 
 6. **Write in the existing format.**
    - In a rules file, match its voice and headings. Read the whole section first and keep its structure. Write one short imperative line that states the rule, then the user's words in quotes, so a later reader knows where it came from. Leave out ticket ids and the story of the incident.
