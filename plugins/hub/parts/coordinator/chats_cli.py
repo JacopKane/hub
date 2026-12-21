@@ -19,8 +19,12 @@ last permission mode and model. A folder inside Claude Code's projects folder
 is never used, and the chat comes back in home instead. In tmux it opens a new
 window next to the caller's pane, and in iTerm a new tab next to the caller's
 tab, both behind the tab the user has in front, so the view stays where it
-was. Anywhere else, or when no tab opens, it resumes in the background. It
-waits until the chat listing shows the chat and prints where to send the work.
+was. Anywhere else, or when no tab opens, it resumes in the background. When
+the terminal does not answer in time, the new tab may already hold the chat.
+Resume then starts nothing else, waits for the chat, and says to look at that
+tab if it does not show. For UNSURE_SECONDS after that, another resume of the
+chat starts nothing either, unless the listing shows it. It waits until the
+chat listing shows the chat and prints where to send the work.
 A chat that ran in the background before gets no flags there, since Claude Code
 would start a copy with a new session id. Without flags it wakes with the
 options Claude Code saved for it. When those skip permissions or can not be
@@ -96,6 +100,7 @@ FLAG_NAME = re.compile(r"--[A-Za-z][A-Za-z-]{1,40}")  # any other word may be a 
 LAUNCH_SECONDS = 30
 WAIT_SECONDS = 60  # HUB_CHATS_RESUME_WAIT may set another
 POLL_SECONDS = 0.5
+UNSURE_SECONDS = 300  # how long a resume whose new tab did not answer stops another resume of that chat
 TYPED_BYTES = 1000  # macOS cuts a line at 1,024 bytes when it is typed before the new tab's shell is ready
 
 
@@ -222,26 +227,52 @@ def can_be_typed(line, flags, restart):
         restart.without_json(flags) == flags
 
 
+def tab_unsure_line(chat):
+    return (f"The new tab for {chat['name']} did not answer, so nothing else was started. Look at that tab before "
+            "you try again.")
+
+
+def unsure_path(session):
+    return files.state_path(os.path.join(sessions.FOLDER, session + ".resume.unsure"))
+
+
+def unsure_lately(session, now):
+    """Whether a resume of this session met a new tab that did not answer, less than UNSURE_SECONDS before now."""
+    try:
+        return 0 <= now - float(files.read_text(unsure_path(session)) or "nan") < UNSURE_SECONDS
+    except (OSError, ValueError):
+        return False
+
+
+def forget_unsure(session):
+    try:
+        os.unlink(unsure_path(session))
+    except FileNotFoundError:
+        pass
+
+
 def launched(chat, tab_flags, flags, restart):
     """Start the chat next to the caller with tab_flags, else in the background with flags. Returns (why not, the
-    copy's short id, the flags it got). The first two are None when there is none. A tab is left out when its line is
-    not safe to type (can_be_typed)."""
+    copy's short id, the flags it got, whether the new tab gave no answer in time). The first two are None when there
+    is none. A tab is left out when its line is not safe to type (can_be_typed). A tab that gave no answer may hold
+    the chat, so nothing starts in the background then."""
     location = caller_location()
     row = {"kind": "interactive", "session": chat["session"], "name": chat["name"], "flags": tab_flags,
            "cwd": chat["cwd"]}
     line = sessions.resume_command(row)
-    if location and can_be_typed(line, tab_flags, restart) and terminal.open_tab(location, line):
-        return None, None, tab_flags
+    opened = terminal.open_tab_result(location, line) if location and can_be_typed(line, tab_flags, restart) else None
+    if opened in ("typed", "unsure"):
+        return None, None, tab_flags, opened == "unsure"
     try:
         result = subprocess.run(["claude", "--bg", "--resume", chat["session"], *flags], cwd=chat["cwd"],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                 timeout=LAUNCH_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
-        return f"The background resume of {chat['name']} did not start ({type(error).__name__}).", None, flags
+        return f"The background resume of {chat['name']} did not start ({type(error).__name__}).", None, flags, False
     if result.returncode != 0:
-        return f"The background resume of {chat['name']} exited {result.returncode}.", None, flags
+        return f"The background resume of {chat['name']} exited {result.returncode}.", None, flags, False
     copied = restart.COPY_NOTE.search(result.stdout + result.stderr)
-    return None, copied.group(1) if copied else None, flags
+    return None, copied.group(1) if copied else None, flags, False
 
 
 def running_chat(chat, rows, copy=None):
@@ -292,21 +323,27 @@ def brought_back(chat):
                        "Nothing was started.")
     live = running_chat(chat, rows)
     if live:
+        forget_unsure(chat["session"])
         print(f"{chat['name']} already runs. Send it the work with SendMessage to {live['address']}.")
         if live.get("copy"):  # the schedule reads this session too (schedule.worker_result)
             print(f"It runs with the session {live['session']}.")
         return 0
+    if unsure_lately(chat["session"], clock.epoch()):
+        return refused(tab_unsure_line(chat))
     ended = next((row for row in rows if isinstance(row, dict) and row.get("sessionId") == chat["session"]
                   and row.get("kind") == "background"), None)
     tab_flags, background_flags, lost = resume_flags(chat, ended, restart)
-    problem, copy, flags = launched(chat, tab_flags, background_flags, restart)
+    problem, copy, flags, unsure = launched(chat, tab_flags, background_flags, restart)
     if problem:
         print(problem, file=sys.stderr)
         return 1
+    if unsure:  # kept past this call, since the lock ends with it and the chat may show later
+        files.write_text(unsure_path(chat["session"]), str(clock.epoch()))
     end = time.monotonic() + wait_seconds()  # stands still while the machine sleeps
     while True:
         live = running_chat(chat, sessions.listing(max_age=0), copy)
         if live:
+            forget_unsure(chat["session"])
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
             if copy:
                 print(f"Claude Code started it as a copy with the session {live['session']}.")
@@ -316,6 +353,8 @@ def brought_back(chat):
         if time.monotonic() >= end:
             break
         time.sleep(POLL_SECONDS)
+    if unsure:
+        return refused(tab_unsure_line(chat))
     print(f"{chat['name']} was started but did not show in the chat listing within {wait_seconds():.0f} s.",
           file=sys.stderr)
     return 1

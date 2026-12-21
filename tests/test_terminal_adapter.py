@@ -233,6 +233,47 @@ def test_a_new_iterm_tab_opens_next_to_a_session_through_osascript(fakes):
         assert terminal.open_tab({"kind": "iterm", "session": "E5F6-GONE"}, "claude") is False
 
 
+def test_a_new_tab_that_answers_too_late_counts_as_unsure_and_one_that_is_refused_does_not(
+        fakes, tmp_path, tmux_server, monkeypatch):
+    slow_tmux = tmp_path / "slow-tmux"
+    with given("a short time limit, and a tmux that sends the Enter of a typed line and then gives no answer"):
+        monkeypatch.setattr(terminal, "TIMEOUT", 1)
+        slow_tmux.mkdir()
+        (slow_tmux / "tmux").write_text(
+            "#!/bin/sh\n"
+            f'{shlex.quote(REAL_TMUX)} "$@"\n'
+            'case "$*" in *send-keys*Enter) exec sleep 30 ;; esac\n')
+        os.chmod(slow_tmux / "tmux", 0o755)
+        monkeypatch.setenv("PATH", f"{slow_tmux}{os.pathsep}{os.environ['PATH']}")
+        tmux(tmux_server, "new-session", "-d", "-x", "100", "-y", "20", "cat")
+        tmux(tmux_server, "set-option", "-g", "default-command", "cat")
+        pane = tmux(tmux_server, "display-message", "-p", "#{pane_id}")
+    with when("a tmux window is opened next to that pane with a line"):
+        opened = terminal.open_tab_result({"kind": "tmux", "server": tmux_server, "pane": pane}, "claude --resume SHED")
+    with then("the window holds the line, and hub can not tell whether it ran, so it is unsure"):
+        assert opened == "unsure"
+        windows = tmux(tmux_server, "list-windows", "-F", "#{window_id}").split()
+        assert len(windows) == 2 and "claude --resume SHED" in tmux(tmux_server, "capture-pane", "-p", "-t",
+                                                                    windows[-1])
+        assert terminal.open_tab({"kind": "tmux", "server": tmux_server, "pane": pane}, "claude") is False
+    with given("iTerm makes a tab and types the line, but answers only after the time limit"):
+        fakes["iterm"]([["C3D4-SHED", "/dev/ttys007"]])
+        (tmp_path / "fake-tools" / "slow-tab").write_text("")
+    with when("a tab is opened next to its session"):
+        opened = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude --resume SHED")
+    with then("that is unsure too"):
+        assert opened == "unsure"
+        assert "create tab with default profile" in fakes["calls"]("osascript")[-1]["args"][-1]
+    with when("iTerm refuses the tab at once, has no such session, or there is no location"):
+        (tmp_path / "fake-tools" / "slow-tab").unlink()
+        (tmp_path / "fake-tools" / "create-tab-error.txt").write_text("execution error: made up (-10000)")
+        refused = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude")
+        gone = terminal.open_tab_result({"kind": "iterm", "session": "E5F6-GONE"}, "claude")
+        nowhere = terminal.open_tab_result(None, "claude")
+    with then("each is refused, since no tab can hold the line"):
+        assert (refused, gone, nowhere) == ("refused", "refused", "refused")
+
+
 def test_a_plain_terminal_has_no_location_so_nothing_is_typed(fakes):
     with given("no tmux server runs and iTerm has no session with the chat's tty"):
         fakes["add"]("tmux")
