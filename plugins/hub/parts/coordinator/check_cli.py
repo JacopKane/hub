@@ -78,7 +78,7 @@ def decide(state, now, here, came_back, questions, stale, period):
     """The new state, and whether to wake the coordinator.
 
     questions holds one dict per waiting row, with key (for the wake record), row (the row's key in the handler),
-    holds (it holds up work), told (a line showed it) and since (when it began to wait). stale holds the keys of the
+    holds (it holds up work), told (handler.row_told) and since (when it began to wait). stale holds the keys of the
     stalled tasks. here says whether the user is at the desk, came_back is when they last came back, and period is
     every_hours in seconds."""
     current = {question["key"] for question in questions} | set(stale)
@@ -143,17 +143,16 @@ def presence(flags):
 
 
 def questions_now(at):
-    """The rows that wait on the user, as decide reads them. A row that holds up work counts as told only once a line
-    named it for a dialog (held) or a dialog asked it (asked), since the list line (named) does not ask for one."""
+    """The rows that wait on the user, as decide reads them. Whether a row counts as told is the coordinator's own
+    rule (handler.row_told), so a row that holds up work wakes the coordinator until a dialog asked it."""
     last = read_dict(files.state_path(handler.NEEDS_YOU_STATE))
-    told = {name: last[name] if isinstance(last.get(name), list) else [] for name in ("named", "held", "asked")}
     rows, held = handler.waiting_rows(at)
 
     def question(row):
         holds = (row[0], row[1]["text"]) in held
         key = handler.row_key(*row)
         return {"key": json.dumps(["ask", *key]), "row": key, "holds": holds,
-                "told": key in (told["held"] + told["asked"] if holds else told["named"]),
+                "told": handler.row_told(last, key, holds),
                 "since": needs_you.waiting_since(row[1], at)}
     return [question(row) for row in rows]
 

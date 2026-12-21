@@ -707,6 +707,12 @@ def told_keys(last, key):
     return last[key] if isinstance(last.get(key), list) else []
 
 
+def row_told(last, key, holds):
+    """Whether a waiting row counts as told: one that holds up work once a dialog asked it, any other once a line
+    named it. The held list of an older hub is not read, since a line that named a row for a dialog did not ask it."""
+    return key in told_keys(last, "asked" if holds else "named")
+
+
 def dialog_words(tool_input):
     """A dialog's questions, headers, option labels and descriptions as one text, a space between each, so a name
     at the start of a line is a whole word."""
@@ -790,8 +796,8 @@ def needs_you_lines(at, came_back=None, asked=""):
         listed = []
         still_asked = [row_key(*row) for row in skipped if row in holding]
     else:
-        dialog = [row for row in holding if row_key(*row) not in told["asked"]]
-        listed = [row for row in others if row_key(*row) not in told["named"]]
+        dialog = [row for row in holding if not row_told(last, row_key(*row), True)]
+        listed = [row for row in others if not row_told(last, row_key(*row), False)]
         still_asked = [key for key in told["asked"] if key in [row_key(*row) for row in holding]]
     shown = [row_key(*row) for row in rows if row not in skipped or row_key(*row) in told["named"]]
     board.write(files.state_path(NEEDS_YOU_STATE),
