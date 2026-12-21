@@ -22,6 +22,11 @@ cases tell the chat why in the server's instructions.
 The user's own list is computer-apps.json in hub's state folder, with the
 sha256 fingerprint of its apps, which the launcher checks. Without that file
 the list is default-list.yaml.
+
+The never list is never-list.json here, which ships empty, plus the user's own
+computer-never.json beside their app list. It has the app list's shape but
+no fingerprint, since it only takes apps away. A launch_app of an app on it is
+refused too.
 """
 import atexit
 import contextlib
@@ -51,6 +56,7 @@ PART = "computer_control"
 DRIVER_PATHS = ("/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
                 "~/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
 STATE_LIST = "computer-apps.json"
+STATE_NEVER = "computer-never.json"
 QUIET_ENV = {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false", "DO_NOT_TRACK": "1",
              "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
 START_WAIT = 15  # seconds for a new daemon to answer its status
@@ -80,11 +86,8 @@ def fingerprint(apps):
     return hashlib.sha256(json.dumps(apps, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def app_list(state_folder):
-    """(apps, why not) from the user's own list, or from the default list when there is none."""
-    path = os.path.join(state_folder, STATE_LIST)
-    if not os.path.exists(path):
-        return default_apps(), None
+def listed_apps(path):
+    """(data, apps) of a list file in the app list's shape, or (None, None) when it cannot be read."""
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
@@ -94,15 +97,39 @@ def app_list(state_folder):
                                                for app in apps)
     except (OSError, ValueError, KeyError, TypeError):
         valid = False
-    if not valid:
-        return None, f"The app list in {path} cannot be read."
-    if data.get("fingerprint") != fingerprint(apps):
-        return None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand or broken. "
-                      "The computer tools stay off until the apps and the fingerprint in that file match.")
+    return (data, apps) if valid else (None, None)
+
+
+def never_list(state_folder):
+    """({bundle id in lower case: name}, why not) from the shipped never list and the user's own."""
     never = {app["bundle_id"].lower(): app["name"] for app in read_json("never-list.json")["apps"]}
+    path = os.path.join(state_folder, STATE_NEVER)
+    if not os.path.exists(path):
+        return never, None
+    _, apps = listed_apps(path)
+    if apps is None:
+        return None, f"The never list in {path} cannot be read, so the computer tools stay off until it can."
+    return {**never, **{app["bundle_id"].lower(): app.get("name") or app["bundle_id"] for app in apps}}, None
+
+
+def app_list(state_folder):
+    """(apps, why not) from the user's own list, or from the default list when there is none."""
+    path = os.path.join(state_folder, STATE_LIST)
+    if os.path.exists(path):
+        data, apps = listed_apps(path)
+        if apps is None:
+            return None, f"The app list in {path} cannot be read."
+        if data.get("fingerprint") != fingerprint(apps):
+            return None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand or "
+                          "broken. The computer tools stay off until the apps and the fingerprint in that file match.")
+    else:
+        apps = default_apps()
+    never, why = never_list(state_folder)
+    if never is None:
+        return None, why
     barred = [app.get("name") or never[app["bundle_id"].lower()] for app in apps if app["bundle_id"].lower() in never]
     if barred:
-        return None, f"The app list names {barred[0]}, which is on hub's never list."
+        return None, f"The app list names {barred[0]}, which is on the never list."
     return apps, None
 
 
@@ -161,9 +188,13 @@ def readiness():
         return None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older versions "
                             "the driver's keys to a background app can reach its menu shortcuts, so the tools stay "
                             "off.")
-    from hub import files
-    apps, why = app_list(files.state_dir())
+    apps, why = app_list(state_folder())
     return (driver, apps, None) if apps else (None, None, why or "The app list is empty.")
+
+
+def state_folder():
+    from hub import files
+    return files.state_dir()
 
 
 def manifest_text(apps):
@@ -384,7 +415,7 @@ class Server:
         self.driver, self.apps, self.why_not = readiness()
         self.tools = read_json("tested-driver.json")["tools"] if self.driver else []
         self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
-        self.never = {app["bundle_id"].lower(): app["name"] for app in read_json("never-list.json")["apps"]}
+        self.never = (never_list(state_folder())[0] or {}) if self.driver else {}
         self.daemon = None
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
@@ -420,7 +451,7 @@ class Server:
             return refused(reason)
         bundle = arguments.get("bundle_id", "").lower()
         if name == "launch_app" and bundle in self.never:
-            return refused(f"{self.never[bundle]} is on hub's never list.")
+            return refused(f"{self.never[bundle]} is on the never list.")
         result, why = self.relay(name, step_check.with_elements(name, arguments))
         if why:
             return refused(why)

@@ -156,6 +156,12 @@ def apps_state(home, apps, fingerprint=None):
                     {"apps": apps, "fingerprint": fingerprint or hashlib.sha256(canonical.encode()).hexdigest()})
 
 
+def never_state(home, apps):
+    """The user's own never list in hub's state, beside their app list. It only takes apps away, so it has no
+    fingerprint."""
+    home.write_json(os.path.join(home.state, "computer-never.json"), {"apps": apps})
+
+
 def assert_nothing_left(home):
     for serve in records(home, "serve.jsonl"):
         assert not alive(serve["pid"]), "a cua-driver daemon is still running"
@@ -212,15 +218,14 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
         assert "bundle_id: com.apple.calculator" in manifest and "bundle_id: com.apple.TextEdit" in manifest
         assert manifest.count("bundle_id:") == 2 and "display: false" in manifest
         assert stat_mode(os.path.dirname(socket_of(serves[0]))) == 0o700
-    with when("the chat reaches for Finder's windows, Mail and Notes"):
+    with when("the chat reaches for Finder's windows, Mail and Notes, which are not on its list"):
         finder = launcher.call("list_windows", pid=FINDER_PID)
         mail = launcher.call("launch_app", bundle_id="com.apple.mail")
         notes = launcher.call("launch_app", bundle_id="com.apple.Notes")
-    with then("each one is refused, and the chat is told not to work around it"):
+    with then("the bounded daemon refuses each one, and the chat is told not to work around it"):
         assert_refused(finder)
-        assert_refused(mail, "Mail")
-        assert_refused(notes)
-        assert "com.apple.mail" not in [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")]
+        assert_refused(mail, "com.apple.mail", "outside the capability manifest")
+        assert_refused(notes, "com.apple.Notes", "outside the capability manifest")
     with when("the chat ends"):
         code = launcher.end()
     with then("the launcher stops the daemon, and no process, socket or private folder is left"):
@@ -303,13 +308,14 @@ def test_the_limit_cannot_be_dropped(home):
         assert "changed" in started["instructions"] and "fingerprint" in started["instructions"]
         assert "through hub" not in started["instructions"]
         assert launcher.end() == 0
-    with when("the user's own list names Mail, an app on the never list"):
+    with when("the user's own list names Mail, an app the user put on their own never list"):
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
+        never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         launcher = Launcher(home)
         started = launcher.start()
     with then("the chat gets no tools, and is told which app"):
         assert launcher.tools() == []
-        assert "Mail" in started["instructions"]
+        assert "Mail" in started["instructions"] and "never list" in started["instructions"]
         assert launcher.end() == 0
     with when("the user's own list adds Notes, with the fingerprint that matches its apps"):
         apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"},
@@ -320,6 +326,70 @@ def test_the_limit_cannot_be_dropped(home):
     with then("the next daemon gets that list"):
         manifest = records(home, "serve.jsonl")[-1]["manifest"]
         assert "com.apple.Notes" in manifest and "com.apple.TextEdit" not in manifest
+        assert_nothing_left(home)
+
+
+def test_hub_bars_no_app_and_the_user_bars_their_own(home):
+    with given("hub is installed with cua-driver"):
+        home.install()
+        fake_driver(home)
+    with then("the never list hub ships is empty"):
+        with open(os.path.join(home.plugin, "parts", PART, "never-list.json")) as handle:
+            assert json.load(handle)["apps"] == []
+    with when("the user's own list names Mail and Terminal, and the user has no never list"):
+        apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"},
+                          {"name": "Terminal", "bundle_id": "com.apple.Terminal"}])
+        launcher = Launcher(home)
+        started = launcher.start()
+        tools = launcher.tools()
+        opened = [launcher.call("launch_app", bundle_id=bundle) for bundle in ("com.apple.mail", "com.apple.Terminal")]
+        launcher.end()
+    with then("the chat gets the tools for both, and both launches reach the daemon and go through"):
+        assert {tool["name"] for tool in tools} == ALLOWED
+        assert "Mail" in started["instructions"] and "Terminal" in started["instructions"]
+        assert not any(result.get("isError") for result in opened), [text(result) for result in opened]
+        launched = [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")
+                    if call["name"] == "launch_app"]
+        assert launched == ["com.apple.mail", "com.apple.Terminal"]
+        manifest = records(home, "serve.jsonl")[-1]["manifest"]
+        assert "com.apple.mail" in manifest and "com.apple.Terminal" in manifest
+        assert_nothing_left(home)
+    with when("the user puts Terminal on their own never list, beside the same app list"):
+        never_state(home, [{"name": "Terminal", "bundle_id": "com.apple.terminal"}])
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the chat gets no tools at launch, and is told which app and why"):
+        assert launcher.tools() == []
+        assert "Terminal" in started["instructions"] and "never list" in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's never list names Notes, which their app list leaves out, and a chat asks to open it"):
+        apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"}])
+        never_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}])
+        calls_before = len(records(home, "calls.jsonl"))
+        launcher = started_launcher(home)
+        notes = launcher.call("launch_app", bundle_id="com.apple.Notes")
+        launcher.end()
+    with then("hub refuses the step before it reaches the daemon, and names the never list"):
+        assert_refused(notes, "Notes", "never list")
+        assert len(records(home, "calls.jsonl")) == calls_before
+    with when("the user has no app list of their own and puts TextEdit, from hub's default list, on their never list"):
+        os.remove(os.path.join(home.state, "computer-apps.json"))
+        never_state(home, [{"name": "TextEdit", "bundle_id": "com.apple.TextEdit"}])
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the chat gets no tools, and is told TextEdit is on the never list"):
+        assert launcher.tools() == []
+        assert "TextEdit" in started["instructions"] and "never list" in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's never list cannot be read"):
+        with open(os.path.join(home.state, "computer-never.json"), "w") as handle:
+            handle.write('{"apps": [{"name": "Notes"')
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the chat gets no tools, and is told the never list cannot be read"):
+        assert launcher.tools() == []
+        assert "computer-never.json" in started["instructions"] and "cannot be read" in started["instructions"]
+        assert launcher.end() == 0
         assert_nothing_left(home)
 
 
