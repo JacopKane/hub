@@ -1,1 +1,1 @@
-Ask the user: sharpen the rule or keep it?
+Ask the user whether to keep the rule as it is or sharpen it, and use the hub-learn skill for the answer. To keep it, record it again unchanged with `ledger learned`, which starts a new 60 days. To sharpen it, change it with hub-learn, then record it again.

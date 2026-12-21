@@ -44,11 +44,13 @@ def first_words(rule):
 
 
 def squeezed(text):
-    return "".join(text.split()).casefold()
+    """Text as the rule check compares it: one kind of quote, no hidden characters or spaces, and no case."""
+    from hub import board
+    return "".join(board.in_quotes(board.clean(text, None)).split()).casefold()
 
 
 def learned_line(on_day, name, file, rule, when, proofs):
-    return (f"- Learned {on_day.isoformat()} [{name}] file {quoted(file, None)} rule {quoted(first_words(rule))} "
+    return (f"- Learned {on_day.isoformat()} [{name}] file {quoted(file)} rule {quoted(first_words(rule))} "
             f"when {quoted(when)} proof " + ", ".join(quoted(proof) for proof in proofs))
 
 
@@ -141,7 +143,8 @@ def plural(count, one, many):
 
 def block(lesson, kind, count, texts):
     from hub import board
-    name, since, file, when = lesson.group(2), lesson.group(1), lesson.group(3), lesson.group(5)
+    name, since, when = lesson.group(2), lesson.group(1), lesson.group(5)
+    file, rule = (board.in_quotes(board.clean(value, VALUE_CHARS)) for value in (lesson.group(3), lesson.group(4)))
     proofs = ", ".join(quoted(proof) for proof in re.findall(r'"([^"]*)"', lesson.group(6)))
     first = {"gone": lambda: texts("lesson_gone", name=name, file=file),
              "hurt": lambda: texts("lesson_hurt", name=name, date=since,
@@ -149,9 +152,10 @@ def block(lesson, kind, count, texts):
              "no effect": lambda: texts("lesson_no_effect", name=name, date=since,
                                         corrections=plural(count, "more correction", "more corrections")),
              "unclear": lambda: texts("lesson_unclear", name=name, days=count)}[kind]()
-    where = texts("lesson_rule", file=file, when=board.in_quotes(board.clean(when, VALUE_CHARS)), proofs=proofs)
-    last = texts("lesson_ask") if kind in ("hurt", "no effect") else texts("lesson_tell")
-    return "\n".join((first, where, last))
+    where = texts("lesson_rule", rule=rule, file=file, when=board.in_quotes(board.clean(when, VALUE_CHARS)),
+                  proofs=proofs)
+    last = {"hurt": "lesson_ask_hurt", "no effect": "lesson_ask"}.get(kind, "lesson_tell")
+    return "\n".join((first, where, texts(last)))
 
 
 # the one place that reads a rules file

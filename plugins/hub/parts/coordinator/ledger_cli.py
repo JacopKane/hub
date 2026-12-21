@@ -243,11 +243,13 @@ def learned(arguments, path):
             and proofs and len(proofs) == len(arguments.proof)):
         raise Refused(text("lesson_needs"))
     rules = os.path.realpath(os.path.expanduser(arguments.file.strip()))
+    shown = lessons.shown_path(rules, os.path.realpath(home))
+    if len(shown) > lessons.VALUE_CHARS:
+        raise Refused(text("lesson_needs"))
     if not lessons.holds_rule(rules, arguments.rule, home):
         raise Refused(text("lesson_no_rule", rule=lessons.first_words(arguments.rule), file=rules))
     on_day = today()
-    line = lessons.learned_line(on_day, name, lessons.shown_path(rules, os.path.realpath(home)), arguments.rule,
-                                arguments.when, proofs)
+    line = lessons.learned_line(on_day, name, shown, arguments.rule, arguments.when, proofs)
     replaced = []
 
     def change(ledger_text):
