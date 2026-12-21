@@ -262,8 +262,12 @@ def problems(cwd=None):
     for entry in links.read_record():
         path = entry["path"]
         if os.path.islink(path) and not os.path.exists(path):
-            found.append({"kind": "broken_link", "text": f"the hub link {path} points to {os.readlink(path)}, "
-                          "which is gone. Say \"apply hub's settings\" to make it again."})
+            # An apply here leaves another settings folder's links alone, so only a chat in that folder can fix one.
+            elsewhere = links.other_folder(entry)
+            fix = (f"In a chat that uses {elsewhere}, say \"apply hub's settings\" to make it again." if elsewhere
+                   else "Say \"apply hub's settings\" to make it again.")
+            found.append({"kind": "broken_link",
+                          "text": f"the hub link {path} points to {os.readlink(path)}, which is gone. {fix}"})
     for program in ("git", "python3", "claude"):
         if shutil.which(program) is None:
             found.append({"kind": "missing_program", "text": f"{program} is not on PATH, so the parts that need it "

@@ -98,10 +98,19 @@ def test_an_apply_in_a_second_settings_folder_keeps_the_first_folders_links_and_
             first_garden = applies(home)
             session_start(home)
             second_garden = applies(home)
-    with then("the first chat in each folder applies at most once, and the second applies nothing"):
-        assert first_lobby - before_lobby <= 1 and first_garden - second_lobby <= 1
+    with then("the first chat in each folder applies once, LOBBY's builder link is gone, and the second applies nothing"):
+        assert first_lobby - before_lobby == 1 and first_garden - second_lobby == 1
+        assert not os.path.lexists(agent_link(home, "builder"))
         assert second_lobby == first_lobby
         assert second_garden == first_garden
+    with when("GARDEN's scout link breaks, and the user runs hub doctor in LOBBY"):
+        os.unlink(garden_agent(folder, "scout"))
+        os.symlink(os.path.join(home.root, "gone.md"), garden_agent(folder, "scout"))
+        report = json.loads(home.step("doctor", "--json").stdout)
+    with then("the doctor names the link and says to apply hub's settings from a GARDEN chat"):
+        [line] = [problem["text"] for problem in report["problems"]
+                  if problem["kind"] == "broken_link" and garden_agent(folder, "scout") in problem["text"]]
+        assert f"In a chat that uses {folder}, say \"apply hub's settings\"" in line, line
 
 
 def test_deleting_the_settings_folder_that_applied_last_turns_no_part_off(home):
