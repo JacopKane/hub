@@ -3,7 +3,7 @@
 The plugin's .mcp.json starts the part's launcher in every chat, as Claude Code
 does. The launcher answers the tool list from the schemas it ships, and starts
 its own bounded daemon, on its own socket, only at the first real call. It
-refuses the steps the user's standing rules forbid, and stops the daemon when
+refuses the steps hub's step checks forbid, and stops the daemon when
 the chat ends.
 
 These scenarios talk to the launcher as Claude Code does, over stdin and
@@ -368,9 +368,15 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         calls_before = len(records(home, "calls.jsonl"))
         launcher = started_launcher(home)
         notes = launcher.call("launch_app", bundle_id="com.apple.Notes")
+        by_name = [launcher.ask("tools/call", {"name": "launch_app", "arguments": {"name": shown}})["result"]
+                   for shown in ("notes", "/System/Applications/Notes.app")]
         launcher.end()
     with then("hub refuses the step before it reaches the daemon, and names the never list"):
         assert_refused(notes, "Notes", "never list")
+        assert len(records(home, "calls.jsonl")) == calls_before
+    with then("the same holds when the chat names Notes, or the path of its app, in place of its bundle id"):
+        for result in by_name:
+            assert_refused(result, "Notes", "never list")
         assert len(records(home, "calls.jsonl")) == calls_before
     with when("the user has no app list of their own and puts TextEdit, from hub's default list, on their never list"):
         os.remove(os.path.join(home.state, "computer-apps.json"))
@@ -387,6 +393,24 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         launcher = Launcher(home)
         started = launcher.start()
     with then("the chat gets no tools, and is told the never list cannot be read"):
+        assert launcher.tools() == []
+        assert "computer-never.json" in started["instructions"] and "cannot be read" in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's never list is nested so deep that reading it runs out of depth"):
+        with open(os.path.join(home.state, "computer-never.json"), "w") as handle:
+            handle.write('{"apps": ' + "[" * 100000 + "]" * 100000 + "}")
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the server does not crash, and the chat gets no tools and is told the never list cannot be read"):
+        assert launcher.tools() == []
+        assert "computer-never.json" in started["instructions"] and "cannot be read" in started["instructions"]
+        assert launcher.end() == 0, "".join(launcher.errors)
+    with when("the user's never list is a link to a file that is gone"):
+        os.remove(os.path.join(home.state, "computer-never.json"))
+        os.symlink(os.path.join(home.state, "gone.json"), os.path.join(home.state, "computer-never.json"))
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("it counts as unreadable, so the chat gets no tools and is told why"):
         assert launcher.tools() == []
         assert "computer-never.json" in started["instructions"] and "cannot be read" in started["instructions"]
         assert launcher.end() == 0
@@ -566,7 +590,7 @@ def test_risky_steps_are_refused_and_the_rest_go_through(home):
                    launcher.call("invoke_menu", path=["TextEdit", "Settings\u2026"], **TEXTEDIT),
                    launcher.call("press_key", element_token="s00000008:57", key="return", **TEXTEDIT),
                    launcher.call("press_key", key="escape", **TEXTEDIT)]
-    with then("each goes through to the driver, since none breaks the user's rules"):
+    with then("each goes through to the driver, since none fails hub's step checks"):
         assert not any(result.get("isError") for result in allowed), [text(result) for result in allowed]
     with when("the chat quits TextEdit with command and Q in the background"):
         quit_keys = launcher.call("hotkey", keys=["cmd", "q"], **TEXTEDIT)

@@ -25,8 +25,8 @@ the list is default-list.yaml.
 
 The never list is never-list.json here, which ships empty, plus the user's own
 computer-never.json beside their app list. It has the app list's shape but
-no fingerprint, since it only takes apps away. A launch_app of an app on it is
-refused too.
+no fingerprint, since it only takes apps away. A launch_app of an app on it, by
+bundle id or by name, is refused too.
 """
 import atexit
 import contextlib
@@ -66,7 +66,7 @@ MANIFEST_VERSION = 3
 CALL_WAIT = 120  # seconds for one call
 EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
 EXPIRED = "authorization context expired"
-NOT_AROUND = ("This is one of the user's standing rules. Do not try it another way, such as with Bash, "
+NOT_AROUND = ("hub's checks refuse this on purpose. Do not try it another way, such as with Bash, "
               "osascript, another app or a click by position. Tell the user what was refused and why.")
 
 
@@ -95,7 +95,7 @@ def listed_apps(path):
         valid = isinstance(apps, list) and all(isinstance(app, dict) and isinstance(app.get("bundle_id"), str)
                                                and re.fullmatch(r"[A-Za-z0-9.-]+", app["bundle_id"])
                                                for app in apps)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
         valid = False
     return (data, apps) if valid else (None, None)
 
@@ -104,7 +104,7 @@ def never_list(state_folder):
     """({bundle id in lower case: name}, why not) from the shipped never list and the user's own."""
     never = {app["bundle_id"].lower(): app["name"] for app in read_json("never-list.json")["apps"]}
     path = os.path.join(state_folder, STATE_NEVER)
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return never, None
     _, apps = listed_apps(path)
     if apps is None:
@@ -113,24 +113,35 @@ def never_list(state_folder):
 
 
 def app_list(state_folder):
-    """(apps, why not) from the user's own list, or from the default list when there is none."""
+    """(apps, never list, why not) from the user's own list, or from the default list when there is none."""
     path = os.path.join(state_folder, STATE_LIST)
     if os.path.exists(path):
         data, apps = listed_apps(path)
         if apps is None:
-            return None, f"The app list in {path} cannot be read."
+            return None, None, f"The app list in {path} cannot be read."
         if data.get("fingerprint") != fingerprint(apps):
-            return None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand or "
-                          "broken. The computer tools stay off until the apps and the fingerprint in that file match.")
+            return None, None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand "
+                                "or broken. The computer tools stay off until the apps and the fingerprint in that "
+                                "file match.")
     else:
         apps = default_apps()
     never, why = never_list(state_folder)
     if never is None:
-        return None, why
+        return None, None, why
     barred = [app.get("name") or never[app["bundle_id"].lower()] for app in apps if app["bundle_id"].lower() in never]
     if barred:
-        return None, f"The app list names {barred[0]}, which is on the never list."
-    return apps, None
+        return None, None, f"The app list names {barred[0]}, which is on the never list."
+    return apps, never, None
+
+
+def never_named(never, arguments):
+    """The never list's name for the app a launch_app call opens, by its bundle id, its name or the path of its
+    .app, or None when the never list does not name it."""
+    bundle = str(arguments.get("bundle_id") or "").lower()
+    shown = os.path.basename(str(arguments.get("name") or "").rstrip("/"))
+    shown = shown[:-len(".app")] if shown.lower().endswith(".app") else shown
+    by_name = {str(app_name).lower(): app_name for app_name in never.values()}
+    return never.get(bundle) or by_name.get(shown.lower())
 
 
 def part_runs():
@@ -171,25 +182,25 @@ def macos_major(version):
 
 
 def readiness():
-    """(driver, apps, why not). why not is None when the user has nothing to fix, as on Linux."""
+    """(driver, apps, never list, why not). why not is None when the user has nothing to fix, as on Linux."""
     if (os.environ.get("HUB_TEST_SYSTEM") or platform.system()) != "Darwin" or not part_runs():
-        return None, None, None
+        return None, None, None, None
     driver = driver_path()
     if driver is None:
-        return None, None, None
+        return None, None, None, None
     tested = read_json("tested-driver.json")["version"]
     version = driver_version(driver)
     if version != tested:
-        return None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
-                            f"{tested}. The computer tools stay off until they match.")
+        return None, None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
+                                  f"{tested}. The computer tools stay off until they match.")
     macos = os.environ.get("HUB_TEST_MACOS_VERSION") or platform.mac_ver()[0]
     if macos_major(macos) < OLDEST_MACOS:
         found = f"This Mac runs macOS {macos}" if macos else "hub could not read this Mac's macOS version"
-        return None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older versions "
-                            "the driver's keys to a background app can reach its menu shortcuts, so the tools stay "
-                            "off.")
-    apps, why = app_list(state_folder())
-    return (driver, apps, None) if apps else (None, None, why or "The app list is empty.")
+        return None, None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older "
+                                  "versions the driver's keys to a background app can reach its menu shortcuts, so "
+                                  "the tools stay off.")
+    apps, never, why = app_list(state_folder())
+    return (driver, apps, never, None) if apps else (None, None, None, why or "The app list is empty.")
 
 
 def state_folder():
@@ -412,10 +423,9 @@ def refused_by_driver(result):
 
 class Server:
     def __init__(self):
-        self.driver, self.apps, self.why_not = readiness()
+        self.driver, self.apps, self.never, self.why_not = readiness()
         self.tools = read_json("tested-driver.json")["tools"] if self.driver else []
         self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
-        self.never = (never_list(state_folder())[0] or {}) if self.driver else {}
         self.daemon = None
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
@@ -425,7 +435,7 @@ class Server:
         if self.driver:
             names = ", ".join(app["name"] for app in self.apps)
             return (f"The computer tools work only in these apps: {names}. Read a window with get_window_state, "
-                    "then act on its rows by element_token. A refused step breaks one of the user's rules. Tell "
+                    "then act on its rows by element_token. A refused step failed one of hub's checks. Tell "
                     "the user, and do not try it another way, such as with Bash, osascript or another app.")
         return f"The computer tools are off. {self.why_not}" if self.why_not else None
 
@@ -449,9 +459,9 @@ class Server:
         reason = step_check.refusal(self.windows, name, arguments, self.schemas, self.secret_windows)
         if reason:
             return refused(reason)
-        bundle = arguments.get("bundle_id", "").lower()
-        if name == "launch_app" and bundle in self.never:
-            return refused(f"{self.never[bundle]} is on the never list.")
+        barred = never_named(self.never, arguments) if name == "launch_app" else None
+        if barred:
+            return refused(f"{barred} is on the never list.")
         result, why = self.relay(name, step_check.with_elements(name, arguments))
         if why:
             return refused(why)
