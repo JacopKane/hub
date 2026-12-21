@@ -1,0 +1,875 @@
+"""The computer part lets a chat work in the apps on a list, through a bounded cua-driver daemon.
+
+The plugin's .mcp.json starts the part's launcher in every chat, as Claude Code
+does. The launcher answers the tool list from the schemas it ships, and starts
+its own bounded daemon, on its own socket, only at the first real call. It
+refuses the steps the user's standing rules forbid, and stops the daemon when
+the chat ends.
+
+These scenarios talk to the launcher as Claude Code does, over stdin and
+stdout. The outermost seam, the cua-driver program, is the fake in
+tests/fakes/cua_driver.py. It answers with real reads of Calculator and
+TextEdit from a test on a Mac, kept in tests/fixtures/computer_control. No real
+read had a password field, a Send, an Allow or a Buy button, so
+textedit_made_up_rows.json is the TextEdit read with those four rows added, and
+with an Always allow checkbox, German Senden and Trotzdem öffnen buttons, and
+the Apple menu's Neustart and Lock Screen items. Its password field is shaped
+as the driver's source shows one: an AXTextField row in the tree, whose element
+has the subrole AXSecureTextField. A second field is named only by its
+placeholder, Password. textedit_secure_field.json and
+textedit_placeholder_field.json are made-up reads with one of those fields each.
+textedit_query.json is made up too. It is a later read of the same window
+that shows only two rows, as a read with a query or a cut tree does.
+textedit_apple_menu_open.json is the TextEdit read with the Apple menu open,
+its items indented under it as a read shows an open menu. One
+scenario runs hub's doctor, which counts the computer server as one that runs
+cua-driver.
+"""
+import hashlib
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from conftest import FIXTURES, REPO
+from steps import and_, given, then, when
+
+PART = "computer_control"
+TESTED = "0.79.3"
+ALLOWED = {"start_session", "get_session", "end_session", "list_windows", "get_window_state", "verify_state", "zoom",
+           "click", "double_click", "right_click", "scroll", "drag", "type_text", "press_key", "hotkey",
+           "set_value", "launch_app", "check_permissions", "kill_app", "invoke_menu", "bring_to_front"}
+CALCULATOR = {"pid": 49167, "window_id": 48761}
+TEXTEDIT = {"pid": 59418, "window_id": 48772}
+TEXTEDIT_TARGET = {"kind": "window", **TEXTEDIT}
+FINDER_PID = 412
+# The rows of the Calculator read (snapshot s00000003) for 2 + 3 =.
+TWO, ADD, THREE, EQUALS = "s00000003:23", "s00000003:25", "s00000003:24", "s00000003:29"
+NOT_AROUND = "Do not try it another way"
+
+
+# helpers
+
+class Launcher:
+    """The part's server, started and spoken to the way Claude Code does."""
+
+    def __init__(self, home, extra_env=None):
+        script = os.path.join(home.plugin, "parts", PART, "launch.py")
+        self.process = subprocess.Popen(
+            [sys.executable, "-I", "-S", script], cwd=home.work, env={**home.env, **(extra_env or {})},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.lines = queue.Queue()
+        self.errors = []
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=lambda: self.errors.extend(self.process.stderr), daemon=True).start()
+        self.next_id = 0
+
+    def _read(self):
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def ask(self, method, params=None):
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params or {}})
+        while True:
+            line = self.lines.get(timeout=30)
+            assert line is not None, "the launcher ended: " + "".join(self.errors)
+            message = json.loads(line)
+            if message.get("id") == self.next_id:
+                return message
+
+    def start(self):
+        """initialize and initialized, as Claude Code sends them. Returns the initialize result."""
+        answer = self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                         "clientInfo": {"name": "claude-code", "version": "2.1.0"}})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return answer["result"]
+
+    def tools(self):
+        return self.ask("tools/list")["result"]["tools"]
+
+    def call(self, name, **arguments):
+        return self.ask("tools/call", {"name": name, "arguments": arguments})["result"]
+
+    def end(self):
+        """Claude Code closes stdin when the chat ends. Returns the exit code."""
+        self.process.stdin.close()
+        return self.process.wait(timeout=30)
+
+
+def text(result):
+    return "\n".join(item.get("text", "") for item in result.get("content", []))
+
+
+def fake_driver(home):
+    """The fake cua-driver, and the settings that point the launcher and the fake at their folders."""
+    folder = os.path.join(home.root, "cua-bin")
+    os.makedirs(folder, exist_ok=True)
+    driver = os.path.join(folder, "cua-driver")
+    shutil.copy(os.path.join(REPO, "tests", "fakes", "cua_driver.py"), driver)
+    os.chmod(driver, 0o755)
+    home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin",
+                    FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
+                    FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"))
+    return driver
+
+
+def records(home, name):
+    path = os.path.join(home.root, "fake-cua", name)
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [json.loads(line) for line in handle]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:  # a child of an ended launcher may stay a zombie until init reaps it
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                              text=True).stdout.strip()[:1] not in ("Z", "")
+    except OSError:
+        return True
+
+
+def socket_of(serve):
+    args = serve["args"]
+    return args[args.index("--socket") + 1]
+
+
+def apps_state(home, apps, fingerprint=None):
+    """The user's own app list in hub's state, with the fingerprint of its apps that the launcher checks."""
+    canonical = json.dumps(apps, sort_keys=True, separators=(",", ":"))
+    home.write_json(os.path.join(home.state, "computer-apps.json"),
+                    {"apps": apps, "fingerprint": fingerprint or hashlib.sha256(canonical.encode()).hexdigest()})
+
+
+def assert_nothing_left(home):
+    for serve in records(home, "serve.jsonl"):
+        assert not alive(serve["pid"]), "a cua-driver daemon is still running"
+        assert not alive(serve["outer"]), "the cua-driver process that started the daemon is still running"
+        assert not os.path.exists(socket_of(serve)), "the daemon's socket is still there"
+        assert not os.path.exists(os.path.dirname(socket_of(serve))), "the launcher's private folder is still there"
+
+
+def assert_refused(result, *words):
+    assert result.get("isError") is True, result
+    for word in (NOT_AROUND, *words):
+        assert word in text(result), (word, text(result))
+
+
+def started_launcher(home, **extra_env):
+    launcher = Launcher(home, extra_env)
+    launcher.start()
+    return launcher
+
+
+# scenarios
+
+def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
+    with given("hub is installed, with the computer part on as it starts, and cua-driver on a Mac"):
+        home.install()
+        fake_driver(home)
+    with when("a chat starts the part's server the way Claude Code does"):
+        launcher = Launcher(home)
+        started = launcher.start()
+        tools = launcher.tools()
+    with then("it lists the tested tools from the schemas it ships, and has not started a daemon yet"):
+        assert {tool["name"] for tool in tools} == ALLOWED
+        assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
+        assert "Calculator" in started["instructions"] and "TextEdit" in started["instructions"]
+        assert records(home, "serve.jsonl") == []
+    with when("the chat reads Calculator and presses 2 + 3 ="):
+        before = launcher.call("get_window_state", **CALCULATOR)
+        presses = [launcher.call("click", element_token=token, **CALCULATOR) for token in (TWO, ADD, THREE, EQUALS)]
+        after = launcher.call("get_window_state", **CALCULATOR)
+    with then("each step goes through and the read shows 5"):
+        assert not before.get("isError") and not any(press.get("isError") for press in presses)
+        assert 'AXStaticText = "\u200e5"' in after["structuredContent"]["tree_markdown"]
+    with and_("one bounded daemon runs on the launcher's own socket, with telemetry off and only the listed apps"):
+        serves = records(home, "serve.jsonl")
+        assert len(serves) == 1
+        args = serves[0]["args"]
+        for flag in ("--approve-capability-manifest", "--no-overlay", "--no-automation-prompts",
+                     "--no-permissions-gate"):
+            assert flag in args
+        assert args[args.index("--permission-mode") + 1] == "bounded"
+        assert serves[0]["env"] == {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false",
+                                    "DO_NOT_TRACK": "1", "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
+        manifest = serves[0]["manifest"]
+        assert "bundle_id: com.apple.calculator" in manifest and "bundle_id: com.apple.TextEdit" in manifest
+        assert manifest.count("bundle_id:") == 2 and "display: false" in manifest
+        assert stat_mode(os.path.dirname(socket_of(serves[0]))) == 0o700
+    with when("the chat reaches for Finder's windows, Mail and Notes"):
+        finder = launcher.call("list_windows", pid=FINDER_PID)
+        mail = launcher.call("launch_app", bundle_id="com.apple.mail")
+        notes = launcher.call("launch_app", bundle_id="com.apple.Notes")
+    with then("each one is refused, and the chat is told not to work around it"):
+        assert_refused(finder)
+        assert_refused(mail, "Mail")
+        assert_refused(notes)
+        assert "com.apple.mail" not in [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")]
+    with when("the chat ends"):
+        code = launcher.end()
+    with then("the launcher stops the daemon, and no process, socket or private folder is left"):
+        assert code == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def stat_mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+def test_the_limit_cannot_be_dropped(home):
+    with given("hub is installed with cua-driver, and an unbounded daemon already runs on another socket"):
+        home.install()
+        driver = fake_driver(home)
+        other_folder = tempfile.mkdtemp(prefix="garden-")  # a socket path must stay short
+        other_socket = os.path.join(other_folder, "cua.sock")
+        unbounded = subprocess.Popen([driver, "serve", "--socket", other_socket], env=home.env)
+        wait_for(lambda: os.path.exists(other_socket))
+    try:
+        with when("a chat calls a tool"):
+            launcher = started_launcher(home)
+            read = launcher.call("get_window_state", **CALCULATOR)
+            launcher.end()
+        with then("the launcher ran its own bounded daemon on its own socket, and never used the other one"):
+            assert not read.get("isError")
+            own = [serve for serve in records(home, "serve.jsonl") if socket_of(serve) != other_socket]
+            assert len(own) == 1 and "bounded" in own[0]["args"]
+            assert_nothing_left_for(own)
+    finally:
+        unbounded.terminate()
+        unbounded.wait(timeout=10)
+        shutil.rmtree(other_folder)
+    with when("the started daemon says it is not bounded"):
+        launcher = started_launcher(home, FAKE_CUA_STATUS_MODE="unrestricted")
+        refused = launcher.call("get_window_state", **CALCULATOR)
+    with then("the call is refused with why, and the daemon is stopped at once"):
+        assert_refused(refused, "not bounded")
+        assert_nothing_left(home)
+        launcher.end()
+    with when("the started daemon names another app list than the one hub wrote"):
+        calls_before = len(records(home, "calls.jsonl"))
+        launcher = started_launcher(home, FAKE_CUA_STATUS_SHA="0" * 64)
+        refused = launcher.call("get_window_state", **CALCULATOR)
+    with then("the call is refused with why before it reaches the daemon, and the daemon is stopped at once"):
+        assert_refused(refused, "app list")
+        assert len(records(home, "calls.jsonl")) == calls_before
+        assert_nothing_left(home)
+        launcher.end()
+    with when("the daemon's time runs out, and the daemon started again names another app list than the first"):
+        launcher = started_launcher(home, FAKE_CUA_STATUS_SHA="0" * 64, FAKE_CUA_SHA_FROM="2",
+                                    FAKE_CUA_EXPIRE_AFTER="1")
+        first = launcher.call("get_window_state", **CALCULATOR)
+        refused = launcher.call("get_window_state", **CALCULATOR)
+    with then("the first call goes through, the second is refused with why, and the daemon is stopped"):
+        assert not first.get("isError"), text(first)
+        assert_refused(refused, "app list")
+        assert_nothing_left(home)
+        launcher.end()
+    with when("the installed cua-driver is a version hub has not tested"):
+        launcher = Launcher(home, {"FAKE_CUA_VERSION": "0.80.0"})
+        started = launcher.start()
+    with then("the chat gets no tools, and the reason names both versions"):
+        assert launcher.tools() == []
+        assert "0.80.0" in started["instructions"] and TESTED in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's own list in hub's state was changed by hand"):
+        apps_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}], fingerprint="1" * 64)
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the chat gets no tools, and is told the list does not match its fingerprint, with no command to run"):
+        assert launcher.tools() == []
+        assert "changed" in started["instructions"] and "fingerprint" in started["instructions"]
+        assert "through hub" not in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's own list names Mail, an app on the never list"):
+        apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
+        launcher = Launcher(home)
+        started = launcher.start()
+    with then("the chat gets no tools, and is told which app"):
+        assert launcher.tools() == []
+        assert "Mail" in started["instructions"]
+        assert launcher.end() == 0
+    with when("the user's own list adds Notes, with the fingerprint that matches its apps"):
+        apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"},
+                          {"name": "Notes", "bundle_id": "com.apple.Notes"}])
+        launcher = started_launcher(home)
+        launcher.call("launch_app", bundle_id="com.apple.Notes")
+        launcher.end()
+    with then("the next daemon gets that list"):
+        manifest = records(home, "serve.jsonl")[-1]["manifest"]
+        assert "com.apple.Notes" in manifest and "com.apple.TextEdit" not in manifest
+        assert_nothing_left(home)
+
+
+def wait_for(check, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.05)
+
+
+def assert_nothing_left_for(serves):
+    for serve in serves:
+        assert not alive(serve["pid"]) and not os.path.exists(socket_of(serve))
+
+
+def test_a_stuck_driver_leaves_nothing_behind(home):
+    with given("hub is installed with a cua-driver whose status never answers"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_STATUS_HANG="1")
+    with when("a chat calls a tool"):
+        refused = launcher.call("get_window_state", **CALCULATOR)
+    with then("the call is refused with why, the server still answers, and no daemon or folder is left"):
+        assert_refused(refused, "did not start")
+        assert "result" in launcher.ask("ping")
+        assert len(records(home, "serve.jsonl")) == 1
+        assert_nothing_left(home)
+        assert launcher.end() == 0, "".join(launcher.errors)
+    with given("a cua-driver that runs its daemon as a child, as on a Mac, and whose stop command hangs"):
+        launcher = started_launcher(home, FAKE_CUA_HANDOFF="1", FAKE_CUA_STOP_HANG="1")
+        read = launcher.call("get_window_state", **CALCULATOR)
+        serve = records(home, "serve.jsonl")[-1]
+        assert not read.get("isError") and serve["outer"] != serve["pid"]
+    with when("the chat ends"):
+        code = launcher.end()
+    with then("the launcher still stops the daemon and the process that started it, and removes its folder"):
+        assert code == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_a_hub_user_without_the_driver_sees_nothing(home):
+    with given("hub is installed"):
+        home.install()
+        fake_driver(home)
+    cases = {
+        "the part is off": {},
+        "the machine is not a Mac": {"HUB_TEST_SYSTEM": "Linux"},
+        "cua-driver is not installed": {"HUB_CUA_DRIVER": os.path.join(home.root, "no-such-app", "cua-driver")},
+    }
+    for case, extra_env in cases.items():
+        with when(f"a chat starts the server and {case}"):
+            if case == "the part is off":
+                home.step("off", PART)
+            launcher = Launcher(home, extra_env)
+            started = launcher.start()
+            tools = launcher.tools()
+            ping = launcher.ask("ping")
+        with then("it answers with no tools, stays up, and tells Claude of no failure"):
+            assert tools == [] and "result" in ping
+            assert "instructions" not in started
+            assert launcher.process.poll() is None
+            assert launcher.end() == 0
+            assert "".join(launcher.errors) == ""
+            assert records(home, "serve.jsonl") == []
+        if case == "the part is off":
+            home.step("on", PART)
+
+
+def test_risky_steps_are_refused_and_the_rest_go_through(home):
+    with given("hub is installed with cua-driver, and TextEdit shows a window with a password field and buttons"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")
+        launcher.call("get_window_state", **TEXTEDIT)
+        token = "s00000009:{}".format
+    with when("the chat types into the password field, by its row or into the window, or pastes into the window"):
+        typed = launcher.call("type_text", element_token=token(90), text="seed order", **TEXTEDIT)
+        into_window = launcher.call("type_text", text="seed order", **TEXTEDIT)
+        set_value = launcher.call("set_value", element_token=token(90), value="seed order", **TEXTEDIT)
+        pasted = launcher.call("hotkey", keys=["cmd", "v"], **TEXTEDIT)
+        by_placeholder = [launcher.call("type_text", element_token=token(99), text="seed order", **TEXTEDIT),
+                          launcher.call("set_value", element_token=token(99), value="seed order", **TEXTEDIT)]
+    with then("each is refused, the field shown as AXTextField by its subrole and the other by its placeholder"):
+        assert_refused(typed, "password")
+        assert_refused(into_window, "password")
+        assert_refused(set_value, "password")
+        assert_refused(pasted, "password")
+        for result in by_placeholder:
+            assert_refused(result, "password")
+    with and_("hub asked the driver for the read's elements beside its tree, since only they carry the subrole"):
+        assert records(home, "calls.jsonl")[0]["arguments"]["tree_format"] == "both"
+    with when("the chat presses Send, Allow and Buy, picks File > Share, or opens System Settings from a menu"):
+        refused = {"Send": launcher.call("click", element_token=token(91), **TEXTEDIT),
+                   "Allow": launcher.call("click", element_token=token(92), **TEXTEDIT),
+                   "Buy": launcher.call("double_click", element_token=token(93), **TEXTEDIT),
+                   "Share": launcher.call("invoke_menu", path=["File", "Share"], **TEXTEDIT),
+                   "Services": launcher.call("invoke_menu", path=["TextEdit", "Services", "Services Settings\u2026"],
+                                             **TEXTEDIT),
+                   "System Settings": launcher.call("invoke_menu", path=["Apple", "System Settings\u2026"],
+                                                    **TEXTEDIT)}
+    with then("each is refused with the word that matched"):
+        for word, result in refused.items():
+            assert_refused(result, word)
+    with when("the chat presses Return on Send, or a key combination on Allow"):
+        keys = {"Send": launcher.call("press_key", element_token=token(91), key="return", **TEXTEDIT),
+                "Allow": launcher.call("hotkey", element_token=token(92), keys=["cmd", "return"], **TEXTEDIT)}
+    with then("each is refused with the word of the row, as a click on it is"):
+        for word, result in keys.items():
+            assert_refused(result, word)
+    with when("the chat picks Restart, Shut Down, Log Out, Sleep, Lock Screen or About This Mac from the Apple menu"):
+        apple = {word: launcher.call("invoke_menu", path=["Apple", item], **TEXTEDIT)
+                 for word, item in (("Restart", "Restart\u2026"), ("Shut Down", "Shut Down\u2026"),
+                                    ("Log Out", "Log Out Sam\u2026"), ("Sleep", "Sleep"),
+                                    ("Lock Screen", "Lock Screen"), ("Apple menu", "About This Mac"))}
+    with then("each is refused, with the word that ends the user's session, or as an item of the Apple menu"):
+        for word, result in apple.items():
+            assert_refused(result, word)
+    with when("the chat presses Lock Screen, the German Senden, Neustart or Trotzdem öffnen, or picks Dienste from a "
+              "German menu"):
+        refused = {"Lock Screen": launcher.call("click", element_token=token(98), **TEXTEDIT),
+                   "Senden": launcher.call("click", element_token=token(95), **TEXTEDIT),
+                   "Neustart": launcher.call("click", element_token=token(96), **TEXTEDIT),
+                   "Trotzdem": launcher.call("press_key", element_token=token(97), key="return", **TEXTEDIT),
+                   "Dienste": launcher.call("invoke_menu", path=["TextEdit", "Dienste", "Dienste-Einstellungen\u2026"],
+                                            **TEXTEDIT)}
+    with then("each is refused with the word that matched, in English or German"):
+        for word, result in refused.items():
+            assert_refused(result, word)
+    with when("the chat ticks the Always allow checkbox with set_value"):
+        ticked = launcher.call("set_value", element_token=token(94), value="1", **TEXTEDIT)
+    with then("it is refused like a click on it"):
+        assert_refused(ticked, "Allow")
+    with when("the chat opens a settings link, asks macOS for permissions, or clicks a row it never read"):
+        link = launcher.call("launch_app", bundle_id="com.apple.TextEdit",
+                             urls=["x-apple.systempreferences:com.apple.preference.security"])
+        prompt = launcher.call("check_permissions", prompt=True)
+        unread = launcher.call("click", element_token="s0000abcd:3", **TEXTEDIT)
+        script = launcher.call("run_script", script="tell app \"Mail\" to send")
+    with then("each is refused"):
+        assert_refused(link, "file")
+        assert_refused(prompt, "permission")
+        assert_refused(unread, "read")
+        assert_refused(script, "run_script")
+    with and_("none of them reached the driver"):
+        names = [call["name"] for call in records(home, "calls.jsonl")]
+        assert names == ["get_window_state"]
+        launcher.end()
+    with given("a later read of the same window shows only two rows, and no password field"):
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows,query")
+        launcher.call("get_window_state", **TEXTEDIT)
+        later = launcher.call("get_window_state", **TEXTEDIT)
+        assert later["structuredContent"]["snapshot_id"] == "s0000000a"
+    with when("the chat clicks a row of the later read that it did not show, types into the window, or pastes"):
+        unshown = launcher.call("click", element_token="s0000000a:27", **TEXTEDIT)
+        into_window = launcher.call("type_text", text="seed order", **TEXTEDIT)
+        pasted = launcher.call("hotkey", keys=["cmd", "v"], **TEXTEDIT)
+    with then("the click is refused because that row's words are unknown, and the window still counts as one with a "
+              "password field"):
+        assert_refused(unshown, "read")
+        assert_refused(into_window, "password")
+        assert_refused(pasted, "password")
+        launcher.end()
+    with given("TextEdit shows its Save sheet after typing, as the real read shows"):
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="save_sheet")
+        launcher.call("get_window_state", **TEXTEDIT)
+    with when("the chat clicks Delete, saves, clicks by position, opens a file and the app's own settings, presses "
+              "Return on Save, and Escape with no row"):
+        allowed = [launcher.call("click", element_token="s00000008:55", **TEXTEDIT),
+                   launcher.call("click", element_token="s00000008:57", **TEXTEDIT),
+                   launcher.call("click", x=40, y=60, **TEXTEDIT),
+                   launcher.call("type_text", text="water plan\n", **TEXTEDIT),
+                   launcher.call("launch_app", bundle_id="com.apple.TextEdit",
+                                 urls=["/tmp/garden/water-plan.txt", "file:///tmp/garden/seed-order.rtf"]),
+                   launcher.call("invoke_menu", path=["TextEdit", "Settings\u2026"], **TEXTEDIT),
+                   launcher.call("press_key", element_token="s00000008:57", key="return", **TEXTEDIT),
+                   launcher.call("press_key", key="escape", **TEXTEDIT)]
+    with then("each goes through to the driver, since none breaks the user's rules"):
+        assert not any(result.get("isError") for result in allowed), [text(result) for result in allowed]
+    with when("the chat quits TextEdit with command and Q in the background"):
+        quit_keys = launcher.call("hotkey", keys=["cmd", "q"], **TEXTEDIT)
+    with then("it is refused, since the driver runs it as the Quit menu item, and invoke_menu is named instead"):
+        assert_refused(quit_keys, "invoke_menu")
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_without_elements_is_unknown(home):
+    with given("hub is installed with cua-driver"):
+        home.install()
+        fake_driver(home)
+    for read, snapshot, kind in (("secure_field", "s0000000c", "the subrole AXSecureTextField"),
+                                 ("placeholder_field", "s0000000d", "only the placeholder Password")):
+        with given(f"TextEdit shows a text field, row 11, marked by {kind}, and no word password in its row"):
+            launcher = started_launcher(home, FAKE_CUA_TEXTEDIT=read)
+            shown = launcher.call("get_window_state", **TEXTEDIT)
+            assert "AXTextField [" in shown["structuredContent"]["tree_markdown"]
+            assert "assword" not in shown["structuredContent"]["tree_markdown"].split("[11]")[1].split("placeholder")[0]
+            calls_before = len(records(home, "calls.jsonl"))
+        with when("the chat sets its value by its row, types into it by its row, or types into the window"):
+            into_field = [launcher.call("set_value", element_token=f"{snapshot}:11", value="seed order", **TEXTEDIT),
+                          launcher.call("type_text", element_token=f"{snapshot}:11", text="seed order", **TEXTEDIT),
+                          launcher.call("type_text", text="seed order", **TEXTEDIT)]
+        with then("each is refused as a password field, and none reached the driver"):
+            for result in into_field:
+                assert_refused(result, "password")
+            assert len(records(home, "calls.jsonl")) == calls_before
+            assert launcher.end() == 0
+    with given("a driver whose reads leave out the elements list, so no row's subrole is known"):
+        launcher = started_launcher(home, FAKE_CUA_NO_ELEMENTS="1")
+        launcher.call("get_window_state", **TEXTEDIT)
+        calls_before = len(records(home, "calls.jsonl"))
+    with when("the chat types into the text view by its row, sets its value, or types into the window"):
+        unknown = [launcher.call("type_text", element_token="s00000006:10", text="seed order", **TEXTEDIT),
+                   launcher.call("set_value", element_token="s00000006:10", value="seed order", **TEXTEDIT),
+                   launcher.call("type_text", text="seed order", **TEXTEDIT)]
+    with then("each is refused with the way to read the elements, and none reached the driver"):
+        for result in unknown:
+            assert_refused(result, "tree_format")
+        assert len(records(home, "calls.jsonl")) == calls_before
+    with when("the chat clicks the bold button of that read"):
+        bold = launcher.call("click", element_token="s00000006:27", **TEXTEDIT)
+    with then("it goes through, since a click types nothing"):
+        assert not bold.get("isError"), text(bold)
+        assert launcher.end() == 0
+    with given("a TextEdit window that hub never read, and then read only as a screenshot, with no tree"):
+        launcher = started_launcher(home)
+        calls_before = len(records(home, "calls.jsonl"))
+    with when("the chat types at a point of the window, presses a key, pastes, or sets a value by window"):
+        unread = [launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT),
+                  launcher.call("press_key", key="return", **TEXTEDIT),
+                  launcher.call("hotkey", keys=["cmd", "v"], target=TEXTEDIT_TARGET),
+                  launcher.call("set_value", value="seed order", **TEXTEDIT)]
+        shot = launcher.call("get_window_state", include_accessibility_tree=False, **TEXTEDIT)
+        after_shot = launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT)
+    with then("each is refused with the way to read the elements, and only the screenshot read reached the driver"):
+        for result in [*unread, after_shot]:
+            assert_refused(result, "tree_format")
+        assert not shot.get("isError"), text(shot)
+        assert shot["structuredContent"]["tree_markdown"] == ""
+        assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == ["get_window_state"]
+    with when("the chat reads the window with its elements, as its first read, then types at the same point"):
+        read = launcher.call("get_window_state", **TEXTEDIT)
+        typed = launcher.call("type_text", text="seed order", x=120, y=80, **TEXTEDIT)
+    with then("the read and the typing both go through"):
+        assert not read.get("isError"), text(read)
+        assert not typed.get("isError"), text(typed)
+        assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == [
+            "get_window_state", "get_window_state", "type_text"]
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_bash_is_pointed_back_to_the_tools(home):
+    with given("hub is installed with the computer part on"):
+        home.install()
+    refused = ["cua-driver mcp", "/Applications/CuaDriver.app/Contents/MacOS/cua-driver call click '{}'",
+               "cua-driver serve --socket /tmp/garden.sock", "cd /tmp && cua-driver stop",
+               "DO_NOT_TRACK=1 cua-driver permissions", "open -a CuaDriver", "open -b com.trycua.driver",
+               "open /Applications/CuaDriver.app"]
+    passed = ["cua-driver --version", "cua-driver status", "cua-driver describe click", "cua-driver list-tools",
+              "grep cua-driver garden-notes.txt", "echo open -a CuaDriver"]
+    for command in refused:
+        with when(f"a chat runs {command!r}"):
+            result = home.hook("claude_code", "PreToolUse", command)
+        with then("it is refused and pointed to the computer tools"):
+            assert result.refused, command
+            assert "mcp__plugin_hub_computer__" in result.reason and NOT_AROUND in result.reason
+    for command in passed:
+        with when(f"a chat runs {command!r}"):
+            result = home.hook("claude_code", "PreToolUse", command)
+        with then("it goes through"):
+            assert result.ran, (command, result.reason)
+
+
+def test_a_long_job_survives_the_timeout_once(home):
+    with given("hub is installed with cua-driver, and each daemon's time runs out after one call"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_EXPIRE_AFTER="1")
+    with when("the chat reads Calculator twice"):
+        first = launcher.call("get_window_state", **CALCULATOR)
+        second = launcher.call("get_window_state", **CALCULATOR)
+    with then("the second call starts the daemon again, with the same checks, and goes through"):
+        assert not first.get("isError") and not second.get("isError"), text(second)
+        serves = records(home, "serve.jsonl")
+        assert len(serves) == 2 and all(args_bounded(serve) for serve in serves)
+        assert not alive(serves[0]["pid"])
+    with when("the time runs out again within a minute"):
+        third = launcher.call("get_window_state", **CALCULATOR)
+    with then("the call is refused with why, and no third daemon starts"):
+        assert_refused(third, "ran out")
+        assert len(records(home, "serve.jsonl")) == 2
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def args_bounded(serve):
+    args = serve["args"]
+    return args[args.index("--permission-mode") + 1] == "bounded" and "--approve-capability-manifest" in args
+
+
+def stop_leftovers(home):
+    """Kill any fake daemon a failed scenario left running, so a red run leaves nothing behind either."""
+    for serve in records(home, "serve.jsonl"):
+        for pid in (serve["pid"], serve["outer"]):
+            if alive(pid):
+                os.kill(pid, 9)
+
+
+def test_a_sigterm_while_the_daemon_starts_or_stops_leaves_nothing(home):
+    with given("hub is installed with a cua-driver that runs its daemon as a child, as on a Mac, and whose status "
+               "never answers"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_HANDOFF="1", FAKE_CUA_STATUS_HANG="1")
+    try:
+        with when("a chat calls a tool, and Claude Code ends the server while it waits for the new daemon"):
+            launcher.next_id += 1
+            launcher.send({"jsonrpc": "2.0", "id": launcher.next_id, "method": "tools/call",
+                           "params": {"name": "get_window_state", "arguments": CALCULATOR}})
+            wait_for(lambda: len(records(home, "serve.jsonl")) == 1)
+            launcher.process.terminate()
+            code = launcher.process.wait(timeout=30)
+        with then("the launcher still stops the daemon and the process that started it, and removes its folder"):
+            assert code == 0, "".join(launcher.errors)
+            assert_nothing_left(home)
+        with given("a cua-driver that runs its daemon as a child, and whose stop command hangs"):
+            launcher = started_launcher(home, FAKE_CUA_HANDOFF="1", FAKE_CUA_STOP_HANG="1")
+            read = launcher.call("get_window_state", **CALCULATOR)
+            assert not read.get("isError"), text(read)
+        with when("the chat ends, and Claude Code ends the server while it stops the daemon"):
+            launcher.process.stdin.close()
+            time.sleep(1.5)
+            launcher.process.terminate()
+            code = launcher.process.wait(timeout=30)
+        with then("the launcher still stops the daemon and the process that started it, and removes its folder"):
+            assert code == 0, "".join(launcher.errors)
+            assert_nothing_left(home)
+    finally:
+        if launcher.process.poll() is None:
+            launcher.process.kill()
+        stop_leftovers(home)
+
+
+def test_a_window_with_a_password_field_keeps_its_mark_by_target_and_when_the_daemon_starts_again(home):
+    with given("hub is installed with cua-driver, each daemon's time runs out after one call, and TextEdit shows a "
+               "password field"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_EXPIRE_AFTER="1", FAKE_CUA_TEXTEDIT="made_up_rows")
+        read = launcher.call("get_window_state", **TEXTEDIT)
+        assert not read.get("isError"), text(read)
+    with when("the chat types or pastes into TextEdit with no target row, naming the window by its target, or types "
+              "naming only its window_id"):
+        typed_by_target = launcher.call("type_text", text="seed order", target=TEXTEDIT_TARGET)
+        pasted_by_target = launcher.call("hotkey", keys=["cmd", "v"], target=TEXTEDIT_TARGET)
+        typed_by_window_id = launcher.call("type_text", text="seed order", window_id=TEXTEDIT["window_id"])
+    with then("each is refused for the password field, as with the window's pid and window_id"):
+        assert_refused(typed_by_target, "password")
+        assert_refused(pasted_by_target, "password")
+        assert_refused(typed_by_window_id, "password")
+    with when("the chat types to the desktop, or to a target with no window"):
+        desktop = launcher.call("type_text", text="seed order", target={"kind": "desktop", "display_id": "primary"})
+        no_window = launcher.call("hotkey", keys=["cmd", "v"], target={"kind": "window", "pid": TEXTEDIT["pid"]})
+    with then("both are refused, since only one named window may get keys"):
+        assert_refused(desktop, "one window")
+        assert_refused(no_window, "one window")
+    with when("the chat reads Calculator, which starts the daemon again, then types or pastes into TextEdit with "
+              "no target row, by the window's pid and window_id, by its target or by its window_id alone"):
+        calculator = launcher.call("get_window_state", **CALCULATOR)
+        typed = launcher.call("type_text", text="seed order", **TEXTEDIT)
+        pasted = launcher.call("hotkey", keys=["cmd", "v"], **TEXTEDIT)
+        typed_by_target = launcher.call("type_text", text="seed order", target=TEXTEDIT_TARGET)
+        pasted_by_target = launcher.call("hotkey", keys=["cmd", "v"], target=TEXTEDIT_TARGET)
+        pasted_by_window_id = launcher.call("hotkey", keys=["cmd", "v"], window_id=TEXTEDIT["window_id"])
+    with then("the daemon started again, and every step is refused for the password field without reaching it"):
+        assert not calculator.get("isError"), text(calculator)
+        assert len(records(home, "serve.jsonl")) == 2
+        for result in (typed, pasted, typed_by_target, pasted_by_target, pasted_by_window_id):
+            assert_refused(result, "password")
+        assert [call["name"] for call in records(home, "calls.jsonl")] == ["get_window_state"] * 3
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_the_apple_menu_and_keys_to_the_whole_mac_are_refused(home):
+    with given("hub is installed with cua-driver, and TextEdit shows its real read, whose row 1 is the Apple menu"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home)
+        read = launcher.call("get_window_state", **TEXTEDIT)
+        assert 'AXMenuBarItem "Apple"' in read["structuredContent"]["tree_markdown"]
+        apple = "s00000006:1"
+    with when("the chat clicks the Apple menu, or presses a key or a key combination on it"):
+        on_apple = [launcher.call("click", element_token=apple, **TEXTEDIT),
+                    launcher.call("press_key", element_token=apple, key="return", **TEXTEDIT),
+                    launcher.call("hotkey", element_token=apple, keys=["ctrl", "f2"], **TEXTEDIT)]
+    with then("each is refused, since the Apple menu can restart, shut down, log out or lock the Mac"):
+        for result in on_apple:
+            assert_refused(result, "Apple menu")
+    with when("the chat sends control, command and Q, or shift, option, command and Q, in the foreground"):
+        foreground = [launcher.call("hotkey", keys=["ctrl", "cmd", "q"], delivery_mode="foreground", **TEXTEDIT),
+                      launcher.call("press_key", key="q", modifiers=["shift", "option", "cmd"],
+                                    delivery_mode="foreground", **TEXTEDIT)]
+    with then("each is refused, since a foreground key goes to the whole Mac, where it locks the screen or logs out"):
+        for result in foreground:
+            assert_refused(result, "foreground")
+    with when("the chat picks menu items in odd letter case, with a no-break space or with a zero-width space, which "
+              "the driver still matches to the real titles"):
+        odd = [("Restart", launcher.call("invoke_menu", path=["aPPLE", "rESTART\u2026"], **TEXTEDIT)),
+               ("Share", launcher.call("invoke_menu", path=["File", "sHARE"], **TEXTEDIT)),
+               ("Services", launcher.call("invoke_menu", path=["Calculator", "sERVICES"], **CALCULATOR)),
+               ("Apple menu", launcher.call("invoke_menu", path=["aPPLE", "Force Quit\u2026"], **TEXTEDIT)),
+               ("Apple menu", launcher.call("invoke_menu", path=["\u00a0aPPLE\u00a0", "About This Mac"], **TEXTEDIT)),
+               ("Send", launcher.call("invoke_menu", path=["File", "Se\u200bnd"], **TEXTEDIT)),
+               ("Apple menu", launcher.call("invoke_menu", path=["App\u200ble", "About This Mac"], **TEXTEDIT))]
+    with then("each is refused, with the word that matched or as an item of the Apple menu"):
+        for word, result in odd:
+            assert_refused(result, word)
+    with when("the chat sends shift, command and L in the background as a hotkey and as press_key, and Command and "
+              "L in capitals, which the driver runs as the menu item with that shortcut, past the menu word rules"):
+        shortcuts = [launcher.call("hotkey", keys=["cmd", "shift", "l"], **TEXTEDIT),
+                     launcher.call("press_key", key="l", modifiers=["cmd", "shift"], **TEXTEDIT),
+                     launcher.call("hotkey", keys=["Command", "L"], **TEXTEDIT)]
+    with then("each is refused, naming invoke_menu as the way to run a menu item"):
+        for result in shortcuts:
+            assert_refused(result, "invoke_menu")
+    with when("the chat spells Q or L with a space, _ or - around it, which the driver drops from a key name before "
+              "it presses the key"):
+        spelled = [launcher.call("hotkey", keys=["cmd", "_q"], **TEXTEDIT),
+                   launcher.call("press_key", key="_q", modifiers=["cmd"], **TEXTEDIT),
+                   launcher.call("press_key", key=" q", modifiers=["cmd"], **TEXTEDIT),
+                   launcher.call("press_key", key="q-", modifiers=["cmd"], **TEXTEDIT),
+                   launcher.call("press_key", key="\u00a0Q\u2003", modifiers=["cmd"], **TEXTEDIT),
+                   launcher.call("hotkey", keys=["cmd", "shift", "-l"], **TEXTEDIT),
+                   launcher.call("hotkey", keys=["cmd", "_ L _"], **TEXTEDIT)]
+    with then("each is refused as the shortcut it presses"):
+        for result in spelled:
+            assert_refused(result, "invoke_menu")
+    with and_("none of them reached the driver"):
+        assert [call["name"] for call in records(home, "calls.jsonl")] == ["get_window_state"]
+    with when("the chat sends command and Z, and command and C, to TextEdit in the background"):
+        undo = launcher.call("hotkey", keys=["cmd", "z"], **TEXTEDIT)
+        copy = launcher.call("hotkey", keys=["cmd", "c"], **TEXTEDIT)
+    with then("both go through, since a background key goes to that app only, and both are on the short list"):
+        assert not undo.get("isError"), text(undo)
+        assert not copy.get("isError"), text(copy)
+        assert [call["name"] for call in records(home, "calls.jsonl")] == ["get_window_state", "hotkey", "hotkey"]
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+    with given("TextEdit shows a read with the Apple menu open, its items and the Recent Items submenu under it"):
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="apple_menu_open")
+        read = launcher.call("get_window_state", **TEXTEDIT)
+        assert '"Force Quit\u2026"' in read["structuredContent"]["tree_markdown"]
+        row = "s0000000b:{}".format
+        calls_before = len(records(home, "calls.jsonl"))
+    with when("the chat clicks App Store, Recent Items, a recent file or Force Quit, or presses Return on About This "
+              "Mac, each by its row"):
+        under_apple = [launcher.call("click", element_token=row(49), **TEXTEDIT),
+                       launcher.call("click", element_token=row(50), **TEXTEDIT),
+                       launcher.call("click", element_token=row(52), **TEXTEDIT),
+                       launcher.call("click", element_token=row(53), **TEXTEDIT),
+                       launcher.call("press_key", element_token=row(48), key="return", **TEXTEDIT)]
+    with then("each is refused as a row of the Apple menu, and none reached the driver"):
+        for result in under_apple:
+            assert_refused(result, "Apple menu")
+        assert len(records(home, "calls.jsonl")) == calls_before
+    with when("the chat clicks the TextEdit menu and the bold button of the same read"):
+        others = [launcher.call("click", element_token=row(2), **TEXTEDIT),
+                  launcher.call("click", element_token=row(27), **TEXTEDIT)]
+    with then("both go through, since only the rows under the Apple menu are marked"):
+        assert not any(result.get("isError") for result in others), [text(result) for result in others]
+        assert [call["name"] for call in records(home, "calls.jsonl")][calls_before:] == ["click", "click"]
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_call_in_any_shape_but_the_tested_schema_is_refused(home):
+    with given("hub is installed with cua-driver, TextEdit shows a password field, and Calculator shows none"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")
+        launcher.call("get_window_state", **TEXTEDIT)
+        launcher.call("get_window_state", **CALCULATOR)
+    with when("the chat picks Restart from the Apple menu with the path as one string, or under the names menu, "
+              "menu_path or items"):
+        menus = {"argument path must be": launcher.call("invoke_menu", path="Apple > Restart\u2026", **TEXTEDIT),
+                 "argument named menu.": launcher.call("invoke_menu", menu=["Apple", "Restart\u2026"], **TEXTEDIT),
+                 "argument named menu_path.": launcher.call("invoke_menu", menu_path=["Apple", "Restart\u2026"],
+                                                            **TEXTEDIT),
+                 "argument named items.": launcher.call("invoke_menu", items=["Apple", "Restart\u2026"], **TEXTEDIT)}
+    with then("each is refused, naming the argument in the wrong shape or the name the schema does not list"):
+        for word, result in menus.items():
+            assert_refused(result, word)
+    with when("the chat sends control, command and Q to Calculator in the foreground written as Foreground or "
+              "' FOREGROUND ', under the name dispatch, or as one string of keys"):
+        foreground = {"foreground": launcher.call("hotkey", keys=["ctrl", "cmd", "q"], delivery_mode="Foreground",
+                                                  **CALCULATOR),
+                      "background mode.": launcher.call("press_key", key="q", modifiers=["ctrl", "cmd"],
+                                                       delivery_mode=" FOREGROUND ", **CALCULATOR),
+                      "argument named dispatch.": launcher.call("hotkey", keys=["ctrl", "cmd", "q"],
+                                                                dispatch="foreground", **CALCULATOR),
+                      "argument keys must be": launcher.call("hotkey", keys="ctrl+cmd+q", **CALCULATOR)}
+    with then("each is refused"):
+        for word, result in foreground.items():
+            assert_refused(result, word)
+    with when("the chat types or presses a key in the TextEdit window with the password field, naming the window "
+              "with its numbers as strings, by pid and window_id, by window_id alone or by window_id inside its "
+              "target, the places where the driver reads a string as a number"):
+        as_strings = {"pid": str(TEXTEDIT["pid"]), "window_id": str(TEXTEDIT["window_id"])}
+        typed = [launcher.call("type_text", text="seed order", **as_strings),
+                 launcher.call("press_key", key="v", modifiers=["cmd"], **as_strings),
+                 launcher.call("type_text", text="seed order", pid=TEXTEDIT["pid"], window_id=as_strings["window_id"]),
+                 launcher.call("hotkey", keys=["cmd", "v"],
+                               target={"kind": "window", "pid": TEXTEDIT["pid"], "window_id": as_strings["window_id"]})]
+    with then("each is refused, naming the number written as a string"):
+        assert_refused(typed[0], "argument pid must be")
+        assert_refused(typed[1], "argument pid must be")
+        assert_refused(typed[2], "argument window_id must be")
+        assert_refused(typed[3], "argument target.window_id must be")
+    with when("the chat sends its arguments as a string or a list instead of an object"):
+        not_objects = [launcher.ask("tools/call", {"name": "type_text", "arguments": "seed order"})["result"],
+                       launcher.ask("tools/call", {"name": "launch_app",
+                                                   "arguments": [["bundle_id", "com.apple.mail"]]})["result"]]
+    with then("each is refused, and the server still answers"):
+        for result in not_objects:
+            assert_refused(result, "must be an object")
+        assert "result" in launcher.ask("ping")
+    with and_("none of them reached the driver"):
+        assert [call["name"] for call in records(home, "calls.jsonl")] == ["get_window_state"] * 2
+    with when("the chat sends command and C to Calculator in the background and picks Edit > Copy, in the tested "
+              "shape"):
+        allowed = [launcher.call("hotkey", keys=["cmd", "c"], delivery_mode="background", **CALCULATOR),
+                   launcher.call("invoke_menu", path=["Edit", "Copy"], **CALCULATOR)]
+    with then("both go through"):
+        assert not any(result.get("isError") for result in allowed), [text(result) for result in allowed]
+        assert [call["name"] for call in records(home, "calls.jsonl")][2:] == ["hotkey", "invoke_menu"]
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_the_doctor_counts_the_computer_server_against_a_cua_driver_added_by_hand(home):
+    with given("hub is installed from the shipped plugin, whose .mcp.json starts the computer part's launcher, and "
+               "the user added cua-driver by hand in ~/.claude.json"):
+        home.install()
+        with open(os.path.join(home.plugin, ".mcp.json")) as handle:
+            assert "computer_control/launch.py" in json.dumps(json.load(handle))
+        home.write_json(os.path.join(home.root, ".claude.json"),
+                        {"mcpServers": {"desk": {"command": "cua-driver", "args": ["mcp"]}}})
+    with when("the computer part is on, as it starts, and the doctor runs"):
+        found = json.loads(home.step("doctor", "--json").stdout)
+    with then("the server added by hand is a failed check"):
+        by_hand = [problem["text"] for problem in found["problems"] if problem["kind"] == "cua_driver_by_hand"]
+        assert len(by_hand) == 1 and "MCP server desk by hand" in by_hand[0]
+    with when("the user turns the computer part off"):
+        home.step("off", PART)
+        found = json.loads(home.step("doctor", "--json").stdout)
+    with then("it is a note, and no check fails for it"):
+        assert not any(problem["kind"] == "cua_driver_by_hand" for problem in found["problems"])
+        assert [line["level"] for line in found["part_lines"] if "MCP server desk by hand" in line["text"]] == ["note"]

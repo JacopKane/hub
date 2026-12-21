@@ -1,0 +1,21 @@
+{
+ "content": [
+  {
+   "text": "window_id 48772 is not a live window (closed, or the id is stale). Refusing to return another window's accessibility tree. No process was found for pid 59418. Call list_windows without the old pid and select the app's current pid and window_id.\nNext: The requested pid is gone. List windows without that pid and select the app's current pid and window_id.",
+   "type": "text"
+  }
+ ],
+ "isError": true,
+ "structuredContent": {
+  "code": "window_id_not_found",
+  "hint": "The requested pid is gone. List windows without that pid and select the app's current pid and window_id.",
+  "next_call": {
+   "arguments": {},
+   "tool": "list_windows"
+  },
+  "pid": 59418,
+  "stale_pid_alive": false,
+  "suggestion": "No process was found for pid 59418. Call list_windows without the old pid and select the app's current pid and window_id.",
+  "window_id": 48772
+ }
+}

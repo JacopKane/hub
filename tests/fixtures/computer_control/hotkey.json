@@ -1,0 +1,17 @@
+{
+ "content": [
+  {
+   "text": "cmd+n is the key equivalent of File > New. Key events do not reach a background app's menus, so no keys were sent. Invoked File > New through accessibility with the app in the background (not activated); verify the command's semantic effect from fresh state.",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "delivery": {
+   "mode": "background"
+  },
+  "effect": "unverifiable",
+  "hint": "The key was sent but its effect is not confirmed. Read what changed before sending it again.",
+  "route": "accessibility",
+  "summary": "cmd+n is the key equivalent of File > New. Key events do not reach a background app's menus, so no keys were sent. Invoked File > New through accessibility with the app in the background (not activated); verify the command's semantic effect from fresh state."
+ }
+}

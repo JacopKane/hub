@@ -1,0 +1,17 @@
+{
+ "content": [
+  {
+   "text": "protected resource is outside the capability manifest: desktop pid 59418 window 48772 is outside the capability manifest\nNext: This session's permission rules, or the user, refused the call. Do not retry it or work around it. Tell the user what was refused and ask them to allow it if the task needs it.",
+   "type": "text"
+  }
+ ],
+ "isError": true,
+ "structuredContent": {
+  "hint": "This session's permission rules, or the user, refused the call. Do not retry it or work around it. Tell the user what was refused and ask them to allow it if the task needs it.",
+  "refusal": {
+   "code": "bounded_resource_outside_manifest",
+   "message": "protected resource is outside the capability manifest: desktop pid 59418 window 48772 is outside the capability manifest"
+  },
+  "status": "refused"
+ }
+}

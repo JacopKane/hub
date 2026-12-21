@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "computer": {
+      "command": "python3",
+      "args": ["-I", "-S", "${CLAUDE_PLUGIN_ROOT}/parts/computer_control/launch.py"]
+    }
+  }
+}

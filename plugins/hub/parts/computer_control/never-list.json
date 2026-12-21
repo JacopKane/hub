@@ -1,0 +1,113 @@
+{
+ "why": "Apps a chat never gets, even when the user's own list names them.",
+ "apps": [
+  {
+   "name": "System Settings",
+   "bundle_id": "com.apple.systempreferences"
+  },
+  {
+   "name": "System Settings",
+   "bundle_id": "com.apple.Settings"
+  },
+  {
+   "name": "a permission window",
+   "bundle_id": "com.apple.UserNotificationCenter"
+  },
+  {
+   "name": "a permission window",
+   "bundle_id": "com.apple.SecurityAgent"
+  },
+  {
+   "name": "a permission window",
+   "bundle_id": "com.apple.coreservices.uiagent"
+  },
+  {
+   "name": "Chrome",
+   "bundle_id": "com.google.Chrome"
+  },
+  {
+   "name": "Safari",
+   "bundle_id": "com.apple.Safari"
+  },
+  {
+   "name": "Firefox",
+   "bundle_id": "org.mozilla.firefox"
+  },
+  {
+   "name": "Edge",
+   "bundle_id": "com.microsoft.edgemac"
+  },
+  {
+   "name": "Brave",
+   "bundle_id": "com.brave.Browser"
+  },
+  {
+   "name": "Arc",
+   "bundle_id": "company.thebrowser.Browser"
+  },
+  {
+   "name": "Opera",
+   "bundle_id": "com.operasoftware.Opera"
+  },
+  {
+   "name": "Passwords",
+   "bundle_id": "com.apple.Passwords"
+  },
+  {
+   "name": "Keychain Access",
+   "bundle_id": "com.apple.keychainaccess"
+  },
+  {
+   "name": "1Password",
+   "bundle_id": "com.1password.1password"
+  },
+  {
+   "name": "1Password",
+   "bundle_id": "com.agilebits.onepassword7"
+  },
+  {
+   "name": "Mail",
+   "bundle_id": "com.apple.mail"
+  },
+  {
+   "name": "Messages",
+   "bundle_id": "com.apple.MobileSMS"
+  },
+  {
+   "name": "Slack",
+   "bundle_id": "com.tinyspeck.slackmacgap"
+  },
+  {
+   "name": "WhatsApp",
+   "bundle_id": "net.whatsapp.WhatsApp"
+  },
+  {
+   "name": "WhatsApp",
+   "bundle_id": "desktop.WhatsApp"
+  },
+  {
+   "name": "Telegram",
+   "bundle_id": "ru.keepcoder.Telegram"
+  },
+  {
+   "name": "Telegram",
+   "bundle_id": "org.telegram.desktop"
+  },
+  {
+   "name": "Terminal",
+   "bundle_id": "com.apple.Terminal"
+  },
+  {
+   "name": "iTerm2",
+   "bundle_id": "com.googlecode.iterm2"
+  },
+  {
+   "name": "CuaDriver",
+   "bundle_id": "com.trycua.driver"
+  },
+  {
+   "name": "Claude",
+   "bundle_id": "com.anthropic.claudefordesktop"
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "content": [
+  {
+   "text": "- [9] AXWindow \"Untitled\" [id=_NS:34 actions=[raise]]\n  - [10] AXTextArea [id=First Text View]\n  - [11] AXTextField [actions=[confirm]]\n\nwindow_id=48772 pid=59418 elements=3 snapshot_id=s0000000c ui_tree_revision=1797805062323654\nelement_token for row [N] = s0000000c:N (row [9] is \"s0000000c:9\")\n",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "app_name": "TextEdit",
+  "element_count": 47,
+  "elements": [
+   {
+    "element_index": 11,
+    "element_token": "s0000000c:11",
+    "role": "AXTextField",
+    "subrole": "AXSecureTextField"
+   }
+  ],
+  "elements_complete": false,
+  "on_current_space": false,
+  "pid": 59418,
+  "returned_element_count": 3,
+  "screenshot_error": {
+   "code": "px_capture_unavailable",
+   "reason": "window 48772 is on another Space; SkyLight capture: SLSHWCaptureWindowList returned no image for window 48772; window 48772 capture failed: native: ScreenCaptureKit capture failed for window 48772: SCShareableContent::get failed: No shareable content available: Content unavailable: The user declined TCCs for application, window, display capture; using shell fallback; shell fallback: screencapture failed for window 48772 with status exit status: 1: could not create image from window",
+   "suggestion": "re-snapshot the window after capture permission/state recovers",
+   "window_id": 48772
+  },
+  "screenshot_frame_valid": false,
+  "snapshot_id": "s0000000c",
+  "timeout_ms": 1000,
+  "total_element_count": 47,
+  "tree_format": "markdown",
+  "tree_markdown": "- [9] AXWindow \"Untitled\" [id=_NS:34 actions=[raise]]\n  - [10] AXTextArea [id=First Text View]\n  - [11] AXTextField [actions=[confirm]]\n",
+  "truncated": true,
+  "ui_tree_revision": 1797805062323654,
+  "window_id": 48772
+ }
+}

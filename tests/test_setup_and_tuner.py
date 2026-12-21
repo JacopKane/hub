@@ -21,7 +21,7 @@ STARTING_SET = {"core", "learn", "tuner", "scout", "demo_gate", "status_band", "
                 "setup_guard", "main_chat_file", "brew_update", "state_files", "away_guard", "builder", "chat_board",
                 "chat_names", "context_budget", "critic", "humanize", "knowledge_only", "path_rules", "permission_relay",
                 "planner", "researcher", "restart", "reviewer", "task_list", "tier_rule", "worker", "working_rules",
-                "self_update", "key_store", "chat_colors"}
+                "self_update", "key_store", "chat_colors", "computer_control"}
 # Two parts that show in the agents folder and in the start text.
 TIER_PARTS = ("builder", "tier_rule")
 

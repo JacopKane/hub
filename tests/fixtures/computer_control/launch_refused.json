@@ -1,0 +1,13 @@
+{
+ "content": [
+  {
+   "text": "Permission denied: launch_app bundle_id 'com.apple.Notes' is outside the capability manifest",
+   "type": "text"
+  }
+ ],
+ "isError": true,
+ "structuredContent": {
+  "code": "tool_invocation_failed",
+  "exit_code": 1
+ }
+}
