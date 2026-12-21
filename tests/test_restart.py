@@ -90,14 +90,14 @@ class World:
         return subprocess.run([REAL_TMUX, "-L", self.servers[server], "-f", os.devnull, *words], env=self.home.env,
                               capture_output=True, text=True, check=True).stdout.strip()
 
-    def open_pane(self, name, where):
+    def open_pane(self, name, where, shell="sh"):
         """A shell in a new pane: "tmux" on the server restart looks at, "iterm" for an iTerm tab, "plain"."""
         server = {"tmux": "r", "iterm": "i", "plain": "p"}[where]
         try:
             self.tmux(server, "has-session")
-            self.tmux(server, "new-window", "-t", "main", "sh")
+            self.tmux(server, "new-window", "-t", "main", shell)
         except subprocess.CalledProcessError:
-            self.tmux(server, "new-session", "-d", "-s", "main", "-x", "120", "-y", "30", "sh")
+            self.tmux(server, "new-session", "-d", "-s", "main", "-x", "120", "-y", "30", shell)
             # Windows that hub opens, as chats resume does, run sh too. tmux would start a login shell there,
             # and Debian's /etc/profile sets PATH from scratch, which drops the fake claude.
             self.tmux(server, "set-option", "-g", "default-command", "sh")
@@ -145,19 +145,20 @@ class World:
             handle.write(value)
 
     def start(self, name, where="tmux", flags=("--model", "opus", "--effort", "high"), cwd=None, leftovers=False,
-              before="", after="", launcher=""):
+              before="", after="", launcher="", shell="sh"):
         """leftovers: a program named login and a sleep run in the background of the tab first, as in iTerm.
 
         before: shell words typed before the chat's command, such as a job its shell starts in the background.
         after: shell words typed right after the chat's command. They run in its tab once the chat exits.
         launcher: words in front of the chat's command. With "exec" the chat takes the place of its shell and is
         the tab's own command, as after `tmux new-window 'claude'`.
+        shell: the shell in the chat's tab, such as sh or bash.
         """
         session = SESSIONS[name]
         if where == "background":
             self.home.run(["claude", "--bg", "--session-id", session, "-n", name], cwd=cwd)
         else:
-            self.open_pane(name, where)
+            self.open_pane(name, where, shell)
             words = ["claude", "--session-id", session, "-n", name, *flags]
             left = "".join(f"{program} 300 & echo $! >> {self.leftover_pids}; "
                            for program in (self.login, "sleep")) if leftovers else ""

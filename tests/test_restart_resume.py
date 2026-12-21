@@ -13,7 +13,11 @@ nor closed. This slice covers the fix:
 - a resume that still does not come back has its tab closed the safe way, so
   the outcome is always one of two, resumed or closed, and never a dead shell;
 - a tab is closed only when nothing is launching in it, so a slow cold-start
-  resume is never closed as if it were an orphan.
+  resume is never closed as if it were an orphan;
+- the resume line goes only into an empty prompt: a program or a script in
+  front, a listing that can not be read or a moved tab gets nothing typed,
+  Ctrl-C drops a half-typed line first, and a shell without a line editor gets
+  no line longer than the terminal keeps.
 
 The heavy scenario drives the real restart against the terminal fakes from
 test_restart.py. The focused checks drive the resume path directly with a stub
@@ -24,6 +28,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -33,10 +38,20 @@ from chats import SESSIONS
 from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_restart import REAL_TMUX, World, run_log, set_busy, wait_for  # noqa: F401
+from tmux_servers import server_name
 
 RESTART_FILE = os.path.join(PLUGIN, "parts", "restart", "restart.py")
 IDLE = f"chat WEB\n\n{'-' * 30}\n❯ \n{'-' * 30}\n? for shortcuts\n"
 BUSY = f"chat WEB\n\n{'-' * 30}\n❯ \n{'-' * 30}\n✻ Working (esc to interrupt)\n"
+
+
+@pytest.fixture(autouse=True)
+def own_sessions(monkeypatch):
+    """GARDEN and SHED need session ids here, but other tests start them by name. So each test adds the ids to the
+    shared table, and pytest takes them out after."""
+    for name, session in (("GARDEN", "00000000-0000-4000-8000-0000000000b2"),
+                          ("SHED", "00000000-0000-4000-8000-0000000000b3")):
+        monkeypatch.setitem(SESSIONS, name, session)
 
 
 def load():
@@ -346,6 +361,8 @@ class StubTerminal:
 
     def __init__(self, screens=IDLE):
         self.screens = screens  # a string, or a zero-argument callable returning one
+        # The tab's foreground programs as (pid, words), or (pid, parent pid, words), or a callable returning them
+        self.front = [(1, ["-sh"])]
         self.typed = []
         self.closed = []
         self.calls = []  # "screen", "type" or "close", in the order they came
@@ -365,8 +382,10 @@ class StubTerminal:
     def gone(self, _location):
         return False
 
-    def processes_on(self, _tty):
-        return [["sh"]]
+    def processes_on(self, _tty, foreground=False, parents=False):
+        listed = self.front() if callable(self.front) else self.front
+        return [(entry[0], entry[1] if len(entry) == 3 else 0, entry[-1]) if parents else (entry[0], entry[-1])
+                for entry in listed]
 
     def notify(self, _title, _text):
         return True
@@ -394,7 +413,8 @@ def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, ot
     monkeypatch.setattr(restart, "terminal", terminal or StubTerminal())
     monkeypatch.setattr(restart, "resume_command", lambda row, prompt=None: "claude --resume " + row["session"])
     monkeypatch.setattr(restart, "other_chat_in_tab", other if callable(other) else (lambda row: other))
-    monkeypatch.setattr(restart, "program_in_front", front if callable(front) else (lambda row: front))
+    if front is not None:
+        monkeypatch.setattr(restart, "program_in_front", front if callable(front) else (lambda row: front))
     monkeypatch.setattr(restart, "shell_job_in_tab", lambda row: job)
     run = restart.Run(argparse.Namespace(upgrade=upgrade, shutdown=False), str(tmp_path), {})
     run.prompt = lambda row, note: "the resume prompt"
@@ -531,9 +551,9 @@ def test_a_resume_line_whose_typing_failed_is_never_typed_again_unless_the_first
 
     with when("the tab answers again, at an idle prompt with no chat in it"):
         terminal, result = resume(answers_again)
-    with then("the prompt is cleared, the line is typed once more and the chat is back"):
+    with then("the prompt is emptied, the line is typed once more and the chat is back"):
         assert (terminal.typed, result) == ([line, line], "back")
-        assert terminal.pressed[-1] == "clear-line"
+        assert terminal.pressed[-1] == "interrupt"
 
 
 def test_a_failed_look_for_the_tab_is_made_again_and_a_failed_return_never_leaves_exit_behind_in_silence(
@@ -684,3 +704,192 @@ def test_the_calling_chats_failed_resume_never_closes_its_tab(monkeypatch, tmp_p
         assert result.startswith("NOT BACK")
         assert "its tab was closed" not in result
         assert terminal.closed == []
+
+
+# the resume line goes only into an empty prompt, in real shells on private tmux servers
+
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_a_half_typed_line_in_a_stopped_chats_tab_never_runs_and_an_empty_prompt_still_works(world, tmp_path, shell):
+    marker = tmp_path / "water-plan-ran"
+    with given(f"SHED and LOBBY are ready in {shell} tabs, and WEB is still busy"):
+        for name in ("SHED", "LOBBY", "WEB"):
+            world.start(name, "tmux", shell=shell)
+        set_busy(world, "WEB")
+        for name in ("SHED", "LOBBY", "WEB"):
+            world.answer(name, "ready")
+    with when("the restart has stopped SHED and LOBBY and waits on WEB"):
+        begun = world.begin("--upgrade", "--wait", "1")
+        wait_for(lambda: not world.row("SHED") and not world.row("LOBBY"), "SHED and LOBBY to exit")
+    with and_("a line typed in SHED's tab ends in a backslash, so its shell waits for the rest of the command"):
+        world.type("SHED", f"touch {marker} \\")
+        world.status("WEB", "idle")
+        started, _report, results = world.finish(begun)
+    with then("SHED comes back once, and the half-typed line never ran"):
+        assert results["SHED"] == "back", results
+        assert not marker.exists()
+        resumed = [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "SHED"]
+        assert len(resumed) == 1
+    with and_("LOBBY comes back from its empty prompt, as before"):
+        assert results["LOBBY"] == "back", results
+
+
+def test_a_script_that_waits_for_an_answer_in_a_stopped_chats_tab_gets_nothing_typed(world, tmp_path):
+    script, answer = tmp_path / "ask.sh", tmp_path / "seed-order.txt"
+    script.write_text(f'read answer\nprintf %s "$answer" > {answer}\n')
+    with given("GARDEN is ready, and once it exits, its tab runs bash ask.sh, which waits for an answer"):
+        world.start("GARDEN", "tmux", after=f"; bash {script}")
+        world.answer("GARDEN", "ready")
+    with when("the restart runs"):
+        _started, _report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("the script gets nothing, and the report names it and gives the resume command"):
+        assert not answer.exists()
+        assert results["GARDEN"].startswith("NOT BACK"), results
+        assert "another program runs in its tab (ask.sh)" in results["GARDEN"] and "--resume" in results["GARDEN"]
+        assert world.tab_open("GARDEN")
+
+
+class Pane:
+    """One shell in a private tmux server that the scenario starts and ends."""
+
+    def __init__(self, shell, folder):
+        self.server = server_name("e")
+        words = [shell, "-f"] if shell == "zsh" else [shell]  # -f: no first-run setup question in a fresh HOME
+        subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
+                        "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin", "PS1=$ ",
+                        *words], check=True)
+        self.pane, self.tty = self.tmux("display-message", "-p", "-t", "garden", "#{pane_id} #{pane_tty}").split()
+
+    def tmux(self, *words):
+        return subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, *words], capture_output=True,
+                              text=True).stdout
+
+    def row(self):
+        return a_row(name="SHED", session=SESSIONS["SHED"], pid=-1, tty=self.tty,
+                     location={"kind": "tmux", "server": self.server, "pane": self.pane})
+
+    def end(self):
+        self.tmux("kill-server")
+
+
+@pytest.fixture
+def pane(tmp_path):
+    made = []
+    yield lambda shell: made.append(Pane(shell, str(tmp_path))) or made[-1]
+    for each in made:
+        each.end()
+
+
+def real_run(monkeypatch, tmp_path, server):
+    """A Run that types into a real tmux pane. Only the look for another chat in the tab is left out."""
+    restart = load()
+    monkeypatch.setattr(restart, "POLL", 0.1)
+    monkeypatch.setattr(restart, "RESUME_IDLE_WAIT", 5)
+    monkeypatch.setattr(restart, "CLOSE_WAIT", 1)
+    monkeypatch.setattr(restart, "other_chat_in_tab", lambda row: None)
+    run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False), str(tmp_path), {})
+    run.server = server
+    return restart, run
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "dash", "zsh"])
+def test_a_long_resume_line_reaches_the_shell_whole_or_is_not_typed_at_all(monkeypatch, tmp_path, pane, shell):
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is not installed here, as in the Linux test image for zsh")
+    count = tmp_path / "count"
+    line = f"printf %s {'x' * 8000} | wc -c > {count}"
+    with given(f"SHED's tab is an empty {shell} prompt"):
+        tab = pane(shell)
+        wait_for(lambda: "$" in tab.tmux("capture-pane", "-p", "-t", tab.pane), "the prompt")
+        _restart, run = real_run(monkeypatch, tmp_path, tab.server)
+    with when("a resume line of over 8,000 bytes is typed there"):
+        result = run.type_resume(tab.row(), line)
+    with then("the shell runs the whole line, or nothing is typed and the reason names the shell"):
+        if result is True:
+            wait_for(lambda: count.exists() and count.read_text().strip(), "the line to run", seconds=20)
+            assert count.read_text().strip() == "8000"
+        else:
+            assert result == f"nothing was typed because its resume line is too long for the shell in its tab ({shell})"
+            assert "xxxx" not in tab.tmux("capture-pane", "-p", "-t", tab.pane) and not count.exists()
+    with and_("bash takes the whole line, and dash, which reads a line without an editor, gets none of it"):
+        assert (result is True) == (shell != "dash"), result
+
+
+def test_nothing_is_typed_when_the_programs_in_the_tab_can_not_be_read(monkeypatch, tmp_path):
+    with given("SHED's tab is open, but the listing of its programs comes back empty, as when ps fails"):
+        terminal = BusyTerminal()
+        terminal.front = []
+        _restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+    with when("its resume line is due"):
+        result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+    with then("no key is pressed and nothing is typed, and the reason says the tab could not be checked"):
+        assert result == "nothing was typed because the programs in its tab could not be read"
+        assert terminal.typed == [] and terminal.pressed == []
+
+
+def test_a_script_that_starts_just_after_the_first_look_gets_no_ctrl_c(monkeypatch, tmp_path):
+    with given("SHED's tab shows only its shell at the first look, and bash ask.sh from then on"):
+        terminal = BusyTerminal()
+        looks = []
+        script = (2, ["bash", "/Users/sam/garden/ask.sh"])
+        terminal.front = lambda: looks.append(1) or [(1, ["-sh"])] + ([script] if len(looks) > 1 else [])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 0.5)
+    with when("its resume line is due"):
+        result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+    with then("no key is pressed and nothing is typed, and the reason names the script"):
+        assert result == "nothing was typed because another program runs in its tab (ask.sh)"
+        assert terminal.typed == [] and terminal.pressed == []
+
+
+def test_a_shell_that_waits_for_the_program_it_started_is_not_named_in_place_of_that_program(monkeypatch, tmp_path):
+    wrapper = (1, 0, ["sh", "-c", "sh"])  # a program dash starts for -c stays in dash's process group
+    installer = (1, 0, ["bash", "/Users/sam/garden/bootstrap.sh"])  # runs curl ... | sh, whose sh reads the tty
+    for parent, program, named in (
+            (wrapper, (2, 1, ["/usr/local/bin/python3", "/Users/sam/garden/starter.py"]), "python3"),
+            (wrapper, (2, 1, ["sh", "/Users/sam/garden/ask.sh"]), "ask.sh"),
+            (installer, (2, 1, ["sh"]), "bootstrap.sh")):
+        with given(f"SHED's tab runs {named} in front, together with the shell it started or that started it"):
+            terminal = BusyTerminal()
+            terminal.front = [parent, program]
+            restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+            monkeypatch.setattr(restart, "CLOSE_WAIT", 0.5)
+            row = a_row(name="SHED", session=SESSIONS["SHED"])
+        with when("its resume line is due"):
+            result = run.type_resume(row, "claude --resume x")
+        with then("no key is pressed and nothing is typed, and the reason names that program, not the shell"):
+            assert result == f"nothing was typed because another program runs in its tab ({named})", result
+            assert terminal.typed == [] and terminal.pressed == []
+        with when("a shutdown would close its tab"):
+            note = run.close_tab(row)
+        with then("the tab is left open, and the note names that program too"):
+            assert note == f"; its tab was left open, because {named} runs in front in it", note
+            assert terminal.closed == []
+
+
+def test_nothing_is_typed_when_the_tab_changed_right_before_the_ctrl_c(monkeypatch, tmp_path):
+    with given("SHED's tty now belongs to another tab, as when its tab closed and a new one took the tty"):
+        terminal = BusyTerminal()
+        _restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None)
+        run.where_now = lambda row: {"kind": "tmux", "pane": "%9"}
+    with when("its resume line is due"):
+        result = run.type_resume(a_row(name="SHED", session=SESSIONS["SHED"]), "claude --resume x")
+    with then("no key is pressed and nothing is typed, and the reason says the tab changed"):
+        assert result == "nothing was typed because its tab changed since the plan, or it could not be found again"
+        assert terminal.typed == [] and terminal.pressed == []
+
+
+def test_a_shell_counts_as_a_prompt_only_while_it_runs_no_script_and_no_command():
+    restart = load()
+    prompts = ["-zsh", "zsh -l", "zsh -il", "bash -i", "/bin/bash --login", "sh", "-sh", "bash -o vi",
+               "bash --rcfile /Users/sam/.bashrc -i", "fish --login", "/bin/dash"]
+    scripts = {"bash ask.sh": "ask.sh", "/bin/sh /Users/sam/garden/water-plan.sh": "water-plan.sh",
+               "sh -c read answer": "sh", "bash -lc read": "bash", "bash -o pipefail ask.sh": "ask.sh",
+               "zsh -- seed-order.zsh": "seed-order.zsh", "/bin/dash ./ask.sh": "ask.sh",
+               "/usr/bin/vim notes.txt": "vim"}
+    with given("the command lines of programs in front in a tab"):
+        found = {line: restart.at_prompt(line.split()) for line in prompts + list(scripts)}
+    with then("a login or interactive shell waits at its prompt"):
+        assert [line for line in prompts if not found[line]] == []
+    with and_("a shell that runs a script or a -c command does not, and the report names its script"):
+        assert [line for line in scripts if found[line]] == []
+        assert {line: restart.program_name(line.split()) for line in scripts} == scripts
