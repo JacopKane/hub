@@ -1,8 +1,8 @@
-"""The texts for the roadmap in the coordinator's replies.
+"""The texts for the roadmap lines the coordinator gets.
 
-A board row can wait for other rows, or for something outside the board. The coordinator copies the drawing of those
-waits into its replies. These scenarios pin what each new line says, so the words can be reviewed before the logic
-that uses them.
+A board row can wait for other rows, or for something outside the board. The coordinator gets short news lines about
+those waits, a check line and a cleanup line. These scenarios pin what each line says, so the words can be reviewed
+before the logic that uses them.
 """
 import os
 import re
@@ -21,7 +21,6 @@ VALUES = {
     "answer_not_freed.md": (BOARD_TEXT, ["steps", "why"]),
     "ended_chat_row.md": (BOARD_TEXT, ["chat", "name", "name_in_shell", "session_in_shell"]),
     "step_freed.md": (COORDINATOR_TEXT, ["steps"]),
-    "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
     "roadmap_news.md": (COORDINATOR_TEXT, ["news"]),
     "roadmap_count.md": (COORDINATOR_TEXT, ["count"]),
     "roadmap_cleanup.md": (COORDINATOR_TEXT, ["chats"]),
@@ -46,9 +45,8 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
-FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "roadmap_copy.md",
-                    "answer_early.md", "roadmap_news.md", "roadmap_count.md",
-                    "roadmap_cleanup.md", "roadmap_check.md")
+FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "answer_early.md",
+                    "roadmap_news.md", "roadmap_count.md", "roadmap_cleanup.md", "roadmap_check.md")
 
 
 def read(folder, name):
@@ -105,12 +103,7 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
         assert f'`{STEP} board task done cart --session cart`' in hint
 
 
-def test_the_roadmap_is_copied_from_a_code_block_and_its_words_fit_a_phone():
-    with when("the coordinator gets a roadmap of two steps"):
-        copy = fill("roadmap_copy.md", " ● SHOP: cart\n     ↓\n   SHOP: test cart")
-    with then("the lines stand alone in a code block, and a later change names the command to copy from"):
-        assert copy.endswith("\n\n```\n ● SHOP: cart\n     ↓\n   SHOP: test cart\n```")
-        assert f"run `{STEP} board roadmap` after the change" in copy
+def test_the_roadmap_words_fit_a_phone_and_the_skill_explains_its_marks():
     with given("the words the drawing uses"):
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):

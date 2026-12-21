@@ -71,10 +71,15 @@
   did not type.
   The rules are in lib/hub/idle_chats.py.
 - roadmap: while a board row waits for others or for something outside the
-  board, each coordinator prompt ends with the roadmap, which the reply
-  copies. A step that got free is named once, and which ones it named is
-  kept in its own state file. A free question is left to the lines about
-  waiting rows. The waits are worked out in lib/hub/roadmap.py. An error in
+  board, a typed coordinator prompt carries up to four news lines on what
+  changed since the last typed prompt, or one line that counts the changes
+  after the user was away. The reply puts them under its answer. The
+  coordinator's own board task calls are taken in silently, from a snapshot
+  before and after each call. A step that got free is named once, a step
+  that needs a check is sent once, and a chat that ended over 30 minutes ago
+  with steps on the roadmap gets a cleanup line until a dialog names it.
+  That state is kept in coordinator_roadmap.json. A free question is left to
+  the lines about waiting rows. The waits are worked out in lib/hub/roadmap.py. An error in
   it costs only these lines.
 - broadcast: after a main chat's SendMessage whose words carry a rule, such
   as "never" or "from now on", the chat is reminded to add it to its own
