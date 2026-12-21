@@ -253,7 +253,13 @@ def paused(home, code):
 
 
 def go(process):
-    _, err = process.communicate("\n", timeout=30)
+    """Let a paused step go on. If it hangs, kill it, so the test fails instead of leaving the step running."""
+    try:
+        _, err = process.communicate("\n", timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
     assert process.returncode == 0, err
 
 
