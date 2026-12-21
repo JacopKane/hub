@@ -46,7 +46,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 import tempfile
@@ -188,58 +187,87 @@ def text(value, limit=200):
 
 
 # A title never holds a typed command, since a key typed into it, as in KEY=value ./job.sh, would show in every
-# chat that runs /hub tasks. It holds only the program's name, or a URL's host.
-SHELL_PUNCTUATION = "();<>|&\n"
+# chat that runs /hub tasks. It holds only the program's name, or a URL's host. A name counts only when every word
+# before it is plain: a quote, a backslash, a $ or a backtick ends the reading, since the shell may join or split
+# the words after it in ways this reader does not follow. A missing name is safe, and a wrong one may be a value.
+COMMAND_PARTS = re.compile(r"(?P<space>[ \t]+)|(?P<comment>#[^\n]*)"
+                           r"|(?P<separator>\(\(|[<>]\(|&?[<>]+[&|]?|[;&|\n]+|[()])"
+                           r"|(?P<word>[^ \t();<>|&\n'\"\\$`]+)|(?P<odd>.)", re.S)
+SEPARATOR_SIGNS = set("();<>|&\n")
 SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")  # A=1, A+=1 and A[0]=1
 # Only this much of a command is read, so a huge command costs no more than a short one.
 COMMAND_HEAD = 4096
-# A program's name never holds these, but a setting, a URL, a quoted phrase or an option does.
-ODD_NAME = re.compile(r"[=:@<>()\s]|^-")
+# Bash ends a comment at a line break even after a backslash, so the reading stops at such a comment.
+COMMENT_BEFORE_LINE_BREAK = re.compile(r"#[^\n]*\\\n")
+# The line that opens a heredoc. The lines after it may be the heredoc's text, so they are never read.
+HEREDOC_LINE = re.compile(r"(?<!<)<<(?!<)[^\n]*")
+# A program's name never holds these, but a setting, a URL, a glob, a phrase or an option does.
+ODD_NAME = re.compile(r"[=:@<>(){}\[\]*?`\s]|^-")
+# The shell may expand a word with these into several words, so the word after it is not sure to be the program.
+EXPANDING_SIGNS = re.compile(r"[*?\[\]{}]")
 # Words that open a block or come before a command, such as `do` or `!`. The command after them still counts.
 SHELL_KEYWORDS = {"while", "until", "if", "elif", "then", "do", "else", "fi", "done", "esac", "!", "{", "}"}
-# Commands that only set up the ones after them, or the head of a for or case. Their whole command is skipped.
-SET_UP_COMMANDS = {"cd", "pushd", "popd", "export", "unset", "set", "source", ".", "alias", "for", "select", "case",
+# Commands that only set up the ones after them, or the head of a for loop. Their whole command is skipped.
+SET_UP_COMMANDS = {"cd", "pushd", "popd", "export", "unset", "set", "source", ".", "alias", "for", "select",
                    "[", "[[", "test", "true", "false", ":"}
 # Commands that run the next one: the options that take a value, and the plain words before that command.
 WRAPPERS = {"sudo": ({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-U",
                       "--other-user", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-D", "--chdir",
-                      "-R", "--chroot"}, 0),
-            "env": ({"-u", "--unset", "-C", "--chdir", "-P"}, 0), "nohup": (set(), 0),
-            "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1), "caffeinate": ({"-w", "-t"}, 0),
-            "nice": ({"-n", "--adjustment"}, 0), "time": (set(), 0), "exec": ({"-a"}, 0), "command": (set(), 0)}
+                      "-R", "--chroot", "-a", "--auth-type", "-c", "--login-class"}, 0),
+            "env": ({"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string", "-L", "-U"}, 0),
+            "nohup": (set(), 0), "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+            "caffeinate": ({"-w", "-t"}, 0), "nice": ({"-n", "--adjustment"}, 0), "time": ({"-o", "-f"}, 0),
+            "exec": ({"-a"}, 0), "command": (set(), 0)}
 
 
 def program_name(command, limit=60):
     """The base name of the first program a shell command runs: water-plan.sh for
-    `cd garden && WATER_KEY=value ./water-plan.sh`. "" when no word names one, when the command does not split
-    before that name, as with an open quote, or when the name holds a sign no program name has, since a guess
-    there could give part of a value. Only the first COMMAND_HEAD characters are read."""
+    `cd garden && WATER_KEY=value ./water-plan.sh`. "" when no plain word names one before the reading stops, or
+    when the name holds a sign no program name has, since a guess there could give part of a value. Only the
+    first COMMAND_HEAD characters are read."""
     if not isinstance(command, str):
         return ""
-    head = re.sub(r"\\\r?\n", "", command[:COMMAND_HEAD])  # a backslash line break joins two lines
-    lexer = shlex.shlex(head, posix=True, punctuation_chars=SHELL_PUNCTUATION)
-    lexer.whitespace, lexer.whitespace_split = " \t\r", True  # a new line ends a command, as ; does
+    head, cut = readable_head(command)
     try:
-        name = named_program(simple_commands(whole_words(lexer, cut=len(command) > COMMAND_HEAD)))
+        name = named_program(simple_commands(plain_words(head, cut)))
     except ValueError:
         return ""
     return "" if ODD_NAME.search(name) or not name.isprintable() else text(name, limit)
 
 
-def whole_words(words, cut):
-    """The words, less the last one when the command was cut, since that one may be cut too."""
-    previous = None
-    try:
-        for word in words:
-            if previous is not None:
-                yield previous
-            previous = word
-    except ValueError:
-        if not cut:
-            raise
-        cut = False  # the open quote is in the cut word, so the word before it is whole
-    if previous is not None and not cut:
-        yield previous
+def readable_head(command):
+    """The part of the command that is read, and whether its last word may be cut short. It ends at a comment
+    that ends in a backslash line break, and after the line that opens the first heredoc."""
+    head, cut = command[:COMMAND_HEAD].replace("\r\n", "\n"), len(command) > COMMAND_HEAD
+    comment = COMMENT_BEFORE_LINE_BREAK.search(head)
+    if comment:
+        head, cut = head[:comment.start()], True
+    head = re.sub(r"\\\n", "", head)  # a backslash line break joins two lines
+    heredoc = HEREDOC_LINE.search(head)
+    if heredoc and heredoc.end() < len(head):
+        return head[:heredoc.end()], False  # the line ends inside the head, so its last word is whole
+    return head, cut
+
+
+def plain_words(head, cut):
+    """The words and separators of the head, up to the first sign that makes the rest uncertain: a quote, a
+    backslash, a $ or a backtick, a `((`, or a `(` right after a word, as in KEYS=(a b) or f(). The word that
+    touches that sign is left out, and so is the last word of a cut head. Comments are left out too."""
+    held = None  # a word whose end is not known yet
+    for part in COMMAND_PARTS.finditer(head):
+        kind, value = part.lastgroup, part.group()
+        if kind == "word":
+            held = value
+            continue
+        if kind == "odd" or value == "((" or (held is not None and value.startswith("(")):
+            return
+        if held is not None:
+            yield held
+            held = None
+        if kind == "separator":
+            yield value
+    if held is not None and not cut:
+        yield held
 
 
 def named_program(commands):
@@ -254,19 +282,27 @@ def named_program(commands):
 
 def simple_commands(words):
     """Each word list between ;, &&, |, brackets and new lines, without redirections and their targets, and
-    whether it reads a heredoc."""
-    current, target_next, heredoc = [], False, False
+    whether it reads a heredoc. The words inside [[ ]] are left out, since its brackets and && belong to the test."""
+    current, target_next, heredoc, in_test = [], False, False, False
     for word in words:
-        punctuation = bool(word) and set(word) <= set(SHELL_PUNCTUATION)
-        if target_next:
-            target_next = False
-        elif punctuation and "(" in word and ("<" in word or ">" in word):
+        separator = set(word) <= SEPARATOR_SIGNS
+        if in_test:
+            in_test = word != "]]"
+        elif separator and "(" in word and ("<" in word or ">" in word):
             current.append(word)  # <( or >( stands for a path, so the program it runs has no name here
-        elif punctuation and ("<" in word or ">" in word):
+            target_next = False
+        elif target_next:
+            target_next = False
+        elif word == "[[":
+            current.append(word)
+            in_test = True
+        elif word == "(" and not set(current) <= SHELL_KEYWORDS:
+            raise ValueError("a ( after a word opens no subshell, as in f () or KEYS= (a b)")
+        elif separator and ("<" in word or ">" in word):
             target_next, heredoc = True, heredoc or ("<<" in word and "<<<" not in word)
             if current and current[-1].isdigit():
                 current.pop()  # the 2 of 2>/dev/null
-        elif punctuation:
+        elif separator:
             yield current, heredoc
             current, heredoc = [], False
         else:
@@ -275,11 +311,17 @@ def simple_commands(words):
 
 
 def first_program(words):
-    """The base name of the program one simple command runs, past settings, keywords and wrappers, or ""."""
-    index = 0
+    """The base name of the program one simple command runs, past settings, keywords and wrappers, or "".
+    Keywords count only at the command's start, since after a setting bash runs them as a program."""
+    index, at_start = 0, True
     while index < len(words):
         word, index = words[index], index + 1
-        if SETTING.match(word) or word in SHELL_KEYWORDS:
+        if at_start and word in SHELL_KEYWORDS:
+            continue
+        if at_start and word == "case":
+            raise ValueError("a case pattern may hold a value, and its ) ends no command")
+        at_start = False
+        if SETTING.match(word):
             continue
         if word in SET_UP_COMMANDS:
             return ""
@@ -290,13 +332,18 @@ def first_program(words):
     return ""
 
 
-def past_options(words, index, takes_value, plain_words):
-    """Where the words go on after a wrapper's options and the plain words it takes, such as the 30 of timeout 30."""
+def past_options(words, index, takes_value, words_before_command):
+    """Where the words go on after a wrapper's options and the plain words it takes, such as the 30 of timeout 30.
+    A ValueError when one of those words may expand into several, as {a,b} does."""
+    start = index
     while index < len(words) and words[index].startswith("-") and words[index] != "--":
         index += 2 if words[index] in takes_value else 1
     if index < len(words) and words[index] == "--":
         index += 1
-    return index + plain_words
+    end = index + words_before_command
+    if any(EXPANDING_SIGNS.search(word) for word in words[start:end]):
+        raise ValueError("a wrapper's word may expand into several, so the program after it is not certain")
+    return end
 
 
 PLAIN_HOST = re.compile(r"[a-z0-9.-]+|[0-9a-f.:]*:[0-9a-f.:]*")  # a name or an IPv6 address
@@ -305,7 +352,7 @@ PLAIN_HOST = re.compile(r"[a-z0-9.-]+|[0-9a-f.:]*:[0-9a-f.:]*")  # a name or an 
 def host_of(url, limit=120):
     """The host of a URL, without a user, password, path or query. "" when the URL holds a space or a control
     character, or its host is not plain, since the parser may then take part of a value as the host."""
-    if not isinstance(url, str) or any(ch.isspace() or not ch.isprintable() for ch in url):
+    if not isinstance(url, str) or not url.isprintable() or " " in url:
         return ""
     try:
         parts = urllib.parse.urlsplit(url)
