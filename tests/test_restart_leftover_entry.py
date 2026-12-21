@@ -12,6 +12,7 @@ These drive the real shutdown against the fakes from test_restart.py, whose
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -20,13 +21,19 @@ import pytest
 
 from chats import SESSIONS
 from steps import and_, given, then, when
+from test_no_idle import seed_transcript
 from test_restart import World, has_ended, move_shell, run_log, set_busy, wait_for, write_transcript
 
 STAYED = "; its entry stayed in the chat list, because "
+# GARDEN and SHED need session ids here, but other tests start them by name. So each test adds the ids to the
+# shared table, and pytest takes them out after.
+OWN_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000b2", "SHED": "00000000-0000-4000-8000-0000000000b3"}
 
 
 @pytest.fixture
-def world(home, tmp_path):
+def world(home, tmp_path, monkeypatch):
+    for name, session in OWN_SESSIONS.items():
+        monkeypatch.setitem(SESSIONS, name, session)
     made = World(home, tmp_path)
     yield made
     made.close()
@@ -301,3 +308,118 @@ def test_a_restart_removes_no_entry(world):
     with then("WEB is back, and its entry and job folder are as they were"):
         assert results["WEB"] == "back"
         assert removals(world) == [] and entries(world) == ["WEB"] and os.path.exists(job)
+
+
+# SHED's saved options: a tool limit, and settings in JSON with a made-up key, which must never be printed.
+SHED_OPTIONS = ["--disallowedTools", "Bash(git push:*)", "--settings", json.dumps({"env": {"KEY": "made-up"}})]
+
+
+def kept_copy(world, name):
+    """Where a shutdown keeps the options Claude Code saved for the chat, before `claude rm` deletes them."""
+    return os.path.join(world.home.state, "restart", "kept-options", SESSIONS[name] + ".json")
+
+
+def resume_from_lobby(world, name):
+    """(the words the chat came back with after its session, what hub printed). Run as LOBBY would, from its pane.
+    The chat is closed again after it."""
+    env = dict(world.home.env, TMUX="hub-test", TMUX_PANE=world.panes["LOBBY"][1], HUB_CHATS_RESUME_WAIT="10")
+    done = subprocess.run([sys.executable, os.path.join(world.home.plugin, "lib", "hub_switch.py"), "chats",
+                           "resume", SESSIONS[name]], cwd=world.home.work, env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 0 and f"{name} is back. Send it the work" in done.stdout, done.stdout + done.stderr
+    start = world.events()[-1]
+    assert start["event"] == "resume" and start["args"][:2] == ["--resume", SESSIONS[name]], start
+    os.kill(start["pid"], signal.SIGTERM)
+    wait_for(lambda: has_ended(start["pid"]), f"{name} to close")
+    return start["args"][2:], done.stdout
+
+
+def test_a_chat_a_shutdown_took_out_of_the_list_comes_back_with_its_tool_limit(world):
+    with given("LOBBY, SHED and GARDEN run in tmux, and SHED and GARDEN each left a dead background entry"):
+        for name in ("LOBBY", "SHED", "GARDEN"):
+            world.start(name, "tmux")
+        for name in ("SHED", "GARDEN"):
+            leave_entry(world, name)
+            seed_transcript(world.home, SESSIONS[name], name)
+    with and_("Claude Code saved a tool limit and settings with a key for SHED, and nothing for GARDEN"):
+        shed_job = job_folder(world, "SHED", state=json.dumps({"respawnFlags": SHED_OPTIONS}))
+    with and_("hub kept copies for WEB 31 days ago and for API 29 days ago"):
+        os.makedirs(os.path.dirname(kept_copy(world, "WEB")))
+        for name, days in (("WEB", 31), ("API", 29)):
+            written = write(kept_copy(world, name), '{"respawnFlags": []}')
+            os.utime(written, (time.time() - days * 86400, time.time() - days * 86400))
+    with when("SHED and GARDEN answer ready and LOBBY shuts them down"):
+        ready(world, "SHED", "GARDEN")
+        _started, _report, results = world.run_to_end("--only", "SHED,GARDEN", "--wait", "0.1", verb="shutdown")
+    with then("both entries and SHED's job folder are gone"):
+        assert results["SHED"] == results["GARDEN"] == "stopped, not resumed; its tab was closed"
+        assert entries(world) == [] and not os.path.exists(shed_job)
+    with and_("hub kept SHED's saved options word for word in a file only the user can read, and none for GARDEN"):
+        with open(kept_copy(world, "SHED")) as handle:
+            assert json.load(handle) == {"respawnFlags": SHED_OPTIONS}
+        assert os.stat(kept_copy(world, "SHED")).st_mode & 0o777 == 0o600
+        assert not os.path.exists(kept_copy(world, "GARDEN"))
+    with and_("the copy from 31 days ago is gone, and the one from 29 days ago stays"):
+        assert not os.path.exists(kept_copy(world, "WEB")) and os.path.exists(kept_copy(world, "API"))
+    with when("LOBBY brings SHED back"):
+        words, printed = resume_from_lobby(world, "SHED")
+    with then("SHED comes back with its tool limit and its settings, in the mode it last ran in"):
+        assert words == ["-n", "SHED", *SHED_OPTIONS, "--permission-mode", "auto"]
+    with and_("hub prints no key and says no option was lost, and the copy is deleted"):
+        assert "made-up" not in printed and "tool limit" not in printed and " is back without" not in printed
+        assert not os.path.exists(kept_copy(world, "SHED"))
+    with when("LOBBY brings GARDEN back, of which hub has no copy"):
+        words, printed = resume_from_lobby(world, "GARDEN")
+    with then("GARDEN comes back in its mode, and hub says nothing about lost options, since it can not tell "
+              "whether GARDEN had any"):
+        assert words == ["-n", "GARDEN", "--permission-mode", "auto"]
+        assert "tool limit" not in printed and " is back without" not in printed and "is gone" not in printed
+        assert world.home.errors() == ""
+
+
+def test_an_entry_stays_when_hub_can_not_keep_a_copy_of_its_saved_options(world):
+    with given("SHED runs in tmux with a dead background entry, and Claude Code saved a tool limit for it"):
+        world.start("SHED", "tmux")
+        leave_entry(world, "SHED")
+        shed_job = job_folder(world, "SHED", state=json.dumps({"respawnFlags": SHED_OPTIONS}))
+    with and_("a file stands where hub keeps its copies, so no copy can be written"):
+        os.makedirs(os.path.dirname(os.path.dirname(kept_copy(world, "SHED"))), exist_ok=True)
+        write(os.path.dirname(kept_copy(world, "SHED")), "")
+    with when("SHED answers ready and the shutdown runs"):
+        ready(world, "SHED")
+        _started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("hub never asked Claude Code to remove the entry, and the entry and SHED's saved options stay"):
+        assert removals(world) == [] and entries(world) == ["SHED"]
+        with open(os.path.join(shed_job, "state.json")) as handle:
+            assert json.load(handle) == {"respawnFlags": SHED_OPTIONS}
+    with and_("the report says why, and shows no key"):
+        assert results["SHED"] == ("stopped, not resumed; its tab was closed" + STAYED +
+                                   "hub could not keep a copy of its saved options, which the removal would delete")
+        assert "made-up" not in report
+
+
+SHED_SECOND = "000000c3"  # the id of SHED's second entry
+
+
+def test_a_chat_whose_two_entries_saved_different_options_keeps_both(world):
+    with given("SHED runs in tmux and left two dead background entries"):
+        world.start("SHED", "tmux")
+        leave_entry(world, "SHED")
+        leave_entry(world, "SHED", file_name="background2", id=SHED_SECOND)
+    with and_("Claude Code saved a tool limit for the first entry, and nothing for the second"):
+        first_job = job_folder(world, "SHED", state=json.dumps({"respawnFlags": SHED_OPTIONS}))
+        second_job = os.path.join(os.path.dirname(first_job), SHED_SECOND)
+        os.makedirs(os.path.join(second_job, "tmp"))
+        write(os.path.join(second_job, "state.json"), '{"state": "blocked"}')
+    with when("SHED answers ready and the shutdown runs"):
+        ready(world, "SHED")
+        _started, _report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("both entries and their saved options stay, since hub keeps one copy per chat"):
+        assert removals(world) == [] and entries(world) == ["SHED", "SHED"]
+        with open(os.path.join(first_job, "state.json")) as handle:
+            assert json.load(handle) == {"respawnFlags": SHED_OPTIONS}
+    with and_("hub kept no copy, so chats resume reads the first entry's options as before, and the report says "
+              "why the entries stayed"):
+        assert not os.path.exists(kept_copy(world, "SHED"))
+        assert results["SHED"] == ("stopped, not resumed; its tab was closed" + STAYED +
+                                   "its entries saved different options, and hub keeps one copy per chat")

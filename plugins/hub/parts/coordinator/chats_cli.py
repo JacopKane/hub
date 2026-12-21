@@ -31,7 +31,9 @@ A chat that ran in the background before gets no flags there, since Claude Code
 would start a copy with a new session id. Without flags it wakes with the
 options Claude Code saved for it. When those skip permissions or can not be
 read, or the listing no longer has the chat's ended row, it gets flags that do
-not, and comes back as a copy. Resume waits for a copy and prints its session.
+not, and comes back as a copy. When a shutdown took the chat's entry and its
+saved options away with `claude rm`, it gets the copy the shutdown kept, and
+the copy is deleted once the chat is back. Resume waits for a copy and prints its session.
 In a tab Claude Code does not use the saved options, so the command there
 carries them, with the same rules. Resume prints which saved options are lost.
 The chat comes back in the background when that command is too long to type,
@@ -173,9 +175,10 @@ def resume_flags(chat, row, restart):
     """(the flags for a resume in a tab, the flags for one in the background, what lost_options says of both). row
     is the chat's ended background row, or None.
 
-    A chat with no such row and no saved options gets the carried flags. It either never ran in the background, or
-    `claude rm` took its entry away with the options, and hub can not tell which, so no line says they are lost.
-    Any other chat also gets the options Claude Code saved for it, with the carried mode in place of the saved one,
+    A chat with no such row and no saved options gets the options a shutdown kept for it before `claude rm` took its
+    entry away (restart.keep_options). With no such copy it gets only the carried flags. It either never ran in the
+    background, or its entry was taken away by another way, and hub can not tell which, so no line says they are
+    lost. Any other chat also gets the options Claude Code saved for it, with the carried mode in place of the saved one,
     or the default mode when none is carried. In the background it gets no flags while it has its row, so it wakes
     as itself with its saved options, unless those skip permissions or can not be read. A copy has only the flags on
     the line, so it gets the chat's name too. When a saved option still skips permissions inside its value, such as
@@ -183,8 +186,12 @@ def resume_flags(chat, row, restart):
     carried = carried_flags(chat)
     short_id = (row or {}).get("id") or chat["session"][:8]
     if row is None and not os.path.lexists(os.path.join(links.claude_dir(), "jobs", short_id, "state.json")):
-        return carried, carried, None
-    saved, unknown = restart.saved_flags(short_id)
+        kept = restart.kept_flags(chat["session"])
+        if kept is None:
+            return carried, carried, None
+        saved, unknown = kept
+    else:
+        saved, unknown = restart.saved_flags(short_id)
     kept = restart.set_flags(restart.without_mode(saved), {"model": "keep"} if "--model" in carried else {})
     lost = lost_options(unknown)
     if any(map(SKIPS_PERMISSIONS.search, kept)):
@@ -358,6 +365,7 @@ def brought_back(chat):
         live = running_chat(chat, sessions.listing(max_age=0), copy)
         if live:
             forget_unsure(chat["session"])
+            restart.drop_kept_options(chat["session"])
             print(f"{chat['name']} is back. Send it the work with SendMessage to {live['address']}.")
             if copy:
                 print(f"Claude Code started it as a copy with the session {live['session']}.")
