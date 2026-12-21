@@ -7,6 +7,8 @@ clock is HUB_NOW, because real days cannot pass in a test.
 """
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -219,3 +221,103 @@ def test_a_waiting_row_of_an_ended_chat_reaches_the_band_first_while_its_work_an
         assert all("DOCS" not in row["line"] for row in tasks["rows"][1:])
     with and_("+1 more counts only the live work that did not fit, never DOCS's work or later row"):
         assert tasks["more"] == 1
+
+
+HOLD_LOCK = """import sys
+sys.path.insert(0, sys.argv[1])
+from hub import board
+with board.tasks_locked():
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+# A board load split where another chat can write. It reads every ledger as load does, prints a line, waits for
+# one, then prunes from that first read.
+SPLIT_LOAD = """import sys
+sys.path.insert(0, sys.argv[1])
+from hub import board
+ledgers = board.task_ledgers()
+print("read", flush=True)
+sys.stdin.readline()
+board.prune_ledgers({}, board.now(), ledgers)
+"""
+
+
+def paused(home, code):
+    """Run a python step of hub's library under the test HOME, and stop it after its first printed line until go() is
+    called."""
+    process = subprocess.Popen([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib")], cwd=home.work,
+                               env=home.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True)
+    process.stdout.readline()
+    return process
+
+
+def go(process):
+    _, err = process.communicate("\n", timeout=30)
+    assert process.returncode == 0, err
+
+
+def ledger_file(home, name):
+    return os.path.join(home.state, "board", "tasks", SESSIONS.get(name, name) + ".json")
+
+
+def test_a_ledger_is_never_pruned_while_another_writer_holds_the_lock_and_a_busy_lock_only_delays_the_prune(
+        home, chats):
+    with given("the coordinator and the chat board are on, and LOBBY, GARDEN and SHED run"):
+        coordinator_on(home)
+        at(home, T)
+        lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+        garden = chats.start("GARDEN", title="GARDEN", live=True, commands=True)
+        shed = chats.start("SHED", title="SHED", live=True, commands=True)
+    with and_("GARDEN ends its seed order row and SHED its water plan row, and both exit"):
+        in_chat(home, garden, "board", "task", "add", "seed order")
+        in_chat(home, garden, "board", "task", "done", "seed order")
+        in_chat(home, shed, "board", "task", "add", "water plan")
+        in_chat(home, shed, "board", "task", "done", "water plan")
+        chats.send("GARDEN", "SessionEnd", reason="exit")
+        chats.send("SHED", "SessionEnd", reason="exit")
+    with when("8 days later another writer holds the ledgers' lock while the board loads"):
+        at(home, T + 8 * DAY)
+        holder = paused(home, HOLD_LOCK)
+        try:
+            board = home.step("board", "--json", check=False)
+        finally:
+            go(holder)
+    with then("the board still loads, and neither ledger is pruned under the writer"):
+        assert board.returncode == 0, board.stderr
+        assert os.path.exists(ledger_file(home, "GARDEN")) and os.path.exists(ledger_file(home, "SHED"))
+    with when("the lock is free, LOBBY reopens GARDEN's seed order row, and the board loads again"):
+        in_chat(home, lobby, "board", "task", "reopen", "seed order", "--chat", "GARDEN")
+        board_json(home)
+    with then("GARDEN keeps its reopened row, and SHED's ledger, which nothing changed, is pruned at last"):
+        assert ended(home)["GARDEN"] == [("seed order", "queued")]
+        assert not os.path.exists(ledger_file(home, "SHED"))
+        assert home.errors() == ""
+
+
+def test_a_wait_that_comes_back_while_the_board_loads_keeps_the_ledger_it_points_at(home, chats):
+    with given("the coordinator and the chat board are on, and LOBBY, GARDEN and SHED run"):
+        coordinator_on(home)
+        at(home, T)
+        lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+        garden = chats.start("GARDEN", title="GARDEN", live=True, commands=True)
+        shed = chats.start("SHED", title="SHED", live=True, commands=True)
+    with and_("SHED's water plan row waits for GARDEN's seed order row, both rows end, and both chats exit"):
+        in_chat(home, garden, "board", "task", "add", "seed order")
+        in_chat(home, shed, "board", "task", "add", "water plan", "--after", "GARDEN: seed order")
+        in_chat(home, garden, "board", "task", "done", "seed order")
+        in_chat(home, shed, "board", "task", "done", "water plan")
+        chats.send("GARDEN", "SessionEnd", reason="exit")
+        chats.send("SHED", "SessionEnd", reason="exit")
+    with when("8 days later a board load reads every ledger, when no open row waits for GARDEN"):
+        at(home, T + 8 * DAY)
+        load = paused(home, SPLIT_LOAD)
+    with and_("LOBBY reopens SHED's water plan row, so it waits for GARDEN again, before that load prunes"):
+        try:
+            in_chat(home, lobby, "board", "task", "reopen", "water plan", "--chat", "SHED")
+        finally:
+            go(load)
+    with then("GARDEN's ledger is still there, so the reopened row still finds the row it waits for"):
+        assert os.path.exists(ledger_file(home, "GARDEN"))
+        assert "a step before it is gone" not in home.step("board", "roadmap").stdout
+        assert home.errors() == ""

@@ -557,18 +557,33 @@ def waited_sessions(ledgers):
             for link in task.get("after", {}).get("steps", [])}
 
 
+def old_ledgers(cards, at, ledgers):
+    """The chats whose ledger can go. Each one left the board, its ledger is over a week old, and it has no open
+    row and no row that an open row waits for."""
+    waited = waited_sessions(ledgers)
+    return [session for session, data in read_folder(TASKS)
+            if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400
+            and not has_open_task(data) and session not in waited
+            and not any(is_open(task) for task in ledgers.get(session, (None, []))[1])]
+
+
 def prune_ledgers(cards, at, ledgers):
     """Remove the ledger of a chat that left the board more than a week ago. A ledger with an open row always
-    stays, since no row ends on its own, and so does one with a row that an open row waits for."""
-    waited = waited_sessions(ledgers)
-    for session, data in read_folder(TASKS):
-        if session not in cards and is_number(data.get("time")) and at - data["time"] > LEDGER_DAYS * 86400 \
-                and not has_open_task(data) and session not in waited \
-                and not any(is_open(task) for task in ledgers.get(session, (None, []))[1]):
-            try:
-                os.unlink(ledger_path(session))
-            except FileNotFoundError:
-                pass
+    stays, since no row ends on its own, and so does one with a row that an open row waits for. Only a load that
+    finds such a ledger takes the ledgers' lock. It then reads the ledgers again and decides from that read, because
+    another chat may have reopened a row or added a wait in the meantime. A busy lock leaves the prune to the next
+    load."""
+    if not old_ledgers(cards, at, ledgers):
+        return
+    try:
+        with files.locked(TASKS_LOCK, wait=0):
+            for session in old_ledgers(cards, at, task_ledgers()):
+                try:
+                    os.unlink(ledger_path(session))
+                except FileNotFoundError:
+                    pass
+    except OSError:  # TimeoutError is one too
+        pass
 
 
 def card_files():
