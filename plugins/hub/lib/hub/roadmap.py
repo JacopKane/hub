@@ -529,3 +529,24 @@ def count_line(found):
     parts = [part(place, kind, number) for place, (kind, number) in enumerate(numbers)]
     listed = ", ".join(parts[:-1]) + f" {said['list_and']} {parts[-1]}" if len(parts) > 1 else parts[0]
     return f"{said['away_count'].format(parts=listed)} {said['see_map']}"
+
+
+# the cleanup: an ended chat's steps on the roadmap
+
+def chat_steps(ledgers):
+    """{session: [name, ...]} of each chat's roadmap steps, the open rows the drawing shows, with later rows left out,
+    since they wait for a time and not for the chat."""
+    found = {}
+    for (session, text), (task, _) in sorted(steps_to_draw(ledgers).items()):
+        if task["state"] != "later":
+            found.setdefault(session, []).append(text)
+    return found
+
+
+def waiting_on(ledgers, session):
+    """The labels of the steps of other chats that wait on one of the chat's rows."""
+    steps = steps_to_draw(ledgers)
+    keys = [key for key, (_, nears) in sorted(steps.items())
+            if key[0] != session and any(near[0] == session for near in nears)]
+    names = chat_labels({other: safe_text(board.chat_name(other)) for other, _ in keys})
+    return [step_label(ledgers, key, names) for key in keys]

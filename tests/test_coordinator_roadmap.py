@@ -19,6 +19,7 @@ from test_board_roadmap import ARROW, DAY, EXAMPLE, HOUR, T, ask, at, chain, exa
 COPY = "Some steps wait for others, so your reply opens with the roadmap below"
 FREED = "These roadmap steps are free now, and each shows here only once: "
 NEWS = "These roadmap steps changed since the user last typed."
+CLEANUP = "These chats ended and left steps on the roadmap."
 COUNT = "These roadmap steps changed while the user was away."
 SECTION = "## Show the roadmap"
 LOOK = "coordinator.roadmap.look"  # an option hub no longer has
@@ -377,6 +378,93 @@ def test_back_after_being_away_the_user_gets_one_count_line_and_a_message_never_
     with then("no count line comes, and hub logs no error"):
         assert COUNT not in still and NEWS not in still, still
         assert home.errors() == ""
+
+
+def cleanup_of(context):
+    """The chat lines under the cleanup sentence, or [] when the prompt has none."""
+    if CLEANUP not in context:
+        return []
+    return context.split(CLEANUP, 1)[1].split("\n\n", 2)[1].splitlines()
+
+
+def dialog_on(chats, words, **response):
+    """A coordinator dialog that opens, and is answered or closes by itself when response is given."""
+    questions = [{"question": words, "header": "Roadmap",
+                  "options": [{"label": "Keep them", "description": "ask again in 7 days"}]}]
+    chats.calls += 1
+    call = f"toolu_cleanup_dialog_{chats.calls}"
+    chats.tool("LOBBY", "AskUserQuestion", {"questions": questions}, tool_use_id=call)
+    if response:
+        chats.send("LOBBY", "PostToolUse", "AskUserQuestion", {"questions": questions}, tool_use_id=call,
+                   tool_response=dict({"questions": questions}, **response))
+
+
+def ended_rows(home, name):
+    """{row: its cleanup mark} of the ended chat's rows the status shows."""
+    ended = json.loads(home.step("board", "--json").stdout)["ended"]
+    return {task["text"]: task.get("cleanup", False) for chat in ended if chat["name"] == name
+            for task in chat["shown_tasks"]}
+
+
+def test_an_ended_chats_roadmap_steps_come_as_one_cleanup_question_counted_only_when_a_dialog_names_the_chat(
+        home, chats):
+    with given("GARDEN has three roadmap steps, a later row and a plain row, SHED a plain row, and LOBBY waits too"):
+        lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
+        task(home, garden, "now", "water plan's timer")
+        task(home, garden, "add", "seed order", "--after", "GARDEN: water plan's timer")
+        task(home, garden, "add", "sensor test", "--after", "GARDEN: seed order")
+        task(home, garden, "later", "seed catalog", "--after", "GARDEN: seed order")
+        task(home, garden, "add", "garden notes")
+        task(home, shed, "add", "oil the hinges")
+        task(home, lobby, "add", "compost turn", "--after", "GARDEN: seed order")
+        typed(chats, "status")
+    with when("GARDEN and SHED end, and the user types at once"):
+        chats.send("GARDEN", "SessionEnd")
+        chats.send("SHED", "SessionEnd")
+        early = typed(chats, "status")
+    with then("no cleanup comes yet, since a chat may only restart"):
+        assert CLEANUP not in early, early
+    with when("half an hour later the user types"):
+        at(home, T + 31 * 60)
+        lines = cleanup_of(typed(chats, "status"))
+    with then("one line names GARDEN's three roadmap steps, and neither the later or plain rows nor SHED"):
+        assert len(lines) == 1 and lines[0].startswith('Chat "GARDEN" ended with 3 steps on the roadmap: '), lines
+        assert all(name in lines[0] for name in ("water plan's timer", "seed order", "sensor test")), lines
+        assert "seed catalog" not in lines[0] and "garden notes" not in lines[0] and "SHED" not in lines[0]
+        assert "LOBBY: compost turn" in lines[0], lines
+    with when("a dialog that does not name GARDEN opens, and then one that names it closes by itself"):
+        dialog_on(chats, "Which seeds?")
+        after_other = cleanup_of(typed(chats, "and now?"))
+        dialog_on(chats, "GARDEN ended. What should happen to its steps?", afkTimeoutMs=60000)
+        after_closed = cleanup_of(typed(chats, "and now?"))
+    with then("both leave the line"):
+        assert after_other == lines and after_closed == lines, (after_other, after_closed)
+    with when("a dialog that names GARDEN is dismissed"):
+        dialog_on(chats, "GARDEN ended. What should happen to its steps?")
+        quiet = typed(chats, "and now?")
+    with then("the line stops, and the status marks only the three roadmap steps"):
+        assert CLEANUP not in quiet, quiet
+        marks = ended_rows(home, "GARDEN")
+        assert marks == {"water plan's timer": True, "seed order": True, "sensor test": True,
+                         "seed catalog": False, "garden notes": False}, marks
+    with when("seven days pass"):
+        at(home, T + 7 * DAY + HOUR)
+        week = cleanup_of(typed(chats, "status"))
+    with then("the line comes again and the marks are gone"):
+        assert week == lines and not any(ended_rows(home, "GARDEN").values()), week
+    with when("a dialog names GARDEN, and LOBBY runs the drop commands the line gave"):
+        dialog_on(chats, "GARDEN ended. What should happen to its steps?", answers={"x": "Drop these 3 steps"})
+        drop = lines[0].split("Drop them with `", 1)[1].split("`", 1)[0]
+        code, out, err = lobby.run(["sh", "-c", f"export HUB_NOW={home.env['HUB_NOW']}; {drop}"])
+        assert code == 0, out + err
+    with then("the three steps are dropped, the later and plain rows stay open, and reopen brings one back"):
+        rows = {row["text"]: row["state"] for row in ledger(home, "GARDEN")["tasks"]}
+        assert [rows[name] for name in ("water plan's timer", "seed order", "sensor test")] == ["dropped"] * 3, rows
+        assert rows["seed catalog"] == "later" and rows["garden notes"] == "queued"
+        session = SESSIONS.get("GARDEN", "GARDEN")
+        task(home, lobby, "reopen", "water plan's timer", "--session", session)
+        assert {row["text"]: row["state"] for row in ledger(home, "GARDEN")["tasks"]}["water plan's timer"] != "dropped"
+        assert CLEANUP not in typed(chats, "and now?") and home.errors() == ""
 
 
 def test_a_saved_choice_of_a_look_changes_nothing_and_shows_nowhere(home, chats):

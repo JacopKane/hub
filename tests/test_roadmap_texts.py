@@ -24,6 +24,8 @@ VALUES = {
     "roadmap_copy.md": (COORDINATOR_TEXT, ["roadmap"]),
     "roadmap_news.md": (COORDINATOR_TEXT, ["news"]),
     "roadmap_count.md": (COORDINATOR_TEXT, ["count"]),
+    "roadmap_cleanup.md": (COORDINATOR_TEXT, ["chats"]),
+    "roadmap_cleanup_chat.md": (COORDINATOR_TEXT, ["chat", "count", "steps", "waiting", "resume", "drop"]),
     "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
 }
@@ -36,7 +38,7 @@ WORDS = {
     "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
     "away_count": ["parts"], "count_one": ["did"], "count_many": ["count", "did"], "count_more": ["count", "did"],
-    "ended": [], "started": [], "got_free": [], "list_and": [],
+    "ended": [], "started": [], "got_free": [], "list_and": [], "no_steps": [],
 }
 LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
@@ -44,7 +46,8 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
 FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "roadmap_copy.md",
-                    "answer_early.md", "roadmap_news.md", "roadmap_count.md")
+                    "answer_early.md", "roadmap_news.md", "roadmap_count.md",
+                    "roadmap_cleanup.md")
 
 
 def read(folder, name):
