@@ -112,7 +112,8 @@ SKILL_KEEP = (f"Keep an idle chat open while closing it {COULD_LOSE} and tell th
               f"`hold`, record the reason with `{{{{step}}}} {KEEP}`.")
 SKILL_USERS = f"Closing a chat does not close its topic. {USERS_OWN}"
 NAMES = ("idle_sweep.md", "idle_stop.md", "idle_close.md", "idle_no_close.md", "idle_send_refusal.md",
-         "idle_dispose_ask.md", "idle_dispose_refused.md", "idle_dispose_asked_again.md", "idle_dispose_why.md")
+         "idle_dispose_ask.md", "idle_dispose_refused.md", "idle_dispose_asked_again.md", "idle_dispose_why.md",
+         "idle_state_set_aside.md")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 CODE = re.compile(r"`[^`]*`")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan

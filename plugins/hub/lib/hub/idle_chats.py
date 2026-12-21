@@ -143,6 +143,14 @@ def cleaned(data):
             "set_aside": data.get("set_aside") if isinstance(data.get("set_aside"), str) else None}
 
 
+def own_copy(path, name):
+    """Whether name is one that read_state could have given a copy of the file at path: the path, ".broken-" and
+    digits. Any other value in the file goes into no context, since a sync tool or another program may have put it
+    there."""
+    start = path + files.BROKEN_MARK
+    return isinstance(name, str) and name.startswith(start) and re.fullmatch(r"[0-9]+", name[len(start):]) is not None
+
+
 def read_state(path):
     """The stored state, cleaned. Call it while holding LOCK.
 
@@ -154,7 +162,8 @@ def read_state(path):
     except ValueError:  # cut off, empty or not UTF-8
         stored = None
     if isinstance(stored, dict):
-        return cleaned(stored)
+        state = cleaned(stored)
+        return dict(state, set_aside=state["set_aside"] if own_copy(path, state["set_aside"]) else None)
     from hub import board  # only a damaged file needs it, and restart loads this module without it
     aside = None
     with contextlib.suppress(OSError):
