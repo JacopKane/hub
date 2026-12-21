@@ -20,7 +20,7 @@ T = 1_800_000_000
 HOUR = 3600
 DAY = 86400
 ARROW = "\n     ↓\n"
-LEGEND = {"▶ your turn", "● running", "○ can start", "↓ then", "? needs a check"}
+LEGEND = {"▶ your turn", "● running", "○ can start", "↓ then", "? check the line under it"}
 TYPED = "the user's typed message"
 WIDE = "看板を店の入口に置いて、写真を撮って、案内を書く"
 NO_ROADMAP = "No step waits, so there is no roadmap."
@@ -237,29 +237,29 @@ def test_only_a_clear_yes_from_the_user_frees_the_next_step(home, chats):
     looks = " ? DOCS: go {name}\n   {why}"
     cases = [
         ("alpha", yes_hold, "yes", {"extra": flag}, None),
-        ("bravo", yes_hold, "Not yet, change it", {"extra": flag}, 'you said "Not yet, change it"'),
-        ("charlie", ("Hold", "Yes, push it"), "first", {"extra": flag}, 'you said "first"'),
+        ("bravo", yes_hold, "Not yet, change it", {"extra": flag}, 'you said "Not yet, change it", check\n     the choice'),
+        ("charlie", ("Hold", "Yes, push it"), "first", {"extra": flag}, 'you said "first", check the choice'),
         ("delta", yes_hold, "first", {"extra": flag}, None),
-        ("echo", yes_hold, "done", {"extra": flag}, "a yes before it is missing"),
-        ("foxtrot", yes_hold, "Hold", {}, 'you said "Hold"'),
-        ("golf", ("Merge it", "Change it first"), "Merge it", {}, 'you said "Merge it"'),
-        ("hotel", ("Merge it", "Change it first"), "Change it first", {}, 'you said "Change it first"'),
+        ("echo", yes_hold, "done", {"extra": flag}, "an earlier yes is missing, check it"),
+        ("foxtrot", yes_hold, "Hold", {}, 'you said "Hold", check the choice'),
+        ("golf", ("Merge it", "Change it first"), "Merge it", {}, 'you said "Merge it", check the choice'),
+        ("hotel", ("Merge it", "Change it first"), "Change it first", {}, 'you said "Change it first", check the\n     choice'),
         ("india", ("Blue", "Change it first"), "Change it first", {}, None),
-        ("juliet", ("Blue", "Red"), "neither one", {}, 'you said "neither one"'),
-        ("kilo", ("Yes, now", "Yes, at noon"), "Yes, now", {}, 'you said "Yes, now"'),
-        ("lima", yes_hold, "yes", {"extra": flag, "by": docs}, 'chat "DOCS" recorded the yes'),
+        ("juliet", ("Blue", "Red"), "neither one", {}, 'you said "neither one", check the\n     choice'),
+        ("kilo", ("Yes, now", "Yes, at noon"), "Yes, now", {}, 'you said "Yes, now", check the choice'),
+        ("lima", yes_hold, "yes", {"extra": flag, "by": docs}, 'chat "DOCS" recorded the yes, check\n     it'),
         ("mike", yes_hold, "Yes, push it", {"extra": flag, "by": lobby}, None),
         ("tango", yes_hold, "go ahead and push it now", {"extra": flag, "by": docs},
-         'chat "DOCS" said "go ahead and push\n     it now"'),
-        ("uniform", yes_hold, "Hold", {"extra": flag, "by": lobby}, 'you said "Hold"'),
-        ("victor", ("Blue", "Red"), "neither one", {"by": docs}, 'chat "DOCS" said "neither one"'),
+         'chat "DOCS" said "go ahead and push\n     it now", ask the user'),
+        ("uniform", yes_hold, "Hold", {"extra": flag, "by": lobby}, 'you said "Hold", check the choice'),
+        ("victor", ("Blue", "Red"), "neither one", {"by": docs}, 'chat "DOCS" said "neither one", ask\n     the user'),
         ("whiskey", ("Blue", "Red"), "Blue", {"by": docs}, None),
-        ("november", ("Blue", "Red"), "Blue", {"question": "Which one do I post?"}, 'you said "Blue"'),
-        ("oscar", ("Tonight", "Tomorrow"), "Tonight", {"question": "When do I deploy?"}, 'you said "Tonight"'),
-        ("papa", ("Tonight", "Tomorrow"), "done", {"question": "When do I deploy?"}, "a yes before it is missing"),
-        ("quebec", ("Upload it", "Change it first"), "Upload it", {}, 'you said "Upload it"'),
+        ("november", ("Blue", "Red"), "Blue", {"question": "Which one do I post?"}, 'you said "Blue", check the choice'),
+        ("oscar", ("Tonight", "Tomorrow"), "Tonight", {"question": "When do I deploy?"}, 'you said "Tonight", check the choice'),
+        ("papa", ("Tonight", "Tomorrow"), "done", {"question": "When do I deploy?"}, "an earlier yes is missing, check it"),
+        ("quebec", ("Upload it", "Change it first"), "Upload it", {}, 'you said "Upload it", check the\n     choice'),
         ("romeo", ("Yes, push it (not recommended)", "Hold (recommended)"), "recommended", {"extra": flag},
-         'you said "recommended"'),
+         'you said "recommended", check the\n     choice'),
     ]
     for name, labels, answer, extra, why in cases:
         with when(f'the answer to "{name}" with {labels} is "{answer}", {sorted(extra)}'):
@@ -341,11 +341,11 @@ def test_only_the_users_own_record_passes_as_the_users(home, chats):
         task(home, odd, "answer", "push page", "yes")
         typed(chats, "push menu: yes")
     with then("only the typed yes frees its step, and the other one is not shown as the user's"):
-        assert steps(home) == " ? SHOP: go push page\n   hub can not tell who answered"
+        assert steps(home) == " ? SHOP: go push page\n   not sure who answered, ask the user"
     with when("an older hub writes the typed answer again, which drops the new marker"):
         rewrite(home, "SHOP", lambda row: {key: value for key, value in row.items() if key != "typed"})
     with then("hub is in doubt, so that yes does not count either"):
-        assert " ? SHOP: go push menu\n   hub can not tell who answered" in steps(home)
+        assert " ? SHOP: go push menu\n   not sure who answered, ask the user" in steps(home)
     with when("the coordinator opens it again and records the yes itself"):
         task(home, lobby, "reopen", "push menu", "--chat", "SHOP")
         task(home, lobby, "answer", "push menu", "yes")
@@ -398,7 +398,7 @@ def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
     with when("SHOP drops that step"):
         task(home, shop, "drop", "test cart")
     with then("the band and the prompt name the question and why it needs a look, also days later"):
-        why = "a step before it was dropped"
+        why = "an earlier step was dropped, check it"
         assert f"page colour · GUIDE · waits on you · {why}" in band(home)
         for days in (0, 1, 3):  # on the later days the user is back after a long silence, so the prompt names it again
             at(home, T + days * DAY)
@@ -442,8 +442,8 @@ def test_a_question_that_needs_a_look_stays_in_sight(home, chats):
         task(home, shop, "drop", "cart")
         early = typed(chats, "push page: yes")
     with then("the line says what has to be looked at first"):
-        assert '"cart" (SHOP), the bank, and a step before it was dropped' in early
-        assert "push page · SHOP · waits on you · a step before it was dropped" in band(home)
+        assert '"cart" (SHOP), the bank, and an earlier step was dropped, check it' in early
+        assert "push page · SHOP · waits on you · an earlier step was dropped, check it" in band(home)
     with and_("it names the command that takes the wait for that step away"):
         way_out = re.search(r"`[^`]* board task (add 'push page' --after none --chat=SHOP)`", early)
         assert way_out and "the next yes counts when no other wait is left" in early, early
@@ -475,13 +475,13 @@ def test_a_ring_through_two_answered_approvals_is_a_loop(home, chats):
         code, error = task(home, shop, "add", "menu", "--after", "SHOP: push cart", check=False)
     with then("the wait that closes the ring is refused"):
         assert code == 1 and 'can not wait for "SHOP: push cart"' in error
-        assert "links lost" not in steps(home)
+        assert "its waits were lost, check them" not in steps(home)
     with when("a ledger holds that ring anyway"):
         link = {"steps": [{"session": ledger(home, "SHOP")["session"], "text": "push cart"}], "set": T}
         rewrite(home, "SHOP", lambda row: dict(row, after=link) if row["text"] == "menu" else row)
     with then("the roadmap still draws, and the steps in the ring need a look"):
         shown = steps(home)
-        assert " ? SHOP: cart\n   links lost" in shown and " ? SHOP: menu\n   links lost" in shown
+        assert " ? SHOP: cart\n   its waits were lost, check them" in shown and " ? SHOP: menu\n   its waits were lost, check them" in shown
 
 
 def test_a_long_history_does_not_slow_a_read_by_its_square(home, chats):
@@ -537,19 +537,19 @@ def test_nothing_gets_free_by_mistake(home, chats):
         first = steps(home)
         task(home, docs, "add", "other")
     with then("the step needs a look and stays so, until a command sets its wait"):
-        assert " ? DOCS: notes\n   links lost" in first and " ? DOCS: notes\n   links lost" in steps(home)
+        assert " ? DOCS: notes\n   its waits were lost, check them" in first and " ? DOCS: notes\n   its waits were lost, check them" in steps(home)
         task(home, docs, "add", "notes", "--after", "SHOP: test cart")
         assert steps(home) == chain("○ SHOP: cart", "SHOP: test cart", "DOCS: notes")
     with when("the step before it is dropped"):
         task(home, shop, "drop", "test cart")
     with then("the next step needs a look"):
-        assert steps(home) == " ? DOCS: notes\n   a step before it was dropped"
+        assert steps(home) == " ? DOCS: notes\n   an earlier step was dropped, check it"
     with when("that row is gone, and then the wait can not be read"):
         rewrite(home, "SHOP", lambda row: row if row["text"] == "cart" else None)
         gone = steps(home)
         rewrite(home, "DOCS", lambda row: dict(row, after="broken") if row["text"] == "notes" else row)
     with then("it still needs a look, each time with the reason"):
-        assert gone == " ? DOCS: notes\n   a step before it is gone" and steps(home) == " ? DOCS: notes\n   links lost"
+        assert gone == " ? DOCS: notes\n   an earlier step is gone, check waits" and steps(home) == " ? DOCS: notes\n   its waits were lost, check them"
 
 
 def test_a_reopened_row_can_close_a_loop_and_an_older_hub_can_ask_again_without_the_wait(home, chats):
@@ -562,7 +562,7 @@ def test_a_reopened_row_can_close_a_loop_and_an_older_hub_can_ask_again_without_
     with when("the done step is opened again, so both wait for each other"):
         task(home, shop, "reopen", "test cart")
     with then("both need a look, and the links of one clear it"):
-        assert steps(home) == " ? SHOP: cart\n   links lost\n\n ? SHOP: test cart\n   links lost"
+        assert steps(home) == " ? SHOP: cart\n   its waits were lost, check them\n\n ? SHOP: test cart\n   its waits were lost, check them"
         task(home, shop, "add", "cart", "--after", "none")
         assert steps(home) == chain("○ SHOP: cart", "SHOP: test cart")
     with when("an older hub asks a question that waits again, which drops the wait and changes the asked time"):
@@ -570,15 +570,15 @@ def test_a_reopened_row_can_close_a_loop_and_an_older_hub_can_ask_again_without_
         rewrite(home, "SHOP", lambda row: row if row["text"] != "push page" else
                 {**{key: value for key, value in row.items() if key != "after"}, "asked": T + HOUR})
     with then("the question needs a look, and stays so after the note of a coordinator prompt"):
-        assert " ? YOU: push page\n   links lost" in steps(home)
+        assert " ? YOU: push page\n   its waits were lost, check them" in steps(home)
         note_waits(home)
-        assert " ? YOU: push page\n   links lost" in steps(home)
+        assert " ? YOU: push page\n   its waits were lost, check them" in steps(home)
     with when("the notes are gone, the coordinator notes the waits, and an older hub drops the last one"):
         os.remove(os.path.join(home.state, "board", "waits.json"))
         note_waits(home)
         rewrite(home, "SHOP", lambda row: {key: value for key, value in row.items() if key != "after"})
     with then("the step needs a look"):
-        assert " ? SHOP: test cart\n   links lost" in steps(home)
+        assert " ? SHOP: test cart\n   its waits were lost, check them" in steps(home)
 
 
 def test_a_row_name_with_shell_signs_never_runs_when_a_chat_copies_the_command_that_ends_an_old_row(home, chats):
@@ -621,7 +621,7 @@ def test_a_closed_chat_keeps_its_place_and_a_new_chat_with_its_name_can_end_the_
         at(home, T + 9 * DAY)
         home.step("board")
     with then("the closed chat's ledger is still there, because an open step links to it"):
-        assert os.path.exists(ledger_file(home, "SHOP")) and "a step before it is gone" not in steps(home)
+        assert os.path.exists(ledger_file(home, "SHOP")) and "an earlier step is gone, check waits" not in steps(home)
 
 
 def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_answer(home, chats):
@@ -638,7 +638,7 @@ def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_an
             handle.write(whole.replace("    marks = {}\n", "    raise RuntimeError\n"))
     with then("the questions show, the step needs a look, and the board still answers"):
         assert "push page" in band(home) and "page colour" in band(home)
-        assert " ? SHOP: push\n   links lost" in steps(home) and "SHOP" in home.step("board").stdout
+        assert " ? SHOP: push\n   its waits were lost, check them" in steps(home) and "SHOP" in home.step("board").stdout
     with when("the user types the yes, and SHOP ends another row"):
         answer = typed(chats, "push page: yes")
         printed = task(home, shop, "done", "shelf")
@@ -674,7 +674,7 @@ def example(home, chats):
 
 
 EXAMPLE = """ ? GUIDE: paint
-   a step before it was dropped
+   an earlier step was dropped, check it
 
  ▶ YOU: push page
      ↓
@@ -685,7 +685,7 @@ EXAMPLE = """ ? GUIDE: paint
    SHOP: test cart
 
 ▶ your turn  ● running
-↓ then  ? needs a check"""
+↓ then  ? check the line under it"""
 
 
 def test_the_roadmap_links_its_steps_with_arrows_and_explains_only_the_marks_in_it(home, chats):
@@ -735,7 +735,7 @@ def test_an_arrow_claims_only_the_step_right_above(home, chats):
         with open(ledger_file(home, "DOCS"), "w", encoding="utf-8") as handle:
             json.dump(dict(data, tasks=ring), handle)
     with then("both need a check, with no arrow between them"):
-        assert roadmap(home).startswith(" ? DOCS: index\n   links lost\n\n ? DOCS: notes\n   links lost\n\n")
+        assert roadmap(home).startswith(" ? DOCS: index\n   its waits were lost, check them\n\n ? DOCS: notes\n   its waits were lost, check them\n\n")
     with when("a step with wide letters and no space joins"):
         task(home, shop, "add", WIDE, "--waits-for", "the painter")
     with then("its name goes on in the next line with no letter lost, and every line still fits a phone"):
