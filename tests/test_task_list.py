@@ -988,6 +988,12 @@ TYPED_COMMANDS = [
     ("arithmetic", f"(( sk-{TYPED}-123 > 1 )) && ./water-plan.sh", ""),
     ("brace expansion in a wrapper option", f"sudo -u {{gardener,root}} sk-{TYPED}-123", ""),
     ("an escaped backslash before a space", f"X=a\\\\ sk-{TYPED}-123", ""),
+    ("a redirect between a wrapper's number and the program", f"timeout 30 > water.log ./water-plan.sh sk-{TYPED}-123",
+     "water-plan.sh"),
+    ("a process substitution after a set-up command", f"source <(./seed-order.sh) sk-{TYPED}-123", ""),
+    ("short options in one word, the last one taking a value", f"env -iS sk-{TYPED}-123 ./seed-order.sh",
+     "seed-order.sh"),
+    ("nested brackets in an array setting", f"BEDS[[]=1 sk-{TYPED}-123 ]=2 ./garden-sensor-job.sh", ""),
 ]
 
 

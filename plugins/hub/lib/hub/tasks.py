@@ -194,7 +194,7 @@ COMMAND_PARTS = re.compile(r"(?P<space>[ \t]+)|(?P<comment>#[^\n]*)"
                            r"|(?P<separator>\(\(|[<>]\(|&?[<>]+[&|]?|[;&|\n]+|[()])"
                            r"|(?P<word>[^ \t();<>|&\n'\"\\$`]+)|(?P<odd>.)", re.S)
 SEPARATOR_SIGNS = set("();<>|&\n")
-SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")  # A=1, A+=1 and A[0]=1
+SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^][]*\])?\+?=")  # A=1, A+=1 and A[0]=1
 # Only this much of a command is read, so a huge command costs no more than a short one.
 COMMAND_HEAD = 4096
 # Bash ends a comment at a line break even after a backslash, so the reading stops at such a comment.
@@ -251,19 +251,20 @@ def readable_head(command):
 
 def plain_words(head, cut):
     """The words and separators of the head, up to the first sign that makes the rest uncertain: a quote, a
-    backslash, a $ or a backtick, a `((`, or a `(` right after a word, as in KEYS=(a b) or f(). The word that
-    touches that sign is left out, and so is the last word of a cut head. Comments are left out too."""
+    backslash, a $ or a backtick, a `((`, a `<(` or `>(`, whose `)` ends no command, or a `(` right after a word,
+    as in KEYS=(a b) or f(). The word that touches that sign is left out, and so is the last word of a cut head.
+    Comments are left out too, and so is the number of a redirection, as the 2 of 2>/dev/null."""
     held = None  # a word whose end is not known yet
     for part in COMMAND_PARTS.finditer(head):
         kind, value = part.lastgroup, part.group()
         if kind == "word":
             held = value
             continue
-        if kind == "odd" or value == "((" or (held is not None and value.startswith("(")):
+        if kind == "odd" or value in ("((", "<(", ">(") or (held is not None and value.startswith("(")):
             return
-        if held is not None:
+        if held is not None and not (held.isdigit() and value[0] in "<>"):
             yield held
-            held = None
+        held = None
         if kind == "separator":
             yield value
     if held is not None and not cut:
@@ -288,9 +289,6 @@ def simple_commands(words):
         separator = set(word) <= SEPARATOR_SIGNS
         if in_test:
             in_test = word != "]]"
-        elif separator and "(" in word and ("<" in word or ">" in word):
-            current.append(word)  # <( or >( stands for a path, so the program it runs has no name here
-            target_next = False
         elif target_next:
             target_next = False
         elif word == "[[":
@@ -300,8 +298,6 @@ def simple_commands(words):
             raise ValueError("a ( after a word opens no subshell, as in f () or KEYS= (a b)")
         elif separator and ("<" in word or ">" in word):
             target_next, heredoc = True, heredoc or ("<<" in word and "<<<" not in word)
-            if current and current[-1].isdigit():
-                current.pop()  # the 2 of 2>/dev/null
         elif separator:
             yield current, heredoc
             current, heredoc = [], False
@@ -337,13 +333,22 @@ def past_options(words, index, takes_value, words_before_command):
     A ValueError when one of those words may expand into several, as {a,b} does."""
     start = index
     while index < len(words) and words[index].startswith("-") and words[index] != "--":
-        index += 2 if words[index] in takes_value else 1
+        index += option_width(words[index], takes_value)
     if index < len(words) and words[index] == "--":
         index += 1
     end = index + words_before_command
     if any(EXPANDING_SIGNS.search(word) for word in words[start:end]):
         raise ValueError("a wrapper's word may expand into several, so the program after it is not certain")
     return end
+
+
+def option_width(option, takes_value):
+    """How many words an option uses: 2 when its value is the next word, else 1. In a cluster of short options,
+    as in -iu, the first letter that takes a value takes the rest of the word, or the next word when it is last."""
+    if option.startswith("--") or len(option) < 3:
+        return 2 if option in takes_value else 1
+    letter = next((place for place, sign in enumerate(option[1:], 1) if f"-{sign}" in takes_value), None)
+    return 2 if letter == len(option) - 1 else 1
 
 
 PLAIN_HOST = re.compile(r"[a-z0-9.-]+|[0-9a-f.:]*:[0-9a-f.:]*")  # a name or an IPv6 address
