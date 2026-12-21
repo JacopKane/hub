@@ -512,3 +512,20 @@ def counts(found):
     kinds = [kind for kind, _, _ in found]
     return {"ended": kinds.count("done") + kinds.count("dropped"), "started": kinds.count("running"),
             "got_free": kinds.count("can_start") + kinds.count("your_turn")}
+
+
+def count_line(found):
+    """One line that counts the changes while the user was away, "" when none counts. A part with no step is left
+    out, and only the first part names the steps, in the singular for one."""
+    numbers = [(kind, number) for kind, number in counts(found).items() if number]
+    if not numbers:
+        return ""
+    said = words()
+
+    def part(place, kind, number):
+        form = "count_more" if place else "count_one" if number == 1 else "count_many"
+        return said[form].format(count=number, did=said[kind])
+
+    parts = [part(place, kind, number) for place, (kind, number) in enumerate(numbers)]
+    listed = ", ".join(parts[:-1]) + f" {said['list_and']} {parts[-1]}" if len(parts) > 1 else parts[0]
+    return f"{said['away_count'].format(parts=listed)} {said['see_map']}"

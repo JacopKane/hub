@@ -35,6 +35,8 @@ WORDS = {
     "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
     "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
+    "away_count": ["parts"], "count_one": ["did"], "count_many": ["count", "did"], "count_more": ["count", "did"],
+    "ended": [], "started": [], "got_free": [], "list_and": [],
 }
 LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")

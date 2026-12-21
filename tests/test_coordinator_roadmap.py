@@ -19,6 +19,7 @@ from test_board_roadmap import ARROW, DAY, EXAMPLE, HOUR, T, ask, at, chain, exa
 COPY = "Some steps wait for others, so your reply opens with the roadmap below"
 FREED = "These roadmap steps are free now, and each shows here only once: "
 NEWS = "These roadmap steps changed since the user last typed."
+COUNT = "These roadmap steps changed while the user was away."
 SECTION = "## Show the roadmap"
 LOOK = "coordinator.roadmap.look"  # an option hub no longer has
 
@@ -325,6 +326,57 @@ def test_a_new_chain_the_coordinator_sets_up_after_every_wait_ended_is_not_news_
     with then("the next prompt tells it nothing, and the new steps are saved as shown"):
         assert NEWS not in own, own
         assert [row[1] for row in roadmap_state(home)["shown"]] == ["seed order", "water plan"]
+
+
+def count_of(context):
+    """The line under the count sentence, or "" when the prompt has none."""
+    if COUNT not in context:
+        return ""
+    return context.split(COUNT, 1)[1].split("\n\n", 2)[1].splitlines()[0]
+
+
+def test_back_after_being_away_the_user_gets_one_count_line_and_a_message_never_brings_it(home, chats):
+    with given("GARDEN runs the water plan, and four steps wait in turn, LOBBY's compost turn among them"):
+        lobby, garden = start(home, chats, "GARDEN")
+        task(home, garden, "now", "water plan")
+        task(home, garden, "add", "seed order", "--after", "GARDEN: water plan")
+        task(home, garden, "add", "sensor test", "--after", "GARDEN: seed order")
+        task(home, garden, "add", "seed tray", "--after", "GARDEN: sensor test")
+        task(home, lobby, "add", "compost turn", "--after", "GARDEN: seed order")
+        first = typed(chats, "status")
+    with then("the first prompt is quiet"):
+        assert NEWS not in first and COUNT not in first
+    with when("the user is gone for three hours, while GARDEN ends two steps and starts the sensor test"):
+        at(home, T + 3 * HOUR)
+        task(home, garden, "done", "water plan")
+        task(home, garden, "now", "seed order")
+        task(home, garden, "done", "seed order")
+        task(home, garden, "now", "sensor test")
+        note = typed(chats, '<cross-session-message from="GARDEN">The beds are watered.</cross-session-message>')
+    with then("a chat's message brings neither the count nor the news"):
+        assert COUNT not in note and NEWS not in note, note
+    with when("the user types"):
+        back = typed(chats, "I'm back")
+    with then("one count line stands in place of the news, with the plural first and the way to see all"):
+        assert count_of(back) == ('While you were away, 2 steps ended, 1 started and 1 got free. '
+                                  'Say "show the map" for all steps.'), back
+        assert NEWS not in back
+    with and_("the next prompt carries neither"):
+        again = typed(chats, "and now?")
+        assert COUNT not in again and NEWS not in again, again
+    with when("the user is away again, and GARDEN ends the sensor test"):
+        at(home, T + 5 * HOUR)
+        task(home, garden, "done", "sensor test")
+        once = typed(chats, "hello again")
+    with then("the count line uses the singular"):
+        assert count_of(once) == ('While you were away, 1 step ended and 1 got free. '
+                                  'Say "show the map" for all steps.'), once
+    with when("the user is away once more, and nothing moves"):
+        at(home, T + 7 * HOUR)
+        still = typed(chats, "anything?")
+    with then("no count line comes, and hub logs no error"):
+        assert COUNT not in still and NEWS not in still, still
+        assert home.errors() == ""
 
 
 def test_a_saved_choice_of_a_look_changes_nothing_and_shows_nowhere(home, chats):

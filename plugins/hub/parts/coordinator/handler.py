@@ -1036,8 +1036,9 @@ def tracked_keys(ledgers, shown, *more):
 
 
 def roadmap_news(ledgers, answer, came_back):
-    """The news lines about steps that changed since the last prompt, and the steps shown now saved. Without a
-    saved list, as an older hub left it, the steps are saved and nothing is told."""
+    """The news lines about steps that changed since the last prompt, and the steps shown now saved. On the first
+    typed prompt after a return, one line counts the changes in place of them. Without a saved list, as an older hub
+    left it, the steps are saved and nothing is told."""
     from hub import roadmap
     at = board.now()
     with files.locked(ROADMAP_LOCK):
@@ -1045,14 +1046,18 @@ def roadmap_news(ledgers, answer, came_back):
         shown = roadmap.from_rows(last.get("shown"))
         drawn = set(roadmap.steps_to_draw(ledgers))
         new = roadmap.step_states(ledgers, drawn | set(shown or {}), at)
-        lines = roadmap.news_lines(ledgers, roadmap.changes(shown, new)) if shown is not None else []
+        found = roadmap.changes(shown, new) if shown is not None else []
         back = bool(came_back) and came_back != last.get("returned")
         kept = {key: value for key, value in last.items() if key != "before"}
         board.write(files.state_path(ROADMAP_STATE),
                     dict(kept, shown=roadmap.as_rows({key: new[key] for key in drawn}),
                          **({"returned": came_back} if back else {})))
-    if lines:
-        answer.add_context(part_text("roadmap_news.md", news="\n".join(lines)))
+    if back:
+        count = roadmap.count_line(found)
+        if count:
+            answer.add_context(part_text("roadmap_count.md", count=count))
+    elif found:
+        answer.add_context(part_text("roadmap_news.md", news="\n".join(roadmap.news_lines(ledgers, found))))
 
 
 def roadmap_lines(answer, came_back=None):
