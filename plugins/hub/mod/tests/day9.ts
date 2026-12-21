@@ -86,6 +86,9 @@ export const DAY9: HubScreen = /* json */ {
   "schedule": {
     "coordinator": false
   },
+  "periodic": {
+    "coordinator": false
+  },
   "alarms": {
     "rows": [],
     "more": null,

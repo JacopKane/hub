@@ -231,14 +231,24 @@ def viewer_unread(all_flags, counts, data):
     return own + board_module.unread_for_user(counts, names)
 
 
-def schedule_mark(all_flags):
-    """Whether this chat is the coordinator with hub's schedule on, so its mod starts the schedule timer."""
-    if not all_flags.get("coordinator.schedule", {}).get("runs"):
+def coordinator_mark(all_flags, flag_id):
+    """Whether this chat is the coordinator with this switch on."""
+    if not all_flags.get(flag_id, {}).get("runs"):
         return {"coordinator": False}
     viewer = board_module.own_session()
     record = sessions.record(viewer) if viewer else None
     name = all_flags.get("coordinator.name", {}).get("value") or "HUB"
     return {"coordinator": isinstance(record, dict) and sessions.same_name(record.get("title"), name)}
+
+
+def schedule_mark(all_flags):
+    """Whether this chat is the coordinator with hub's schedule on, so its mod starts the schedule timer."""
+    return coordinator_mark(all_flags, "coordinator.schedule")
+
+
+def periodic_mark(all_flags):
+    """Whether this chat is the coordinator with the periodic check on, so its mod runs the check."""
+    return coordinator_mark(all_flags, "coordinator.task_sweep.periodic")
 
 
 def alarm_zone(band_flags, all_flags):
@@ -377,6 +387,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "away": since_away,
         "board": board_zones(band(flags, keep), flags),
         "schedule": schedule_mark(flags),
+        "periodic": periodic_mark(flags),
         "alarms": alarm_zone(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
         "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") else None,
