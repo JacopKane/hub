@@ -5,6 +5,7 @@ a part that crashes or a call lock that stays held must never stop ordinary
 work. These scenarios break hub on purpose and check that each call, a commit
 or a push too, runs and that errors.log records the error.
 """
+import base64
 import hashlib
 import json
 import os
@@ -547,15 +548,25 @@ def test_an_empty_or_damaged_state_file_of_hubs_own_stops_nothing_and_a_copy_sta
             home.plugin = updated
             write_text(record, text)
         if old_copy_deleted:
-            with and_("Claude Code deletes the old copy before any chat runs the new one"):
+            with and_("Claude Code deletes the old copy before a chat runs the new one, and the user has a key stored"):
                 shutil.rmtree(earlier)
                 assert all(not os.path.exists(path) for path in programs)
+                home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "items.json"),
+                                {"claude-hub/MADE_UP_TOKEN": "hub1:" + base64.b64encode(b"made-up-value").decode()})
         with when("Claude calls the gate"):
             refused = home.hook("claude_code", "PreToolUse", "echo REFUSE_ME").refused
+        if old_copy_deleted:
+            with then("a command still gets the key through with-key, and what it prints shows the key hidden"):
+                ran = subprocess.run([programs[1], "MADE_UP_TOKEN", "--", "sh", "-c", 'echo "$MADE_UP_TOKEN"'],
+                                     cwd=home.work, env=home.env, capture_output=True, text=True, timeout=60)
+                assert ran.returncode == 0 and ran.stdout == "[MADE_UP_TOKEN hidden]\n", ran
         with then("every link of hub's points into the new copy and is in the list, and the removed agent's is gone"):
             assert refused and home.errors() == ""
-            assert all(links()[path].startswith(updated + os.sep) and os.readlink(path) == links()[path]
-                       and os.path.exists(path) for path in in_earlier), links()
+            listed = links()
+            for path in in_earlier:
+                target = listed.get(path, "")
+                assert target.startswith(updated + os.sep) and os.readlink(path) == target and os.path.exists(path), (
+                    path, target)
             assert not os.path.lexists(gone)
         with and_("the next apply names none of them as a file hub did not make"):
             assert "not a file hub made" not in home.step("apply").stdout
