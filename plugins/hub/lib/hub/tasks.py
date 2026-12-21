@@ -190,49 +190,88 @@ def text(value, limit=200):
 # A title never holds a typed command, since a key typed into it, as in KEY=value ./job.sh, would show in every
 # chat that runs /hub tasks. It holds only the program's name, or a URL's host.
 SHELL_PUNCTUATION = "();<>|&\n"
-SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SETTING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")  # A=1, A+=1 and A[0]=1
+# Only this much of a command is read, so a huge command costs no more than a short one.
+COMMAND_HEAD = 4096
+# A program's name never holds these, but a setting, a URL, a quoted phrase or an option does.
+ODD_NAME = re.compile(r"[=:@<>()\s]|^-")
 # Words that open a block or come before a command, such as `do` or `!`. The command after them still counts.
 SHELL_KEYWORDS = {"while", "until", "if", "elif", "then", "do", "else", "fi", "done", "esac", "!", "{", "}"}
 # Commands that only set up the ones after them, or the head of a for or case. Their whole command is skipped.
 SET_UP_COMMANDS = {"cd", "pushd", "popd", "export", "unset", "set", "source", ".", "alias", "for", "select", "case",
                    "[", "[[", "test", "true", "false", ":"}
 # Commands that run the next one: the options that take a value, and the plain words before that command.
-WRAPPERS = {"sudo": ({"-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-T", "-D"}, 0), "env": ({"-u", "-C", "-P"}, 0),
-            "nohup": (set(), 0), "timeout": ({"-s", "-k"}, 1), "caffeinate": ({"-w", "-t"}, 0),
-            "nice": ({"-n"}, 0), "time": (set(), 0), "exec": ({"-a"}, 0), "command": (set(), 0)}
+WRAPPERS = {"sudo": ({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-U",
+                      "--other-user", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-D", "--chdir",
+                      "-R", "--chroot"}, 0),
+            "env": ({"-u", "--unset", "-C", "--chdir", "-P"}, 0), "nohup": (set(), 0),
+            "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1), "caffeinate": ({"-w", "-t"}, 0),
+            "nice": ({"-n", "--adjustment"}, 0), "time": (set(), 0), "exec": ({"-a"}, 0), "command": (set(), 0)}
 
 
 def program_name(command, limit=60):
     """The base name of the first program a shell command runs: water-plan.sh for
-    `cd garden && WATER_KEY=value ./water-plan.sh`. "" when no word names one, or when the command does not split
-    before that name, as with an open quote, since a guess there could give part of a value. The words are read
-    only up to that name, so a long heredoc after it costs nothing."""
+    `cd garden && WATER_KEY=value ./water-plan.sh`. "" when no word names one, when the command does not split
+    before that name, as with an open quote, or when the name holds a sign no program name has, since a guess
+    there could give part of a value. Only the first COMMAND_HEAD characters are read."""
     if not isinstance(command, str):
         return ""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION)
+    head = re.sub(r"\\\r?\n", "", command[:COMMAND_HEAD])  # a backslash line break joins two lines
+    lexer = shlex.shlex(head, posix=True, punctuation_chars=SHELL_PUNCTUATION)
     lexer.whitespace, lexer.whitespace_split = " \t\r", True  # a new line ends a command, as ; does
     try:
-        return text(next(filter(None, map(first_program, simple_commands(lexer))), ""), limit)
+        name = named_program(simple_commands(whole_words(lexer, cut=len(command) > COMMAND_HEAD)))
     except ValueError:
         return ""
+    return "" if ODD_NAME.search(name) or not name.isprintable() else text(name, limit)
+
+
+def whole_words(words, cut):
+    """The words, less the last one when the command was cut, since that one may be cut too."""
+    previous = None
+    try:
+        for word in words:
+            if previous is not None:
+                yield previous
+            previous = word
+    except ValueError:
+        if not cut:
+            raise
+        cut = False  # the open quote is in the cut word, so the word before it is whole
+    if previous is not None and not cut:
+        yield previous
+
+
+def named_program(commands):
+    """The first program a simple command names. "" once a command with a heredoc names none, since the lines
+    after it may be the heredoc's text."""
+    for words, heredoc in commands:
+        name = first_program(words)
+        if name or heredoc:
+            return name
+    return ""
 
 
 def simple_commands(words):
-    """Each word list between ;, &&, |, brackets and new lines, without redirections and their targets."""
-    current, target_next = [], False
+    """Each word list between ;, &&, |, brackets and new lines, without redirections and their targets, and
+    whether it reads a heredoc."""
+    current, target_next, heredoc = [], False, False
     for word in words:
+        punctuation = bool(word) and set(word) <= set(SHELL_PUNCTUATION)
         if target_next:
             target_next = False
-        elif word and set(word) <= set(SHELL_PUNCTUATION) and ("<" in word or ">" in word):
-            target_next = True
+        elif punctuation and "(" in word and ("<" in word or ">" in word):
+            current.append(word)  # <( or >( stands for a path, so the program it runs has no name here
+        elif punctuation and ("<" in word or ">" in word):
+            target_next, heredoc = True, heredoc or ("<<" in word and "<<<" not in word)
             if current and current[-1].isdigit():
                 current.pop()  # the 2 of 2>/dev/null
-        elif word and set(word) <= set(SHELL_PUNCTUATION):
-            yield current
-            current = []
+        elif punctuation:
+            yield current, heredoc
+            current, heredoc = [], False
         else:
             current.append(word)
-    yield current
+    yield current, heredoc
 
 
 def first_program(words):
@@ -260,12 +299,20 @@ def past_options(words, index, takes_value, plain_words):
     return index + plain_words
 
 
+PLAIN_HOST = re.compile(r"[a-z0-9.-]+|[0-9a-f.:]*:[0-9a-f.:]*")  # a name or an IPv6 address
+
+
 def host_of(url, limit=120):
-    """The host of a URL, without a user, password, path or query, or ""."""
+    """The host of a URL, without a user, password, path or query. "" when the URL holds a space or a control
+    character, or its host is not plain, since the parser may then take part of a value as the host."""
+    if not isinstance(url, str) or any(ch.isspace() or not ch.isprintable() for ch in url):
+        return ""
     try:
-        return text(urllib.parse.urlsplit(url).hostname or "", limit) if isinstance(url, str) else ""
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
     except ValueError:
         return ""
+    return text(host, limit) if PLAIN_HOST.fullmatch(host) and "\\" not in parts.netloc else ""
 
 
 # What a permission prompt asks about, by the first field that names something: never a whole command or URL.

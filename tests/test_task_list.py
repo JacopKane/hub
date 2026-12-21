@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -951,6 +952,16 @@ TYPED_COMMANDS = [
                                    f"SEED_KEY={TYPED} /usr/local/bin/seed-order --now &", "seed-order"),
     ("only settings", f"WATER_KEY={TYPED}", ""),
     ("an open quote", f'WATER_KEY="{TYPED} ./water-plan.sh', ""),
+    ("a backslash line break after cd", f"cd garden && \\\nWATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a backslash line break after a wrapper", f"timeout 30 \\\nWATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a heredoc of notes before the command", f": <<'NOTE'\n{TYPED} is the water key\nNOTE\n./water-plan.sh", ""),
+    ("a long option with its value apart", f"sudo --user {TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("an added setting", f"WATER_KEY+={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("an array setting", f"BEDS[0]={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a quoted first word with a space", f"'{TYPED} more' ./water-plan.sh", ""),
+    ("a URL with a password first", f"https://gardener:{TYPED}@seeds.example.com", ""),
+    ("a process substitution first", f"<(echo {TYPED}) ./water-plan.sh", ""),
+    ("an option first", f"-{TYPED} ./water-plan.sh", ""),
 ]
 
 
@@ -964,7 +975,7 @@ def typed_value_places(home, names):
                     places.append(os.path.relpath(os.path.join(folder, name), store(home)))
     views = [("tasks",), ("tasks", "--plain"), ("tasks", "--json"), ("tasks", "--brief"), ("tasks", "done")]
     views += [("tasks", "show", name) for name in names]
-    places += [" ".join(args) for args in views if TYPED in home.step(*args, check=False).stdout]
+    places += [" ".join(args) for args in views if TYPED in home.step(*args).stdout]
     return places
 
 
@@ -1001,15 +1012,48 @@ def test_the_recorded_monitor_loop_with_no_description_is_named_by_its_first_pro
 @pytest.mark.parametrize("url, what", [
     (f"https://gardener:{TYPED}@seeds.example.com/orders/{TYPED}/list?token={TYPED}", "Allow WebFetch: seeds.example.com"),
     (f"no-scheme/{TYPED}", "WebFetch"),
-], ids=["a URL with a password and a token path", "a URL with no host"])
+    (f"https://seeds.example.com;{TYPED}/orders", "WebFetch"),
+    (f"https://seeds.example.com\\@{TYPED}/orders", "WebFetch"),
+    (f"https://seeds.example.com\t{TYPED}/orders", "WebFetch"),
+    (f"https://[2001:db8::1]/orders/{TYPED}", "Allow WebFetch: 2001:db8::1"),
+], ids=["a URL with a password and a token path", "a URL with no host", "a semicolon in the host",
+        "a backslash before an at sign", "a tab in the host", "an IPv6 host"])
 def test_a_fetch_prompt_names_only_the_host_of_its_url(tasks_on, url, what):
     home = tasks_on
     with given("a chat asks to fetch a page, with no description"):
         ask = payload(home, "PermissionRequest.Bash.allowed.json", tool_name="WebFetch",
                       tool_input={"url": url, "prompt": "List the seed orders."})
         send(home, ask)
-    with then("the prompt names the host only, or only the tool when the URL has no host"):
+    with then("the prompt names the host only, or only the tool when the URL has no plain host"):
         (task,) = listed(home)
         assert task["title"] == what
     with and_("the password and the token path are in no task file and in no view"):
         assert typed_value_places(home, [task["title"], task["id"]]) == []
+
+
+MEGABYTE = 1024 * 1024
+
+
+def timed_background_shell(home, task_id, command):
+    """Seconds the hook takes to record a background shell with this command and no description."""
+    started = time.monotonic()
+    send(home, payload(home, "PostToolUse.Bash.background.json", tool_use_id=f"toolu_{task_id}",
+                       tool_input={"command": command, "run_in_background": True},
+                       tool_response={"backgroundTaskId": task_id}))
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("command", [
+    "./compost-turn --notes '" + "turn the heap " * (MEGABYTE // 14) + "'",
+    "./compost-turn " + "c" * MEGABYTE,
+], ids=["a 1 MB quoted note", "a 1 MB word"])
+def test_a_one_megabyte_command_is_named_within_a_second(tasks_on, command):
+    home = tasks_on
+    with given("a background shell with a short command, timed as the baseline"):
+        short = timed_background_shell(home, "bshort1", "./compost-turn")
+    with when("a background shell runs a 1 MB command with no description"):
+        huge = timed_background_shell(home, "bhuge1", command)
+    with then("the hook takes less than a second longer than for the short command"):
+        assert huge - short < 1.0
+    with and_("the job is still named by its program"):
+        assert by_key(home)["bhuge1"]["title"] == "compost-turn"
