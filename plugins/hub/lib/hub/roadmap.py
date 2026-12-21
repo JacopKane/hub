@@ -237,12 +237,13 @@ def wrapped(text, indent):
     return [*lines, line]
 
 
-def steps_to_draw(ledgers):
+def steps_to_draw(ledgers, ended=frozenset()):
     """{(session, name): (row, the open rows it waits for)} for each row that waits or needs a look, each yes that
-    came back, and the rows they wait for."""
+    came back, and the rows they wait for. The steps of the chats in ended are left out, so a step that waits on one
+    of them names it in its own lines instead."""
     rows = {}
     for session, task in rows_of(ledgers):
-        if board.is_open(task):
+        if board.is_open(task) and session not in ended:
             rows.setdefault((session, task["text"]), task)
 
     def waits_on(task):
@@ -294,15 +295,13 @@ def chat_labels(names):
                                            for other in names) else short[session] for session in names}
 
 
-def mark_word(task, ended, at):
+def mark_word(task, at):
     """The legend's word for a step's mark, or None for a step that has no mark because it waits."""
     mark = task.get("waits", {})
     if mark.get("why") and mark["state"] != "free":
         return "check"
     if task["state"] == "needs_you":
         return None if needs_you.put_off(task, at) else "your_turn"
-    if ended:
-        return "check"
     return None if mark.get("state") == "waits" else "running" if task["state"] == "working" else "can_start"
 
 
@@ -339,9 +338,21 @@ def after_lines(nears, steps, labels):
     return [text for near in nears for text in line(near)]
 
 
+def ended_lines(task, ended):
+    """One line for each open row of an ended chat that the step still waits for, since that row is not drawn.
+    ended is {session: the chat's short name}."""
+    mark = task.get("waits", {})
+    links = mark.get("left", []) if mark.get("state") != "free" else []
+    said = words()
+    return [line for link in links if link["session"] in ended
+            for line in wrapped(said["after"].format(step=ended[link["session"]] + ": " + safe_text(link["text"]))
+                                + ", " + said["chat_ended"], "  ")]
+
+
 def detail_lines(key, steps, labels, ended, at, named, also):
-    """The lines under a step's name: why it needs a look, the steps in named that it waits for, and its other waits.
-    also says that the drawing already shows a wait for it."""
+    """The lines under a step's name: why it needs a look, the steps in named that it waits for, the rows of ended
+    chats it waits for, and its other waits. also says that the drawing already shows a wait for it. ended is
+    {session: the chat's short name} of the chats that ended."""
     task = steps[key][0]
     mark = task.get("waits", {})
     outside = task.get("after", {}).get("outside") if mark.get("state") in ("waits", "look") else None
@@ -353,8 +364,8 @@ def detail_lines(key, steps, labels, ended, at, named, also):
     put_off = [words()["waits_for"].format(wait=board.time.strftime("%Y-%m-%d %H:%M", board.time.localtime(task["until"])))] \
         if needs_you.is_time(task.get("until")) and task["until"] > at else []
     return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ")],
-            *(["  " + words()["chat_ended"]] if key[0] in ended else []),
             *after_lines(named, steps, labels),
+            *ended_lines(task, ended),
             *[line for text in wait + put_off for line in wrapped(text, "  ")]]
 
 
@@ -383,18 +394,24 @@ def within(groups, limit):
     return kept, 0
 
 
+def ended_chats(ledgers):
+    """The sessions with open rows whose chats ended."""
+    return board.chats_ended({session for session, task in rows_of(ledgers) if board.is_open(task)})
+
+
 def drawing(ledgers, at, every=False):
     """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
     else at most STEP_LINES lines of them."""
-    steps = steps_to_draw(ledgers)
+    ended = ended_chats(ledgers)
+    steps = steps_to_draw(ledgers, ended)
     if not steps:
         return ""
     sessions = {session for session, _ in steps}
-    ended = board.chats_ended(sessions)
-    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions | ended})
     labels = {key: f"{words()['you'] if task['state'] == 'needs_you' else names[key[0]]}: {safe_text(key[1])}"
               for key, (task, _) in steps.items()}
-    marks = {key: mark_word(task, key[0] in ended, at) for key, (task, _) in steps.items()}
+    ended = {session: names[session] for session in ended}
+    marks = {key: mark_word(task, at) for key, (task, _) in steps.items()}
     alerts = {key for key, mark in marks.items() if mark in ("your_turn", "check")}
     runs = linked_groups(groups_of(steps, all_before(steps), alerts), steps)
 
@@ -435,7 +452,7 @@ def step_state(ledgers, key, at):
     left = sorted([link["session"], link["text"]] for link in mark.get("left", [])) if mark and held else []
     outside = (task.get("after", {}).get("outside") or {}).get("text", "") \
         if mark.get("state") in ("waits", "look") else ""
-    return [mark_word(task, False, at) or "waits", left, outside]
+    return [mark_word(task, at) or "waits", left, outside]
 
 
 def step_states(ledgers, keys, at):
@@ -529,6 +546,20 @@ def count_line(found):
     parts = [part(place, kind, number) for place, (kind, number) in enumerate(numbers)]
     listed = ", ".join(parts[:-1]) + f" {said['list_and']} {parts[-1]}" if len(parts) > 1 else parts[0]
     return f"{said['away_count'].format(parts=listed)} {said['see_map']}"
+
+
+# the checks: the steps marked ? and what to check about each
+
+def check_steps(ledgers, ended, at):
+    """[[session, name, reasons], ...] of each drawn step marked ?, with its reasons in words about the user."""
+    return [[key[0], key[1], reasons_text(task, False)]
+            for key, (task, _) in sorted(steps_to_draw(ledgers, ended).items()) if mark_word(task, at) == "check"]
+
+
+def check_line(ledgers, found):
+    """The steps of check_steps as "CHAT: name (reasons)", one after the other."""
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session, _, _ in found})
+    return "; ".join(f"{step_label(ledgers, (session, text), names)} ({reasons})" for session, text, reasons in found)
 
 
 # the cleanup: an ended chat's steps on the roadmap

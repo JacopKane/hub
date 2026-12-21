@@ -1076,6 +1076,7 @@ def roadmap_lines(answer, came_back=None):
         if came_back is not None:
             logged(ROADMAP, roadmap_news, ledgers, answer, came_back)
             logged(ROADMAP, roadmap_cleanup, ledgers, answer, board.now())
+        logged(ROADMAP, roadmap_check, ledgers, answer, board.now())
 
 
 def a_dict(value):
@@ -1125,6 +1126,21 @@ def roadmap_cleanup(ledgers, answer, at):
                          cleanup_seen=seen, cleanup_named=named))
     if lines:
         answer.add_context(part_text("roadmap_cleanup.md", chats="\n".join(lines)))
+
+
+def roadmap_check(ledgers, answer, at):
+    """One line that names each step marked ? with what to check, once for each step and reasons. A step that loses
+    its mark and gets it again is named again."""
+    from hub import roadmap
+    found = roadmap.check_steps(ledgers, roadmap.ended_chats(ledgers), at)
+    with files.locked(ROADMAP_LOCK):
+        last = roadmap_state()
+        told = last.get("checked") if isinstance(last.get("checked"), list) else []
+        fresh = [row for row in found if row not in told]
+        if found != told:
+            board.write(files.state_path(ROADMAP_STATE), dict(last, checked=found))
+    if fresh:
+        answer.add_context(part_text("roadmap_check.md", steps=roadmap.check_line(ledgers, fresh)))
 
 
 def roadmap_runs_here(hook_input, flags):

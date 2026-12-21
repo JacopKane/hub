@@ -608,8 +608,9 @@ def test_a_closed_chat_keeps_its_place_and_a_new_chat_with_its_name_can_end_the_
         task(home, docs, "add", "notes", "--after", "SHOP: cart")
         chats.send("SHOP", "SessionEnd", reason="exit")
         shop.end()
-    with then("its step needs a look, and the next one still waits"):
-        assert chain("? SHOP: cart\n   chat ended", "DOCS: notes") in steps(home)
+    with then("its step leaves the map, and the next one still waits and names it as ended"):
+        drawn = steps(home)
+        assert "DOCS: notes\n   after SHOP: cart, chat ended" in drawn and "? SHOP" not in drawn, drawn
     with when("a new chat with that name does the work"):
         new = chats.start("SHOP-2", title="SHOP", live=True, commands=True)
         hint = task(home, new, "done", "cart")
@@ -651,7 +652,7 @@ def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_an
         assert "SHOP: push" not in steps(home) and home.errors() == ""
     with when("only the drawing fails"):
         with open(source, "w", encoding="utf-8") as handle:
-            handle.write(whole.replace("    steps = steps_to_draw(ledgers)\n", "    raise RuntimeError\n"))
+            handle.write(whole.replace("    steps = steps_to_draw(ledgers, ended)\n", "    raise RuntimeError\n"))
         failed = home.step("board", "roadmap", check=False)
     with then("the command says so in one line and prints no roadmap"):
         assert (failed.returncode, failed.stdout) == (1, "")

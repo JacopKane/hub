@@ -25,6 +25,7 @@ VALUES = {
     "roadmap_news.md": (COORDINATOR_TEXT, ["news"]),
     "roadmap_count.md": (COORDINATOR_TEXT, ["count"]),
     "roadmap_cleanup.md": (COORDINATOR_TEXT, ["chats"]),
+    "roadmap_check.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_cleanup_chat.md": (COORDINATOR_TEXT, ["chat", "count", "steps", "waiting", "resume", "drop"]),
     "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
@@ -47,7 +48,7 @@ ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
 FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "roadmap_copy.md",
                     "answer_early.md", "roadmap_news.md", "roadmap_count.md",
-                    "roadmap_cleanup.md")
+                    "roadmap_cleanup.md", "roadmap_check.md")
 
 
 def read(folder, name):
