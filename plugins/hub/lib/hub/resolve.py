@@ -205,7 +205,10 @@ def resolve(tree, layer_list, profile, offers=()):
                 # A handler can need flags its part does not, such as a child option that must be filled in.
                 if not all(runs(need) for need in spec.get("needs", [])):
                     continue
-                handlers.setdefault(event, []).append({"part": part.id, "tools": spec.get("tools", [])})
+                entry = {"part": part.id, "tools": spec.get("tools", [])}
+                if spec.get("coordinator_chat") is True:  # apply reads it for the markers
+                    entry["coordinator_chat"] = True
+                handlers.setdefault(event, []).append(entry)
         result[tool] = {"flags": records, "handlers": handlers}
     return result
 

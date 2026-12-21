@@ -19,3 +19,4 @@ row_not_read={row} is in a folder that the record does not mark as read
 more_rows=the folder {place} {folder} has more rows than its rows_seen says
 row_date={row} has a date after the run or more than {days} days before it
 no_ref_or_time={row} ({who}, {date}) has neither a ref nor a time. It needs the message's ref, or at least its time
+too_many_watched=the watch would then name more than {most} folders, counting those its earlier records named. A watch names at most {most} folders, so leave out the folders it does not name yet

@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 35,
-    "parts_total": 37,
+    "parts_on": 36,
+    "parts_total": 38,
     "start_text": 13493
   },
   "strip": [
@@ -809,6 +809,30 @@ export const DAY9: HubScreen = /* json */ {
           "name": "self_update",
           "depth": 0,
           "does": "Keeps hub up to date through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings, and Claude Code then updates hub in the background while you work. A new version reaches you before you read what changed, and chats you start later use it. If you set autoUpdate to false yourself, the part turns off and your value stays. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say \"turn on self_update\". Those plugins then update by themselves too. Turning the part off sets autoUpdate to false when hub has a record that it turned it on. Any other true stays, and hub then says how to turn it off. A hub that runs from a local folder is left alone.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        }
+      ]
+    },
+    {
+      "family": "notify",
+      "parts_on": 1,
+      "parts_total": 1,
+      "parts": [
+        {
+          "id": "sweep",
+          "name": "sweep",
+          "depth": 0,
+          "does": "Tells you each new reply that a schedule job of yours saw, once, and names each folder it could not prove it read. It works only while the coordinator chat runs.",
           "value": "on",
           "effective": "on",
           "runs": true,

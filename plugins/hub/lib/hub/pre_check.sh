@@ -33,7 +33,10 @@
 # hook input with a session_title starts it too, so a /rename in a running
 # chat is seen. At Stop, such a marker starts it only for a chat that has
 # its own mark there, since the coordinator checks no other chat's reply end.
-# The coordinator's handler writes and prunes coordinator_chats.
+# The coordinator's handler writes and prunes coordinator_chats. A part whose
+# handler does nothing outside the coordinator chat (coordinator_chat in its
+# part.json) is left out of a marker that names the coordinator, so it sleeps
+# by the same rule.
 # A tool marker is skipped only when every part it names may skip the call.
 # The coordinator may skip it while no chat with its name may run, but never
 # a Bash call with pick in it, since it checks every chat for the schedule's

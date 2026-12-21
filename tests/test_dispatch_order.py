@@ -278,14 +278,16 @@ def test_the_post_tool_use_and_stop_groups_start_python_only_when_one_of_their_p
 
 
 def test_the_prompt_group_starts_python_for_one_of_its_parts_or_a_notice_that_waits_for_a_chat(home):
-    with given("hub is installed without the parts that answer every call, where the only part that handles a typed prompt is the coordinator, "
-               "and no chat has its name"):
+    with given("hub is installed without the parts that answer every call, where the only parts that handle a typed prompt are the "
+               "coordinator and the sweep, which does nothing outside the coordinator chat, and no chat has its name"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "UserPromptSubmit", 0)
         typed = load_fixture("claude_code", "UserPromptSubmit.json")
         typed.update(cwd=home.work, prompt="Add the layout test.")
         notices = os.path.join(home.state, "chat_notices")
-    with then("apply marks the group for the coordinator alone"):
+        handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
+        assert sorted(entry["part"] for entry in handlers["UserPromptSubmit"]) == ["coordinator", "sweep"]
+    with then("apply marks the group for the coordinator alone, since the sweep sleeps by the coordinator's rule"):
         assert marker(home, USER_PROMPT_PARTS) == ["coordinator"]
     with when("the user types a prompt in a chat with no title"):
         result, _seconds = group.send(typed)
@@ -309,6 +311,11 @@ def test_the_prompt_group_starts_python_for_one_of_its_parts_or_a_notice_that_wa
     with then("apply marks it, and the group starts the dispatcher"):
         assert sorted(marker(home, USER_PROMPT_PARTS)) == ["coordinator", "knowledge_only"]
         assert group.python_starts() == 2
+
+    with when("the user switches the coordinator off"):
+        home.step("off", "coordinator")
+    with then("the sweep's prompt handler no longer loads, so the marker names knowledge_only alone"):
+        assert marker(home, USER_PROMPT_PARTS) == ["knowledge_only"]
 
 
 def named_call(group, tool_name, tool_input=None, **fields):

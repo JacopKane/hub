@@ -1,0 +1,58 @@
+"""The sweep part, in Claude Code: the reply watch's lines in the coordinator chat.
+
+At the coordinator's start and at each of its prompts it names, once, each watch run that ended done with no
+record, and says when a note about new replies could not be written. It knows the coordinator by its title, and
+reads the chat listing only when it has a note to write. Other chats and agents get nothing, and the watch never
+raises an alarm. An error is logged and skipped, so the other parts still answer.
+
+doctor(flags) says when the state was damaged and started again, for as long as that can still tell a reply twice.
+"""
+import os
+import sys
+import traceback
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+
+from hub import clock, files, mail, replies, replies_state, resolve, sessions  # noqa: E402
+
+EVENTS = ("SessionStart", "UserPromptSubmit")
+DAY = 24 * 60 * 60
+
+
+def handle(event, hook_input, flags, answer):
+    if event not in EVENTS or hook_input.get("agent_id") or not flags.runs(replies_state.CHILD):
+        return
+    try:
+        if is_coordinator(hook_input, flags):
+            answer.add_context("\n".join(replies_state.prompt_lines(flags, sessions.listing)))
+    except replies_state.Refused:  # a busy schedule or state, so the next prompt gives the lines
+        pass
+    except Exception:  # noqa: BLE001  the watch never costs the other parts their answer
+        log_error()
+
+
+def is_coordinator(hook_input, flags):
+    name = sessions.name_of(hook_input, use_listing=False)
+    return mail.runs(flags, "coordinator") and sessions.same_name(name, mail.coordinator_name(flags))
+
+
+def log_error():
+    try:
+        files.append_text(files.state_path("errors.log"), f"{resolve.now()} sweep\n{traceback.format_exc()}\n")
+    except OSError:
+        pass
+
+
+def doctor(flags):
+    """The doctor's line while a damaged state was set aside recently enough that a reply may be told again."""
+    if not flags.runs(replies_state.CHILD):
+        return []
+    try:
+        damaged_at = os.stat(os.path.join(replies_state.folder(), replies_state.DAMAGED_NAME)).st_mtime
+    except OSError:
+        return []
+    if clock.epoch() - damaged_at > replies.OLDEST_ROW_DAYS * DAY:
+        return []
+    return [("warning", replies.say("doctor_state", days=replies.OLDEST_ROW_DAYS))]
