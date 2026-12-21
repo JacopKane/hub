@@ -20,6 +20,15 @@ it back. A hub link the user deleted turns its part off, pinned, as if the
 user had turned it off. An old terminal link from an earlier hub is removed
 with the rest of the record.
 
+A second Claude Code settings folder, named by CLAUDE_CONFIG_DIR, shares the
+one record. An apply makes and removes agent, skill and style links only in
+the folder of the chat that runs it, and it compares folders by real path.
+The other folder's links keep their record, and the built copies they point
+at stay, until an apply runs in that folder. A link the user deleted there
+also waits for that apply, which then turns its part off. When the whole
+other folder is gone, its entries drop out of the record and no part turns
+off.
+
 The key store's two links give its programs a path that stays the same after
 an update. They sit in hub's own state folder, so apply makes a deleted one
 again and turns nothing off.
@@ -79,6 +88,19 @@ def skill_path(part_id):
 
 def style_path():
     return os.path.join(claude_dir(), "output-styles", STYLE_FILE)
+
+
+def settings_folder(entry):
+    """The Claude Code settings folder an agent, skill or style link sits in, two levels above it. Else None."""
+    if entry["type"] != "link" or entry["kind"] not in ("agent", "skill", "style"):
+        return None
+    return os.path.dirname(os.path.dirname(entry["path"]))
+
+
+def other_folder(entry):
+    """The settings folder of an entry when it is not this chat's, compared by real path. Else None."""
+    folder = settings_folder(entry)
+    return folder if folder and os.path.realpath(folder) != os.path.realpath(claude_dir()) else None
 
 
 def built_path(kind, part_id):
@@ -339,6 +361,8 @@ def pin_deleted(lines):
 
     It settles a stopped apply's marks first. So a link that hub was
     removing, or had not made yet, never counts as one the user deleted.
+    Neither does a link of another settings folder, which waits for that
+    folder's own apply (see reconcile).
     Returns the paths reconcile must leave alone this run. Before setup
     writes hub.json, a deleted link keeps its record and is not made again,
     and its part waits for setup's own apply. hub.json is how the tuner knows
@@ -346,7 +370,7 @@ def pin_deleted(lines):
     """
     entries, kept, gone = repair(), [], []
     for entry in entries:
-        if entry["kind"] in PINNED_KINDS and not os.path.lexists(entry["path"]):
+        if entry["kind"] in PINNED_KINDS and not other_folder(entry) and not os.path.lexists(entry["path"]):
             gone.append(entry)
         else:
             kept.append(entry)
@@ -569,7 +593,8 @@ def clear_stale_built(keep):
 def reconcile(tree, resolved, lines, held=()):
     """Make every wanted link and copy, remove hub's own that are no longer wanted.
 
-    The recorded paths in held stay as they are, with their record (see pin_deleted).
+    The recorded paths in held stay as they are, with their record (see pin_deleted). So do the links of
+    another settings folder while that folder is there.
     Returns the listing cost of each linked agent and skill.
     """
     entries, offers, listing = wanted(tree, resolved, lines)
@@ -614,8 +639,12 @@ def reconcile(tree, resolved, lines, held=()):
         save()
         skills_changed = skills_changed or (changed and entry["kind"] == "skill")
     for path, entry in list(old.items()):
-        if path in held:
-            record.append(entry)
+        elsewhere = other_folder(entry)
+        if path in held or elsewhere:
+            # Another folder's link stays for that folder's own apply, and drops out quietly once the folder is gone.
+            # It goes into the record before clear_stale_built, which keeps the built copy it points at.
+            if path in held or os.path.isdir(elsewhere):
+                record.append(entry)
             del old[path]
             continue
         if is_own(entry):
