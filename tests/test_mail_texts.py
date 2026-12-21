@@ -124,7 +124,8 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 MAIL_ROW = ("| mail | Lets chats, scripts and the coordinator leave notes for a chat or for you. A running chat gets "
             "a notice, and a closed chat sees its notes when it starts | on | \"turn off mail\" |")
 STATUS_BAND_ROW = ("| status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, "
-                   "recent changes and offers | on | \"turn off the status band\" |")
+                   "recent changes and offers, and one row under the prompt with the pages your chats published "
+                   "| on | \"turn off the status band\" |")
 
 
 def read(path):
