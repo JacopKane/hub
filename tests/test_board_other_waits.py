@@ -196,7 +196,7 @@ def test_blocked_alarms_stay_on_the_alarm_row_and_the_board_adds_one_count_line(
 
 
 def band_tasks_of(home, chat):
-    """The band's task zone as the chat's band reads it: its rows and the "+N more" count."""
+    """The band's task zone as the chat's band reads it: its rows and the count line of the rows that did not fit."""
     return json.loads(in_chat(home, chat, "screen", "--json"))["board"]["tasks"]
 
 
@@ -214,7 +214,7 @@ def stored(home, job_id, **fields):
     return record
 
 
-def test_self_paced_jobs_share_one_summary_row_after_the_task_rows_that_never_counts_toward_more(home, chats):
+def test_self_paced_jobs_share_one_summary_row_after_the_task_rows_that_the_count_line_leaves_out(home, chats):
     with given("HUB and INSTA run on Monday 7 December 2026 at 20:15 in Berlin, and no job sets its own pace"):
         hub, insta = set_up(home, chats)
     with then("the band has no row at all, and board --json lists no self-paced job"):
@@ -272,13 +272,13 @@ def test_self_paced_jobs_share_one_summary_row_after_the_task_rows_that_never_co
         in_chat(home, insta, "board", "task", "now", "prune the hedge")
         for task in ("rake the leaves", "fix the gate", "oil the mower", "clean the shed", "sort the pots"):
             in_chat(home, insta, "board", "task", "add", task)
-    with then("the band shows four task rows, then the summary row, and +2 more counts only the task rows"):
+    with then("the band shows four task rows, then the summary row, and the count line names only the 2 queued rows"):
         tasks = band_tasks_of(home, insta)
         lines = [row["line"] for row in tasks["rows"]]
         assert len(lines) == 5 and "prune the hedge" in lines[0]
         assert [row["state"] for row in tasks["rows"][:4]] == ["working", "queued", "queued", "queued"]
         assert lines[4].startswith("2 self-paced jobs · ")
-        assert (tasks["more"], tasks["more_line"]) == (2, "+2 more · /hub board tasks")
+        assert (tasks["more"], tasks["more_line"]) == (2, "+2 queued · /hub board tasks")
 
     with when("INSTA pauses the other two self-paced jobs"):
         for event_id in (sensors, seeds):

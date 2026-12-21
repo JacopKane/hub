@@ -6,6 +6,7 @@ Claude, so the words can be reviewed before the logic that uses them.
 """
 import os
 import re
+import sys
 
 from conftest import DASH, PLUGIN
 from steps import and_, given, then, when
@@ -143,16 +144,15 @@ def test_an_answer_forward_line_names_the_chat_the_words_the_recorder_and_the_un
 # The band's last row counts the task rows that did not fit, one part per kind, as a key=text table. A part shows
 # only when its count is not zero, the parts join with ", ", and " · " puts the place to see them all at the end.
 COUNT_LINE = os.path.join(BOARD_TEXT, "band_more.md")
-COUNT_PARTS = ("waits", "running", "queued")
 BAND_CELLS = 80  # a common terminal width, which the longest count line must fit
 
 
 def count_line(counts):
-    with open(COUNT_LINE, encoding="utf-8") as handle:
-        rows = dict(line.split("=", 1) for line in handle.read().splitlines())
-    keys = {"waits": "waits_one" if counts["waits"] == 1 else "waits_many", "running": "running", "queued": "queued"}
-    parts = [rows[keys[part]].format(count=counts[part]) for part in COUNT_PARTS if counts[part]]
-    return ", ".join(parts) + " · " + rows["where"]
+    """The line the band shows, built by the board's own code from the hidden rows' counts."""
+    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+    from hub import board
+    return board.band_more_line({"needs_you": counts["waits"], "working": counts["running"],
+                                 "queued": counts["queued"]})
 
 
 def test_the_bands_count_line_names_each_kind_of_hidden_row_in_one_short_line():
@@ -180,3 +180,7 @@ def test_the_bands_count_line_names_each_kind_of_hidden_row_in_one_short_line():
         line = count_line({"waits": 0, "running": 0, "queued": 2})
     with then("the kinds with no hidden row leave no part and no comma behind"):
         assert line == "+2 queued · /hub board tasks"
+    with when("no open row is hidden"):
+        line = count_line({"waits": 0, "running": 0, "queued": 0})
+    with then("there is no count line at all"):
+        assert line is None
