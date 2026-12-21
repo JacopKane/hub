@@ -2,7 +2,7 @@
 
 The computer tools run cua-driver bounded to the app list, and check each step.
 A chat that runs cua-driver itself would skip both, so this hook refuses
-cua-driver by any path with any command but --version, --help, status,
+cua-driver by any path, in any letter case, with any command but --version, --help, status,
 list-tools, describe and telemetry status. It also refuses `open` of the
 CuaDriver app. By design it does not see python or node subprocesses, a
 renamed copy of the binary, osascript, or a direct connection to the
@@ -64,7 +64,7 @@ def refuses(command):
         parts = [command.split()]
     for words in parts:
         program, arguments = program_and_args(words)
-        if program == DRIVER and runs_driver(arguments):
+        if program.lower() == DRIVER and runs_driver(arguments):  # a Mac disk ignores letter case
             return True
         if program == "open" and opens_driver(arguments):
             return True
