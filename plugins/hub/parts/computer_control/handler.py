@@ -66,7 +66,7 @@ def refuses(command):
         program, arguments = program_and_args(words)
         if program.lower() == DRIVER and runs_driver(arguments):  # a Mac disk ignores letter case
             return True
-        if program == "open" and opens_driver(arguments):
+        if program.lower() == "open" and opens_driver(arguments):
             return True
     return False
 

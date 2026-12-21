@@ -90,7 +90,7 @@ class EveryToolGroup:
     """One of Claude Code's hook groups, run as Claude Code runs it.
 
     By default the PreToolUse group for every other tool. PATH holds only
-    shims for sh, cat and python3, which log each start and run the real
+    shims for sh, cat, tr and python3, which log each start and run the real
     program. The python3 shim gives the dispatcher the full PATH back. Each group
     has its own log, since one event can have two groups.
     """
@@ -103,7 +103,7 @@ class EveryToolGroup:
         folder = os.path.join(home.root, f"probe-bin-{event}-{index}")
         os.makedirs(folder)
         self.starts = os.path.join(home.root, f"starts-{event}-{index}.log")
-        shims = {"sh": "exec /bin/sh \"$@\"", "cat": "exec /bin/cat \"$@\"",
+        shims = {"sh": "exec /bin/sh \"$@\"", "cat": "exec /bin/cat \"$@\"", "tr": "exec /usr/bin/tr \"$@\"",
                  "python3": f'PATH="{home.env["PATH"]}" exec "{sys.executable}" "$@"'}
         for name, body in shims.items():
             with open(os.path.join(folder, name), "w") as handle:
@@ -498,16 +498,21 @@ def test_the_bash_group_starts_python_for_computer_control_only_when_a_command_n
     with when("a chat runs commands that do not name the driver"):
         for command in ("ls -la", "python3 -m pytest tests/", "open -a TextEdit notes.txt", "echo garden sensor"):
             named_call(group, "Bash", {"command": command})
-    with then("Python does not start for the hooks"):
+    with then("Python does not start for the hooks, and neither does tr"):
         assert group.python_starts() == 0
-    with when("a chat runs the driver, or opens its app by a spelling the hook still knows"):
+        assert "tr" not in group.programs()
+    with when("a chat runs the driver or opens its app under any spelling the hook knows, including backslashes "
+              "or quotes inside the name, which the shell drops"):
         commands = ("cua-driver call click", "/opt/tools/CUA-DRIVER serve", "open -a CuaDriver",
-                    "open -a C-u-a-Driver", "open -a cu-adriver", "open ~/Downloads/trycua.pkg")
+                    "open -a C-u-a-Driver", "open -a cu-adriver", "open ~/Downloads/trycua.pkg",
+                    "c\\ua-driver call press_key", 'cu""a-driver call click', "c'u'a-driver call click",
+                    "open -a C\\uaDriver", "OPEN -a CuaDriver")
         for command in commands:
             result, _seconds = named_call(group, "Bash", {"command": command})
             assert result.output["hookSpecificOutput"]["permissionDecision"] == "deny", command
     with then("each starts the dispatcher once, and the handler refuses it"):
         assert group.python_starts() == len(commands)
+        assert group.programs().count("tr") == 4
 
 
 def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_filled_in(home):

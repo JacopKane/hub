@@ -183,7 +183,11 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
       key_store)  # it acts only on hub's key remove
         case $input in *key*remove*) return 1 ;; esac ;;
       computer_control)  # it acts only on cua-driver, or on open of the CuaDriver app or a trycua path
-        case $input in *[cC][uU][aA]*|*[cC]-*[uU]*[aA]*|*[cC][uU]-*[aA]*) return 1 ;; esac ;;
+        # The shell drops backslashes and quotes inside a word, so c\ua-driver and c'u'a-driver run the driver.
+        # A double quote inside the command is escaped in the JSON, so tr starts only for a backslash or a '.
+        bare=$input
+        case $bare in *[\\\']*) bare=$(printf '%s' "$input" | tr -d "\\\\\"'") || return 1 ;; esac
+        case $bare in *[cC][uU][aA]*|*[cC]-*[uU]*[aA]*|*[cC][uU]-*[aA]*) return 1 ;; esac ;;
       *) return 1 ;;
     esac
   done < "$1"
