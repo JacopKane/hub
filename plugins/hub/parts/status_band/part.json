@@ -23,6 +23,8 @@
      "does": "Shows your other chats with their state, and the question of a chat that needs you."},
     {"id": "tasks", "default": "on", "needs": ["chat_board"],
      "does": "Shows the tasks each chat keeps on the chat board, one row per task, with its chat, its state and the next step."},
+    {"id": "pages", "default": "on", "needs": ["chat_board"],
+     "does": "Shows a row under the prompt with the claude.ai pages your chats published in the last two days, newest first."},
     {"id": "problems", "default": "on", "does": "Shows ✗ and the number of failed checks from hub's last setup check."},
     {"id": "unread", "default": "on", "needs": ["mail"],
      "does": "Shows ✉ and the number of unread notes for this chat. The coordinator chat also counts your notes, and so does every chat while no coordinator chat runs."},

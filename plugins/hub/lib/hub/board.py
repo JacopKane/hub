@@ -16,13 +16,19 @@ The newest listing is the newer of the copy of the chat's own ListAgents
 result and the sessions cache, so a listing the chat already has costs
 nothing.
 
+The pages row under the prompt reads <state>/board/pages/<page id>.json, one
+file per claude.ai page a chat published, written by `board page add` and
+kept for two days.
+
 The clock is HUB_NOW when it is set, so tests pass a fixed time.
 """
 import collections
 import contextlib
 import functools
+import hashlib
 import json
 import os
+import re
 import shlex
 import socket
 import time
@@ -37,6 +43,12 @@ LISTING = os.path.join(FOLDER, "listing.json")
 STRIP = os.path.join(FOLDER, "strip.jsonl")
 WAITS = os.path.join(FOLDER, "waits.json")  # the rows that wait for others, so a wait an older hub dropped shows
 TITLES = os.path.join(FOLDER, "titles.json")  # the titles found in ended chats' transcripts
+PAGES = os.path.join(FOLDER, "pages")  # one file per claude.ai page a chat published, for the pages row
+NO_ROOM = os.path.join(FOLDER, "pages-no-room.json")  # when the pages row last had no room under the prompt
+PAGE_DAYS = 2  # how long a page stays on the pages row
+PAGE_ADDRESS = re.compile(r"https://(?:www\.)?claude\.ai/(?:code/)?artifact/([A-Za-z0-9_-]+)")
+PAGE_ADDRESS_CHARS = 2048
+PAGE_NAME_CHARS = 128  # a file name holds at most 255 bytes
 DOCTOR_LAST = "doctor-last.json"
 CHECKS_HOURS = 24  # how long the doctor's last result counts, since the user may have fixed the problem after it
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons.json")
@@ -226,6 +238,39 @@ def since(seconds):
         return f"{int(seconds // 86400)}d"
     moment = time.localtime(now() - seconds)
     return f"{moment.tm_mday} {time.strftime('%b', moment)}"
+
+
+# the pages row
+
+def page_address(text):
+    """The page id of a claude.ai page address, or None for anything else, such as another host, a port, a query or
+    a capital letter in the host."""
+    if not isinstance(text, str) or len(text) > PAGE_ADDRESS_CHARS:
+        return None
+    found = PAGE_ADDRESS.fullmatch(text)
+    return found.group(1) if found else None
+
+
+def page_path(page):
+    """The page's file. A page id longer than a file name may be is named by its hash."""
+    name = safe(page)
+    if len(name) > PAGE_NAME_CHARS:
+        name = "long-" + hashlib.sha256(name.encode()).hexdigest()
+    return files.state_path(os.path.join(PAGES, name + ".json"))
+
+
+def band_pages(at):
+    """The pages of the last two days for the row under the prompt, newest first. A file whose address is not a
+    claude.ai page, or that has no time, is left out, and the title and chat are cleaned again on the way out."""
+    found = []
+    for _, record in read_folder(PAGES):
+        page = page_address(record.get("url"))
+        stamp = record.get("at")
+        if page is None or not is_number(stamp) or at - stamp > PAGE_DAYS * 86400:
+            continue
+        found.append({"url": record["url"], "title": clean(record.get("title"), cell_limit=NAME_CELLS) or page,
+                      "chat": clean(record.get("chat"), cell_limit=NAME_CELLS), "age": int(max(0, at - stamp))})
+    return sorted(found, key=lambda entry: entry["age"])
 
 
 # the strip

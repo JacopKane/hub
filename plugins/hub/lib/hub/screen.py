@@ -12,7 +12,8 @@
               many minutes a change line and an offer line stay, and after how many minutes
               the rows below the top row fold away
     board     the other chats, every chat's task rows (board.band_tasks), the failed checks, this chat's
-              unread notes (viewer_unread), and whether this chat is the coordinator
+              unread notes (viewer_unread), whether this chat is the coordinator, and the claude.ai
+              pages for the row under the prompt (board.band_pages), newest first, or None when that row is off
     away      since when away_guard counts the user away, in seconds, or None. While the user is
               away the band keeps its rows, and the strip keeps every change since then.
     hidden    how many flags are not relevant here
@@ -187,6 +188,7 @@ def band(flags, keep_minutes):
             "notices": runs("status_band.notices"), "offers": runs("status_band.offers"),
             "chats": runs("status_band.chats"), "tasks": runs("status_band.tasks"),
             "problems": runs("status_band.problems"), "unread": runs("status_band.unread"),
+            "pages": runs("status_band.pages"),
             "first_digit": digit if isinstance(digit, int) else 1, "keep_minutes": keep_minutes,
             "offer_keep_minutes": OFFER_KEEP_MINUTES,
             "collapse_minutes": number_set(flags, COLLAPSE_MINUTES, COLLAPSE_MINUTES_DEFAULT)}
@@ -292,7 +294,11 @@ def board_zones(flags, all_flags=None):
         failed = board_module.failed_checks()
     if flags["runs"] and flags["unread"]:
         unread = viewer_unread(all_flags, counts, data)
-    return {"chats": chats, "tasks": tasks, "failed": failed or 0, "unread": unread, "coordinator": coordinator}
+    pages = None
+    if flags["runs"] and flags["pages"] and all_flags.get("chat_board.pages", {}).get("runs"):
+        pages = board_module.band_pages(board_module.now())
+    return {"chats": chats, "tasks": tasks, "failed": failed or 0, "unread": unread, "coordinator": coordinator,
+            "pages": pages}
 
 
 def row(node, record):

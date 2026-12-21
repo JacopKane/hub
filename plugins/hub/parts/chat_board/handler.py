@@ -34,6 +34,7 @@ if LIB not in sys.path:
 from hub import board, files, sessions  # noqa: E402
 
 PART = "chat_board"
+NO_ROOM_TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "pages_no_room.md")
 MAX_WAITING = 20  # at most this many subagents on one card; the oldest go first
 WAITING = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 
@@ -222,4 +223,12 @@ def doctor(flags):
     else:
         lines.append(("note", "it holds no chat listing yet, so the board runs claude agents --json when it opens."))
     lines.append(("note", "each chat writes its own task list. Claude Code's own task list is not copied."))
+    if flags.runs("chat_board.pages"):
+        count = len(board.band_pages(board.now()))
+        lines.append(("note", f"it keeps {count} {'page' if count == 1 else 'pages'} for the row under the prompt."))
+        no_room = board.read(files.state_path(board.NO_ROOM))
+        if isinstance(no_room, dict) and board.is_number(no_room.get("at")):
+            with open(NO_ROOM_TEXT, encoding="utf-8") as handle:
+                when = board.since(board.now() - no_room["at"])
+                lines.append(("note", handle.read().strip().format(when=when)))
     return lines

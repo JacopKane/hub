@@ -29,6 +29,8 @@
      "does": "Keeps a copy of each ListAgents result, so the board needs no extra call."},
     {"id": "tasks", "kind": "behavior", "default": "on", "cost": "none",
      "does": "Keeps the rows of each chat on the board. A row is work, needs you (a question the user answers by its name) or later (never on the band). No row closes on its own."},
+    {"id": "pages", "kind": "behavior", "default": "on", "cost": "none",
+     "does": "Keeps the claude.ai pages (artifacts) your chats publish for two days, so the status band can list them under the prompt."},
     {
       "id": "instructions",
       "kind": "group",

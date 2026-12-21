@@ -60,7 +60,7 @@ def test_the_pages_row_texts_tell_where_the_row_sits_why_it_can_be_missing_and_h
         assert note.count("\n") == 1 and note.endswith("\n")
         assert set(VALUE.findall(note)) == {"when"}
     with when("the logic fills it for a row that had no room three hours ago"):
-        line = note.strip().format(when="3h ago")
+        line = note.strip().format(when="3h")
     with then("it names the status line as the cause and says how to make room, with no private path or em dash"):
         assert line == ("the pages row last had no room under the prompt 3h ago, because your status line took every row "
                         "Claude Code gives it. A shorter status line makes room for it.")
@@ -68,7 +68,7 @@ def test_the_pages_row_texts_tell_where_the_row_sits_why_it_can_be_missing_and_h
     with given("the README"):
         readme = read(os.path.join(REPO, "README.md"))
     with then("the chat board row says it keeps the pages for two days"):
-        assert "keeps the claude.ai pages (artifacts) that your chats and their agents publish, for two days" \
+        assert "keeps the claude.ai pages (artifacts) that your chats publish, for two days" \
             in readme_cells("chat_board")[1]
     with and_("the status band section says where the row sits, when it shows, and how to hide it before a screen share"):
         assert "Under the prompt, one more row lists the claude.ai pages (artifacts)" in readme
