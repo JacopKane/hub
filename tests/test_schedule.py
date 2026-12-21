@@ -1481,6 +1481,70 @@ def test_the_reason_a_send_was_refused_is_kept_as_one_short_line_and_told_in_the
         assert "has not started after 10 minutes" in alarm_of(home, "not_started")[0]["text"]
 
 
+def coordinator_send(chats, to, message):
+    """A SendMessage from the coordinator LOBBY, as its model or its mod's session.send makes one."""
+    return chats.tool("LOBBY", "SendMessage", {"to": to, "message": message})
+
+
+def test_the_schedules_own_send_passes_the_idle_send_check_and_a_copied_job_text_does_not(home, chats):
+    with given("the coordinator LOBBY gave GARDEN work with the idle notice, and GARDEN has a daily sensor job"):
+        home.install()
+        home.step("set", "coordinator.name", "LOBBY")
+        home.env.update(TZ=ZONE, HUB_TEST_NOW=MONDAY_EVENING)
+        lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+        garden = chats.start("GARDEN", title="GARDEN", live=True)
+        chats.set_listing([chats.row("LOBBY", pid=lobby.pid), chats.row("GARDEN", pid=garden.pid)])
+        chats.send("LOBBY", "UserPromptSubmit", prompt="check the garden")
+        assert not chats.tool("LOBBY", "SendMessage", {"to": "GARDEN", "message": "Water the beds and report.",
+                                                       "notify_when_idle": True}).refused
+        added(home, lobby, "Garden sensor read", "GARDEN", DAILY, SENSORS_WORK)
+    with when("the slot comes in a new LOBBY prompt, and the mod sends the first attempt"):
+        at(home, "2026-12-08T09:04:10Z")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="what is next?")
+        [first] = take(home, lobby.session)["sends"]
+        first_send = coordinator_send(chats, garden.session, first["text"])
+    with then("the idle send check lets it through"):
+        assert not first_send.refused, first_send.reason
+    with when("GARDEN's chat does not take it, and the retry falls in the next LOBBY prompt"):
+        home.step_from_mod("schedule", "sent", first["fire"], "1", "refused", "--reason=the chat is busy")
+        at(home, "2026-12-08T09:05:20Z")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="any news?")
+        [second] = take(home, lobby.session)["sends"]
+        second_send = coordinator_send(chats, garden.session, second["text"])
+    with then("the second attempt passes too, and is saved as delivered"):
+        assert second["attempt"] == 2
+        assert not second_send.refused, second_send.reason
+        home.step_from_mod("schedule", "sent", second["fire"], "2", "delivered")
+        assert fire(home, second["fire"])["state"] == "delivered"
+    with and_("the schedule's own send is told apart only for a taken fire, its target and its own coordinator"):
+        schedule = schedule_module()
+        taken = dict(fire(home, second["fire"]), state="taken")
+        all_fires = {second["fire"]: taken}
+        all_events = {record["id"]: record for record in events(home)}
+        assert schedule.job_send(all_fires, all_events, garden.session, lobby.session, second["text"])["id"] == \
+            second["fire"]
+        assert schedule.job_send(all_fires, all_events, garden.session, "another-coordinator", second["text"]) is None
+        assert schedule.job_send(all_fires, all_events, lobby.session, lobby.session, second["text"]) is None
+        assert schedule.job_send(all_fires, all_events, garden.session, lobby.session, first["text"]) is None
+        assert schedule.job_send(all_fires, all_events, garden.session, lobby.session, None) is None
+        assert schedule.say("schedule_work_adaptive").startswith(schedule.say("schedule_work").split(". ", 1)[0])
+    with when("in the next prompt LOBBY's model sends GARDEN its own message without the idle notice"):
+        at(home, "2026-12-08T09:06:30Z")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="tell garden to hurry")
+        own = coordinator_send(chats, "GARDEN", "Please start the sensor read now.")
+        own_again = coordinator_send(chats, "GARDEN", "Please start the sensor read now.")
+    with then("it is refused once, as before, and the resend runs"):
+        assert own.refused and "gave work to GARDEN" in own.reason
+        assert not own_again.refused
+    with when("in the next prompt the model copies the job text of the run that is no longer taken"):
+        at(home, "2026-12-08T09:07:40Z")
+        chats.send("LOBBY", "UserPromptSubmit", prompt="send it again")
+        forged = coordinator_send(chats, garden.session, second["text"])
+    with then("it is refused like any other send without the idle notice"):
+        assert forged.refused and "gave work to GARDEN" in forged.reason
+        assert home.errors() == ""
+
+
 # self-paced jobs: the chat a job runs in picks its next gap inside the range the owner added
 
 SENSORS_WORK = "Read the garden sensors and note what changed."

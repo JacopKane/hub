@@ -646,6 +646,25 @@ def handed_out(fire, event, session, caller, now, fires=None, zone=""):
     return record, {"fire": fire["id"], "attempt": attempt, "session": session, "text": text}
 
 
+def job_opening(fire, event):
+    """The first sentence of the text handed_out gives this fire, which both job texts share."""
+    opening = say("schedule_work").split(". ", 1)[0] + "."
+    return opening.format(fire=fire["id"], title=event["title"], attempt=fire["attempt"])
+
+
+def job_send(fires, events, session, caller, message):
+    """The fire a send from the coordinator caller to session delivers, or None when it is no send of the schedule.
+
+    It is one only while that coordinator holds the fire's lease for that chat, and the message opens with its job
+    text, so a model that copies a job text later still sends its own message."""
+    if not isinstance(message, str) or not caller:
+        return None
+    return next((fire for fire in fires.values()
+                 if fire.get("state") == "taken" and fire.get("session") == session
+                 and (fire.get("lease") or {}).get("session") == caller and fire.get("event") in events
+                 and message.startswith(job_opening(fire, events[fire["event"]]))), None)
+
+
 def alarm_for(fire, event, now, catch_up_hours, zone=""):
     """The alarm this fire calls for now, as raise_alarm's keywords, or None."""
     state, title, target = fire["state"], event["title"], event["target"]

@@ -948,13 +948,20 @@ def idle_prompt(hook_input, flags, answer, remind):
                                 close=close_clause(flags)))
 
 
+def scheduled_send(hook_input, session):
+    """The send is the schedule's own delivery of a due job, which the mod makes with no way to add the idle notice."""
+    events = {event["id"]: event for event in schedule.read_events()}
+    return schedule.job_send(schedule.read_fires(), events, session, hook_input.get("session_id"),
+                             (hook_input.get("tool_input") or {}).get("message")) is not None
+
+
 def idle_send_check(hook_input, flags, answer):
     """Refuse a send without the idle notice once per chat, and keep the messages to that chat in order."""
     tool_input = hook_input.get("tool_input") or {}
     flagged = tool_input.get("notify_when_idle") is True
     rows = idle_rows(flags)
     row = idle_chats.target_row(target_of(tool_input.get("to")), rows or [], title_for_address)
-    if row is None:
+    if row is None or scheduled_send(hook_input, row["sessionId"]):
         return
     refusal = changed_idle_state(lambda state: idle_chats.checked_send(
         state, row["sessionId"], tool_input.get("message"), flagged, clock.epoch()))
