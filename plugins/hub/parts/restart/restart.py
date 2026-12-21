@@ -101,13 +101,16 @@ and a restart never closes one. A chat that began in the background can
 leave a dead background row in the chat listing. When the chat exited on the
 run's own stop, the shutdown takes that row out with `claude rm`. That also
 deletes the chat's job folder and worktree, so the row stays when either
-could hold work, and the report says why. Before the removal, the options
+could hold work, and the report says why. When one of a chat's rows has to
+stay, every row of it stays. Before the removal, the options
 Claude Code saved for the chat are kept in restart/kept-options/<session>.json
 in the state folder, which only the user can read, so chats resume brings the
 chat back with its tool limits. A row that saved no options adds no limit, so
 the copy holds what the chat's other rows saved. When that copy can not be
 written, or two of the chat's rows saved different options, the rows stay. A
-copy is deleted when the chat is back, or after closed_chats.DAYS.
+copy is deleted when chats resume brings the chat back. Copies older than the
+days a closed chat counts (coordinator.resume_first.days) are deleted when hub
+writes a copy or chats resume brings a chat back.
 
 The calling chat is checked each time one of its turns ends. While the run
 waits for it, restart/pending/<session>.json in the state folder asks hub's
@@ -591,14 +594,16 @@ def kept_flags(session):
 
 
 def drop_kept_options(session):
-    """Delete the chat's copy once it is back, and every copy older than closed_chats.DAYS."""
+    """Delete the chat's copy once it is back, and every copy older than the days a closed chat counts."""
     remove(kept_path(session))
     prune_kept_options()
 
 
 def prune_kept_options():
+    """Delete every copy older than the days chats find offers a closed chat (coordinator.resume_first.days)."""
     folder = files.state_path(KEPT_OPTIONS)
-    oldest = time.time() - closed_chats.DAYS * 86400
+    days = closed_chats.days_set(resolve.current(os.getcwd())["tools"]["claude_code"]["flags"])
+    oldest = time.time() - days * 86400
     try:
         names = os.listdir(folder)
     except OSError:
@@ -2111,7 +2116,9 @@ class Run:
             for entry in entries:
                 if entry.get("id") in refusals:
                     return "Claude Code did not remove it" + refusals[entry["id"]]
-            why = self.entry_not_safe(row, entries[0])
+            # Every entry is checked before the first removal, so either all go or none does. The copy of the options
+            # alone can not bring the chat back, since resume wakes an entry that is left with its own options.
+            why = next(filter(None, (self.entry_not_safe(row, entry) for entry in entries)), None)
             if not why:
                 why, kept = self.options_not_kept(row, entries, kept)
             if why:

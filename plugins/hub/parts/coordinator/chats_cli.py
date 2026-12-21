@@ -95,8 +95,6 @@ from hub import (board, clock, closed_chats, files, idle_chats, links, resolve, 
                  sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
-SWITCH = "coordinator.resume_first"
-DAYS = closed_chats.DAYS
 CARRIED_MODES = ("acceptEdits", "plan", "auto")  # never bypassPermissions or dontAsk; default needs no flag
 SKIPS_PERMISSIONS = re.compile(r"bypassPermissions|dontAsk|skip-permissions")  # in any spelling of a saved option
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]+")
@@ -114,10 +112,9 @@ def flag_values():
     def value(flag_id):
         return (flags.get(flag_id) or {}).get("value")
 
-    days = value(f"{SWITCH}.days")
-    days = days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else DAYS
     name = value("coordinator.name")
-    return days, name if isinstance(name, str) and name.strip() else closed_chats.COORDINATOR_NAME
+    name = name if isinstance(name, str) and name.strip() else closed_chats.COORDINATOR_NAME
+    return closed_chats.days_set(flags), name
 
 
 def found_rows(words, days, own_name, listed):
@@ -178,11 +175,11 @@ def resume_flags(chat, row, restart):
     A chat with no such row and no saved options gets the options a shutdown kept for it before `claude rm` took its
     entry away (restart.keep_options). With no such copy it gets only the carried flags. It either never ran in the
     background, or its entry was taken away by another way, and hub can not tell which, so no line says they are
-    lost. Any other chat also gets the options Claude Code saved for it, with the carried mode in place of the saved one,
-    or the default mode when none is carried. In the background it gets no flags while it has its row, so it wakes
-    as itself with its saved options, unless those skip permissions or can not be read. A copy has only the flags on
-    the line, so it gets the chat's name too. When a saved option still skips permissions inside its value, such as
-    in the JSON of --agents, the chat gets none of them."""
+    lost. Any other chat also gets the options Claude Code saved for it, with the carried mode in place of the saved
+    one, or the default mode when none is carried. In the background it gets no flags while it has its row, so it
+    wakes as itself with its saved options, unless those skip permissions or can not be read. A copy has only the
+    flags on the line, so it gets the chat's name too. When a saved option still skips permissions inside its value,
+    such as in the JSON of --agents, the chat gets none of them."""
     carried = carried_flags(chat)
     short_id = (row or {}).get("id") or chat["session"][:8]
     if row is None and not os.path.lexists(os.path.join(links.claude_dir(), "jobs", short_id, "state.json")):
