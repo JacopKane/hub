@@ -1050,12 +1050,7 @@ def idle_state_path():
 def changed_idle_state(change):
     """Read the state, apply change(state), which returns (new state, result), and write it. Returns the result."""
     with files.locked(idle_chats.LOCK):
-        try:
-            stored = files.read_json(idle_state_path())
-        except ValueError:  # an empty or cut-off file is a blank state, and the write below replaces it
-            stored = None
-        state = idle_chats.cleaned(stored)
-        new_state, result = change(state)
+        new_state, result = change(idle_chats.read_state(idle_state_path()))
         files.write_json(idle_state_path(), new_state)
     return result
 
@@ -1088,14 +1083,15 @@ def close_clause(flags):
 
 
 def idle_prompt(hook_input, flags, answer, remind):
-    """Keep the record on every prompt. Name the due chats only while the reminders are on."""
+    """Keep the record on every prompt. Name a copy of a damaged file once, whatever the switch says. Name the due
+    chats only while the reminders are on."""
     rows = idle_rows(flags)
     now = clock.epoch()
     prompt = hook_input.get("prompt")
 
     busy = busy_chats(flags) if remind and rows is not None else set()
 
-    def change(state):
+    def due_chats(state):
         new_state = idle_chats.begin_prompt(state, prompt, rows, now,
                                             typed=prompts.from_user(hook_input), busy=busy)
         if rows is None or not remind:
@@ -1104,7 +1100,13 @@ def idle_prompt(hook_input, flags, answer, remind):
         new_state = idle_chats.unraised(new_state, staying, restart_answers.stay_times(), now)
         return idle_chats.due_at_prompt(new_state, rows, busy | staying, now)
 
-    due = changed_idle_state(change)
+    def change(state):
+        new_state, due = due_chats(dict(state, set_aside=None))
+        return new_state, (state["set_aside"], due)
+
+    set_aside, due = changed_idle_state(change)
+    if set_aside:
+        answer.add_context(part_text("idle_state_set_aside.md", copy=set_aside))
     if due:
         answer.add_context(text(flags, "idle_sweep", name=coordinator_name(flags), chats=idle_chats.chats_text(due),
                                 close=close_clause(flags)))

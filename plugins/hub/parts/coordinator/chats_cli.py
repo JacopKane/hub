@@ -438,7 +438,7 @@ def shut_down(ready, restart_path):
     """Mark each ready chat as disposed, then stop them all in one restart shutdown. Returns its exit code."""
     path = files.state_path(idle_chats.STATE)
     with files.locked(idle_chats.LOCK):
-        current = idle_chats.cleaned(files.read_json(path))
+        current = idle_chats.read_state(path)
         for session, name in ready:
             current = idle_chats.acted(current, session, name, "dispose", clock.epoch())
         files.write_json(path, current)
@@ -477,7 +477,7 @@ def dispose(chats):
     problem = call_refusal(session_ids, rows, restart)
     if problem:
         return refused(problem)
-    state = idle_chats.cleaned(files.read_json(files.state_path(idle_chats.STATE)))
+    state = read_kept_state()
     refusals = [(session, chat_refusal(session, state, rows, own_name, restart)) for session in session_ids]
     passed = [session for session, refusal in refusals if refusal is None]
     for refusal in (refusal for _, refusal in refusals if refusal):
@@ -510,6 +510,17 @@ def dispose(chats):
     return 1 if len(passed) < len(session_ids) or unclear else 0
 
 
+def read_kept_state():
+    """The coordinator's idle state for a step that does not write it. A damaged file that the read set aside is
+    written as the blank state that names the copy, so the next prompt still tells the coordinator."""
+    path = files.state_path(idle_chats.STATE)
+    with files.locked(idle_chats.LOCK):
+        state = idle_chats.read_state(path)
+        if state["set_aside"] and not os.path.lexists(path):
+            files.write_json(path, state)
+    return state
+
+
 def busy_chats():
     """The sessions with an open task, none while the task list is off."""
     flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
@@ -537,8 +548,10 @@ def keep(chat, words):
     row = sessions.row_for(chats, session)
     path, now, busy = files.state_path(idle_chats.STATE), clock.epoch(), busy_chats()
     with files.locked(idle_chats.LOCK):
-        state = idle_chats.refreshed(idle_chats.cleaned(files.read_json(path)), chats, now, busy)
+        state = idle_chats.refreshed(idle_chats.read_state(path), chats, now, busy)
         if row is None or session not in state["chats"]:
+            if state["set_aside"] and not os.path.lexists(path):
+                files.write_json(path, state)  # the read set the damaged file aside, so the next prompt names it
             return refused(f"{chat} is not a live chat that the coordinator started, brought back or gave work to, "
                            "so there is nothing to keep open.")
         files.write_json(path, idle_chats.kept_open(state, session, why, now))

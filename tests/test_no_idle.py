@@ -1581,6 +1581,158 @@ def test_an_empty_or_cut_off_state_file_costs_one_look_and_never_the_idle_check(
         assert home.errors() == ""
 
 
+GARDEN = "00000000-0000-4000-8000-0000000000d1"
+SHED = "00000000-0000-4000-8000-0000000000d2"
+WATER_PLAN = "the water plan is half written"
+DAMAGES = {"cut off halfway": lambda whole: whole[:len(whole) // 2],
+           "a list around the state": lambda whole: "[" + whole + "]",
+           "null": lambda whole: "null"}
+
+
+def garden_rows(chats):
+    return idle(chats, "GARDEN", session=GARDEN), idle(chats, "SHED", session=SHED)
+
+
+def hub_with_garden_and_shed(home, chats):
+    """HUB as a live process. It gave GARDEN and SHED work with the idle notice, and SHED stays open for the water
+    plan. HUB_NOW is the clock that names and prunes the kept copies."""
+    home.env["HUB_NOW"] = str(NOW_EPOCH)
+    hub = hub_with_commands(home, chats)
+    prompt_at(home, chats, 0, "start", *garden_rows(chats))
+    assert not any(send(chats, name).refused for name in ("GARDEN", "SHED"))
+    code, _, error = keep(home, hub, "SHED", WATER_PLAN)
+    assert (code, error) == (0, "")
+    return hub
+
+
+def idle_file(home):
+    return os.path.join(home.state, "coordinator_idle.json")
+
+
+def damage_idle_file(home, damage):
+    """Damage the list of HUB's chats. Returns the damaged text."""
+    with open(idle_file(home)) as handle:
+        whole = handle.read()
+    assert WATER_PLAN in whole and GARDEN in whole
+    damaged = DAMAGES[damage](whole)
+    with open(idle_file(home), "w") as handle:
+        handle.write(damaged)
+    return damaged
+
+
+def kept_copies(home):
+    start = "coordinator_idle.json.broken-"
+    return sorted(int(name[len(start):]) for name in os.listdir(home.state) if name.startswith(start))
+
+
+def read_all(path):
+    with open(path) as handle:
+        return handle.read()
+
+
+def set_aside_line(home, copy):
+    return text(home, "idle_state_set_aside.md", copy=copy)
+
+
+@pytest.mark.parametrize("damage", DAMAGES)
+def test_a_damaged_list_of_hubs_chats_is_kept_beside_the_new_one_and_named_once_at_the_next_prompt(home, chats, damage):
+    copy = idle_file(home) + f".broken-{NOW_EPOCH}"
+    with given("HUB gave GARDEN and SHED work, SHED stays open for the water plan, and four older copies of the "
+               "list are 40, 35, 10 and 5 days old"):
+        hub_with_garden_and_shed(home, chats)
+        for days in (40, 35, 10, 5):
+            with open(idle_file(home) + f".broken-{NOW_EPOCH - days * 86400}", "w") as handle:
+                handle.write("[")
+    with and_(f"the list of HUB's chats is damaged: {damage}"):
+        damaged = damage_idle_file(home, damage)
+    with when("HUB gets its next prompt"):
+        first = prompt_at(home, chats, 1, "what is next?", *garden_rows(chats))
+    with then("the old text is in a dated copy beside the list, and the prompt names that copy once"):
+        assert read_all(copy) == damaged
+        assert first.context.count(set_aside_line(home, copy)) == 1
+    with and_("the list is whole again, and of the older copies only those within 30 days stay"):
+        assert state(home)["chats"] == {} and state(home)["set_aside"] is None
+        assert kept_copies(home) == [NOW_EPOCH - 10 * 86400, NOW_EPOCH - 5 * 86400, NOW_EPOCH]
+    with when("HUB gets one more prompt"):
+        second = prompt_at(home, chats, 2, "what is next?", *garden_rows(chats))
+    with then("it names no copy, and nothing went to the error log"):
+        assert ".broken-" not in second.context
+        assert home.errors() == ""
+
+
+FIRST_READERS = ["a send", "a send with the idle reminders off", "chats keep", "chats dispose"]
+
+
+@pytest.mark.parametrize("reader", FIRST_READERS)
+def test_a_damaged_list_that_a_send_or_a_chats_command_reads_first_is_named_at_the_next_prompt(home, chats, reader):
+    copy = idle_file(home) + f".broken-{NOW_EPOCH}"
+    with given("HUB gave GARDEN and SHED work, SHED stays open for the water plan, and the list of HUB's chats is "
+               "cut off halfway"):
+        hub = hub_with_garden_and_shed(home, chats)
+        if reader == "a send with the idle reminders off":
+            home.step("off", SWITCH)
+        damaged = damage_idle_file(home, "cut off halfway")
+    with when(f"{reader} reads the list before any prompt"):
+        listing(chats, *garden_rows(chats))
+        if reader.startswith("a send"):
+            assert not send(chats, "GARDEN").refused
+        elif reader == "chats keep":
+            code, _, error = keep(home, hub, "GARDEN", "a seed order is open")
+            assert code == 1 and "nothing to keep open" in error
+        else:
+            done = dispose(home, GARDEN)
+            assert done.returncode == 1 and "is not a chat the coordinator started" in done.stderr
+    with then("the old text is in a dated copy beside the list, and nothing went to the error log"):
+        assert read_all(copy) == damaged and kept_copies(home) == [NOW_EPOCH]
+        assert home.errors() == ""
+    with when("HUB gets its next prompt, and then one more"):
+        first = prompt_at(home, chats, 1, "what is next?", *garden_rows(chats))
+        second = prompt_at(home, chats, 2, "what is next?", *garden_rows(chats))
+    with then("the first names the copy once, also with the reminders off, and the second names none"):
+        assert first.context.count(set_aside_line(home, copy)) == 1
+        assert ".broken-" not in second.context
+        assert home.errors() == ""
+
+
+def coordinator_handler():
+    from conftest import PLUGIN
+    import importlib.util
+    import sys
+    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+    spec = importlib.util.spec_from_file_location(
+        "coordinator_handler", os.path.join(PLUGIN, "parts", "coordinator", "handler.py"))
+    handler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(handler)
+    return handler
+
+
+def test_a_damaged_list_that_can_not_be_renamed_gives_a_blank_one_as_before_and_costs_no_error(home, monkeypatch):
+    damaged = '{"prompt": 4, "chats": {"' + GARDEN + '": {"kept": {"why": "the seed order'
+    with given("hub is installed, the list of HUB's chats is cut off, and the rename that would keep it fails"):
+        home.install()
+        for name, value in home.env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("HUB_TEST_NOW", NOW)
+        monkeypatch.setenv("HUB_NOW", str(NOW_EPOCH))
+        handler = coordinator_handler()
+        os.makedirs(home.state, exist_ok=True)
+        with open(idle_file(home), "w") as handle:
+            handle.write(damaged)
+        real_replace = os.replace
+
+        def failing_replace(source, target):
+            if ".broken-" in str(target):
+                raise PermissionError("the folder refuses the rename")
+            return real_replace(source, target)
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+    with when("an idle hook reads and writes the list"):
+        seen = handler.changed_idle_state(lambda current: (current, current))
+    with then("the hook goes on with a blank list and writes it, with no copy to name"):
+        assert seen["chats"] == {} and seen["set_aside"] is None
+        assert state(home)["chats"] == {} and kept_copies(home) == []
+
+
 def test_a_send_to_the_inbox_of_a_chat_renamed_since_its_last_prompt_still_reaches_the_idle_check(home, chats):
     with given("WEB is HUB's chat, and it was renamed to SHOP after its last prompt, so its record says WEB"):
         hub_coordinates(home, chats)
