@@ -2702,10 +2702,16 @@ function scheduleFake() {
     coordinator: true,
     sends: [] as ScheduleSend[],
     proposed: null as typeof PROPOSED | null,
+    // The periodic check: the screen's mark, and what `check` prints.
+    periodic: false,
+    check: { coordinator: true, prompt: null as string | null },
   }
   const answer = (args: string[]): Answer => {
+    if (args[0] === 'check') {
+      return ok(`${JSON.stringify(fake.check)}\n`)
+    }
     if (args[0] !== 'schedule') {
-      return json({ ...DAY9, schedule: { coordinator: fake.mark } })
+      return json({ ...DAY9, schedule: { coordinator: fake.mark }, periodic: { coordinator: fake.periodic } })
     }
     const [, verb, ...rest] = args
     if (verb === 'take') {
@@ -2990,6 +2996,102 @@ test('a chat without the coordinator mark runs no schedule timer, and the timer 
   await clock.advance(3 * SCHEDULE_TICK)
   await clock.settle()
   expect(scheduleCalls(calls)).toEqual([TAKE, TAKE])
+})
+
+const CHECK = `check --session ${HUB_SESSION} --json`
+const PERIODIC_PROMPT = "From hub's periodic check, not typed by the user."
+
+function checkCalls(calls: string[][]) {
+  return stepArgs(calls).filter(args => args.startsWith('check '))
+}
+
+test('the periodic check runs every five minutes only while the coordinator is idle with an empty prompt box, and one prompt waits at a time', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  const submitted = promptsThatWait(on)
+  fake.mark = false
+  fake.periodic = true
+  fake.check.prompt = PERIODIC_PROMPT
+  const box = { draft: 'half a sentence', fails: false }
+  const { calls, clock } = await startRelay($, on, answer, box)
+
+  // The timer runs for the check alone, takes no job without the schedule's mark, and checks on the tenth tick.
+  await clock.advance(9 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([])
+  expect(scheduleCalls(calls)).toEqual([])
+
+  // A draft in the prompt box holds the check back, and so does a main turn.
+  await clock.advance(SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([])
+  box.draft = ''
+  await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([])
+  expect(submitted).toEqual([])
+
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK])
+  expect(submitted.map(one => [one.text, one.asUser])).toEqual([[PERIODIC_PROMPT, undefined]])
+
+  // While that prompt waits to enter, no check runs and nothing more is submitted.
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK])
+  expect(submitted).toHaveLength(1)
+
+  submitted[0].enter()
+  await clock.settle()
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK, CHECK])
+  expect(submitted).toHaveLength(2)
+
+  // A check that says this is no coordinator stops the timer, since the schedule's mark is off too.
+  submitted[1].enter()
+  fake.check = { coordinator: false, prompt: null }
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  await clock.advance(20 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK, CHECK, CHECK])
+  expect(submitted).toHaveLength(2)
+})
+
+test('a periodic prompt is not submitted when the user starts typing while the check runs', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  const submitted = promptsThatWait(on)
+  fake.mark = false
+  fake.periodic = true
+  fake.check.prompt = PERIODIC_PROMPT
+  const box = { draft: '', fails: false }
+  const user = { typesDuringCheck: true }
+  const typing = (args: string[]) => {
+    if (args[0] === 'check' && user.typesDuringCheck) {
+      box.draft = 'the beds'
+    }
+    return answer(args)
+  }
+  const { calls, clock } = await startRelay($, on, typing, box)
+
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK])
+  expect(submitted).toEqual([])
+
+  // Once the box is empty again and the user does not type, the next check submits its prompt as usual.
+  box.draft = ''
+  user.typesDuringCheck = false
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK, CHECK])
+  expect(submitted.map(one => one.text)).toEqual([PERIODIC_PROMPT])
 })
 
 // Alarm rows: the step's alarm block, worst first, drawn under the top row in every chat.

@@ -18,6 +18,7 @@ import type {
   HubCommand,
   HubCommandClash,
   HubHeldLine,
+  HubPeriodicCheck,
   HubRelay,
   HubRelayDialog,
   HubRelayNext,
@@ -1142,9 +1143,20 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
 // a prompt, which Claude Code holds until the chat is idle. A failed send is saved as refused with its reason,
 // so the step hands the job out again. The add dialog waits until the chat is idle. Its answer runs
 // `schedule pick` from here, outside any tool call, because the step takes a pick from nowhere else.
+//
+// The periodic check shares this timer. Every PERIODIC_TICKS ticks, while the chat is idle, the mod runs
+// `check --session <id> --json`, which uses no model, and submits the prompt it prints. Two marks on the screen
+// say which of the two jobs run, and the timer runs while either one does.
 const SCHEDULE_TICK = 30000
+const PERIODIC_TICKS = 10 // five minutes
 let scheduleTimer: Timer | null = null
+let scheduleOn = false
+let periodicOn = false
+let ticks = 0
 let taking = false
+let checking = false
+// A periodic prompt that has not entered the chat yet. The next check waits for it.
+let periodicWaiting = false
 // Proposed jobs whose dialog the user closed without a pick. They stay away until the next main turn ends.
 const jobsPutOff = new Set<string>()
 
@@ -1152,18 +1164,82 @@ function followSchedule($: EngineInterface, latest: HubBand) {
   if (latest.screen === null) {
     return
   }
-  if (latest.screen.schedule?.coordinator === true) {
+  scheduleOn = latest.screen.schedule?.coordinator === true
+  periodicOn = latest.screen.periodic?.coordinator === true
+  if (scheduleOn || periodicOn) {
     scheduleTimer ??= $.clock.every(SCHEDULE_TICK, () => {
-      void takeSchedule($)
+      scheduleTick($)
     })
   } else {
     stopSchedule()
   }
 }
 
+function scheduleTick($: EngineInterface) {
+  ticks += 1
+  if (scheduleOn) {
+    void takeSchedule($)
+  }
+  if (periodicOn && ticks % PERIODIC_TICKS === 0) {
+    void checkPeriodic($)
+  }
+}
+
 function stopSchedule() {
   scheduleTimer?.cancel()
   scheduleTimer = null
+  ticks = 0
+}
+
+function stopWhenBothOff() {
+  if (!scheduleOn && !periodicOn) {
+    stopSchedule()
+  }
+}
+
+// Runs only while the chat is idle and its prompt box is empty, and never while an earlier periodic prompt waits.
+// The prompt goes through submitted(), never asUser, so the coordinator reads it as hub's and not as the user's.
+async function checkPeriodic($: EngineInterface) {
+  if (checking || periodicWaiting) {
+    return
+  }
+  checking = true
+  try {
+    if (!(await idle($))) {
+      return
+    }
+    const answer = await periodicCheck($, await $.session.id())
+    if (answer === null) {
+      return
+    }
+    if (!answer.coordinator) {
+      periodicOn = false
+      stopWhenBothOff()
+      return
+    }
+    // The user may have started typing while the check ran. Then nothing is submitted, and the user's own prompt
+    // takes the sweep the check left due.
+    if (answer.prompt !== null && (await idle($))) {
+      periodicWaiting = true
+      void submitted($, answer.prompt).finally(() => {
+        periodicWaiting = false
+      })
+    }
+  } catch {
+    // The session id or the prompt box could not be read. The next check tries again.
+  } finally {
+    checking = false
+  }
+}
+
+// A check that fails or prints something unexpected submits nothing, and the next one runs as usual.
+async function periodicCheck($: EngineInterface, session: string): Promise<HubPeriodicCheck | null> {
+  try {
+    const done = await runStep($, ['check', '--session', session, '--json'])
+    return done.exitCode === 0 ? (JSON.parse(done.stdout) as HubPeriodicCheck) : null
+  } catch {
+    return null
+  }
 }
 
 async function takeSchedule($: EngineInterface) {
@@ -1178,7 +1254,8 @@ async function takeSchedule($: EngineInterface) {
       return
     }
     if (!answer.coordinator) {
-      stopSchedule()
+      scheduleOn = false
+      stopWhenBothOff()
       return
     }
     // One at a time, so each send is saved before the next goes out.

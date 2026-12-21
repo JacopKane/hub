@@ -101,6 +101,8 @@ export type HubScreen = {
   command_clash: HubCommandClash | null
   // True only in the coordinator chat while coordinator.schedule runs, so the mod takes the schedule's due jobs.
   schedule: { coordinator: boolean }
+  // True only in the coordinator chat while coordinator.task_sweep.periodic runs, so the mod runs the periodic check.
+  periodic: { coordinator: boolean }
   // hub's alarms as every chat draws them, also with the band off. Built by alarm_zone in screen.py.
   alarms: HubAlarms
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
@@ -192,6 +194,9 @@ export type HubRelayNext =
 export type HubScheduleSend = { fire: string; attempt: number; session: string; text: string }
 
 export type HubScheduleTake = { coordinator: boolean; sends: HubScheduleSend[]; dialog: HubRelayDialog | null }
+
+// What `check --session <id> --json` hands the coordinator's mod: the prompt to submit in that chat, or null.
+export type HubPeriodicCheck = { coordinator: boolean; prompt: string | null }
 
 // Whether this chat is the coordinator that holds the relay, and how many prompts wait.
 export type HubRelay = { hub: boolean; waiting: number }
