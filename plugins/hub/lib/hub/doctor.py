@@ -19,12 +19,18 @@
   Python older than hub needs, and disableAllHooks in any Claude Code settings file.
 - A Claude Code version that is not in tested-versions.json. This is a note and not a
   failed check, because most parts still work and the user can not fix it.
+- A cua-driver MCP server the user added by hand in ~/.claude.json, for the user or
+  one project, while a part that is on runs cua-driver through hub. The one added by
+  hand runs outside hub, where no app list limits it. With no such part it is a note
+  and not a failed check. Only the server's name and folder are shown, never the rest
+  of the file, which holds account data.
 - A /hub that Claude Code gave to something else, such as the user's own
   skill named hub. The mod then takes another name and tells the step with
   `mod-command --json`, which keeps the record in mod-command.json.
 
-report() also names what runs, the start text it costs, and each beta part
-(untested, off by default) with whether it is on, as "beta" in the JSON.
+report() also names what runs, the start text it costs, each beta part
+(untested, off by default) with whether it is on, as "beta" in the JSON, and
+each server in the plugin's .mcp.json with the part that owns it, as "servers".
 doctor --json gives the report as JSON.
 
 part_lines adds what each running part says about itself. A handler that
@@ -46,7 +52,7 @@ import re
 import shutil
 import subprocess
 
-from . import apply, board, build, clock, files, keys, links, old_python, profile, resolve, settings, slots, tuner
+from . import apply, board, build, clock, files, keys, links, old_python, profile, resolve, scan, settings, slots, tuner
 from . import tree as tree_module
 from .adapters import terminal
 
@@ -135,6 +141,57 @@ def clash_text(record):
             f"/{WANTED_COMMAND}, then use /{WANTED_COMMAND} in Claude Code.")
 
 
+BY_HAND_WHY = "It starts cua-driver outside hub, where no app list limits it, so a chat can drive any app through it."
+
+
+def printable(text):
+    """The text with every character that is not printable, such as a line break or a control character, as a space, so it can not start a line of its own."""
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
+def single_quoted(text):
+    """The text in single quotes, always, so a shell reads it as one plain word. shlex.quote leaves a word that starts
+    with = bare, and zsh turns such a word into a path."""
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+def cua_driver_line(config, name, folder, folder_there):
+    """What to do about one cua-driver server added by hand. Claude Code finds a server added for one folder only
+    when the remove command runs in that folder, so for a gone folder the command makes the folder again first.
+    A name or folder with a character that is not printable, such as a line break, gets no command, because the shown
+    text would not match it."""
+    shown = f"{config} adds the MCP server {printable(name)} by hand" + ("" if folder is None else f" for {printable(folder)}")
+    if printable(name) != name or (folder is not None and printable(folder) != folder):
+        return f"{shown}. {BY_HAND_WHY} Remove its entry from {config}."
+
+    def remove(scope):
+        return f"claude mcp remove --scope {scope} -- {single_quoted(name)}"
+
+    if folder is None:
+        return f"{shown}. {BY_HAND_WHY} Remove it with {remove('user')}."
+    place = single_quoted(folder)
+    if folder_there:
+        return f"{shown}. {BY_HAND_WHY} Remove it with cd {place} && {remove('local')}."
+    return (f"{shown}, which is gone. {BY_HAND_WHY} Remove it with mkdir -p -- {place} && cd -- {place} && "
+            f"{remove('local')}, then delete that empty folder with rmdir {place}.")
+
+
+def cua_driver_by_hand_lines():
+    config = keys.global_config_file()
+    return [cua_driver_line(config, name, folder, folder is not None and os.path.isdir(folder))
+            for name, folder in scan.cua_driver_by_hand(config)]
+
+
+def hub_runs_cua_driver(tree, flags):
+    """Whether a part that is on owns a server in the plugin's .mcp.json that starts cua-driver."""
+    if not tree.servers:
+        return False
+    # tree_module.load already checked that this file has an mcpServers map.
+    servers = files.read_json(os.path.join(os.path.dirname(files.PARTS_DIR), tree_module.MCP_FILE))["mcpServers"]
+    return any(flags[part]["runs"] and scan.starts_cua_driver(servers.get(server))
+               for server, part in tree.servers.items())
+
+
 def claude_code_version():
     """The version `claude --version` prints, or None when it can not be read."""
     if shutil.which("claude") is None:
@@ -201,13 +258,20 @@ def report(cwd=None):
     data = resolve.current(cwd)
     tree = tree_module.load(files.PARTS_DIR)
     flags = data["tools"]["claude_code"]["flags"]
+    # A cua-driver server added by hand is a failed check only while hub runs cua-driver with its own app list.
+    by_hand = cua_driver_by_hand_lines()
+    by_hand_fails = hub_runs_cua_driver(tree, flags)
     found = {"runs": [part.id for part in tree.parts if part.family != "core" and flags[part.id]["runs"]],
              "start_text": apply.cost("claude_code")["total"]["start_text"],
              "beta": [{"part": part.id, "runs": flags[part.id]["runs"]}
                       for part in tree.parts if part.stage == tree_module.BETA],
-             "problems": problems(cwd),
+             "servers": [{"server": server, "part": part, "runs": flags[part]["runs"]}
+                         for server, part in sorted(tree.servers.items())],
+             "problems": problems(cwd) + [{"kind": "cua_driver_by_hand", "text": text}
+                                          for text in by_hand if by_hand_fails],
              "part_lines": [{"level": level, "text": text}
-                            for level, text in part_lines(cwd) + terminal_lines(cwd) + version_lines()]}
+                            for level, text in part_lines(cwd) + terminal_lines(cwd) + version_lines()]
+                           + [{"level": "note", "text": text} for text in by_hand if not by_hand_fails]}
     # The band's failed checks counter reads this, so the band never runs the checks itself.
     failed = len(found["problems"]) + sum(1 for line in found["part_lines"] if line["level"] == "warning")
     files.write_json(files.state_path(board.DOCTOR_LAST), {"time": clock.epoch(), "failed": failed})
@@ -220,6 +284,10 @@ def render(found):
     if found["beta"]:
         states = ", ".join(f"{entry['part']} is {'on' if entry['runs'] else 'off'}" for entry in found["beta"])
         lines.append(f"{tree_module.BETA_LABEL}: {states}.")
+    if found["servers"]:
+        owned = ", ".join(f"{entry['server']} ({entry['part']}, {'on' if entry['runs'] else 'off'})"
+                          for entry in found["servers"])
+        lines.append(f"Servers of hub's parts: {owned}.")
     lines += [f"warning: {problem['text']}" for problem in found["problems"]]
     lines += [f"{line['level']}: {line['text']}" for line in found["part_lines"]]
     if not found["problems"] and all(line["level"] != "warning" for line in found["part_lines"]):

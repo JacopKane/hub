@@ -68,6 +68,8 @@ def row_line(row):
         line += ", from the next session"
     if row["stage"] == "beta" and row["depth"] == 0:
         line += ", beta, untested"
+    if row.get("servers"):
+        line += f", server{'s' if len(row['servers']) > 1 else ''} {', '.join(row['servers'])}"
     if not row["relevant"]:
         line += f", hidden: {row['hidden_because']}"
     return line

@@ -265,6 +265,15 @@
           "description": "Arguments for the script when the part stops running or hub is uninstalled."
         }
       }
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "description": "The MCP servers in the plugin's .mcp.json that this part owns. Every server there has exactly one owning part."
     }
   },
   "$defs": {
