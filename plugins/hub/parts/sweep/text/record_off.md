@@ -1,0 +1,1 @@
+The sweep is off here, so the record was not kept. If it is off for you, say "turn on the sweep" in the coordinator chat. If this project's .hub/hub.json turns it off, turn it on in that file, or for you alone in a .hub/hub.local.json that git does not track.
