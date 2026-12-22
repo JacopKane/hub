@@ -2,7 +2,7 @@
   "$schema": "../../../../schema/part.schema.json",
   "id": "computer_control",
   "family": "tools",
-  "kind": "hook",
+  "kind": "skill",
   "default": "on",
   "runs_in": [
     "claude_code"
@@ -17,5 +17,11 @@
       ]
     }
   },
-  "does": "Lets a chat use the apps on a short list, Calculator and TextEdit at first, through the computer tools. They run on a Mac through a bounded cua-driver with telemetry off. A chat may not approve a permission prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. Without cua-driver it adds no tools."
+  "commands": {
+    "computer": {
+      "script": "computer_cli.py",
+      "does": "computer list shows the apps the computer tools reach. computer add \"<App name>\" --words \"<the user's words>\" adds one. From a chat it works only when a whole sentence of the user's newest message there asks for that and nothing else. computer remove \"<App name>\" makes the list smaller. computer reset puts back the default list, and from a chat it needs the user's words too when it would give back an app."
+    }
+  },
+  "does": "Lets a chat use a short list of Mac apps with the computer tools, which run a bounded cua-driver with telemetry off. The list starts with Calculator and TextEdit, and the user adds more in their own words. A chat may not approve a permission prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. Without cua-driver it adds no tools."
 }

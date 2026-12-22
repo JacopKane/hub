@@ -28,13 +28,6 @@ USAGE = 'use key list, or key remove WEATHER_API_KEY --words "<the user\'s words
 # The whole sentence, with a few small words around the key. A question is no request.
 REQUEST = re.compile(r"(?:(?:please|now) )*(?:remove|delete) (?:(?:the|my) )*([\w -]+?)(?: key)?"
                      r"(?: from (?:(?:the|my) )?(?:key store|keychain|keyring))?(?: (?:please|now))*[.!]*", re.IGNORECASE)
-# Two letters stand before the stop, so "1." and "e.g." end no sentence. A line break alone ends none either.
-SENTENCE_END = re.compile(r"(?<=[^\W\d_]{2}[.!?])\s+")
-# The first sign of quoted or pasted text: code, quotes, > or an indented line. Nothing after it counts.
-QUOTED = re.compile(r"[`\"\u201c-\u201f\u00ab\u00bb<>]|~~~|(?<!\w)['\u2018\u2019]|['\u2019](?!\w)|^(?: {4}|\t)",
-                    re.MULTILINE)
-# A message with one of these may take the request back, as in "Remove the weather key. No, keep it."
-TAKES_BACK = re.compile(r"\b(?:no|nope|nah|not|never|leave|don.?t|wait|stop|keep|cancel|undo|instead)\b", re.IGNORECASE)
 KIND_WORDS = frozenset(["api", "key", "token", "secret", "password"])  # they do not say which key is meant
 
 
@@ -64,17 +57,9 @@ def asked_keys(message, names, only_whole_names=False):
     """The names that the user's message asks to remove, each in a whole sentence that asks nothing else.
 
     With only_whole_names, words that fit one name do not count, because another key they fit may be on no list."""
-    from hub import prompts
-    message = prompts.typed_part(message)
-    if TAKES_BACK.search(message):
-        return set()
-    message = message.split(prompts.MESSAGE_LEAD, 1)[0]  # here also in the middle of a line, since a removal is final
-    quoted = QUOTED.search(message)
+    from hub import user_words
     asked = set()
-    for sentence in SENTENCE_END.split(message[:quoted.end()] if quoted else message):
-        request = REQUEST.fullmatch(" ".join(sentence.replace(",", " ").split()))
-        if not request:
-            continue
+    for request in user_words.requests(message, REQUEST):
         key = request[1]
         words = set(re.split(r"[ _-]+", key.lower()))
         fitting = [name for name in names if not only_whole_names
