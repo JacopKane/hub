@@ -9,9 +9,12 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach only the apps on the 
 
 ## Do a task in an app
 
-1. Read the window with `get_window_state`.
-2. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's rules.
-3. Read it again to check the result.
+1. Start the app with `launch_app`, and keep the `pid` from its answer.
+2. Find its window with `list_windows` and that `pid`, then read the window with `get_window_state`, the `pid` and the `window_id`. A call without a `pid`, such as `list_windows` by app name, reads the whole screen, so it is refused.
+3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's rules. hub adds the `pid` of the window the token came from.
+4. Read it again to check the result.
+
+When `launch_app` opens a file in Downloads, Documents or Desktop, macOS may first ask the user to let the driver read that folder. `launch_app` waits for that answer and fails after 30 seconds, so tell the user to answer the prompt on their screen, then try once more.
 
 ## When a step is refused
 

@@ -233,6 +233,50 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
         assert_nothing_left(home)
 
 
+def test_a_step_by_row_alone_goes_to_the_window_the_row_came_from(home):
+    with given("hub is installed with cua-driver, and the chat has read Calculator"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home)
+        read = launcher.call("get_window_state", **CALCULATOR)
+        assert not read.get("isError"), text(read)
+    with when("the chat clicks a row by its element_token alone, with no pid or window_id"):
+        by_row = launcher.call("click", element_token=TWO)
+    with then("the driver gets the pid of the read the row came from, and the click goes through"):
+        assert not by_row.get("isError"), text(by_row)
+        assert records(home, "calls.jsonl")[-1] == {"name": "click",
+                                                    "arguments": {"element_token": TWO, "pid": CALCULATOR["pid"]}}
+    with when("the chat clicks a row with a pid of its own, even one that is not the pid of the row's window"):
+        own_pid = launcher.call("click", element_token=ADD, pid=TEXTEDIT["pid"])
+    with then("its arguments reach the driver unchanged"):
+        assert not own_pid.get("isError"), text(own_pid)
+        assert records(home, "calls.jsonl")[-1] == {"name": "click",
+                                                    "arguments": {"element_token": ADD, "pid": TEXTEDIT["pid"]}}
+    with when("the chat clicks a point of the screen with no row and no pid"):
+        at_point = launcher.call("click", x=120, y=80)
+    with then("hub adds no pid, and the driver refuses it as input to the whole desktop"):
+        assert_refused(at_point, "desktop-wide input is outside the capability manifest")
+        assert records(home, "calls.jsonl")[-1] == {"name": "click", "arguments": {"x": 120, "y": 80}}
+    with when("the chat clicks a row of a read this server never saw"):
+        calls_before = len(records(home, "calls.jsonl"))
+        unread = launcher.call("click", element_token="s0000abcd:5")
+    with then("hub refuses it without reaching the driver"):
+        assert_refused(unread, "no window read this server saw")
+        assert len(records(home, "calls.jsonl")) == calls_before
+        assert launcher.end() == 0
+    with given("TextEdit shows a text field, row 11, with the subrole AXSecureTextField, and the chat has read it"):
+        launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="secure_field")
+        assert not launcher.call("get_window_state", **TEXTEDIT).get("isError")
+        calls_before = len(records(home, "calls.jsonl"))
+    with when("the chat types into that field by its element_token alone"):
+        typed = launcher.call("type_text", element_token="s0000000c:11", text="seed order")
+    with then("hub refuses it as a password field, and nothing reached the driver"):
+        assert_refused(typed, "password")
+        assert len(records(home, "calls.jsonl")) == calls_before
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
 def stat_mode(path):
     return os.stat(path).st_mode & 0o777
 

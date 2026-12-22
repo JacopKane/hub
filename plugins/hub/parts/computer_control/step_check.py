@@ -233,11 +233,21 @@ def remember(windows, result):
                                  "fields_unknown": not all(row["element_read"] for row in rows.values())}}
 
 
-def with_elements(name, arguments):
+def with_elements(name, arguments, windows=None):
     """The arguments to send for a call. Every read asks for the tree and the elements both, since hub checks
-    steps against the tree's rows, and only the elements carry the subrole that marks a password field."""
+    steps against the tree's rows, and only the elements carry the subrole that marks a password field.
+
+    A step by element_token alone gets the pid of the read its token came from. The driver checks input against
+    the capability manifest by the call's top-level pid and window_id before it reads the token, so without them
+    it refuses the step as input to the whole desktop. A pid the chat passed stays as it is, and a token from a read
+    this server did not see gets no pid."""
     if name == "get_window_state" and arguments.get("tree_format") != "both":
         return {**arguments, "tree_format": "both"}
+    found = TOKEN.match(str(arguments.get("element_token") or ""))
+    window = (windows or {}).get(found.group(1)) if found else None
+    pid = window["key"][0] if window else None
+    if pid is not None and arguments.get("pid") is None:
+        return {**arguments, "pid": pid}
     return arguments
 
 

@@ -434,9 +434,11 @@ class Server:
     def instructions(self):
         if self.driver:
             names = ", ".join(app["name"] for app in self.apps)
-            return (f"The computer tools work only in these apps: {names}. Read a window with get_window_state, "
-                    "then act on its rows by element_token. A refused step failed one of hub's checks. Tell "
-                    "the user, and do not try it another way, such as with Bash, osascript or another app.")
+            return (f"The computer tools work only in these apps: {names}. Start an app with launch_app, pass "
+                    "its pid to list_windows and get_window_state, then act on the rows by element_token. A call "
+                    "without a pid reads the whole screen and is refused. A refused step failed one of hub's "
+                    "checks. Tell the user, and do not try it another way, such as with Bash, osascript or "
+                    "another app.")
         return f"The computer tools are off. {self.why_not}" if self.why_not else None
 
     def answer(self, message):
@@ -462,7 +464,7 @@ class Server:
         barred = never_named(self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(f"{barred} is on the never list.")
-        result, why = self.relay(name, step_check.with_elements(name, arguments))
+        result, why = self.relay(name, step_check.with_elements(name, arguments, self.windows))
         if why:
             return refused(why)
         if name == "get_window_state":
