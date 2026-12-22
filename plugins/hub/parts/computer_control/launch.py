@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""The computer server: Claude Code starts it in every chat from the plugin's .mcp.json.
+
+    python3 -I -S launch.py    speaks MCP on stdin and stdout
+
+It lists the tools from the schemas in tested-driver.json, so no daemon runs
+until a chat makes its first real call. Then it starts its own cua-driver
+daemon, bounded to the app list, on a socket in a private folder, with
+telemetry off. Before the first call goes through, it checks the daemon's
+status. The status must show bounded mode, a valid manifest approved at
+start, and the fingerprint of the manifest hub wrote. The driver builds that
+fingerprint from the file's bytes, so hub can compute the same value. Each
+call passes step_check first. When the chat ends, it stops the daemon and its
+whole process group and removes the folder, even when the driver hangs.
+
+The chat gets no tools when the part is off, on a machine that is not a Mac,
+without cua-driver, with a version hub has not tested, or with an app list
+that is broken, does not match its fingerprint or names an app on the never list. The
+server still answers, so Claude Code reports no failed server. The last two
+cases tell the chat why in the server's instructions.
+
+The user's own list is computer-apps.json in hub's state folder, with the
+sha256 fingerprint of its apps, which the launcher checks. Without that file
+the list is default-list.yaml.
+
+The never list is never-list.json here, which ships empty, plus the user's own
+computer-never.json beside their app list. It has the app list's shape but
+no fingerprint, since it only takes apps away. A launch_app of an app on it, by
+bundle id or by name, is refused too.
+"""
+import atexit
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
+for folder in (LIB, HERE):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import step_check  # noqa: E402
+
+PART = "computer_control"
+DRIVER_PATHS = ("/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
+                "~/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
+STATE_LIST = "computer-apps.json"
+STATE_NEVER = "computer-never.json"
+QUIET_ENV = {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false", "DO_NOT_TRACK": "1",
+             "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
+START_WAIT = 15  # seconds for a new daemon to answer its status
+STATUS_WAIT = 10  # seconds for one status command
+STOP_WAIT = 5  # seconds for the stop command, and for each signal after it
+MANIFEST_VERSION = 3
+CALL_WAIT = 120  # seconds for one call
+EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
+EXPIRED = "authorization context expired"
+NOT_AROUND = ("hub's checks refuse this on purpose. Do not try it another way, such as with Bash, "
+              "osascript, another app or a click by position. Tell the user what was refused and why.")
+
+
+def read_json(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def default_apps():
+    """The apps in default-list.yaml, which holds only `- name:` and `bundle_id:` lines under apps."""
+    with open(os.path.join(HERE, "default-list.yaml"), encoding="utf-8") as handle:
+        pairs = re.findall(r"-\s*name:\s*(.+)\n\s+bundle_id:\s*(\S+)", handle.read())
+    return [{"name": name.strip(), "bundle_id": bundle} for name, bundle in pairs]
+
+
+def fingerprint(apps):
+    return hashlib.sha256(json.dumps(apps, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def listed_apps(path):
+    """(data, apps) of a list file in the app list's shape, or (None, None) when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        apps = data["apps"]
+        valid = isinstance(apps, list) and all(isinstance(app, dict) and isinstance(app.get("bundle_id"), str)
+                                               and re.fullmatch(r"[A-Za-z0-9.-]+", app["bundle_id"])
+                                               for app in apps)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
+        valid = False
+    return (data, apps) if valid else (None, None)
+
+
+def never_list(state_folder):
+    """({bundle id in lower case: name}, why not) from the shipped never list and the user's own."""
+    never = {app["bundle_id"].lower(): app["name"] for app in read_json("never-list.json")["apps"]}
+    path = os.path.join(state_folder, STATE_NEVER)
+    if not os.path.lexists(path):
+        return never, None
+    _, apps = listed_apps(path)
+    if apps is None:
+        return None, f"The never list in {path} cannot be read, so the computer tools stay off until it can."
+    return {**never, **{app["bundle_id"].lower(): app.get("name") or app["bundle_id"] for app in apps}}, None
+
+
+def app_list(state_folder):
+    """(apps, never list, why not) from the user's own list, or from the default list when there is none."""
+    path = os.path.join(state_folder, STATE_LIST)
+    if os.path.exists(path):
+        data, apps = listed_apps(path)
+        if apps is None:
+            return None, None, f"The app list in {path} cannot be read."
+        if data.get("fingerprint") != fingerprint(apps):
+            return None, None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand "
+                                "or broken. The computer tools stay off until the apps and the fingerprint in that "
+                                "file match.")
+    else:
+        apps = default_apps()
+    never, why = never_list(state_folder)
+    if never is None:
+        return None, None, why
+    barred = [app.get("name") or never[app["bundle_id"].lower()] for app in apps if app["bundle_id"].lower() in never]
+    if barred:
+        return None, None, f"The app list names {barred[0]}, which is on the never list."
+    return apps, never, None
+
+
+def never_named(never, arguments):
+    """The never list's name for the app a launch_app call opens, by its bundle id, its name or the path of its
+    .app, or None when the never list does not name it."""
+    bundle = str(arguments.get("bundle_id") or "").lower()
+    shown = os.path.basename(str(arguments.get("name") or "").rstrip("/"))
+    shown = shown[:-len(".app")] if shown.lower().endswith(".app") else shown
+    by_name = {str(app_name).lower(): app_name for app_name in never.values()}
+    return never.get(bundle) or by_name.get(shown.lower())
+
+
+def part_runs():
+    try:
+        from hub import resolve, uninstall
+        if uninstall.is_out():
+            return False
+        flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+        return bool(flags.get(PART, {}).get("runs"))
+    except Exception:  # a broken hub gives no tools, never a failed server
+        return False
+
+
+def driver_path():
+    paths = [os.environ["HUB_CUA_DRIVER"]] if os.environ.get("HUB_CUA_DRIVER") else DRIVER_PATHS
+    return next((path for path in map(os.path.expanduser, paths) if os.access(path, os.X_OK)), None)
+
+
+def driver_env():
+    return {**os.environ, **QUIET_ENV}
+
+
+def driver_version(driver):
+    try:
+        done = subprocess.run([driver, "--version"], env=driver_env(), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (done.stdout.split() or [""])[-1]
+
+
+OLDEST_MACOS = 15
+
+
+def macos_major(version):
+    """The major number of a macOS version such as "15.1", or 0 when it cannot be read."""
+    head = str(version or "").split(".")[0]
+    return int(head) if head.isascii() and head.isdigit() else 0
+
+
+def readiness():
+    """(driver, apps, never list, why not). why not is None when the user has nothing to fix, as on Linux."""
+    if (os.environ.get("HUB_TEST_SYSTEM") or platform.system()) != "Darwin" or not part_runs():
+        return None, None, None, None
+    driver = driver_path()
+    if driver is None:
+        return None, None, None, None
+    tested = read_json("tested-driver.json")["version"]
+    version = driver_version(driver)
+    if version != tested:
+        return None, None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
+                                  f"{tested}. The computer tools stay off until they match.")
+    macos = os.environ.get("HUB_TEST_MACOS_VERSION") or platform.mac_ver()[0]
+    if macos_major(macos) < OLDEST_MACOS:
+        found = f"This Mac runs macOS {macos}" if macos else "hub could not read this Mac's macOS version"
+        return None, None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older "
+                                  "versions the driver's keys to a background app can reach its menu shortcuts, so "
+                                  "the tools stay off.")
+    apps, never, why = app_list(state_folder())
+    return (driver, apps, never, None) if apps else (None, None, None, why or "The app list is empty.")
+
+
+def state_folder():
+    from hub import files
+    return files.state_dir()
+
+
+def manifest_text(apps):
+    entries = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
+                      "      terminate: driver_launched\n" for app in apps)
+    tools = "".join(f"    - {tool['name']}\n" for tool in read_json("tested-driver.json")["tools"])
+    return (f"version: {MANIFEST_VERSION}\nexpires_after: 1h\nidle_timeout: 20m\n\nallow:\n  tools:\n{tools}\n"
+            f"resources:\n  apps:\n{entries}\n  desktop:\n    display: false\n")
+
+
+def manifest_fingerprint(data):
+    """The fingerprint cua-driver shows in its status for a manifest with these bytes.
+
+    The driver hashes a prefix with the manifest's version, then the file
+    (cua-driver-core, session_manifest.rs, load_manifest)."""
+    return hashlib.sha256(f"cua-driver-capability-manifest-v{MANIFEST_VERSION}\0".encode() + data).hexdigest()
+
+
+def status_problem(text, expected_fingerprint):
+    """Why the daemon's status does not show the limit hub asked for, or None."""
+    if not re.search(r"permission mode: bounded\b", text):
+        return "The started cua-driver daemon is not bounded, so it was stopped."
+    if not re.search(r"capability manifest: configured=true, approved_at_startup=true, valid=true", text):
+        return "The started cua-driver daemon has no approved app list, so it was stopped."
+    found = re.search(r"capability manifest sha256: ([0-9a-f]{64})", text)
+    if not found or found.group(1) != expected_fingerprint:
+        return "The started cua-driver daemon names a different app list from the one hub wrote, so hub stopped it."
+    return None
+
+
+class Daemon:
+    """One bounded daemon and the MCP connection to it."""
+
+    def __init__(self, driver, apps):
+        self.driver, self.apps = driver, apps
+        self.folder = self.process = self.proxy = None
+        self.lines = queue.Queue()
+        self.next_id = 0
+
+    def start(self):
+        """Start the daemon and check it. Return why that failed, or None. After a failure nothing is left running."""
+        try:
+            problem = self.start_and_check()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            problem = f"The cua-driver daemon could not start ({type(error).__name__})."
+        except BaseException:  # such as the exit a SIGTERM raises, which must not leave the daemon running
+            self.stop()
+            raise
+        if problem:
+            self.stop()
+        return problem
+
+    def start_and_check(self):
+        self.folder = tempfile.mkdtemp(prefix="hub-computer-")
+        manifest = os.path.join(self.folder, "apps.yaml")
+        data = manifest_text(self.apps).encode("utf-8")
+        with open(manifest, "wb") as handle:
+            handle.write(data)
+        self.socket = os.path.join(self.folder, "driver.sock")
+        self.process = subprocess.Popen(
+            [self.driver, "serve", "--permission-mode", "bounded", "--capability-manifest", manifest,
+             "--approve-capability-manifest", "--no-overlay", "--no-automation-prompts", "--no-permissions-gate",
+             "--socket", self.socket, "--pid-file", os.path.join(self.folder, "driver.pid")],
+            env=driver_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        text = self.wait_for_status()
+        if text is None:
+            return "The cua-driver daemon did not start."
+        problem = status_problem(text, manifest_fingerprint(data))
+        if problem:
+            return problem
+        self.proxy = subprocess.Popen([self.driver, "mcp", "--socket", self.socket], env=driver_env(),
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      text=True)
+        threading.Thread(target=self.read_proxy, args=(self.proxy, self.lines), daemon=True).start()
+        if self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                   "clientInfo": {"name": "hub-computer", "version": "1"}}) is None:
+            return "The cua-driver daemon did not answer."
+        self.proxy.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.proxy.stdin.flush()
+        return None
+
+    def wait_for_status(self):
+        deadline = time.monotonic() + START_WAIT
+        while time.monotonic() < deadline and self.process.poll() is None:
+            try:
+                done = subprocess.run([self.driver, "status", "--socket", self.socket], env=driver_env(),
+                                      capture_output=True, text=True,
+                                      timeout=max(1, min(STATUS_WAIT, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                continue
+            if done.returncode == 0:
+                return done.stdout
+            time.sleep(0.1)
+        return None
+
+    @staticmethod
+    def read_proxy(proxy, lines):
+        for line in proxy.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    def ask(self, method, params):
+        """The result of one request to the daemon, or None when it did not answer."""
+        if self.proxy is None or self.proxy.poll() is not None or self.process.poll() is not None:
+            return None
+        self.next_id += 1
+        self.proxy.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method,
+                                           "params": params}) + "\n")
+        self.proxy.stdin.flush()
+        deadline = time.monotonic() + CALL_WAIT
+        while time.monotonic() < deadline:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
+                return None
+            message = json.loads(line)
+            if message.get("id") == self.next_id:
+                return message.get("result", {"content": [{"type": "text", "text": json.dumps(
+                    message.get("error"))}], "isError": True})
+        return None
+
+    def stop(self):
+        with sigterm_waits():
+            self.stop_all()
+
+    def stop_all(self):
+        try:
+            if self.proxy is not None:
+                proxy, self.proxy = self.proxy, None
+                try:
+                    proxy.stdin.close()
+                    proxy.wait(timeout=STOP_WAIT)
+                except (OSError, subprocess.SubprocessError):
+                    proxy.kill()
+            if self.process is not None:
+                process, self.process = self.process, None
+                self.stop_daemon(process)
+        finally:
+            if self.folder:
+                shutil.rmtree(self.folder, ignore_errors=True)
+                self.folder = None
+
+    def stop_daemon(self, process):
+        """Stop the daemon with the driver's stop command, then with signals to its process group.
+
+        On a Mac, serve starts the real daemon as a child in the same process
+        group and waits for it (cua-driver, responsibility.rs). A signal to
+        serve alone would leave the daemon running."""
+        try:
+            stopped = subprocess.run([self.driver, "stop", "--socket", self.socket], env=driver_env(),
+                                     capture_output=True, timeout=STOP_WAIT).returncode == 0
+            if stopped:
+                process.wait(timeout=2 * STOP_WAIT)
+                if not group_alive(process.pid):
+                    return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        for signal_number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, signal_number)
+            except OSError:
+                return  # the group has ended
+            deadline = time.monotonic() + STOP_WAIT
+            while time.monotonic() < deadline:
+                if process.poll() is not None and not group_alive(process.pid):
+                    return
+                time.sleep(0.1)
+
+
+@contextlib.contextmanager
+def sigterm_waits():
+    """Holds a SIGTERM back until the block ends, then sends it again, so it can not cut a stop short.
+
+    Claude Code may end the server with SIGTERM while it stops the daemon. The
+    exit that SIGTERM raises would end the stop half way and leave the daemon
+    running."""
+    asked = []
+    try:
+        before = signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
+    except ValueError:  # not the main thread, where no handler can be set
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if before is None else before)
+        if asked:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+    except OSError:
+        return False
+    return True
+
+
+def refused(reason):
+    return {"content": [{"type": "text", "text": f"hub refused this step. {reason} {NOT_AROUND}"}], "isError": True}
+
+
+def refused_by_driver(result):
+    """The daemon's own refusal, such as an app outside the list, with hub's note added."""
+    content = result.get("content") or []
+    said = " ".join(item.get("text", "") for item in content)
+    status = (result.get("structuredContent") or {}).get("status")
+    if result.get("isError") and (status == "refused" or "outside the capability manifest" in said):
+        return dict(result, content=[*content, {"type": "text", "text": NOT_AROUND}])
+    return result
+
+
+class Server:
+    def __init__(self):
+        self.driver, self.apps, self.never, self.why_not = readiness()
+        self.tools = read_json("tested-driver.json")["tools"] if self.driver else []
+        self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
+        self.daemon = None
+        self.windows = {}
+        self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
+        self.last_expiry = None
+
+    def instructions(self):
+        if self.driver:
+            names = ", ".join(app["name"] for app in self.apps)
+            return (f"The computer tools work only in these apps: {names}. Read a window with get_window_state, "
+                    "then act on its rows by element_token. A refused step failed one of hub's checks. Tell "
+                    "the user, and do not try it another way, such as with Bash, osascript or another app.")
+        return f"The computer tools are off. {self.why_not}" if self.why_not else None
+
+    def answer(self, message):
+        method, params = message.get("method"), message.get("params") or {}
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                      "capabilities": {"tools": {"listChanged": False}},
+                      "serverInfo": {"name": "hub-computer", "version": "1"}}
+            text = self.instructions()
+            return dict(result, instructions=text) if text else result
+        if method == "tools/list":
+            return {"tools": self.tools}
+        if method == "tools/call":
+            return self.call(params.get("name"), params.get("arguments") or {})
+        return {} if method == "ping" else None
+
+    def call(self, name, arguments):
+        if not self.driver:
+            return refused("The computer tools are off. " + (self.why_not or ""))
+        reason = step_check.refusal(self.windows, name, arguments, self.schemas, self.secret_windows)
+        if reason:
+            return refused(reason)
+        barred = never_named(self.never, arguments) if name == "launch_app" else None
+        if barred:
+            return refused(f"{barred} is on the never list.")
+        result, why = self.relay(name, step_check.with_elements(name, arguments))
+        if why:
+            return refused(why)
+        if name == "get_window_state":
+            self.windows = step_check.remember(self.windows, result)
+            self.secret_windows |= step_check.secret_windows(self.windows)
+        return refused_by_driver(result)
+
+    def relay(self, name, arguments):
+        """(result, why not) of one call through the daemon, starting it again once when its time ran out."""
+        why = self.ensure_daemon()
+        if why:
+            return None, why
+        result = self.daemon.ask("tools/call", {"name": name, "arguments": arguments})
+        if result is None:
+            self.stop()
+            return None, "The cua-driver daemon stopped answering, so it was stopped."
+        if not (result.get("isError") and EXPIRED in json.dumps(result)):
+            return result, None
+        now = time.monotonic()
+        if self.last_expiry is not None and now - self.last_expiry < EXPIRY_GAP:
+            return None, "The daemon's time ran out twice within a minute, so hub did not start it again."
+        self.last_expiry = now
+        self.stop()
+        return self.relay(name, arguments)
+
+    def ensure_daemon(self):
+        if self.daemon is not None:
+            return None
+        # Held before it starts, so a stop at exit reaches a daemon that a SIGTERM caught half started.
+        self.daemon = Daemon(self.driver, self.apps)
+        why = self.daemon.start()
+        if why is None:
+            self.windows = {}
+        else:
+            self.daemon = None
+        return why
+
+    def stop(self):
+        with sigterm_waits():
+            if self.daemon is not None:
+                daemon, self.daemon = self.daemon, None
+                daemon.stop()
+
+
+def main():
+    server = Server()
+    atexit.register(server.stop)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    for line in sys.stdin:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or "id" not in message:
+            continue
+        result = server.answer(message)
+        reply = {"jsonrpc": "2.0", "id": message["id"]}
+        reply.update({"result": result} if result is not None else
+                     {"error": {"code": -32601, "message": f"no method {message.get('method')}"}})
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+    server.stop()
+
+
+if __name__ == "__main__":
+    main()

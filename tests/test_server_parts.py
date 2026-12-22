@@ -5,13 +5,15 @@ Claude Code starts every server in a plugin's .mcp.json in every chat. A part na
 owner. The doctor also warns about a cua-driver server the user added by hand in ~/.claude.json, because hub
 can not limit what that one reaches.
 
-No shipped part owns a server yet, so each scenario adds the made-up part garden, with its made-up server
-sensor, to the plugin copy, as an update that brings a new part would.
+The scenarios on garden install the plugin without its one shipped server, the computer part's, so the plugin starts
+as one with no .mcp.json. Then it adds the made-up part garden, with its made-up server sensor, as an update
+that brings a new part would. tests/test_computer_control.py covers the computer server itself.
 """
 import json
 import os
 import shutil
 
+from conftest import PLUGIN
 from steps import and_, given, then, when
 
 GARDEN = {"id": "garden", "family": "tools", "kind": "extra", "default": "on", "runs_in": ["claude_code"],
@@ -25,6 +27,15 @@ SERVER_SECRET = "made-up-server-setting"
 
 # helpers
 
+def install_without_servers(home):
+    """Install a copy of the plugin without the computer part and the .mcp.json that starts its server."""
+    source = os.path.join(home.root, "plugin-without-servers")
+    shutil.copytree(PLUGIN, source, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.rmtree(os.path.join(source, "parts", "computer_control"))
+    os.remove(os.path.join(source, ".mcp.json"))
+    home.install(source=source)
+
+
 def add_part(home, data):
     home.write_json(os.path.join(home.plugin, "parts", data["id"], "part.json"), data)
 
@@ -35,7 +46,7 @@ def write_servers(home, servers):
 
 def install_with_garden(home):
     """hub is installed, then an update adds garden and the plugin's .mcp.json with its server sensor."""
-    home.install()
+    install_without_servers(home)
     add_part(home, GARDEN)
     write_servers(home, {"sensor": SENSOR})
     home.step("apply")
@@ -61,8 +72,8 @@ def doctor_problems(home, kind):
 
 def test_a_part_that_owns_a_server_shows_it_in_the_part_list_and_the_doctor_and_a_plugin_without_servers_is_as_before(
         home):
-    with given("hub is installed from the shipped plugin, which has no .mcp.json"):
-        home.install()
+    with given("hub is installed from a plugin with no .mcp.json"):
+        install_without_servers(home)
         assert not os.path.exists(os.path.join(home.plugin, ".mcp.json"))
     with then("no part row names a server, and the doctor lists none"):
         model = json.loads(home.step("screen", "--json").stdout)
@@ -183,8 +194,9 @@ def test_every_server_in_the_plugin_has_exactly_one_owning_part_and_each_mistake
 
 
 def test_a_cua_driver_server_added_by_hand_is_a_note_and_a_failed_check_only_while_a_hub_part_runs_cua_driver(home):
-    with given("hub is installed, and ~/.claude.json holds an account, user servers, and project servers"):
-        home.install()
+    with given("hub is installed from a plugin without the computer part, and ~/.claude.json holds an account, user "
+               "servers, and project servers"):
+        install_without_servers(home)
         project = os.path.join(home.root, "work", "demo app")
         os.makedirs(project)
         gone = os.path.join(home.root, "work", "old app")

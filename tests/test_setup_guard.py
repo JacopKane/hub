@@ -244,7 +244,7 @@ def test_a_rebased_draft_passes_on_push_and_the_guard_leaves_other_repos_and_unr
 def test_the_guard_costs_nothing_until_a_maintainer_sets_hub_repo_and_only_git_calls_start_python(home):
     with given("hub without the parts that answer every call, where the guard is on but hub_repo is empty, "
                "and no chat has the coordinator's name"):
-        home.install_without(*AWAKE_PARTS, "state_files", "key_store")
+        home.install_without(*AWAKE_PARTS, "state_files", "key_store", "computer_control")
         repos = SetupRepos(home)
         repos.write(repos.second, "hooks/photo_export.sh", "echo export\n")
     with then("the guard runs, but its handler does not load, and the Bash marker names only the coordinator"):

@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 34,
-    "parts_total": 36,
+    "parts_on": 35,
+    "parts_total": 37,
     "start_text": 13493
   },
   "strip": [
@@ -730,14 +730,34 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 4,
-      "parts_total": 4,
+      "parts_on": 5,
+      "parts_total": 5,
       "parts": [
         {
           "id": "brew_update",
           "name": "brew_update",
           "depth": 0,
           "does": "Lets Claude Code upgrade a Homebrew install by itself, as it already does for a native install. While claude comes from Homebrew, it sets env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE to 1 in your Claude Code settings, and Claude Code then runs brew upgrade on its own. It stays off while DISABLE_AUTOUPDATER or DISABLE_UPDATES is set. If your shell exports the key with another value before hub first writes it, the part turns off and keeps your value. After hub has written the key, an export changes nothing, because the value in your settings wins. Turning the part off puts back what the key held before, from the next launch.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
+        {
+          "servers": [
+            "computer"
+          ],
+          "id": "computer_control",
+          "name": "computer_control",
+          "depth": 0,
+          "does": "Lets a chat use the apps on a short list, Calculator and TextEdit at first, through the computer tools. They run on a Mac through a bounded cua-driver with telemetry off. A chat may not approve a permission prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. Without cua-driver it adds no tools.",
           "value": "on",
           "effective": "on",
           "runs": true,

@@ -90,7 +90,7 @@ class EveryToolGroup:
     """One of Claude Code's hook groups, run as Claude Code runs it.
 
     By default the PreToolUse group for every other tool. PATH holds only
-    shims for sh, cat and python3, which log each start and run the real
+    shims for sh, cat, tr and python3, which log each start and run the real
     program. The python3 shim gives the dispatcher the full PATH back. Each group
     has its own log, since one event can have two groups.
     """
@@ -103,7 +103,7 @@ class EveryToolGroup:
         folder = os.path.join(home.root, f"probe-bin-{event}-{index}")
         os.makedirs(folder)
         self.starts = os.path.join(home.root, f"starts-{event}-{index}.log")
-        shims = {"sh": "exec /bin/sh \"$@\"", "cat": "exec /bin/cat \"$@\"",
+        shims = {"sh": "exec /bin/sh \"$@\"", "cat": "exec /bin/cat \"$@\"", "tr": "exec /usr/bin/tr \"$@\"",
                  "python3": f'PATH="{home.env["PATH"]}" exec "{sys.executable}" "$@"'}
         for name, body in shims.items():
             with open(os.path.join(folder, name), "w") as handle:
@@ -461,14 +461,15 @@ def test_without_a_done_mark_the_other_groups_start_the_dispatcher_too(home, eve
 
 
 def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(home):
-    with given("hub is installed without the parts that answer every call, where the coordinator, key_store and state_files name Bash, and no chat is HUB"):
+    with given("hub is installed without the parts that answer every call, where the coordinator, computer_control, "
+               "key_store and state_files name Bash, and no chat is HUB"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
         listing = home.hook_input("claude_code", "PreToolUse", "ls")
         listing.update(cwd=home.work)
-    with then("apply marks Bash for all three, and a command starts only the shell and cat, since the "
-              "coordinator's hooks sleep and the other two have nothing to check in it"):
-        assert tool_marker(home, "Bash") == ["coordinator", "key_store", "state_files"]
+    with then("apply marks Bash for all four, and a command starts only the shell and cat, since the "
+              "coordinator's hooks sleep and the other three have nothing to check in it"):
+        assert tool_marker(home, "Bash") == ["coordinator", "computer_control", "key_store", "state_files"]
         result, _seconds = group.send(listing)
         assert result.output == {} and group.python_starts() == 0 and not any(group.errors)
     with when("a chat named HUB starts, which wakes the coordinator's hooks"):
@@ -480,13 +481,38 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
         group.send(listing)
     with then("the command starts the dispatcher"):
         assert group.python_starts() == 1
-    with when("the user switches all three parts off in /hub"):
+    with when("the user switches all four parts off in /hub"):
         home.step_from_mod("off", "coordinator")
+        home.step_from_mod("off", "computer_control")
         home.step_from_mod("off", "key_store")
         home.step_from_mod("off", "state_files")
         group.send(listing)
     with then("no marker is left, and Python does not start"):
         assert tool_marker(home, "Bash") is None and group.python_starts() == 1
+
+
+def test_the_bash_group_starts_python_for_computer_control_only_when_a_command_names_cua(home):
+    with given("hub is installed without the parts that answer every call, and no chat has the coordinator's name"):
+        home.install_without(*AWAKE_PARTS)
+        group = EveryToolGroup(home, "PreToolUse", 0)
+    with when("a chat runs commands that do not name the driver"):
+        for command in ("ls -la", "python3 -m pytest tests/", "open -a TextEdit notes.txt", "echo garden sensor"):
+            named_call(group, "Bash", {"command": command})
+    with then("Python does not start for the hooks, and neither does tr"):
+        assert group.python_starts() == 0
+        assert "tr" not in group.programs()
+    with when("a chat runs the driver or opens its app under any spelling the hook knows, including backslashes "
+              "or quotes inside the name, which the shell drops"):
+        commands = ("cua-driver call click", "/opt/tools/CUA-DRIVER serve", "open -a CuaDriver",
+                    "open -a C-u-a-Driver", "open -a cu-adriver", "open ~/Downloads/trycua.pkg",
+                    "c\\ua-driver call press_key", 'cu""a-driver call click', "c'u'a-driver call click",
+                    "open -a C\\uaDriver", "OPEN -a CuaDriver")
+        for command in commands:
+            result, _seconds = named_call(group, "Bash", {"command": command})
+            assert result.output["hookSpecificOutput"]["permissionDecision"] == "deny", command
+    with then("each starts the dispatcher once, and the handler refuses it"):
+        assert group.python_starts() == len(commands)
+        assert group.programs().count("tr") == 4
 
 
 def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_filled_in(home):
@@ -509,7 +535,7 @@ def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_fill
         assert home.show("--all")["flags"]["demo_needs"]["runs"]
         handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
         assert "demo_needs" not in [entry["part"] for entry in handlers.get("PreToolUse", [])]
-        assert tool_marker(home, "Bash") == ["coordinator", "key_store", "state_files"]
+        assert tool_marker(home, "Bash") == ["coordinator", "computer_control", "key_store", "state_files"]
     with when("the user fills in the option"):
         home.step("set", "demo_needs.target", "example/hub")
     with then("the handler loads, and the Bash marker names the part"):

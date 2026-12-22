@@ -38,8 +38,10 @@
 # The coordinator may skip it while no chat with its name may run, but never
 # a Bash call with pick in it, since it checks every chat for the schedule's
 # pick step. The setup guard may skip a Bash call whose input has no git or
-# gh in it, and the key store one that names no key remove. Any other part, or an
-# empty marker, starts the dispatcher.
+# gh in it, the key store one that names no key remove, and the computer control one
+# with no cua in it, in any letter case and with any dashes between the letters,
+# since its handler drops them when it looks for the CuaDriver app. Any other
+# part, or an empty marker, starts the dispatcher.
 # After a call, the permission relay only removes records of answered prompts.
 # So a PostToolUse or PostToolUseFailure marker that names only the relay starts
 # the dispatcher only while relay/waiting has a record or can not be read.
@@ -180,6 +182,12 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
         case $input in *.[mM][dD]*|*state_files*|*allow-file*|*undo*) return 1 ;; esac ;;
       key_store)  # it acts only on hub's key remove
         case $input in *key*remove*) return 1 ;; esac ;;
+      computer_control)  # it acts only on cua-driver, or on open of the CuaDriver app or a trycua path
+        # The shell drops backslashes and quotes inside a word, so c\ua-driver and c'u'a-driver run the driver.
+        # A double quote inside the command is escaped in the JSON, so tr starts only for a backslash or a '.
+        bare=$input
+        case $bare in *[\\\']*) bare=$(printf '%s' "$input" | tr -d "\\\\\"'") || return 1 ;; esac
+        case $bare in *[cC][uU][aA]*|*[cC]-*[uU]*[aA]*|*[cC][uU]-*[aA]*) return 1 ;; esac ;;
       *) return 1 ;;
     esac
   done < "$1"

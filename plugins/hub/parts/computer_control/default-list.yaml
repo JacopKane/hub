@@ -1,0 +1,8 @@
+# The apps a chat gets when the user has no list of their own in hub's state.
+# The launcher reads only these two fields per app.
+apps:
+  - name: Calculator
+    bundle_id: com.apple.calculator
+  - name: TextEdit
+    bundle_id: com.apple.TextEdit
+display: false

@@ -1,0 +1,38 @@
+{
+ "content": [
+  {
+   "text": "window_id=48761 pid=49167 elements=36 snapshot_id=s00000004 ui_tree_revision=1797805032955536\nelement_token for row [N] = s00000004:N (row [1] is \"s00000004:1\")\n\n- [0] AXMenuBar [actions=[cancel]] (menus collapsed: closed menus are not read; run an item with invoke_menu path, which lists a level's items when a segment is not found)\n  - [1] AXMenuBarItem \"Apple\" [actions=[cancel,press,pick]]\n  - [2] AXMenuBarItem \"Calculator\" [actions=[cancel,press,pick]]\n  - [3] AXMenuBarItem \"Edit\" [actions=[cancel,press,pick]]\n  - [4] AXMenuBarItem \"View\" [actions=[cancel,press,pick]]\n  - [5] AXMenuBarItem \"Window\" [actions=[cancel,press,pick]]\n  - [6] AXMenuBarItem \"Help\" [actions=[cancel,press,pick]]\n- [7] AXWindow \"Calculator\" [id=main actions=[raise]]\n    - [8] AXScrollArea (Last Expression) [id=StandardResultView actions=[scrollleftbypage,scrollrightbypage,scrollupbypage,scrolldownbypage] custom_actions=[\"Copy\"]]\n      - AXStaticText = \"\u200e2\u200e+\u200e3\"\n    - [9] AXScrollArea (Edit field) [id=StandardInputView actions=[scrollleftbypage,scrollrightbypage,scrollupbypage,scrolldownbypage] custom_actions=[\"Copy\"]]\n      - AXStaticText = \"\u200e5\"\n    - [10] AXButton (Delete) [id=Delete help=\"Delete the last digit or operation entered (long press to delete all)\" actions=[press]]\n    - [11] AXButton (All Clear) [id=AllClear actions=[press]]\n    - [12] AXButton (Percent) [id=Percent actions=[press]]\n    - [13] AXButton (Divide) [id=Divide actions=[press]]\n    - [14] AXButton (7) [id=Seven actions=[press]]\n    - [15] AXButton (8) [id=Eight actions=[press]]\n    - [16] AXButton (9) [id=Nine actions=[press]]\n    - [17] AXButton (Multiply) [id=Multiply actions=[press]]\n    - [18] AXButton (4) [id=Four actions=[press]]\n    - [19] AXButton (5) [id=Five actions=[press]]\n    - [20] AXButton (6) [id=Six actions=[press]]\n    - [21] AXButton (Subtract) [id=Subtract actions=[press]]\n    - [22] AXButton (1) [id=One actions=[press]]\n    - [23] AXButton (2) [id=Two actions=[press]]\n    - [24] AXButton (3) [id=Three actions=[press]]\n    - [25] AXButton (Add) [id=Add actions=[press]]\n    - [26] AXButton (Change Sign) [id=Negate help=\"Change sign of a value\" actions=[press]]\n    - [27] AXButton (0) [id=Zero actions=[press]]\n    - [28] AXButton (Point) [id=Decimal actions=[press]]\n    - [29] AXButton (Equals) [id=Equals actions=[press]]\n  - [30] AXToolbar\n    - [31] AXButton (Show Sidebar) [actions=[increment,decrement,delete,cancel,press]]\n    - [32] AXButton (Mode) [id=Mode: basic; unitConversion: false actions=[increment,decrement,delete,cancel,press] custom_actions=[\"Move previous\",\"Remove from toolbar\"]]\n  - [33] AXButton [actions=[press]]\n  - [34] AXButton [enabled=false actions=[press]]\n  - [35] AXButton [actions=[press]]\n",
+   "type": "text"
+  },
+  {
+   "text": "Invalidated snapshots s00000003: their element_tokens are stale.",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "app_name": "Calculator",
+  "element_count": 36,
+  "elements_complete": false,
+  "invalidated_snapshot_ids": [
+   "s00000003"
+  ],
+  "on_current_space": false,
+  "pid": 49167,
+  "returned_element_count": 36,
+  "screenshot_error": {
+   "code": "px_capture_unavailable",
+   "reason": "window 48761 is on another Space; SkyLight capture: SLSHWCaptureWindowList returned no image for window 48761; window 48761 capture failed: native: ScreenCaptureKit capture failed for window 48761: SCShareableContent::get failed: No shareable content available: Content unavailable: The user declined TCCs for application, window, display capture; using shell fallback; shell fallback: screencapture failed for window 48761 with status exit status: 1: could not create image from window",
+   "suggestion": "re-snapshot the window after capture permission/state recovers",
+   "window_id": 48761
+  },
+  "screenshot_frame_valid": false,
+  "snapshot_id": "s00000004",
+  "timeout_ms": 1000,
+  "total_element_count": 36,
+  "tree_format": "markdown",
+  "tree_markdown": "- [0] AXMenuBar [actions=[cancel]] (menus collapsed: closed menus are not read; run an item with invoke_menu path, which lists a level's items when a segment is not found)\n  - [1] AXMenuBarItem \"Apple\" [actions=[cancel,press,pick]]\n  - [2] AXMenuBarItem \"Calculator\" [actions=[cancel,press,pick]]\n  - [3] AXMenuBarItem \"Edit\" [actions=[cancel,press,pick]]\n  - [4] AXMenuBarItem \"View\" [actions=[cancel,press,pick]]\n  - [5] AXMenuBarItem \"Window\" [actions=[cancel,press,pick]]\n  - [6] AXMenuBarItem \"Help\" [actions=[cancel,press,pick]]\n- [7] AXWindow \"Calculator\" [id=main actions=[raise]]\n    - [8] AXScrollArea (Last Expression) [id=StandardResultView actions=[scrollleftbypage,scrollrightbypage,scrollupbypage,scrolldownbypage] custom_actions=[\"Copy\"]]\n      - AXStaticText = \"\u200e2\u200e+\u200e3\"\n    - [9] AXScrollArea (Edit field) [id=StandardInputView actions=[scrollleftbypage,scrollrightbypage,scrollupbypage,scrolldownbypage] custom_actions=[\"Copy\"]]\n      - AXStaticText = \"\u200e5\"\n    - [10] AXButton (Delete) [id=Delete help=\"Delete the last digit or operation entered (long press to delete all)\" actions=[press]]\n    - [11] AXButton (All Clear) [id=AllClear actions=[press]]\n    - [12] AXButton (Percent) [id=Percent actions=[press]]\n    - [13] AXButton (Divide) [id=Divide actions=[press]]\n    - [14] AXButton (7) [id=Seven actions=[press]]\n    - [15] AXButton (8) [id=Eight actions=[press]]\n    - [16] AXButton (9) [id=Nine actions=[press]]\n    - [17] AXButton (Multiply) [id=Multiply actions=[press]]\n    - [18] AXButton (4) [id=Four actions=[press]]\n    - [19] AXButton (5) [id=Five actions=[press]]\n    - [20] AXButton (6) [id=Six actions=[press]]\n    - [21] AXButton (Subtract) [id=Subtract actions=[press]]\n    - [22] AXButton (1) [id=One actions=[press]]\n    - [23] AXButton (2) [id=Two actions=[press]]\n    - [24] AXButton (3) [id=Three actions=[press]]\n    - [25] AXButton (Add) [id=Add actions=[press]]\n    - [26] AXButton (Change Sign) [id=Negate help=\"Change sign of a value\" actions=[press]]\n    - [27] AXButton (0) [id=Zero actions=[press]]\n    - [28] AXButton (Point) [id=Decimal actions=[press]]\n    - [29] AXButton (Equals) [id=Equals actions=[press]]\n  - [30] AXToolbar\n    - [31] AXButton (Show Sidebar) [actions=[increment,decrement,delete,cancel,press]]\n    - [32] AXButton (Mode) [id=Mode: basic; unitConversion: false actions=[increment,decrement,delete,cancel,press] custom_actions=[\"Move previous\",\"Remove from toolbar\"]]\n  - [33] AXButton [actions=[press]]\n  - [34] AXButton [enabled=false actions=[press]]\n  - [35] AXButton [actions=[press]]\n",
+  "truncated": false,
+  "ui_tree_revision": 1797805032955536,
+  "window_id": 48761
+ }
+}

@@ -1,0 +1,57 @@
+{
+ "content": [
+  {
+   "text": "Launched TextEdit (pid 59418) in background.\n\nWindows:\n- (no title) [window_id: 48768]\n- (no title) [window_id: 48769]\n\u2192 Call get_window_state(pid: 59418, window_id) to inspect.",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "bundle_id": "com.apple.TextEdit",
+  "launch_state": {
+   "process_running": true,
+   "requested": true,
+   "window_ready": true
+  },
+  "name": "TextEdit",
+  "pid": 59418,
+  "self_activation_suppressed": true,
+  "windows": [
+   {
+    "app_name": "TextEdit",
+    "bounds": {
+     "height": 500.0,
+     "width": 500.0,
+     "x": 0.0,
+     "y": 607.0
+    },
+    "current_space_id": null,
+    "is_on_screen": false,
+    "layer": 0,
+    "on_current_space": null,
+    "pid": 59418,
+    "space_ids": null,
+    "title": "",
+    "window_id": 48768,
+    "z_index": null
+   },
+   {
+    "app_name": "TextEdit",
+    "bounds": {
+     "height": 422.0,
+     "width": 656.0,
+     "x": 182.0,
+     "y": 83.0
+    },
+    "current_space_id": null,
+    "is_on_screen": false,
+    "layer": 0,
+    "on_current_space": null,
+    "pid": 59418,
+    "space_ids": null,
+    "title": "",
+    "window_id": 48769,
+    "z_index": null
+   }
+  ]
+ }
+}

@@ -182,13 +182,17 @@ def cua_driver_by_hand_lines():
             for name, folder in scan.cua_driver_by_hand(config)]
 
 
+# Parts whose server starts cua-driver through hub's own launcher, so its command does not name cua-driver.
+DRIVER_PARTS = {"computer_control"}
+
+
 def hub_runs_cua_driver(tree, flags):
     """Whether a part that is on owns a server in the plugin's .mcp.json that starts cua-driver."""
     if not tree.servers:
         return False
     # tree_module.load already checked that this file has an mcpServers map.
     servers = files.read_json(os.path.join(os.path.dirname(files.PARTS_DIR), tree_module.MCP_FILE))["mcpServers"]
-    return any(flags[part]["runs"] and scan.starts_cua_driver(servers.get(server))
+    return any(flags[part]["runs"] and (part in DRIVER_PARTS or scan.starts_cua_driver(servers.get(server)))
                for server, part in tree.servers.items())
 
 

@@ -1,0 +1,77 @@
+"""computer_control: points a shell call of cua-driver back to the computer tools.
+
+The computer tools run cua-driver bounded to the app list, and check each step.
+A chat that runs cua-driver itself would skip both, so this hook refuses
+cua-driver by any path, in any letter case, with any command but --version, --help, status,
+list-tools, describe and telemetry status. It also refuses `open` of the
+CuaDriver app. By design it does not see python or node subprocesses, a
+renamed copy of the binary, osascript, or a direct connection to the
+launcher's daemon socket.
+"""
+import os
+import shlex
+
+DRIVER = "cua-driver"
+READ_ONLY = {"status", "list-tools", "describe", "help"}
+READ_ONLY_OPTIONS = {"--version", "-V", "--help", "-h"}
+WRAPPERS = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "caffeinate"}
+OPERATORS = set(";&|()<>")
+TEXT = ("hub refused this command. Use the computer tools (mcp__plugin_hub_computer__*), which run cua-driver "
+        "bounded to the user's app list and check each step. Do not try it another way, such as with Python, "
+        "osascript or a copy of the binary. If the tools are missing or refuse a step, tell the user.")
+
+
+def segments(command):
+    """The simple commands of a shell line, each as a list of words."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    found, current = [], []
+    for word in lexer:
+        if set(word) <= OPERATORS:
+            found, current = found + [current], []
+        else:
+            current = current + [word]
+    return [words for words in found + [current] if words]
+
+
+def program_and_args(words):
+    """The program a simple command runs, past variable settings and wrappers such as sudo, and its arguments."""
+    rest = list(words)
+    while rest and ("=" in rest[0] and not rest[0].startswith("=") or os.path.basename(rest[0]) in WRAPPERS
+                    or (rest[0].startswith("-") and len(rest) < len(words))):
+        rest = rest[1:]
+    return (os.path.basename(rest[0]), rest[1:]) if rest else ("", [])
+
+
+def runs_driver(arguments):
+    """Whether the cua-driver arguments do more than read."""
+    verbs = [word for word in arguments if not word.startswith("-")]
+    if not verbs:
+        return not all(word in READ_ONLY_OPTIONS for word in arguments)
+    if verbs[0] == "telemetry":
+        return verbs[1:2] != ["status"]
+    return verbs[0] not in READ_ONLY
+
+
+def opens_driver(arguments):
+    return any("cuadriver" in word.lower().replace("-", "") or "trycua" in word.lower() for word in arguments)
+
+
+def refuses(command):
+    try:
+        parts = segments(command)
+    except ValueError:  # an unclosed quote: judge the words as they are
+        parts = [command.split()]
+    for words in parts:
+        program, arguments = program_and_args(words)
+        if program.lower() == DRIVER and runs_driver(arguments):  # a Mac disk ignores letter case
+            return True
+        if program.lower() == "open" and opens_driver(arguments):
+            return True
+    return False
+
+
+def handle(event, hook_input, flags, answer):
+    command = (hook_input.get("tool_input") or {}).get("command")
+    if event == "PreToolUse" and isinstance(command, str) and refuses(command):
+        answer.refuse(TEXT)

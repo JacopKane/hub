@@ -1,0 +1,26 @@
+{
+ "content": [
+  {
+   "text": "Sent, effect not verified: Performed AXPress on [22] AXButton \"\".",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "delivery": {
+   "mode": "background"
+  },
+  "effect": "unverifiable",
+  "hint": "The click was sent but nothing confirmed it. Read what changed before clicking again; a repeat can toggle or double-fire.",
+  "next_call": {
+   "arguments": {
+    "pid": 49167,
+    "session": "c",
+    "since": "latest",
+    "window_id": 48761
+   },
+   "tool": "get_window_state"
+  },
+  "route": "accessibility",
+  "summary": "Sent, effect not verified: Performed AXPress on [22] AXButton \"\"."
+ }
+}

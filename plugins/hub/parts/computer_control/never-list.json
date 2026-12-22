@@ -1,0 +1,4 @@
+{
+ "why": "Apps a chat never gets, even when the user's own list names them. hub ships this list empty. The user adds apps in computer-never.json, in hub's state folder beside their app list, such as {\"apps\": [{\"name\": \"Mail\", \"bundle_id\": \"com.apple.mail\"}]}.",
+ "apps": []
+}

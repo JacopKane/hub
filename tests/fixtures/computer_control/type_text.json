@@ -1,0 +1,22 @@
+{
+ "content": [
+  {
+   "text": "\u2705 Inserted 20 char(s) into [10] AXTextArea \"\".",
+   "type": "text"
+  }
+ ],
+ "structuredContent": {
+  "delivery": {
+   "delivered_count": 20,
+   "mode": "background"
+  },
+  "effect": "confirmed",
+  "evidence": [
+   {
+    "kind": "value_readback"
+   }
+  ],
+  "route": "accessibility",
+  "summary": "\u2705 Inserted 20 char(s) into [10] AXTextArea \"\"."
+ }
+}
