@@ -290,7 +290,7 @@ def test_a_chat_asks_by_name_the_coordinator_answers_drops_or_reopens_it_and_bad
         assert code == 1 and "NOPE" in err
 
 
-def test_the_band_shows_waiting_rows_first_later_rows_never_and_counts_only_open_rows_that_did_not_fit():
+def test_the_band_shows_waiting_rows_first_later_rows_never_and_counts_the_open_rows_that_did_not_fit_by_kind():
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
     from hub import board
 
@@ -303,15 +303,16 @@ def test_the_band_shows_waiting_rows_first_later_rows_never_and_counts_only_open
         card = {"session": "a", "name": "SETUP", "state": "busy", "shown_tasks": tasks, "tasks": tasks}
     with when("the band's task rows are built"):
         band = board.band_tasks({"cards": [card]})
-    with then("it shows the 2 waiting rows and 2 working rows, and \"+4 more\" counts only the open rows left"):
+    with then("it shows the 2 waiting rows and 2 working rows, and the count line names the 4 running rows left"):
         assert [row["state"] for row in band["rows"]] == ["needs_you", "needs_you", "working", "working"]
-        assert band["more"] == 4 and band["more_line"] == "+4 more · /hub board tasks"
+        assert band["more"] == 4 and band["more_line"] == "+4 running · /hub board tasks"
         assert not any("someday" in row["line"] for row in band["rows"])
     with when("the chat has 200 working rows and 50 later rows"):
         crowded = rows("working", 200, "run") + rows("later", 50, "someday")
         band = board.band_tasks({"cards": [dict(card, shown_tasks=crowded, tasks=crowded)]})
-    with then("the band shows 4 and counts 196 more"):
+    with then("the band shows 4 and counts the 196 running rows left"):
         assert len(band["rows"]) == 4 and band["more"] == 196
+        assert band["more_line"] == "+196 running · /hub board tasks"
     with when("a chat has only later and done rows"):
         quiet = rows("later", 3, "someday") + rows("done", 2, "old")
         band = board.band_tasks({"cards": [dict(card, shown_tasks=quiet, tasks=quiet)]})

@@ -2521,7 +2521,7 @@ const BOARD_TASKS: NonNullable<HubScreen['board']['tasks']> = {
     { line: '○ rebase the deck · LOBBY · queued', cells: 34, state: 'queued' },
   ],
   more: 2,
-  more_line: '+2 more · /hub board tasks',
+  more_line: '+2 queued · /hub board tasks',
 }
 const TASK_LINES = [...BOARD_TASKS.rows.map(task => task.line), BOARD_TASKS.more_line]
 const CALM = { ...ZONE, question: null }
@@ -2650,7 +2650,7 @@ test('with an empty task ledger the band shows only its top row, with no empty t
   expect(await row(ui, 'top')).toBe(`1 hub ── ${CALM.full}${ruleOf(71)}[ features ]`)
   expect(await row(ui, 'event')).toBeUndefined()
   expect(await taskRows(ui)).toEqual([])
-  expect(await texts(ui)).not.toContain('+0 more · /hub board tasks')
+  expect((await texts(ui)).filter(text => text.startsWith('+0'))).toEqual([])
   await ui.unmount()
 })
 

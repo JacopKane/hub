@@ -18,6 +18,7 @@ nothing.
 
 The clock is HUB_NOW when it is set, so tests pass a fixed time.
 """
+import collections
 import contextlib
 import functools
 import json
@@ -68,6 +69,7 @@ ANSWER_LATER = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_late
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 SCHEDULE_RANGE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_bounds_waits.md")
 ALARM_COUNT = os.path.join(files.PARTS_DIR, "coordinator", "text", "alarm_count.md")
+BAND_MORE = os.path.join(files.PARTS_DIR, "chat_board", "text", "band_more.md")
 COORDINATOR_FLAG = "coordinator.name"
 SCHEDULE_FLAG = "coordinator.schedule"
 OFFLINE_HOURS = 24  # hours an offline card stays on the board
@@ -1056,9 +1058,11 @@ def band_zone(data, viewer=None):
 
 # the band's task rows
 
-BAND_TASK_ROWS = 4  # the band shows this many task rows, then "+N more"
+BAND_TASK_ROWS = 4  # the band shows this many task rows, then a line that counts the open rows that did not fit
 BAND_TASK_ORDER = ("needs_you", "working", "queued", "done")
-MORE_TASKS = "/hub board tasks"
+# The parts of that line, in band_more.md, one per open state, in the band's order
+MORE_PARTS = (("needs_you", "waits_one", "waits_many"), ("working", "running", "running"),
+              ("queued", "queued", "queued"))
 BAND_WORDS = {"needs_you": "waits on you", "working": "running", "queued": "queued", "done": "done"}
 
 
@@ -1084,9 +1088,9 @@ def band_tasks(data):
     never show, and neither does a waiting row put off to a later time until that time. A chat that ended adds
     only its waiting rows, after the live chats' ones, and names no next task. The jobs that wait for the user's
     Add come after those, each under the chat it would run in. Blocked alarms stay on the alarm row. At most
-    BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts. The
-    self-paced jobs then share one summary row (paced_row), which that count leaves out. None when nothing has a
-    row.
+    BAND_TASK_ROWS rows, plus the count of the open rows that did not fit, so a done row never counts, and the line
+    that names them by state (band_more_line). The self-paced jobs then share one summary row (paced_row), which
+    that count leaves out. None when nothing has a row.
     """
     table = icons()
     at = data.get("time") if is_number(data.get("time")) else now()
@@ -1105,8 +1109,19 @@ def band_tasks(data):
     lines = [(band_task_line(task, card, table), task["state"]) for task, card in found[:BAND_TASK_ROWS]]
     lines += [] if summary is None else [(summary, "queued")]
     rows = [{"line": line, "cells": cells(line), "state": state} for line, state in lines]
-    more = sum(1 for task, _ in found[BAND_TASK_ROWS:] if is_open(task))
-    return {"rows": rows, "more": more, "more_line": f"+{more} more · {MORE_TASKS}" if more > 0 else None}
+    hidden = collections.Counter(task["state"] for task, _ in found[BAND_TASK_ROWS:] if is_open(task))
+    return {"rows": rows, "more": sum(hidden.values()), "more_line": band_more_line(hidden)}
+
+
+def band_more_line(hidden):
+    """The band's line for the open rows that did not fit, such as "+2 wait on you, +20 queued · /hub board tasks",
+    from their count per state. Each state with rows adds a part, and None when no row is hidden. The text is read
+    unguarded, as part_text reads it, so a broken table fails loudly and never hides the rows that wait on the
+    user."""
+    words = dict(line.split("=", 1) for line in part_text(BAND_MORE).splitlines())
+    parts = [words[one if hidden.get(state) == 1 else many].format(count=hidden[state])
+             for state, one, many in MORE_PARTS if hidden.get(state)]
+    return ", ".join(parts) + " · " + words["where"] if parts else None
 
 
 def paced_row(paced):

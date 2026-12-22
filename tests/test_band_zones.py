@@ -153,6 +153,54 @@ def test_the_band_lists_every_chats_tasks_with_the_one_that_waits_on_the_user_fi
         assert screen["board"]["chats"]["full"] == "! API  ● DOCS 2/3  ○ LOBBY"
 
 
+def ask_user(home, chat, name):
+    in_chat(home, chat, "board", "task", "ask", name, "--question", f"Which way for {name}?",
+            "--option", "go on", "the work goes on", "--option", "stop", "nothing changes")
+
+
+def test_the_bands_count_line_says_how_many_hidden_rows_wait_on_the_user_run_or_wait_their_turn(home, chats):
+    questions = ["seed order", "water plan", "pick a pot size", "mulch or bark", "fence height", "hose length"]
+    queued = [f"garden sensor job {number}" for number in range(1, 21)]
+    with given("chat_board and the band are on, GARDEN asks the user six questions, and SHED queues twenty rows"):
+        board_on(home)
+        running = start(chats, "LOBBY", "GARDEN", "SHED")
+        chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+        for name in questions:
+            ask_user(home, running["GARDEN"], name)
+        for name in queued:
+            in_chat(home, running["SHED"], "board", "task", "add", name)
+    with when("LOBBY's band reads the screen"):
+        tasks = screen_in(home, running["LOBBY"])["board"]["tasks"]
+    with then("four of GARDEN's questions take the rows, and the count line names the 2 questions and 20 queued "
+              "rows it hides, in place of \"+22 more\""):
+        assert [row["state"] for row in tasks["rows"]] == ["needs_you"] * 4
+        assert all(" · GARDEN · waits on you" in row["line"] for row in tasks["rows"])
+        assert tasks["more"] == 22
+        assert tasks["more_line"] == "+2 wait on you, +20 queued · /hub board tasks"
+    with when("SHED starts one of its rows"):
+        in_chat(home, running["SHED"], "board", "task", "now", queued[0])
+        tasks = screen_in(home, running["LOBBY"])["board"]["tasks"]
+    with then("the running row gets its own part between the questions and the queue"):
+        assert tasks["more"] == 22
+        assert tasks["more_line"] == "+2 wait on you, +1 running, +19 queued · /hub board tasks"
+    with when("GARDEN drops one question"):
+        in_chat(home, running["GARDEN"], "board", "task", "drop", questions[-1])
+        tasks = screen_in(home, running["LOBBY"])["board"]["tasks"]
+    with then("one hidden question reads \"waits\", not \"wait\""):
+        assert tasks["more"] == 21
+        assert tasks["more_line"] == "+1 waits on you, +1 running, +19 queued · /hub board tasks"
+    with when("GARDEN drops its other questions, and SHED drops all but four rows"):
+        for name in questions[:-1]:
+            in_chat(home, running["GARDEN"], "board", "task", "drop", name)
+        for name in queued[4:]:
+            in_chat(home, running["SHED"], "board", "task", "drop", name)
+        tasks = screen_in(home, running["LOBBY"])["board"]["tasks"]
+    with then("the band shows SHED's four rows, and nothing is hidden, so there is no count line"):
+        assert [row["state"] for row in tasks["rows"]] == ["working", "queued", "queued", "queued"]
+        assert all(" · SHED · " in row["line"] for row in tasks["rows"])
+        assert tasks["more"] == 0 and tasks["more_line"] is None
+
+
 def test_with_an_empty_task_ledger_the_band_has_no_task_rows(home, chats):
     with given("chat_board is on, and two chats run that keep no task on the board"):
         board_on(home)
