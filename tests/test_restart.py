@@ -766,13 +766,15 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
     with and_("the skill's ask starts with the urgent mark, so a message hook on the asking side sends it at once"):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             step = next(line for line in handle if line.startswith("2. "))
-        assert step.split('"', 2)[1].startswith("[urgent] May I restart you?")
+        with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "text", "restart_ask.md")) as handle:
+            ask = handle.read()
+        assert "Start the message with `[urgent] `" in step and "`<part>/text/restart_ask.md`" in step
+        assert ask.startswith("May I restart you?")
     with and_("the ask and the answer rules hold only for what can not be continued after the restart, say that "
               "anything else is no reason, and send a watcher such as a CI wait to ready, stopped and started again "
               "after the restart"):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             skill = handle.read()
-        ask = next(line for line in skill.splitlines() if line.startswith("2. ")).split('"', 2)[1]
         answers = skill.split("## When you are asked whether you may be restarted or shut down", 1)[1]
         assert ("If stopping now would lose something that you could not continue after the restart, run "
                 "`python3 <part>/restart.py hold <why>` instead. Anything else is no reason to hold. Files and other "

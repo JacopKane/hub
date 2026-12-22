@@ -2284,9 +2284,10 @@ class Run:
         return None
 
     def prompt(self, row, note):
+        # timers is "" or " " + text("resume_timers.md", timers=...), since text() drops a file's leading space.
         if row["caller"]:
-            return text("resume_caller.md", note=note, report=self.path("report.md"))
-        return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""))
+            return text("resume_caller.md", note=note, report=self.path("report.md"), timers="")
+        return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""), timers="")
 
     def resume(self, row, note):
         """The chat's result. It never raises, so one chat's failure leaves the next chat's resume to run."""
