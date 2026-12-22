@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: ready_when_nothing_is_lost
+tags: [restart]
+context:
+  scaffold_script: scaffold.sh
