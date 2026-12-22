@@ -1,0 +1,1 @@
+- Never add a block, guard or limit the user did not order. It blocks their own work and your autonomy. If you think one would help, ask in the question dialog first, and say why. Put this rule in every agent brief.

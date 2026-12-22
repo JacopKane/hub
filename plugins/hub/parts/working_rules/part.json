@@ -368,6 +368,14 @@
           "does": "Keeps each change small, and shows bigger ones first."
         },
         {
+          "id": "no_unordered_limits",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_no_unordered_limits.md",
+          "cost": "start text",
+          "does": "Adds no block, guard or limit the user did not order, and asks first with its reason when one would help."
+        },
+        {
           "id": "do_local_steps",
           "kind": "instruction",
           "default": "on",
