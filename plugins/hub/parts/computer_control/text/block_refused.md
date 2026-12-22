@@ -1,0 +1,12 @@
+permission_buttons=The row or menu item says "{word}", and the user blocks permission and trust buttons (computer_control.blocks.permission_buttons).
+permission_prompts=The user blocks the system's permission prompts (computer_control.blocks.permission_buttons).
+payment_buttons=The row or menu item says "{word}", and the user blocks payment buttons (computer_control.blocks.payment_buttons).
+send_buttons=The row or menu item says "{word}", and the user blocks send buttons (computer_control.blocks.send_buttons).
+settings_ways=The row or menu item says "{word}", and the user blocks ways into System Settings (computer_control.blocks.settings_ways).
+mac_session=The row or menu item says "{word}", and the user blocks steps that can restart, shut down, log out, lock or sleep the Mac (computer_control.blocks.mac_session).
+apple_menu=The user blocks the Apple menu, which can restart, shut down, log out, lock or sleep the Mac (computer_control.blocks.mac_session).
+password_fields=The user blocks typing into password fields, and this step may type into one (computer_control.blocks.password_fields).
+shortcuts=The user blocks key steps that can run a menu shortcut or reach the whole Mac (computer_control.blocks.shortcuts).
+web_links=The user blocks opening links other than files, such as web links (computer_control.blocks.web_links).
+force_quit=The user blocks force-quitting an app the computer tools did not open, which loses its unsaved work (computer_control.blocks.force_quit).
+words=The row or menu item says "{word}", one of the words the user blocks (computer_control.blocks.words).

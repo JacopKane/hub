@@ -10,7 +10,7 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach only the apps on the 
 ## Do a task in an app
 
 1. Read the window with `get_window_state`.
-2. Act on its rows by `element_token`, never by a position on the screen.
+2. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's rules.
 3. Read it again to check the result.
 
 ## When a step is refused

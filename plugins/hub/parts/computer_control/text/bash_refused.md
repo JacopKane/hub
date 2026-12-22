@@ -1,0 +1,1 @@
+hub refused this command, since the user blocks cua-driver outside the computer tools (computer_control.blocks.driver_in_bash). Use the computer tools (mcp__plugin_hub_computer__*), which keep cua-driver to the user's app list and blocks. Do not try it another way, such as with Python, osascript or a copy of the binary. If the tools are missing or refuse a step, tell the user.

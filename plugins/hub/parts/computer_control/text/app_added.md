@@ -1,0 +1,1 @@
+Added {name} ({bundle_id}) to the computer apps. A chat's computer tools reach it at their next call. The list's log and hub's history keep who added it and when. To take it back, run computer remove "{name}" or undo the change.
