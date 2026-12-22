@@ -237,12 +237,13 @@ def wrapped(text, indent):
     return [*lines, line]
 
 
-def steps_to_draw(ledgers):
+def steps_to_draw(ledgers, ended=frozenset()):
     """{(session, name): (row, the open rows it waits for)} for each row that waits or needs a look, each yes that
-    came back, and the rows they wait for."""
+    came back, and the rows they wait for. The steps of the chats in ended are left out, so a step that waits on one
+    of them names it in its own lines instead."""
     rows = {}
     for session, task in rows_of(ledgers):
-        if board.is_open(task):
+        if board.is_open(task) and session not in ended:
             rows.setdefault((session, task["text"]), task)
 
     def waits_on(task):
@@ -294,15 +295,13 @@ def chat_labels(names):
                                            for other in names) else short[session] for session in names}
 
 
-def mark_word(task, ended, at):
+def mark_word(task, at):
     """The legend's word for a step's mark, or None for a step that has no mark because it waits."""
     mark = task.get("waits", {})
     if mark.get("why") and mark["state"] != "free":
         return "check"
     if task["state"] == "needs_you":
         return None if needs_you.put_off(task, at) else "your_turn"
-    if ended:
-        return "check"
     return None if mark.get("state") == "waits" else "running" if task["state"] == "working" else "can_start"
 
 
@@ -339,9 +338,21 @@ def after_lines(nears, steps, labels):
     return [text for near in nears for text in line(near)]
 
 
+def ended_lines(task, ended):
+    """One line for each open row of an ended chat that the step still waits for, since that row is not drawn.
+    ended is {session: the chat's short name}."""
+    mark = task.get("waits", {})
+    links = mark.get("left", []) if mark.get("state") != "free" else []
+    said = words()
+    return [line for link in links if link["session"] in ended
+            for line in wrapped(said["after"].format(step=ended[link["session"]] + ": " + safe_text(link["text"]))
+                                + ", " + said["chat_ended"], "  ")]
+
+
 def detail_lines(key, steps, labels, ended, at, named, also):
-    """The lines under a step's name: why it needs a look, the steps in named that it waits for, and its other waits.
-    also says that the drawing already shows a wait for it."""
+    """The lines under a step's name: why it needs a look, the steps in named that it waits for, the rows of ended
+    chats it waits for, and its other waits. also says that the drawing already shows a wait for it. ended is
+    {session: the chat's short name} of the chats that ended."""
     task = steps[key][0]
     mark = task.get("waits", {})
     outside = task.get("after", {}).get("outside") if mark.get("state") in ("waits", "look") else None
@@ -353,8 +364,8 @@ def detail_lines(key, steps, labels, ended, at, named, also):
     put_off = [words()["waits_for"].format(wait=board.time.strftime("%Y-%m-%d %H:%M", board.time.localtime(task["until"])))] \
         if needs_you.is_time(task.get("until")) and task["until"] > at else []
     return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ")],
-            *(["  " + words()["chat_ended"]] if key[0] in ended else []),
             *after_lines(named, steps, labels),
+            *ended_lines(task, ended),
             *[line for text in wait + put_off for line in wrapped(text, "  ")]]
 
 
@@ -383,18 +394,24 @@ def within(groups, limit):
     return kept, 0
 
 
+def ended_chats(ledgers):
+    """The sessions with open rows whose chats ended."""
+    return board.chats_ended({session for session, task in rows_of(ledgers) if board.is_open(task)})
+
+
 def drawing(ledgers, at, every=False):
     """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
     else at most STEP_LINES lines of them."""
-    steps = steps_to_draw(ledgers)
+    ended = ended_chats(ledgers)
+    steps = steps_to_draw(ledgers, ended)
     if not steps:
         return ""
     sessions = {session for session, _ in steps}
-    ended = board.chats_ended(sessions)
-    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions | ended})
     labels = {key: f"{words()['you'] if task['state'] == 'needs_you' else names[key[0]]}: {safe_text(key[1])}"
               for key, (task, _) in steps.items()}
-    marks = {key: mark_word(task, key[0] in ended, at) for key, (task, _) in steps.items()}
+    ended = {session: names[session] for session in ended}
+    marks = {key: mark_word(task, at) for key, (task, _) in steps.items()}
     alerts = {key for key, mark in marks.items() if mark in ("your_turn", "check")}
     runs = linked_groups(groups_of(steps, all_before(steps), alerts), steps)
 
@@ -412,3 +429,156 @@ def drawing(ledgers, at, every=False):
     shown = {marks[key] for _, key in drawn} | ({"then"} if any(place for place, _ in drawn) else set())
     legend = ["  ".join(words()[name] for name in names if name in shown) for names in LEGEND_LINES]
     return "\n\n".join("\n".join(lines) for lines in [*blocks, [line for line in legend if line]] if lines)
+
+
+# the news: what changed on the roadmap since the coordinator last showed it
+
+NEWS_ORDER = ("your_turn", "can_start", "running", "done", "dropped", "waits")
+NEWS_LINES = 4  # more changes than this show the first three and a count
+NO_STATE = ["", [], ""]
+
+
+def step_state(ledgers, key, at):
+    """[mark, left, outside] of one step: its mark word, done, dropped, waits or gone, the [session, name] of each
+    row it still waits for, and its wait outside the board, "" when it has none."""
+    session, text = key
+    task = newest(ledgers.get(session, (0, []))[1], text)
+    if task is None:
+        return ["gone", [], ""]
+    if not board.is_open(task):
+        return ["dropped" if task["state"] in ("dropped", "closed") else "done", [], ""]
+    mark = task.get("waits", {})
+    held = mark.get("state") != "free"
+    left = sorted([link["session"], link["text"]] for link in mark.get("left", [])) if mark and held else []
+    outside = (task.get("after", {}).get("outside") or {}).get("text", "") \
+        if mark.get("state") in ("waits", "look") else ""
+    return [mark_word(task, at) or "waits", left, outside]
+
+
+def step_states(ledgers, keys, at):
+    """{(session, name): step_state} for each key."""
+    return {tuple(key): step_state(ledgers, tuple(key), at) for key in keys}
+
+
+def as_rows(states):
+    """The states as plain JSON rows [session, name, mark, left, outside], in a fixed order."""
+    return sorted([session, text, *state] for (session, text), state in states.items())
+
+
+def from_rows(value):
+    """The states of as_rows, or None when the value is not a list. A row that can not be read is left out."""
+    if not isinstance(value, list):
+        return None
+
+    def readable(row):
+        return isinstance(row, list) and len(row) == 5 and all(isinstance(part, str) for part in row[:3]) and \
+            isinstance(row[3], list) and isinstance(row[4], str) and \
+            all(isinstance(link, list) and len(link) == 2 and all(isinstance(part, str) for part in link)
+                for link in row[3])
+
+    return {(row[0], row[1]): [row[2], row[3], row[4]] for row in value if readable(row)}
+
+
+def changes(old, new):
+    """[(kind, key, wait)] for each step whose mark moved to one the user cares about, each new wait for a row,
+    and each new wait outside the board. wait is a (session, name) link, the outside text, or None."""
+    def of(key, state):
+        mark, left, outside = state
+        before = old.get(key, NO_STATE)
+        moved = [(mark, key, None)] if mark in NEWS_ORDER[:-1] and mark != before[0] else []
+        links = [("waits", key, tuple(link)) for link in left if link not in before[1]]
+        return moved + links + ([("waits", key, outside)] if outside and outside != before[2] else [])
+
+    return [change for key, state in sorted(new.items()) for change in of(key, state)]
+
+
+def step_label(ledgers, key, names):
+    """"YOU: name" for a step that waits on the user, else the chat's short name and the step's name."""
+    task = newest(ledgers.get(key[0], (0, []))[1], key[1]) or {}
+    yours = "question" in task or task.get("state") == "needs_you"
+    return f"{words()['you'] if yours else names.get(key[0], key[0])}: {safe_text(key[1])}"
+
+
+def news_lines(ledgers, found):
+    """The lines that tell the changes, the user's turn first. Past NEWS_LINES, the first three and a count."""
+    sessions = {key[0] for _, key, wait in found} | {wait[0] for _, _, wait in found if isinstance(wait, tuple)}
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions})
+
+    def label_of(wait):
+        return step_label(ledgers, wait, names) if isinstance(wait, tuple) else safe_text(wait or "")
+
+    lines = [(NEWS_ORDER.index(kind), step_label(ledgers, key, names), label_of(wait), kind)
+             for kind, key, wait in found]
+    shown = [words()["news_" + kind].format(step=label, wait=wait) for _, label, wait, kind in sorted(lines)]
+    if len(shown) <= NEWS_LINES:
+        return shown
+    return shown[:NEWS_LINES - 1] + [words()["more_changes"].format(count=len(shown) - NEWS_LINES + 1),
+                                     words()["see_map"]]
+
+
+def applied(shown, before, after):
+    """shown with the steps a call changed set to their state after it, so the coordinator never hears of its own
+    change. A step that is gone after the call leaves shown."""
+    moved = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
+    kept = {key: state for key, state in shown.items() if key not in moved}
+    return {**kept, **{key: after[key] for key in moved if key in after}}
+
+
+def counts(found):
+    """{"ended", "started", "got_free", "got_waits"}: how many steps ended, started, got free and got a new wait."""
+    kinds = [kind for kind, _, _ in found]
+    return {"ended": kinds.count("done") + kinds.count("dropped"), "started": kinds.count("running"),
+            "got_free": kinds.count("can_start") + kinds.count("your_turn"),
+            "got_waits": len({key for kind, key, _ in found if kind == "waits"})}
+
+
+def count_line(found):
+    """One line that counts the changes while the user was away, "" when none counts. A part with no step is left
+    out, and only the first part names the steps, in the singular for one."""
+    numbers = [(kind, number) for kind, number in counts(found).items() if number]
+    if not numbers:
+        return ""
+    said = words()
+
+    def part(place, kind, number):
+        form = "count_more" if place else "count_one" if number == 1 else "count_many"
+        return said[form].format(count=number, did=said[kind])
+
+    parts = [part(place, kind, number) for place, (kind, number) in enumerate(numbers)]
+    listed = ", ".join(parts[:-1]) + f" {said['list_and']} {parts[-1]}" if len(parts) > 1 else parts[0]
+    return f"{said['away_count'].format(parts=listed)} {said['see_map']}"
+
+
+# the checks: the steps marked ? and what to check about each
+
+def check_steps(ledgers, ended, at):
+    """[[session, name, reasons], ...] of each drawn step marked ?, with its reasons in words about the user."""
+    return [[key[0], key[1], reasons_text(task, False)]
+            for key, (task, _) in sorted(steps_to_draw(ledgers, ended).items()) if mark_word(task, at) == "check"]
+
+
+def check_line(ledgers, found):
+    """The steps of check_steps as "CHAT: name (reasons)", one after the other."""
+    names = chat_labels({session: safe_text(board.chat_name(session)) for session, _, _ in found})
+    return "; ".join(f"{step_label(ledgers, (session, text), names)} ({reasons})" for session, text, reasons in found)
+
+
+# the cleanup: an ended chat's steps on the roadmap
+
+def chat_steps(ledgers):
+    """{session: [name, ...]} of each chat's roadmap steps, the open rows the drawing shows, with later rows left out,
+    since they wait for a time and not for the chat."""
+    found = {}
+    for (session, text), (task, _) in sorted(steps_to_draw(ledgers).items()):
+        if task["state"] != "later":
+            found.setdefault(session, []).append(text)
+    return found
+
+
+def waiting_on(ledgers, session):
+    """The labels of the steps of other chats that wait on one of the chat's rows."""
+    steps = steps_to_draw(ledgers)
+    keys = [key for key, (_, nears) in sorted(steps.items())
+            if key[0] != session and any(near[0] == session for near in nears)]
+    names = chat_labels({other: safe_text(board.chat_name(other)) for other, _ in keys})
+    return [step_label(ledgers, key, names) for key in keys]

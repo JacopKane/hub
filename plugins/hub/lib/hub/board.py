@@ -948,10 +948,12 @@ def ended_chats(cards, at, here, marked):
     titles = found_titles()
     known = len(titles)
     found = []
+    asked = cleanup_asked(at)
     for session, data in ledgers:
         if session in on_board:
             continue
-        tasks = ordered(marked[session][1])
+        tasks = [dict(task, cleanup=True) if task["text"] in asked.get(session, ()) and is_open(task) else task
+                 for task in ordered(marked[session][1])]
         shown = [task for task in tasks if not ended_long_ago(task, at)]
         if shown:
             found.append({"session": session, "name": ended_name(session, data, titles), "machine": here,
@@ -959,6 +961,16 @@ def ended_chats(cards, at, here, marked):
     if len(titles) > known:
         keep_titles(titles, {safe(session) for session, _ in ledgers})
     return sorted(found, key=lambda chat: (chat["name"].lower(), chat["session"]))
+
+
+def cleanup_asked(at):
+    """{session: {row, ...}} of the ended chats' roadmap steps that the coordinator's cleanup asked the user about
+    and that wait for their next question, from the roadmap part's state file."""
+    last = read(files.state_path("coordinator_roadmap.json"))
+    cleanup = last.get("cleanup") if isinstance(last, dict) and isinstance(last.get("cleanup"), dict) else {}
+    return {session: {row for row in entry["rows"] if isinstance(row, str)} for session, entry in cleanup.items()
+            if isinstance(entry, dict) and isinstance(entry.get("until"), (int, float)) and entry["until"] > at
+            and isinstance(entry.get("rows"), list)}
 
 
 def ended_long_ago(task, at):
