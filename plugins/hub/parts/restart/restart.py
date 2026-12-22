@@ -261,6 +261,9 @@ NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be r
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 TAB_GONE = "nothing was typed because its tab is gone"
+UNREAD_TAB = "nothing was typed because the programs in its tab could not be read"
+TAB_MOVED = "nothing was typed because its tab changed since the plan, or it could not be found again"
+NO_CTRL_C = "nothing was typed because the Ctrl-C did not reach its tab"
 TAB_NOT_FOUND = "its tab could not be found at the last look"  # a failed lookup too, so it is looked for again
 NO_ANSWER = ("its tab did not answer when the resume line was typed, so the line may not have reached it. Check that "
              "it is not running first")
@@ -324,6 +327,11 @@ LIMIT_WORD = re.compile(r"(?:^|-)(?:no|not|deny|denied|disallow\w*|disable\w*|bl
                         r"isolat\w*|lock\w*|require\w*|allow\w*|managed|permission\w*)(?=-|$)", re.I)
 TYPED_MOST = 8000  # a longer line of flags may not fit in one tmux command
 SHELLS = sessions.SHELLS | {"tcsh", "csh"}
+# Shells that read a typed line in raw mode with their own line editor, so a long resume line reaches them whole.
+# A shell without one, such as dash or Debian's sh, reads through the terminal's own line buffer, which cuts a line
+# past MAX_CANON: 1,024 bytes on macOS (measured with dash) and 4,096 on Linux.
+LINE_EDITORS = {"bash", "zsh", "fish", "sh"}
+CUT_LINE = 1000 if sys.platform == "darwin" else 4000  # the longest resume line typed into such a shell
 COMMAND_OPTION = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, also joined with other options, as in -lc or -euxc
 # A shell option that takes the next word as its value, such as -o pipefail or --rcfile x
 VALUE_OPTION = r"(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file)"
@@ -821,17 +829,60 @@ def is_shell(info):
     return os.path.basename(info["name"]).lstrip("-") in SHELLS
 
 
+def shell_target(words):
+    """What a shell's command line gives it to run in place of its prompt: ("command", option) for -c, ("script",
+    word) for the first word that is not an option, or None for a shell that waits at its prompt."""
+    rest = iter(words[1:])
+    for word in rest:
+        if COMMAND_OPTION.fullmatch(word):
+            return ("command", word)
+        if word == "--":
+            script = next(rest, None)
+            return ("script", script) if script else None
+        if re.fullmatch(VALUE_OPTION, word):
+            next(rest, None)
+        elif not word.startswith(("-", "+")):
+            return ("script", word)
+    return None
+
+
 def runs_one_command(info):
     """Whether a shell was started with -c for one command that leaves no shell behind when it ends."""
-    words = iter(info["args"][1:])
-    for word in words:
-        if COMMAND_OPTION.fullmatch(word):
-            return not ENDS_IN_SHELL.search(" ".join(info["args"]))
-        if re.fullmatch(VALUE_OPTION, word):
-            next(words, None)
-        elif not word.startswith(("-", "+")):
-            break
-    return False
+    target = shell_target(info["args"])
+    return bool(target) and target[0] == "command" and not ENDS_IN_SHELL.search(" ".join(info["args"]))
+
+
+def shell_name(words):
+    return os.path.basename(words[0]).lstrip("-")
+
+
+def at_prompt(words):
+    """Whether a command line is a shell waiting at its prompt, not one that runs a script or a -c command."""
+    return shell_name(words) in SHELLS and not shell_target(words)
+
+
+def program_name(words):
+    """The name a report gives a program in front: the script a shell runs, else the program itself."""
+    target = shell_target(words) if shell_name(words) in SHELLS else None
+    if target and target[0] == "script":
+        return os.path.basename(target[1])
+    return shell_name(words) if target else os.path.basename(words[0])
+
+
+def another_program(words):
+    """The reason nothing was typed into a tab where the program with this command line runs."""
+    return f"nothing was typed because another program runs in its tab ({program_name(words)})"
+
+
+def line_editor(words):
+    """Whether a shell at its prompt reads a typed line with its own line editor. sh counts by what it really is,
+    so a sh that is dash, as on Debian, has none."""
+    name = shell_name(words)
+    if name == "sh":
+        path = words[0].lstrip("-")
+        path = path if os.path.isabs(path) else shutil.which("sh")
+        name = os.path.basename(os.path.realpath(path)) if path else name
+    return name in LINE_EDITORS
 
 
 def started_from_shell(pid):
@@ -1322,15 +1373,28 @@ def runs_claude(words):
     return any(os.path.basename(word) == "claude" for word in words[:2])
 
 
-def program_in_front(row):
-    """The command line of a program other than a shell in front in the chat's tab, or None.
+def front_of_tab(row):
+    """The command lines in front in the chat's tab, the chat left out, or None when they could not be read.
 
     Only the tab's foreground process group counts. login, and jobs left in
     the background such as MCP servers that outlived the chat, are always
-    on the tty and do not mean the user runs something there.
+    on the tty and do not mean the user runs something there. A tab that is
+    open always has its shell there, so an empty listing means ps failed.
+    A shell that only waits for a program it started is left out, since that
+    program is the one in front. A program that dash starts for a -c command
+    stays in dash's process group, so dash is in front too. The waiting shell
+    stays listed when its program is a shell at its prompt.
     """
-    return next((words for pid, words in terminal.processes_on(row.get("tty"), foreground=True)
-                 if pid != row["pid"] and os.path.basename(words[0]).lstrip("-") not in SHELLS), None)
+    listed = terminal.processes_on(row.get("tty"), foreground=True, parents=True)
+    waiting = {parent for _pid, parent, words in listed if not at_prompt(words)}
+    return [words for pid, _parent, words in listed
+            if pid != row["pid"] and not (pid in waiting and shell_name(words) in SHELLS)] if listed else None
+
+
+def program_in_front(row):
+    """The command line of a program in front in the chat's tab other than a shell at its prompt, or None.
+    A shell that runs a script, such as one waiting for an answer, counts as a program."""
+    return next((words for words in front_of_tab(row) or [] if not at_prompt(words)), None)
 
 
 def shell_job_in_tab(row):
@@ -2057,7 +2121,7 @@ class Run:
             busy = program_in_front(row)
         closed_itself = "its tab closed with it, or could not be found again"  # no answer looks like a closed tab
         if busy:
-            note = f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
+            note = f"its tab was left open, because {program_name(busy)} runs in front in it"
         elif job := lasting_shell_job(row):
             note = ("its tab was left open, because a job started from its shell still runs there "
                     f"({os.path.basename(job[0])})")
@@ -2352,7 +2416,7 @@ class Run:
     def type_resume(self, row, command):
         """Type the resume command into the chat's own tab, once it is idle. Returns True when it was typed,
         NO_ANSWER when the write failed in a tab that may still be there, else the reason nothing was typed:
-        another chat or program holds the tab, or the tab is gone."""
+        another chat or program holds the tab, the tab is gone, or the Ctrl-C before the line did not get through."""
         if row.get("tab_gone"):
             return TAB_GONE
         self.wait_idle(row)
@@ -2361,21 +2425,61 @@ class Run:
             return TAB_GONE
         if other:
             return f"nothing was typed because another chat runs in its tab ({other.get('title') or other['session'][:8]})"
-        # The user may have started an editor or ssh there while the chat was down, and it would take the line.
-        # A short command of the shell's own prompt ends within the wait.
-        end = time.time() + CLOSE_WAIT
-        while (program := program_in_front(row)) and time.time() < end:
-            time.sleep(min(0.2, POLL))
+        # The tab is looked up first, since that can take seconds in iTerm, and a program started meanwhile must
+        # still be seen by the looks below. A closed tab is not found again either, and it is TAB_GONE, so the caller
+        # can still come back in the background.
+        if self.where_now(row) != row["location"]:
+            return TAB_GONE if self.tab_closed(row) else TAB_MOVED
+        # The user may have started an editor, ssh or a script that waits for an answer there while the chat was
+        # down, and it would take the line, or the Ctrl-C below. A short command of the shell's own prompt ends
+        # within the wait, so only the shell must be in front for a whole second, or half of a shorter CLOSE_WAIT.
+        found = self.quiet_prompt(row)
+        if found is None:
+            return TAB_GONE if self.tab_closed(row) else UNREAD_TAB
+        program, shell = found
         if program:
-            if self.tab_closed(row):
-                return TAB_GONE
-            return f"nothing was typed because another program runs in its tab ({os.path.basename(program[0])})"
-        # Text left at the prompt would become part of the command. After a failed write it can be the line itself.
-        if not terminal.press(row["location"], "clear-line") and row.get("line_unsure"):
-            return NO_ANSWER
+            return TAB_GONE if self.tab_closed(row) else another_program(program)
+        if not (shell and line_editor(shell)) and len(command.encode()) > CUT_LINE:
+            return ("nothing was typed because its resume line is too long for the shell in its tab "
+                    f"({shell_name(shell) if shell else 'unknown'})")
+        # One last look right before the Ctrl-C, so a program started after the quiet second gets no key either.
+        front = front_of_tab(row)
+        program = next((words for words in front or [] if not at_prompt(words)), None)
+        if (front is None or program) and self.tab_closed(row):
+            return TAB_GONE
+        if front is None:
+            return UNREAD_TAB
+        if program:
+            return another_program(program)
+        # Text typed between the stop and the resume would become part of the command, and a line that ends in a
+        # backslash or an open quote would join it. Ctrl-C drops all of it. After a failed write it can be the line
+        # itself. When the Ctrl-C does not get through, the line is not typed, since it would join that text.
+        if not terminal.press(row["location"], "interrupt"):
+            if row.get("line_unsure"):
+                return NO_ANSWER
+            return TAB_GONE if self.tab_closed(row) else NO_CTRL_C
         if not terminal.type_into(row["location"], command):
             return TAB_GONE if self.tab_closed(row) else NO_ANSWER
         return True
+
+    @staticmethod
+    def quiet_prompt(row):
+        """(program, shell) once only a shell at its prompt was in front for the quiet time, or at the end of
+        CLOSE_WAIT. program is the last other one seen when the tab never got quiet, shell the shell's command line.
+        None when the programs in the tab could not be read. An empty listing is read again within CLOSE_WAIT, and
+        the quiet second starts over after it, since nothing shows what ran in the tab then."""
+        quiet_time, end = min(1, CLOSE_WAIT / 2), time.time() + CLOSE_WAIT
+        program, shell, quiet = None, None, None
+        while True:
+            front, now = front_of_tab(row), time.time()
+            seen = next((words for words in front or [] if not at_prompt(words)), None)
+            shell = next((words for words in front or [] if at_prompt(words)), shell)
+            program, quiet = (seen or program, None) if seen or front is None else (program, quiet or now)
+            if quiet and now - quiet >= quiet_time:
+                return None, shell
+            if now >= end:
+                return (program, shell) if program else None
+            time.sleep(min(0.2, POLL))
 
     def wait_resumed(self, row, seconds):
         """Wait up to seconds for a new process of the chat to appear. Returns the result string when it came
@@ -2435,7 +2539,7 @@ class Run:
         if other_chat_in_tab(row):
             return "its tab was left open, because a chat may still be coming up in it"
         if busy := program_in_front(row):
-            return f"its tab was left open, because {os.path.basename(busy[0])} runs in front in it"
+            return f"its tab was left open, because {program_name(busy)} runs in front in it"
         return None
 
     def rename(self, row):
@@ -2641,7 +2745,7 @@ class Run:
             if busy and self.tab_closed(row):
                 row["tab_gone"], busy = True, None  # so nothing is typed, and it comes back in the background
             if busy:
-                log(f"{name}: exited by hand, not typed, {os.path.basename(busy[0])} runs in its tab. "
+                log(f"{name}: exited by hand, not typed, {program_name(busy)} runs in its tab. "
                     f"Resume by hand: {self.by_hand(row)}")
                 self.results[name] = ("NOT RESUMED, it exited by hand and something else runs in its tab, "
                                       f"so nothing was typed. Resume it by hand: {self.by_hand(row)}")

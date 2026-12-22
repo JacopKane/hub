@@ -226,7 +226,7 @@ def _iterm(session, action):
 
 
 KEYS = {"enter": ("Enter", 13), "esc": ("Escape", 27), "backspace": ("BSpace", 127),
-        "clear-line": ("C-u", 21)}
+        "clear-line": ("C-u", 21), "interrupt": ("C-c", 3)}
 
 
 def _leave_tmux_mode(server, pane):
