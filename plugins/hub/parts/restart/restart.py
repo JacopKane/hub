@@ -101,7 +101,16 @@ and a restart never closes one. A chat that began in the background can
 leave a dead background row in the chat listing. When the chat exited on the
 run's own stop, the shutdown takes that row out with `claude rm`. That also
 deletes the chat's job folder and worktree, so the row stays when either
-could hold work, and the report says why.
+could hold work, and the report says why. When one of a chat's rows has to
+stay, every row of it stays. Before the removal, the options
+Claude Code saved for the chat are kept in restart/kept-options/<session>.json
+in the state folder, which only the user can read, so chats resume brings the
+chat back with its tool limits. A row that saved no options adds no limit, so
+the copy holds what the chat's other rows saved. When that copy can not be
+written, or two of the chat's rows saved different options, the rows stay. A
+copy is deleted when chats resume brings the chat back. Copies older than the
+days a closed chat counts (coordinator.resume_first.days) are deleted when hub
+writes a copy or chats resume brings a chat back.
 
 The calling chat is checked each time one of its turns ends. While the run
 waits for it, restart/pending/<session>.json in the state folder asks hub's
@@ -214,6 +223,7 @@ def load_release_watch():
 
 ANSWERS = restart_answers.FOLDER
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
+KEPT_OPTIONS = os.path.join(FOLDER, "kept-options")  # the options saved for each chat whose entry a shutdown removed
 
 
 def timing(name, default):
@@ -562,6 +572,51 @@ def remove(path):
         pass
 
 
+def kept_path(session):
+    return files.state_path(os.path.join(KEPT_OPTIONS, sessions.SAFE_ID.sub("", str(session)) + ".json"))
+
+
+def keep_options(session, state):
+    """Keep the options Claude Code saved for the chat in state.json, for chats resume, in a file only the user can
+    read, since a value can hold a key. Raises OSError when the copy can not be written."""
+    path = kept_path(session)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    prune_kept_options()
+    remove(path)  # a link there would take the copy elsewhere, and an older file would give it its own mode
+    files.write_json(path, {"respawnFlags": state.get("respawnFlags")} if isinstance(state, dict) else state)
+    os.chmod(path, 0o600)
+
+
+def kept_flags(session):
+    """What split_flags says about the options kept for the chat, or None when hub kept none."""
+    path = kept_path(session)
+    return flags_saved_in(path) if os.path.lexists(path) else None
+
+
+def drop_kept_options(session):
+    """Delete the chat's copy once it is back, and every copy older than the days a closed chat counts."""
+    remove(kept_path(session))
+    prune_kept_options()
+
+
+def prune_kept_options():
+    """Delete every copy older than the days chats find offers a closed chat (coordinator.resume_first.days)."""
+    folder = files.state_path(KEPT_OPTIONS)
+    days = closed_chats.days_set(resolve.current(os.getcwd())["tools"]["claude_code"]["flags"])
+    oldest = time.time() - days * 86400
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if os.lstat(path).st_mtime < oldest:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
 def mark_pending(session, started):
     """Ask the Stop hook check to mark this chat's turn ends, after clearing marks no live run uses."""
     folder = files.state_path(PENDING)
@@ -648,8 +703,13 @@ def saved_flags(background_id):
     """What split_flags says about the options Claude Code saved for this background chat.
 
     When they are missing or can not be read, the unknown flags are None, since a limit may be among them."""
+    return flags_saved_in(os.path.join(links.claude_dir(), "jobs", background_id, "state.json"))
+
+
+def flags_saved_in(path):
+    """saved_flags for the state.json at path, or a copy of its options that keep_options wrote."""
     try:
-        state = files.read_json(os.path.join(links.claude_dir(), "jobs", background_id, "state.json"))
+        state = files.read_json(path)
     except (OSError, ValueError):
         return [], None
     saved = state.get("respawnFlags") or [] if isinstance(state, dict) else None
@@ -2043,6 +2103,7 @@ class Run:
         again at any time. A row that is still listed after `claude rm` was not removed, whatever it printed.
         """
         refusals = {}  # entry id: why Claude Code kept it, when it said so
+        kept = None  # the saved options this removal kept, from an entry it may have removed since
         while True:
             listed = self.rows_listed(row)
             entries = [entry for entry in listed if entry.get("kind") == "background"]
@@ -2055,7 +2116,11 @@ class Run:
             for entry in entries:
                 if entry.get("id") in refusals:
                     return "Claude Code did not remove it" + refusals[entry["id"]]
-            why = self.entry_not_safe(row, entries[0])
+            # Every entry is checked before the first removal, so either all go or none does. The copy of the options
+            # alone can not bring the chat back, since resume wakes an entry that is left with its own options.
+            why = next(filter(None, (self.entry_not_safe(row, entry) for entry in entries)), None)
+            if not why:
+                why, kept = self.options_not_kept(row, entries, kept)
             if why:
                 return why
             code, output = call(["claude", "rm", entries[0]["id"]])
@@ -2091,6 +2156,39 @@ class Run:
         if names_worktree([row.get("cwd"), row.get("last_folder"), entry.get("cwd"), state]):
             return "it worked in a git worktree, which the removal could delete"
         return None
+
+    @staticmethod
+    def options_not_kept(row, entries, kept):
+        """(None once the options Claude Code saved for the chat's entries are kept, or when none saved any, else why
+        the entries stay, the options kept so far). `claude rm` deletes them with the job folder, and chats resume
+        brings the chat back with the copy. kept is what this removal kept before, from an entry the list may no
+        longer have, or None.
+
+        hub keeps one copy per chat. An entry that saved no options adds no limit, so the copy holds the options the
+        others saved. When two entries saved different options, every entry stays, since one copy would lose a
+        limit. When none saved any, an older copy is deleted, so resume does not bring back options the chat had
+        before."""
+        try:
+            saved = []
+            for entry in entries:
+                if not isinstance(entry.get("id"), str) or not ENTRY_ID.fullmatch(entry["id"]):
+                    return "the list gives no usable id for it", kept
+                state = files.read_text(os.path.join(links.claude_dir(), "jobs", entry["id"], "state.json"))
+                state = json.loads(state) if state is not None else None
+                options = state.get("respawnFlags") if isinstance(state, dict) else state
+                # A state.json that is not an object is kept as it is, so resume says the options can not be read.
+                saved += [(options, state)] if options or not isinstance(state, (dict, type(None))) else []
+            found = [options for options, _ in saved] + ([] if kept is None else [kept])
+            if any(options != found[0] for options in found):
+                return "its entries saved different options, and hub keeps one copy per chat", kept
+            if saved and kept is None:
+                keep_options(row["session"], saved[0][1])
+                return None, saved[0][0]
+            if not found:
+                remove(kept_path(row["session"]))
+        except (OSError, ValueError, RecursionError):
+            return "hub could not keep a copy of its saved options, which the removal would delete", kept
+        return None, kept
 
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT

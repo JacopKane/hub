@@ -36,6 +36,13 @@ QUOTES = "'\"`"
 NAME_FLAGS = ("-n", "--name")
 # Bringing back a chat is no fresh start, and a print run answers once and owns no topic.
 NOT_FRESH_FLAGS = ("--resume", "-r", "--continue", "-c", "-p", "--print")
+DAYS_FLAG = "coordinator.resume_first.days"
+
+
+def days_set(flags):
+    """How many days back a closed chat counts, from DAYS_FLAG in the resolved flags, else DAYS."""
+    days = (flags.get(DAYS_FLAG) or {}).get("value")
+    return days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else DAYS
 
 
 # reading transcripts
