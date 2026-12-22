@@ -1,0 +1,1 @@
+hub refused this undo. It would give {apps} back to the computer tools, and the user blocks adding apps without their own words (computer_control.blocks.app_words). An undo cannot carry those words. When the user asks for the app in their newest message, run computer add "<app>" --words "<their words>".

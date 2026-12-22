@@ -1,0 +1,1 @@
+The computer tools work only in these apps: {apps}. Read a window with get_window_state, then act on its rows by element_token. A refused step is refused on purpose, by the app list, a check that keeps the tools working, or a block the user turned on. Tell the user, and do not try it another way, such as with Bash, osascript or another app.
