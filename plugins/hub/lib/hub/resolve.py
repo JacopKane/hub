@@ -10,6 +10,8 @@ tracks, so neither may lower a privacy flag: its value is skipped when it is
 weaker than the scopes below it. A guarded
 list, such as the private words, adds up over every scope. A list whose items
 loosen a guard adds up too, but only over the user's own files.
+The flags in USER_ONLY are read from the user's file alone. Even an untracked
+local file sits inside the repo, where a chat or a download can write it.
 
 Apply also keeps seen.json. A part that starts on runs in every hub that
 updates, unless the user turned it off, and apply drops an open offer for
@@ -29,6 +31,8 @@ import time
 from . import conditions, files, history, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
+# Read only from the user's own file. A local file sits inside the repo, where a chat can write it, so it does not count.
+USER_ONLY = {"own_repos", "own_repos.repos"}
 RESOLVED = "resolved.json"
 LAST_CHANGE = "last_change"  # in resolved.json, the id of the last change that apply saw
 GATES_FAMILY = "gates"  # parts that check a call; they run after every other part
@@ -154,7 +158,7 @@ def resolve(tree, layer_list, profile, offers=()):
                 value, by, scope = default_value(node, profile, facts), "default", "shipped"
             for name, _path, data in layer_list:
                 stored = settings.entry(data, node.id)
-                if stored is None:
+                if stored is None or (node.id in USER_ONLY and name != "user"):
                     continue
                 if node.type == "list" and node.privacy == "loosens" and name in shared:
                     continue

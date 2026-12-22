@@ -2,6 +2,9 @@
 
 - A local settings file that git tracks. Such a file comes with every clone,
   so hub treats it like a project file, and it can not lower a privacy flag.
+- A value in a repo's file that hub skipped. It is either a flag hub reads only
+  from the user's own file, such as own repos, or one that loosens a privacy
+  flag from a file git shares with every clone.
 - Start text that needs more than eight slots. It names each instruction that
   did not fit.
 - A user's agent with the same name as one of hub's. hub keeps the user's
@@ -46,6 +49,7 @@ chat part runs that reaches chats through the terminal. Mail leaves its
 notices through hooks, so it alone does not name the terminal.
 """
 import builtins
+import contextlib
 import json
 import os
 import re
@@ -70,6 +74,8 @@ def warnings(cwd=None):
         found.append(f"git tracks {path}, so hub treats it like a project file and ignores any privacy "
                      f"flag it lowers. If the file is only yours, stop tracking it with "
                      f"git rm --cached {path}")
+    with contextlib.suppress(settings.SettingsError):  # a broken file has its own line where it is read
+        found.extend(skipped_values(cwd))
     left_out = slots.left_out("claude_code")
     if left_out:
         found.append(f"the start text in Claude Code needs more than {slots.COUNT} slots, so these "
@@ -96,6 +102,38 @@ def warnings(cwd=None):
         found.append(f"hub made {made.get('made', os.path.join(links.claude_dir(), 'agents'))}, so hub's "
                      f"agents show from the next new session.")
     return found
+
+
+def skipped_values(cwd=None):
+    """A line for each value in a repo's file that hub skipped: a flag read only from the user's own file, or a
+    loosening that a file git shares with every clone may not make."""
+    tree, layer_list = tree_module.load(files.PARTS_DIR), settings.layers(cwd)
+    lines = (skipped_line(tree, node, scope, path, settings.entry(data, node.id), layer_list[:index])
+             for index, (scope, path, data) in enumerate(layer_list) if scope != "user"
+             for node in tree.nodes.values())
+    return [line for line in lines if line]
+
+
+def skipped_line(tree, node, scope, path, stored, below):
+    """The doctor's line when hub skipped what one repo file sets for one flag, or None."""
+    if stored is None:
+        return None
+    if node.id in resolve.USER_ONLY:
+        return (f"{path} sets {node.id}, but hub reads {node.id} only from your own settings file, so it skipped "
+                f"that value.")
+    if node.privacy == "loosens" and settings.shared(scope, path) and loosens(tree, node, stored["value"], below):
+        return (f"{path} sets {node.id}, but git shares that file with every clone, and a shared file can not loosen "
+                f"a privacy flag, so hub skipped that value.")
+    return None
+
+
+def loosens(tree, node, value, below):
+    """Whether a value would loosen a privacy flag over what the files below it set."""
+    if node.type == "list":
+        return bool(value)
+    offers = {offer["id"] for offer in files.read_state("offers.json", {"offers": []})["offers"]}
+    before = resolve.resolve(tree, below, resolve.load_profile(), offers)["claude_code"]["flags"][node.id]["set"]
+    return resolve.lowers(node, value, before)
 
 
 def note_command(record, folder):

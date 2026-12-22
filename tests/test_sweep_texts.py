@@ -528,9 +528,9 @@ def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
         assert SWEEP_ROW.endswith("| on | \"turn off the sweep\" |")
     with and_("neither row has an em dash"):
         assert DASH not in SWEEPER_ROW + SWEEP_ROW
-    with and_("the README says the sweep on demand is still planned and the reply watch is on, and counts two "
-              "planned parts"):
-        assert "So is the on-demand sweep, where hub's own reader agents read your sources for you." in readme
+    with and_("the README says the sweep on demand is still planned and the reply watch is on, and counts one "
+              "planned part"):
+        assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in readme
         assert "The sweep's first part, the reply watch, is on." in readme
-        assert "So is sweeper, and with it the sweep on demand." in readme
-        assert "Core, 37 parts and two planned parts" in readme
+        assert "sweeper is planned, and with it the sweep on demand." in readme
+        assert "Core, 38 parts and one planned part" in readme

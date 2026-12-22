@@ -16,7 +16,7 @@ export const DAY9: HubScreen = /* json */ {
     "machine": "laptop",
     "use": "",
     "parts_on": 36,
-    "parts_total": 38,
+    "parts_total": 39,
     "start_text": 13493
   },
   "strip": [
@@ -540,7 +540,7 @@ export const DAY9: HubScreen = /* json */ {
     {
       "family": "rules",
       "parts_on": 6,
-      "parts_total": 7,
+      "parts_total": 8,
       "parts": [
         {
           "id": "hub_style",
@@ -590,6 +590,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "start text",
           "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "own_repos",
+          "name": "own_repos",
+          "depth": 0,
+          "does": "In the repos you name, a chat may push its own branches and open, mark ready and merge its own PRs without asking. No settings file inside a repo can turn it on or name a repo. A push to the default branch, a release and comments on other people's work still wait for your order.",
+          "value": "off",
+          "effective": "off",
+          "runs": false,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
           "stage": null,
           "children": []
         },
