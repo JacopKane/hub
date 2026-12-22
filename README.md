@@ -22,7 +22,7 @@ hub is early software for macOS and Linux, and an update can break things. The c
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, a learn skill, and a switch for every part except core.
-- Own repos are planned. So is the on-demand sweep, where hub's own reader agents read your sources for you. Its texts are in this repo, but you cannot turn it on yet. The sweep's first part, the reply watch, is on. A schedule job of yours reads where replies land, and hub tells you each new reply once.
+- The on-demand sweep is planned, where hub's own reader agents read your sources for you. Its texts are in this repo, but you cannot turn it on yet. The sweep's first part, the reply watch, is on. A schedule job of yours reads where replies land, and hub tells you each new reply once.
 
 ## What you get
 
@@ -112,7 +112,7 @@ Thirty-seven parts start on, and you turn off what you do not want. Among them a
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
-Only the hub style starts off, because it would replace the output style you picked in Claude Code. Two smaller switches start off too. One is the stricter check described above, which holds a question back. The other saves your replies as drafts on other platforms, which sends the text out of hub.
+The hub style starts off, because it would replace the output style you picked in Claude Code. Own repos starts off too, because it lets Claude push and merge its own PRs without asking you. Two smaller switches start off as well. One is the stricter check described above, which holds a question back. The other saves your replies as drafts on other platforms, which sends the text out of hub.
 
 On the first run, hub reads your setup on your own machine. Then a small Haiku agent picks at most three questions, and hub adds one about Remote Control. You get them in one dialog, and your answers can turn parts on or off. When your own rules name your field and experience, setup notes them so that questions fit you. An engineer reads which process holds the data and how it can fail. Anyone else reads plain words. Setup may also offer a part that is off, which stays off until you say yes. After that, the tuner can turn off a check whose warnings you keep going past, but no part that comes with hub uses this yet. It never turns a part on.
 
@@ -166,7 +166,7 @@ Tell Claude what to change in plain words.
 "check the hub setup"         check the setup
 ```
 
-Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. A repo can bring its own settings in `.hub/hub.json`. Inside that repo they win over yours, even for a part you turned off. They can not turn off the state files guard or the setup guard, or add exceptions to them. Your own settings for one repo go in `.hub/hub.local.json`, which wins over both. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. While no coordinator chat runs, the chat you type in can do it the same way. A background chat that is not the coordinator can not. This is a check and not a lock. Setup and the tuner never lower a protection or change a hub value you set yourself.
+Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. A repo can bring its own settings in `.hub/hub.json`. Inside that repo they win over yours, even for a part you turned off. They can not turn off the state files guard or the setup guard, or add exceptions to them. Nor can they turn on own repos or name a repo for it. Your own settings for one repo go in `.hub/hub.local.json`, which wins over both. Own repos is the exception. Only your own file turns it on or names a repo, so a local file can not turn it off for one repo either. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard, can turn it off or undo a change to it. While no coordinator chat runs, the chat you type in can do it the same way. A background chat that is not the coordinator can not. This is a check and not a lock. Setup and the tuner never lower a protection or change a hub value you set yourself. A chat adds a repo to own repos only when your own words ask for it, such as "add sam/garden to my own repos". That is a check and not a lock too, so a chat that writes your settings file itself gets past it.
 
 ## Known limits
 
@@ -174,6 +174,7 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 - hub supports one Claude Code settings folder. If you use `CLAUDE_CONFIG_DIR` for a second one, hub's agents and skills move to the folder whose chat ran last, and hub's settings stay in the first.
 - The status band and the `/hub` menu need a Claude Code that loads plugin mods, which are add-ons that can change its screen. Without them, plain words still switch parts and uninstall hub.
 - hub can restart an open chat only in iTerm2 or tmux. A background chat needs neither.
+- Own repos changes what Claude is told, not what Claude Code allows. Your own permission rules and hooks still stop a push or a merge.
 - In auto mode, no part may change a message or an agent call, because auto mode may then give no verdict. If one does, hub refuses the call and names the part to turn off.
 
 ## How hub compares
@@ -193,7 +194,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 37 parts and two planned parts, and how they start</summary>
+<summary>Core, 38 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -207,7 +208,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | working_rules | Start text with rules for shared links, questions, reading, writing and delivery. Its rule to save your replies as drafts on other platforms starts off, because that sends the text out of hub. Say "turn on save reply drafts" to use it | on | "turn off the working rules" |
 | main_chat_file | Adds a file of your own to the start text of each main chat, `~/.claude/main-chat.md` unless you set another path. Subagents never get it, so rules that only the main chat needs stay out of their context. While the default path holds no file, it adds nothing and the doctor stays quiet. Teammates in split panes are not tested | on | "turn off the main chat file" |
 | pr | Rules and a skill that tell Claude how to work on pull requests in any repo. It follows the repo's guide, puts texts first, keeps one feature per PR, tests before each push and uses a fixed body shape. It holds steps that notify people for your order, and by default from 22:00 to 07:00 until morning | on | "turn off the PR rules" |
-| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you list, without asking. A push to the default branch, a release and comments on other people's work still wait for your order | off | Planned |
+| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you name, without asking. No settings file inside a repo turns it on or names a repo. A push to the default branch, a release and comments on other people's work still wait for your order | off | "turn on own repos", then "add sam/garden to my own repos" |
 | setup_guard | For hub maintainers. Once you set its hub_repo option, it stops a commit or push that puts a new hook, script, agent, command or shared skill into your personal Claude config repo, unless the commit says why the change is personal. Without hub_repo it does nothing | on | "turn off the setup guard" |
 | scout | A small, cheap agent for one mechanical job (Haiku) | on | "turn off scout" |
 | researcher | A read-only agent for reading docs, pages and code (Sonnet, medium effort) | on | "turn off researcher" |
@@ -238,7 +239,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | key_store | Keeps your keys in the keychain on macOS or the keyring on Linux, and gives one to a command, so a chat sees only its name. You store a key in your own Terminal with `~/.local/state/claude-hub/store-key WEATHER_API_KEY`, and the prompt shows nothing. On a Mac, a chat can run that line with `--window` and `--for "what the key is for"`, which opens a window on the Mac's screen for the key. The chat then sees the name and the length. When no window can open, hub prints the line for your own Terminal. Nobody has tried this in a chat over SSH yet. The same line with `--replace` at the end puts a new key in its place, and a chat removes one when you say so, such as "remove the weather key". A command runs with it as `~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh`, and hub hides the key in what the command prints. It is not a lock. Any program that runs as you can read the keys, as with a `.env` file. A command that cuts the key up, breaks it over lines, changes or encodes it in another way, writes it to a file or sends it away can still show it. A deny rule of your own, such as one for `git push`, may miss that command behind with-key. On Linux it needs the `secret-tool` command, which is in the package libsecret-tools on Debian and Ubuntu and in libsecret on Fedora and Arch. It also needs a running keyring, and hub is tested with GNOME Keyring. Another one, such as KeePassXC, can look empty while it is locked, so unlock it before you store or remove a key. A server or a container often has none, and then hub stores nothing and says so. While you store no key, it only adds one skill to each chat's list. When you turn it off or uninstall hub, your keys stay in the keychain or keyring | on | "turn off the key store" |
 | computer_control | Lets a chat use a few Mac apps through the computer tools, without Claude Desktop. The list starts with Calculator and TextEdit. A chat adds an app when you ask for it in your own words, such as "add Seed Planner". Any chat may take an app off the list. Putting back the start list needs your words too when it gives back an app, such as "reset the computer apps". It needs [cua-driver](https://github.com/trycua/cua) 0.79.3 in /Applications. On a chat's first computer call, hub starts its own cua-driver, bounded to that list, on a private socket, with telemetry off. It stops the driver when the chat ends. A chat may not approve a permission or trust prompt, open System Settings by a menu item or button that names it, press a payment or send button, or type into a password field. hub blocks no app on its own. To keep an app out, add it to `~/.local/state/claude-hub/computer-never.json`, such as `{"apps": [{"name": "Mail", "bundle_id": "com.apple.mail"}]}`. While your app list also names it, the computer tools stay off. A refused step is not tried another way, and from the shell a chat may run only cua-driver's read-only commands, such as status. Without cua-driver, with another version, or on Linux, it adds no tools | on | "turn off computer control" |
 
-own_repos is planned. So is sweeper, and with it the sweep on demand. Their rows show what they will do, but you cannot turn them on yet.
+sweeper is planned, and with it the sweep on demand. Its row shows what it will do, but you cannot turn it on yet.
 
 Most parts have smaller switches inside them, such as an agent's model and effort. They switch the same way.
 

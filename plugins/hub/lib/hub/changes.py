@@ -27,6 +27,20 @@ class ChangeError(ValueError):
 ANY = object()
 CHANGED_SINCE = "{change} can not be undone, because {flag} changed since. It is {value} now. Set it again by name."
 REPO_FILE_WINS = "In this repo {flag} is still {value}, because {path} sets it, and that file wins over {under}."
+OWN_REPOS_LIST = "own_repos.repos"  # a chat adds a repo to it only with the user's words (parts/own_repos/handler.py)
+
+
+def own_repos_check(tree, old, value, place):
+    """Refuse a chat's change of the own repos list that adds a repo the user did not ask for."""
+    from . import user_words  # only this list needs the part's own check
+
+    def part_runs():
+        return resolved_files(tree, place)["claude_code"]["flags"]["own_repos"]["runs"]
+
+    reason = user_words.part_module("own_repos").refusal(old, value, part_runs)
+    if reason is not None:
+        raise ChangeError(reason)
+
 
 def settings_path(scope, repo):
     return files.user_settings_path() if scope == "user" else settings.scope_path(scope, repo=repo)
@@ -296,6 +310,8 @@ def set_flag(flag_id, value, by="user", scope="user", door=history.STEP_DOOR, cw
         if expected is not ANY and old != expected:
             raise ChangeError(CHANGED_SINCE.format(change=undoes or flag_id, flag=flag_id,
                                                    value=json.dumps(old, ensure_ascii=False)))
+        if flag_id == OWN_REPOS_LIST and by == "model":
+            own_repos_check(tree, old, value, place)
         if ordered and flag_id == self_update.PART:
             off_reason = self_update.off_before_order(stored is not None)
             if off_reason is not None:
