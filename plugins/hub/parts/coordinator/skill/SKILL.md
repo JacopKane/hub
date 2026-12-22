@@ -183,6 +183,9 @@ Tell each topic chat this when it starts work for you, and again after it restar
 
 - A job that should run in another chat at set times goes to `{{step}} schedule add --title '<title>' --target '<chat name>' --cron '<cron line>' --work '<the job>'`, never to CronCreate. Add `--deadline '<when>'` when it must not run late. It runs only after the user picks Add in the dialog this chat shows.
 - A job that should run more or less often depending on what it finds also goes to `{{step}} schedule add`, with `--every 4h --min 2h --max 24h` in place of `--cron`. Add `--hours 08:00-20:00` when it may run only in those hours. The user's Add approves that range, and a wider range needs a new Add.
+<!-- hub:section sweep.replies -->
+- While the sweep is on and the user asks to watch for replies, run `{{step}} sweep job <topics>` and propose the job it prints.
+<!-- hub:end -->
 - To let a job that already runs set its own pace, ask the chat it runs in to run `{{step}} schedule bounds <job> --every 8h --min 2h --max 24h`. Add `--hours 08:00-20:00` when it may run only in those hours. Only that chat may propose a range for its job. hub shows one dialog for every waiting range, so you ask the user nothing yourself, and a range changes nothing until the user picks Add.
 - The job's own chat picks each next gap when it marks the run done, with `--next` and `--why`. You never set it. To stop a topic's jobs after an outside event, its chat pauses each of them.
 - hub's mod checks the schedule every 30 seconds and sends each job to its chat itself, so you send nothing. It reopens a closed chat for its job and closes it again afterwards.

@@ -66,6 +66,8 @@ MARKERS = {"PreToolUse": "every_tool_parts", "PostToolUseFailure": "post_tool_us
            "SubagentStop": "subagent_stop_parts"}
 # The PostToolUse group for every tool no part names starts Python only for the parts that handle every tool.
 EVERY_TOOL_MARKERS = {"PostToolUse": "post_tool_use_every_parts"}
+# The part whose marker line pre_check.sh lets sleep while no chat with the coordinator's name may run.
+COORDINATOR = "coordinator"
 # The folders of PreToolUse and PostToolUse markers, one file per tool a running part names, and the mark
 # written after every marker. pre_check.sh trusts no marker while the mark is missing or older than
 # resolved.json. Older versions kept one PostToolUse marker for every named tool, which apply removes.
@@ -254,7 +256,10 @@ def mark_group_parts(data):
 
     For PreToolUse, and for the PostToolUse group for every other tool, only
     the parts that handle every tool count here, since the tools a part names
-    get their own markers, one file per tool. The done mark goes first and comes back
+    get their own markers, one file per tool. A handler that does nothing outside
+    the coordinator chat is left out while the coordinator's own handler is in
+    the same marker, since pre_check.sh starts Python for the coordinator
+    whenever such a chat may run. The done mark goes first and comes back
     last, after resolved.json, so pre_check.sh never trusts markers that an
     apply left half written.
     """
@@ -265,8 +270,10 @@ def mark_group_parts(data):
     wanted += [(event, name, True) for event, name in EVERY_TOOL_MARKERS.items()]
     for event, name, every_tool_only in wanted:
         path = files.state_path(name)
-        parts = [entry["part"] for entry in handlers.get(event, [])
-                 if not every_tool_only or not entry["tools"]]
+        entries = [entry for entry in handlers.get(event, []) if not every_tool_only or not entry["tools"]]
+        coordinator_wakes = any(entry["part"] == COORDINATOR for entry in entries)
+        parts = [entry["part"] for entry in entries
+                 if not (coordinator_wakes and entry.get("coordinator_chat") is True)]
         if parts:
             files.write_text(path, "".join(part + "\n" for part in parts))
         else:

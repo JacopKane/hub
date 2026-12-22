@@ -206,10 +206,10 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
         with open(os.path.join(shipped, "SKILL.md")) as handle:
             text = handle.read()
         assert text.startswith("---\nname: hub-coordinator\n")
-    with and_("each instruction flag has exactly one section, and no other section is there"):
+    with and_("each instruction flag has exactly one section, and the only other one is the reply watch's line"):
         found = [line[len("<!-- hub:section "):-len(" -->")] for line in text.splitlines()
                  if line.startswith("<!-- hub:section ")]
-        assert sorted(found) == sorted(instructions) and len(found) == 13
+        assert sorted(found) == sorted(instructions + ["sweep.replies"]) and len(found) == 14
         assert DASH not in text
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
