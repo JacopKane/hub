@@ -1,0 +1,12 @@
+refused=a step was refused
+signed_out=it was signed out
+wrong_account=another account was signed in
+check_by_hand=it asked for a check by hand
+not_reachable=the tool could not reach it
+no_tool=none of the job's tools can read it
+other=the job named no reason
+no_marker=nothing proved which folder was open
+no_rows=it showed no reply and no text that says it is empty
+rows_and_empty=it showed replies and also a text that says it is empty
+cut=the list was cut
+not_named=the record does not name it
