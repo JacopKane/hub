@@ -202,6 +202,42 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_the_rule_to_add_no_unordered_limit_loads_by_default_asks_first_with_its_reason_and_switches_off_alone(home):
+    flag = "working_rules.judgement.no_unordered_limits"
+    with given("working_rules is on, and the user never switched its judgement rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        judgement = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "judgement")
+        ids = [child["id"] for child in judgement["children"]]
+        assert "no_unordered_limits" in ids, "the rule sits under working_rules.judgement"
+        assert ids.index("no_unordered_limits") == ids.index("smallest_change") + 1, "it follows the smallest change"
+        rule = judgement["children"][ids.index("no_unordered_limits")]
+        assert rule["default"] == "on"
+        no_limits = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".judgement." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule under the judgement heading, with the other judgement rules"):
+        assert no_limits in before
+        assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(no_limits)
+        assert all(text in before for text in other_rules)
+    with and_("it forbids a block, guard or limit nobody ordered, and gives the reason"):
+        assert "block, guard or limit the user did not order" in no_limits
+        assert "their own work" in no_limits and "autonomy" in no_limits
+    with and_("a limit that seems useful goes to the user as a question with its reason, and agents get the rule"):
+        assert "question dialog first" in no_limits and "say why" in no_limits
+        assert "every agent brief" in no_limits
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("the rule is gone and every other judgement rule stays"):
+        assert no_limits not in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
     flag = "working_rules.writing.save_reply_drafts"
     with given("working_rules is on by default, and the user never switched its writing rules one by one"):
