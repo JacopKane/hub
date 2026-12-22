@@ -8,7 +8,23 @@
     "claude_code"
   ],
   "does": "A skill that turns a correction into one lasting rule in your own Claude folder. It asks first when that folder has a git remote.",
+  "handlers": {
+    "SessionStart": {
+      "tools": []
+    }
+  },
   "children": [
+    {
+      "id": "lessons",
+      "kind": "behavior",
+      "default": "on",
+      "needs": [
+        "coordinator"
+      ],
+      "text": "text/lessons_start_line.md",
+      "cost": "per use",
+      "does": "Keeps each rule the skill writes with its trigger and the user's words in the project ledger, and looks at it again when the same correction comes back, when you object to the rule, or after 60 days. The verdict is hurt, no effect or unclear. hub cannot prove that a rule helped, and it never changes a rule by itself. Off stops the start line and the skill's lesson step."
+    },
     {
       "id": "instructions",
       "kind": "group",

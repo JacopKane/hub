@@ -11,6 +11,9 @@ This skill makes a correction stick, so the user never has to say it twice. A co
 Read `references/batch.md` when several learnings are collected at once, for example from threads, past chats or a review.
 
 First look in your skill listing for another skill whose description says it turns corrections into lasting rules. Judge by the description, not by the name, and skip hub-learn itself. If one fits, call it with the Skill tool, give it the user's words, and follow it instead of the steps below.
+<!-- hub:section learn.lessons -->
+When that skill is done, still do step 8 below.
+<!-- hub:end -->
 
 ## Steps
 
@@ -51,6 +54,13 @@ First look in your skill listing for another skill whose description says it tur
    - Never soften or delete one of the user's rules to fit the new one. If two rules conflict, show both and ask which wins.
 
 7. **Apply it now.** Redo the thing the user corrected in the same turn (fix the link, run the check again, read the thread again). Tell running agents the new rule if it touches their work.
+<!-- hub:section learn.lessons -->
+
+8. **Record the lesson,** so hub can check later whether the rule worked. The ledger file is the project ledger, `ledger.md` in the folder of this chat's transcript.
+   - After you write the rule, record it with `{{step}} ledger learned <ledger file> '<your section>' <short-name> --file <path> --rule '<its first words>' --when '<when it applies>' --proof '<the user's words>'`.
+   - In step 4, also look in the ledger for a "Learned" line that names the rule's file and first words. When you find one, do not record it again and do not sharpen it yet. Add a line that starts with "Correction again <date> [<short-name>]" with `{{step}} ledger append`, in the section that holds the "Learned" line, because hub counts only the corrections in that section. If the user objects to the rule itself, start the line with "Correction against <date> [<short-name>]".
+   - When hub says the ledger has lessons to look at, run `{{step}} ledger lessons <ledger file>` and do what it says. Never change or remove a rule because of a verdict without the user's yes. Keep means record it again unchanged with `ledger learned` in the section its block names, which starts a new 60 days. Sharpen means change it by steps 4 to 6, then record it again in the section its block names. Remove means take the rule out of its file, then remove its lesson lines with `{{step}} ledger remove`.
+<!-- hub:end -->
 
 ## Report
 

@@ -355,7 +355,9 @@ def read_ledger(path):
     except OSError:
         return None
     lines = raw.decode("utf-8", "replace").splitlines()
-    return len(raw), [line[:LEDGER_HEAD] for line in lines]
+    from hub import lessons
+    live = lessons.ageless(lines)  # a lesson waits up to 60 days for its verdict, so its lines do not age
+    return len(raw), [line[:LEDGER_HEAD] for index, line in enumerate(lines) if index not in live]
 
 
 def size_of(path):

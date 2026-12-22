@@ -1,0 +1,1 @@
+Stored in the ledger, the path {file} would not read back as the same file, so nothing was written. Move the rule to a file whose path has no double quote, hidden character or run of spaces, then record the lesson.
