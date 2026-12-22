@@ -16,7 +16,10 @@ tests/fixtures/computer_control, and records each call in calls.jsonl. A call
 outside the manifest the daemon was started with is refused the way the real
 daemon refuses it. Like the real driver, it reads a window_id written as a
 string of ASCII digits as that number at any depth, but a pid only at the top
-level, and it refuses a window target whose pid is not a number.
+level, and it refuses a window target whose pid is not a number. It refuses
+an input call, such as a click, that names no pid or window_id at the top
+level as desktop-wide input, as the real daemon does under a manifest with
+display: false, even when the call has an element_token.
 
 The reads were taken with the default tree_format "markdown", so they hold the
 tree only. A read asked for with tree_format "both" or "elements", or with
@@ -55,6 +58,10 @@ FIXTURES = os.environ["FAKE_CUA_FIXTURES"]
 RECORDS = os.environ["FAKE_CUA_DIR"]
 CALCULATOR_PID, TEXTEDIT_PID = 49167, 59418
 PIDS = {"com.apple.calculator": CALCULATOR_PID, "com.apple.TextEdit": TEXTEDIT_PID}
+# The tools the real driver checks as desktop input (cua-driver-core authorization.rs, DESKTOP_INPUT_OPERATIONS).
+INPUTS = {"click", "double_click", "right_click", "drag", "scroll", "move_cursor", "mouse_button_down",
+          "mouse_button_up", "mouse_drag", "parallel_mouse_drag", "type_text", "press_key", "hotkey", "set_value",
+          "bring_to_front", "set_window_frame"}
 EXPIRED = {"content": [{"type": "text", "text": "Permission denied: authorization context expired"}],
            "isError": True, "structuredContent": {"code": "tool_invocation_failed", "exit_code": 1}}
 
@@ -135,6 +142,18 @@ def shaped_read(answer, arguments):
 def fixture(name):
     with open(os.path.join(FIXTURES, name + ".json")) as handle:
         return json.load(handle)
+
+
+def desktop_input_refused():
+    """The refusal of input that names no window by a top-level pid or window_id. hub's manifest has display: false,
+    and the driver builds the input resource from those two fields before it reads an element_token."""
+    answer = fixture("outside_manifest")
+    detail = "desktop-wide input is outside the capability manifest"
+    old = answer["structuredContent"]["refusal"]["message"].split(": ", 1)[1]
+    answer["content"][0]["text"] = answer["content"][0]["text"].replace(old, detail)
+    answer["structuredContent"]["refusal"]["message"] = answer["structuredContent"]["refusal"]["message"].replace(
+        old, detail)
+    return answer
 
 
 def manifest_sha(manifest):
@@ -251,6 +270,8 @@ class Windows:
             return fixture("launch_textedit")
         if pid is not None and pid not in allowed:
             return fixture("outside_manifest")
+        if name in INPUTS and pid is None and arguments.get("window_id") is None:
+            return desktop_input_refused()
         if name == "get_window_state":
             if pid == CALCULATOR_PID:
                 return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
