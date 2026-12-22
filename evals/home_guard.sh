@@ -28,6 +28,11 @@ config_beside_home="$(dirname "$HOME")/config"
 if [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ -d "$config_beside_home" ]; then
   export CLAUDE_CONFIG_DIR="$config_beside_home"
 fi
+# After the scaffold, claude plugin eval writes its own settings.json into the config folder and fails if
+# one is already there. On a new home, hub's remote_control part writes that file, and DO_NOT_TRACK keeps
+# it off. The variable does not reach the run's chat. But after a scaffold changes a part, such as with
+# hub_switch.py on, apply also saves remote_control as off.
+export DO_NOT_TRACK=1
 for name in CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME; do
   value="$(printenv "$name" || true)"
   if [ -n "$value" ]; then

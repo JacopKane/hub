@@ -395,7 +395,8 @@ def answers_hold(home, name, minutes):
     """The chat's own hold answer, as restart stores it."""
     os.makedirs(os.path.dirname(answer_file(home, name)), exist_ok=True)
     with open(answer_file(home, name), "w") as handle:
-        json.dump({"answer": "hold", "why": "an unsent form", "time": NOW_EPOCH + minutes * 60}, handle)
+        json.dump({"answer": "hold", "why": "the garden sensor job still runs", "time": NOW_EPOCH + minutes * 60},
+                  handle)
 
 
 def refused_ready(home, name, minutes):
@@ -428,7 +429,7 @@ def test_a_chat_that_stays_open_for_a_reason_is_left_alone_until_that_reason_end
         elif by == "a refused ready":
             refused_ready(home, "WEB", minutes)
         else:
-            code, _, error = keep(home, hub, "WEB", "an unsent form is open")
+            code, _, error = keep(home, hub, "WEB", "the garden sensor job still runs")
             assert (code, error) == (0, "")
 
     def left_alone(minutes, words="what is next?"):
@@ -441,8 +442,10 @@ def test_a_chat_that_stays_open_for_a_reason_is_left_alone_until_that_reason_end
         prompt_at(home, chats, 0, "start", web())
         send(chats, "WEB", message="May I close this chat?")
         assert not held(turn_end(chats))
-    with when("WEB's message says no, since it holds an unsent form, and the reason is given while WEB still works"):
-        answer = prompt_at(home, chats, 1, message_from("WEB", "not ready, a form is not sent"), web("busy"))
+    with when("WEB's message says no, since its garden sensor job still runs, and the reason is given while WEB "
+              "still works"):
+        says_no = message_from("WEB", "not ready, the garden sensor job still runs")
+        answer = prompt_at(home, chats, 1, says_no, web("busy"))
         gives_reason(1)
     with then("that turn ends, and WEB's late idle notice names nothing and holds nothing"):
         assert names_none(answer) and not held(turn_end(chats))
@@ -497,7 +500,7 @@ def test_a_chat_named_before_its_reason_is_named_once_more_after_12_hours_with_n
         if by == "its own hold":
             answers_hold(home, "WEB", 40)
         else:
-            assert keep(home, hub, "WEB", "an unsent form is open")[0] == 0
+            assert keep(home, hub, "WEB", "the garden sensor job still runs")[0] == 0
         hours = [hour for hour in (1, 6, 11, 12, 13, 24, 72) if untyped(40 + hour * 60)]
     with then("WEB is named once, when the 12 hours are over"):
         assert hours == [12]
@@ -560,7 +563,7 @@ def test_a_chat_with_an_open_task_is_not_named_and_its_idle_time_starts_when_the
 def test_a_reason_stands_while_the_chat_has_an_open_task_and_ends_with_a_dispose(home, chats):
     def keeps_web(minutes):
         home.env["HUB_TEST_NOW"] = at(minutes)
-        assert keep(home, hub, "WEB", "an unsent form is open")[0] == 0
+        assert keep(home, hub, "WEB", "the garden sensor job still runs")[0] == 0
 
     with given("task_list is on, and WEB is HUB's idle chat with an open task"):
         hub = hub_with_commands(home, chats)
@@ -605,21 +608,26 @@ def test_only_the_coordinator_keeps_one_of_its_own_live_chats_open_and_only_with
         assert sweep_line(home, "WEB", restart=False) in swept.context
         assert "chats keep" in swept.context and "chats dispose" not in swept.context
     with when("HUB gives no reason or an empty one, names OWN, itself or nobody, and WEB runs keep itself"):
-        refusals = [keep(home, hub, "WEB"), keep(home, hub, "WEB", " "), keep(home, hub, "OWN", "a form"),
-                    keep(home, hub, "HUB", "a form"), keep(home, hub, "NOBODY", "a form"),
-                    keep(home, web, "WEB", "a form")]
+        refusals = [keep(home, hub, "WEB"), keep(home, hub, "WEB", " "),
+                    keep(home, hub, "OWN", "the garden sensor job still runs"),
+                    keep(home, hub, "HUB", "the garden sensor job still runs"),
+                    keep(home, hub, "NOBODY", "the garden sensor job still runs"),
+                    keep(home, web, "WEB", "the garden sensor job still runs")]
     with then("each is refused with one line, nothing is recorded, and WEB holds the turn end"):
         assert [(code, output, len(error.strip().splitlines())) for code, output, error in refusals] == [(1, "", 1)] * 6
         assert "Say why" in refusals[0][2] and "Say why" in refusals[1][2]
         assert "Only the coordinator" in refusals[5][2]
         assert all(chat["kept"] is None for chat in state(home)["chats"].values())
         assert held(turn_end(chats))
+    with and_("the refusal of an empty reason gives the command's form, with no tab or other case as its example"):
+        for _, _, error in refusals[:2]:
+            assert "chats keep <session> '<why>'" in error and "tab" not in error.lower()
     with when("HUB keeps WEB open by its session id, with a reason"):
         prompt_at(home, chats, 7, "what is next?", *rows)
-        code, output, error = keep(home, hub, SESSIONS["WEB"], "an unsent", "form")
+        code, output, error = keep(home, hub, SESSIONS["WEB"], "the garden sensor", "job still runs")
     with then("it says so, the reason is in the state file, and the turn ends"):
         assert (code, error) == (0, "") and output.startswith("WEB stays open.") and "12 hours" in output
-        assert state(home)["chats"][SESSIONS["WEB"]]["kept"]["why"] == "an unsent form"
+        assert state(home)["chats"][SESSIONS["WEB"]]["kept"]["why"] == "the garden sensor job still runs"
         assert not held(turn_end(chats))
         assert home.errors() == ""
 

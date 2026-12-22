@@ -67,8 +67,8 @@ names only the chats it closes, so it uses up only their answers, and a hold
 or ready from any other chat still counts. The idle sweep switch turns off
 only the reminders, so dispose works with it on or off.
 
-`chats keep` records why an idle chat stays open, for when closing it could
-lose something, such as an unsent form in a browser tab. It is never for a chat
+`chats keep` records why an idle chat stays open, for when closing it would
+lose something that a later chat could not continue. It is never for a chat
 that has nothing left to do. While the reason stands, the idle sweep leaves the
 chat alone. It ends when the chat works again, gets a step or is closed, and
 after 12 hours at the latest (lib/hub/idle_chats.py). Only the coordinator may
@@ -592,7 +592,7 @@ def keep(chat, words):
     _, own_name = flag_values()
     why = " ".join(" ".join(words).split())
     if not why:
-        return refused("Say why the chat stays open, such as chats keep WEB \"an unsent form is open in its tab\".")
+        return refused("Say why the chat stays open, as in chats keep <session> '<why>'.")
     if not (sessions.record(board.own_session()) or {}).get("coordinator"):
         return refused("Only the coordinator chat can say that a chat stays open, so nothing was recorded.")
     rows = sessions.listing(max_age=0)

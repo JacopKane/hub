@@ -767,14 +767,23 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             step = next(line for line in handle if line.startswith("2. "))
         assert step.split('"', 2)[1].startswith("[urgent] May I restart you?")
-    with and_("the ask and the answer rules keep hold for work a stop would lose, and send a watcher such as a CI "
-              "wait to ready, stopped and started again after the restart"):
+    with and_("the ask and the answer rules hold only for what can not be continued after the restart, say that "
+              "anything else is no reason, and send a watcher such as a CI wait to ready, stopped and started again "
+              "after the restart"):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             skill = handle.read()
         ask = next(line for line in skill.splitlines() if line.startswith("2. ")).split('"', 2)[1]
         answers = skill.split("## When you are asked whether you may be restarted or shut down", 1)[1]
-        assert "Hold only for work a stop would lose." in ask and "started again after the restart" in ask
-        assert "hold <why>` only for work in progress that a stop would lose" in answers
+        assert ("If stopping now would lose something that you could not continue after the restart, run "
+                "`python3 <part>/restart.py hold <why>` instead. Anything else is no reason to hold. Files and other "
+                "apps stay as they are when you stop.") in ask
+        assert "started again after the restart" in ask
+        assert "ready` when you or a later chat could continue everything after a stop." in answers
+        assert ("hold <why>` only when a stop would lose something that you could not continue after the restart, or, "
+                "for a shutdown, that a later chat could not continue from your notes.") in answers
+        assert "Anything else is no reason to hold. Files and other apps stay as they are when you stop." in answers
+        for words in (ask, answers):
+            assert not re.search(r"\btabs?\b|unsent form|page's title", words, re.IGNORECASE)
         assert "loop that waits for CI" in answers and "It is no reason to hold." in answers
         assert "answer ready with `--jobs-may-stop`, and start it again after the restart" in answers
 
@@ -1870,21 +1879,21 @@ def test_a_ready_given_for_a_restart_does_not_let_a_shutdown_stop_a_chat(world):
         ask = steps.split("\n2. ", 1)[1].split("\n", 1)[0].split('"', 2)[1]
         assert ask.startswith("[urgent] May I shut you down?")
         assert "restart.py ready --for shutdown`" in ask
-    with and_("the ask and the answer rules both say which browser tabs to close, which to leave and when to hold"):
-        assert ask.index("close the browser tabs you opened") < ask.index("restart.py ready")
-        assert "leave it open and run `python3 <part>/restart.py hold <why>` instead" in ask
-        assert "never copy the page's title into the command" in ask
-        assert "close the browser tabs you opened before you answer ready" in asked
-        assert "or, for a shutdown, for a browser tab the user still needs" in asked
-        assert "leave it open, answer hold" in asked and "Never copy the page's title into the command" in asked
-        for words in (ask, asked):
-            assert "Look at each one first, and never close one the user opened or typed in." in words
-            assert "such as an unsent form or a page where they have to sign in, leave it open" in words
-            assert "That is no reason to hold, and neither is a tab you can not close." in words
-    with and_("a calling chat that stops too, and is asked by nobody, closes its own tabs or holds itself"):
+    with and_("the ask has the chat write its notes first, and hold only for what a later chat could not continue"):
+        assert ask.index("write down what a later chat would need") < ask.index("restart.py ready")
+        assert ("If stopping now would lose something that a later chat could not continue from your notes, run "
+                "`python3 <part>/restart.py hold <why>` instead. Anything else is no reason to hold. Files and other "
+                "apps stay as they are when you stop.") in ask
+        assert "for a shutdown, that a later chat could not continue from your notes." in asked
+    with and_("a calling chat that stops too, and is asked by nobody, follows the same rule and holds itself"):
         start = steps.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
-        assert start.startswith("When the plan stops you too, close the browser tabs you opened first")
+        assert start.startswith("When the plan stops you too, the same rule holds for you. If stopping now would "
+                                "lose something that a later chat could not continue from your notes, run")
         assert start.index("restart.py hold <why>` for yourself") < start.index("restart.py shutdown --caller")
+    with and_("no ask or rule gives a chat a browser tab, a form or a page title as a reason to hold"):
+        own_step = start.split("The shutdown then stops the other chats", 1)[0]
+        for words in (ask, asked, own_step):
+            assert not re.search(r"\btabs?\b|unsent form|page's title", words, re.IGNORECASE)
 
 
 # Runs restart.py with the terminal adapter's close failing, as when the terminal app stops answering mid-run.

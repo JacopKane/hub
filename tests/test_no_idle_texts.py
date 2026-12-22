@@ -46,7 +46,7 @@ AGAIN = "After this, a chat is named again only when the user types or after the
 DISPOSE = "chats dispose <session> [<session> ...]"
 KEEP = "chats keep <session> '<why>'"
 WAITS_ONLY = "Close a chat that has no next step or waits only on the user's answer"
-COULD_LOSE = "could lose something, such as an unsent form in a browser tab,"
+COULD_LOSE = "would lose something that a later chat could not continue,"
 CLOSE = (f" {WAITS_ONLY} with `{STEP} {DISPOSE}`, and tell the user in one line. Dispose closes together the chats that "
          "said they are ready and the ones that are idle with nothing to lose, and tells you what to ask each other "
          "chat. If auto mode refuses the dispose, keep the chat open and tell the user. Never close it another way. "
@@ -57,6 +57,12 @@ NO_CLOSE = (" The restart part is off, so hub can not close a chat safely. Never
             f"When closing a chat {COULD_LOSE} record why it stays open with `{STEP} {KEEP}`. Leave any other chat "
             "with no next step as it is.")
 WITH_RESTART, WITHOUT_RESTART = "restart on", "restart off"
+# The dispose ask's hold rule: a chat holds only for what a later chat could not continue, and nothing else.
+HOLD_IF = ("If closing you now would lose something that a later chat could not continue from your notes, run "
+           "`{restart} hold <why>` instead. Anything else is no reason to hold. Files and other apps stay as they "
+           "are when you stop.")
+# Words that would make a browser tab, a form or a page title a reason to keep a chat open.
+TAB_WORDS = re.compile(r"\btabs?\b|\bforms?\b|page's title", re.IGNORECASE)
 WHY = "it runs an older hub, which does not mark a refused ready"  # one reason the shutdown plan gives for asking
 FILLED = {
     ("idle_sweep.md", WITH_RESTART): f"You are the coordinator, HUB. {NAMED} Act on each one before your turn ends. {DECIDE}{CLOSE} {USERS_OWN} {AGAIN}",
@@ -73,13 +79,8 @@ FILLED = {
         "Nothing was stopped for WEB, because it has not said it is ready to close, and it may have something to "
         "lose. Send it this message with "
         "`notify_when_idle: true`: \"May I close this chat? You are idle and have no next step. Write down what a "
-        "later chat would need. Close the browser tabs you opened, because they can stay open after you are gone. Look "
-        f"at each one first, and never close one the user opened or typed in. Then run `{RESTART} ready --for "
-        "shutdown`. If a tab holds something the user still needs, such as an unsent form or a page where they have to "
-        f"sign in, leave it open and run `{RESTART} hold <why>` instead. Say in your own words which tab it is, and "
-        "never copy the page's title into the command. Hold also when closing you would lose something else. A page "
-        "you opened only for the user to read can stay open. That is no reason to hold, and neither is a tab you can "
-        "not close. If the command is refused, say so and stay idle. Do not try it another way, and do not ask "
+        f"later chat would need. Then run `{RESTART} ready --for shutdown`. {HOLD_IF.format(restart=RESTART)} "
+        "If the command is refused, say so and stay idle. Do not try it another way, and do not ask "
         "another chat to run it.\" When it answers ready, run dispose "
         "again and name every chat that answered ready in the same "
         "call, so they close together. When it answers hold, keep it open and tell the user why in one line. When it "
@@ -211,16 +212,16 @@ def test_a_send_without_the_idle_notice_is_refused_once_and_dispose_asks_each_ch
     with and_("the ask says that chat was not stopped, since other chats in the same call may close"):
         assert ask.startswith("Nothing was stopped for {chat},")
         assert "`{restart} ready --for shutdown`" in ask and "`{restart} hold <why>`" in ask
-    with and_("the chat closes its own browser tabs before it answers ready"):
-        assert ask.index("Close the browser tabs you opened") < ask.index("`{restart} ready")
-        assert "Look at each one first, and never close one the user opened or typed in." in ask
-    with and_("a tab the user still needs stays open and is a reason to hold, and its title never enters a command"):
-        assert ("such as an unsent form or a page where they have to sign in, leave it open and run "
-                "`{restart} hold <why>` instead.") in ask
-        assert "never copy the page's title into the command" in ask
-    with and_("a tab that can not be closed is no reason to hold, and a reason given only in a message is recorded"):
-        assert "That is no reason to hold, and neither is a tab you can not close." in ask
+    with and_("the chat writes its notes, then holds only for what a later chat could not continue, and a reason "
+              "given only in a message is recorded"):
+        assert ask.index("Write down what a later chat would need.") < ask.index("`{restart} ready")
+        assert HOLD_IF in ask
         assert "ran no hold, record it in your own words with `{{step}} chats keep {session}" in ask
+    with and_("neither the ask, the close lines nor the coordinator skill gives a tab, a form or a title as a reason"):
+        with open(os.path.join(PART, "skill", "SKILL.md"), encoding="utf-8") as handle:
+            keep_rule = next(line for line in handle if line.startswith("- Keep an idle chat open"))
+        for words in (ask, read("idle_close.md"), read("idle_no_close.md"), keep_rule):
+            assert not TAB_WORDS.search(words), words
     with and_("the ask closes the ready chats together and names the undo"):
         assert "name every chat that answered ready in the same call, so they close together." in ask
         assert "run the same dispose again" not in ask and "`{{step}} chats resume {session}`" in ask
