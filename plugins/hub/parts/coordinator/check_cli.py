@@ -5,8 +5,11 @@ hub's mod runs it every five minutes while the coordinator chat is idle, and it 
 coordinator, or with the switch off, coordinator is false and the mod stops asking.
 
 It wakes the chat only for something new. While the user is here, that is a stalled task or a question that has
-waited every_hours, at most once per every_hours. At any time, it is also a new question that holds up work, which no
-line has shown yet, once it is three minutes old. The wait lets the asking chat's own message come first.
+waited every_hours, at most once per every_hours. That clock runs from the last sweep only, so a return does not
+push it back, and a sweep that fell due while the user was away comes at the first check after the return. A
+question the return already asked waits every_hours from that return. At any time, it is also a new question that
+holds up work, which no line has shown yet, once it is three minutes old. The wait lets the asking chat's own message
+come first.
 
 A row that woke the chat comes back after every_hours, then after twice and four times as long. When the user comes
 back, that starts over. A wake while the user is here leaves a mark, and the next coordinator prompt takes it
@@ -94,11 +97,12 @@ def decide(state, now, here, came_back, questions, stale, period):
     def eligible(key):
         return key not in woken or now - woken[key]["at"] >= backoff_seconds(woken[key], period)
 
-    sweep_time = here and now - max(last_sweep, came_back) >= period
+    sweep_time = here and now - last_sweep >= period
+    ask_time = here and now - max(last_sweep, came_back) >= period
     urgent = [question for question in questions if question["holds"] and not question["told"]
               and now - question["since"] >= URGENT_SECONDS and question["key"] not in woken]
     asked = [question for question in questions
-             if sweep_time and now - question["since"] >= period and eligible(question["key"])]
+             if ask_time and now - question["since"] >= period and eligible(question["key"])]
     stalled = [key for key in stale if sweep_time and eligible(key)]
     keys = list(dict.fromkeys([question["key"] for question in urgent + asked] + stalled))
     if not keys:
