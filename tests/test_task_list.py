@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -935,3 +936,156 @@ def test_a_bad_chat_record_still_lets_a_question_run(tasks_on, record):
         assert result.ran
     with and_("the same chat's next prompt runs through every part without an error"):
         prompt(home, "Go on.", session=SENDER)
+
+
+# A made-up value that stands in for a key typed into a command. It is in no title, no task file and no view.
+TYPED = "made-up-value"
+TYPED_COMMANDS = [
+    ("settings and a quoted flag", f"WATER_KEY={TYPED} ./water-plan.sh --order '{TYPED}'", "water-plan.sh"),
+    ("cd first", f"cd garden && ./water-plan.sh --key {TYPED}", "water-plan.sh"),
+    ("export on a line of its own", f"export WATER_KEY={TYPED}\n./water-plan.sh", "water-plan.sh"),
+    ("a comment line first", f"# water the beds with {TYPED}\n./water-plan.sh", "water-plan.sh"),
+    ("a subshell", f"(cd garden; WATER_KEY={TYPED} bin/water-plan.sh)", "water-plan.sh"),
+    ("a for loop", f"for bed in north south; do WATER_KEY={TYPED} ./water-plan.sh $bed; done", "water-plan.sh"),
+    ("a redirect first", f"2>/dev/null WATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("wrappers and their options", f"sudo -u gardener timeout 30 caffeinate -i -w 4242 nohup env -u HOME "
+                                   f"SEED_KEY={TYPED} /usr/local/bin/seed-order --now &", "seed-order"),
+    ("only settings", f"WATER_KEY={TYPED}", ""),
+    ("an open quote", f'WATER_KEY="{TYPED} ./water-plan.sh', ""),
+    ("a backslash line break after cd", f"cd garden && \\\nWATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a backslash line break after a wrapper", f"timeout 30 \\\nWATER_KEY={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a heredoc of notes before the command", f": <<'NOTE'\n{TYPED} is the water key\nNOTE\n./water-plan.sh", ""),
+    ("a long option with its value apart", f"sudo --user {TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("an added setting", f"WATER_KEY+={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("an array setting", f"BEDS[0]={TYPED} ./water-plan.sh", "water-plan.sh"),
+    ("a quoted first word with a space", f"'{TYPED} more' ./water-plan.sh", ""),
+    ("a URL with a password first", f"https://gardener:{TYPED}@seeds.example.com", ""),
+    ("a process substitution first", f"<(echo {TYPED}) ./water-plan.sh", ""),
+    ("an option first", f"-{TYPED} ./water-plan.sh", ""),
+    ("an array setting then a command", f"KEYS=(sk-{TYPED}-123 other); ./water-plan.sh", ""),
+    ("a quoted array setting before the command", f'KEYS=("sk-{TYPED}-123") ./water-plan.sh', ""),
+    ("an added array", f"arr+=(sk-{TYPED}-123)", ""),
+    ("an array over several lines", f"KEYS=(\n  sk-{TYPED}-123\n  other\n)\n./water-plan.sh", ""),
+    ("a heredoc after $#", f"[ $# -gt 0 ] || cat <<EOF\nUsage:\nsk-{TYPED}-123\nEOF", ""),
+    ("a heredoc after ${#", f"COUNT=${{#ITEMS[@]}} ./seed-order.sh <<EOF\nsk-{TYPED}-123\nEOF", ""),
+    ("a heredoc after a URL fragment",
+     f"URL=https://garden.example/#/login ./garden-sensor-job.sh <<'EOF'\nsk-{TYPED}-123\nEOF", "garden-sensor-job.sh"),
+    ("a heredoc after an ANSI-C quote", f"X=$'a\\'b' <<EOF\nNote it's:\nsk-{TYPED}-123\nEOF", ""),
+    ("a default value with spaces", f"TOKEN=${{TOKEN:-a sk-{TYPED}-123 b}} ./water-plan.sh", ""),
+    ("a default value with a space at its end", f"MSG=${{MSG:-Deploy sk-{TYPED}-123}} ./seed-order.sh", ""),
+    ("a backtick setting with spaces", f"TOKEN=`echo sk-{TYPED}-123 | tr -d x` ./water-plan.sh", ""),
+    ("a second backtick setting", f"OUT=`date` LABEL=`echo sk-{TYPED}-123` ./water-plan.sh", ""),
+    ("escaped brackets in a test", f'[ \\( "sk-{TYPED}-123" = "$T" \\) ] && ./water-plan.sh', ""),
+    ("env with a split string", f"env -S sk-{TYPED}-123 ./water-plan.sh", "water-plan.sh"),
+    ("sudo with a login class", f"sudo -c sk-{TYPED}-123 ./water-plan.sh", "water-plan.sh"),
+    ("time with an output file", f"time -o sk-{TYPED}-123 ./water-plan.sh", "water-plan.sh"),
+    ("a lone carriage return in a setting", f"X=1\rsk-{TYPED}-123 ./garden-sensor-job.sh", "garden-sensor-job.sh"),
+    ("a closing brace in quotes before a default value", f"X='}}'${{A:-a sk-{TYPED}-123 b}} ./water-plan.sh", ""),
+    ("a case pattern with a bar", f"case bed in north|sk-{TYPED}-123) ./water-plan.sh;; esac", ""),
+    ("a double bracket test with &&", f"[[ -n bed && sk-{TYPED}-123 == x ]] && ./water-plan.sh", "water-plan.sh"),
+    ("a double bracket test with a regex group", f"[[ bed =~ (sk-{TYPED}-123) ]] && ./seed-order.sh", "seed-order.sh"),
+    ("quotes inside a command substitution in quotes", f'X="$(echo "a sk-{TYPED}-123 b")" ./water-plan.sh', ""),
+    ("arithmetic", f"(( sk-{TYPED}-123 > 1 )) && ./water-plan.sh", ""),
+    ("brace expansion in a wrapper option", f"sudo -u {{gardener,root}} sk-{TYPED}-123", ""),
+    ("an escaped backslash before a space", f"X=a\\\\ sk-{TYPED}-123", ""),
+    ("a redirect between a wrapper's number and the program", f"timeout 30 > water.log ./water-plan.sh sk-{TYPED}-123",
+     "water-plan.sh"),
+    ("a process substitution after a set-up command", f"source <(./seed-order.sh) sk-{TYPED}-123", ""),
+    ("short options in one word, the last one taking a value", f"env -iS sk-{TYPED}-123 ./seed-order.sh",
+     "seed-order.sh"),
+    ("nested brackets in an array setting", f"BEDS[[]=1 sk-{TYPED}-123 ]=2 ./garden-sensor-job.sh", ""),
+]
+
+
+def typed_value_places(home, names):
+    """Each task file and each view of the task list that holds the typed value."""
+    places = []
+    for folder, _dirs, files in os.walk(store(home)):
+        for name in files:
+            with open(os.path.join(folder, name), "rb") as handle:
+                if TYPED.encode() in handle.read():
+                    places.append(os.path.relpath(os.path.join(folder, name), store(home)))
+    views = [("tasks",), ("tasks", "--plain"), ("tasks", "--json"), ("tasks", "--brief"), ("tasks", "done")]
+    views += [("tasks", "show", name) for name in names]
+    places += [" ".join(args) for args in views if TYPED in home.step(*args).stdout]
+    return places
+
+
+@pytest.mark.parametrize("command, program", [case[1:] for case in TYPED_COMMANDS],
+                         ids=[case[0] for case in TYPED_COMMANDS])
+def test_a_typed_command_never_reaches_the_task_list_which_still_names_the_program(tasks_on, command, program):
+    home = tasks_on
+    with given("a chat starts a background shell and asks to run the same command, both with no description"):
+        send(home, payload(home, "PostToolUse.Bash.background.json", tool_use_id="toolu_lab0101",
+                           tool_input={"command": command, "run_in_background": True},
+                           tool_response={"backgroundTaskId": "bwaterplan1"}))
+        send(home, payload(home, "PermissionRequest.Bash.allowed.json", tool_input={"command": command}))
+    with then("the job is named by its program, or by its key when the command names none"):
+        found = by_key(home)
+        assert found["bwaterplan1"]["title"] == (program or "bwaterplan1")
+    with and_("the prompt says which program asks, or only the tool when the command names none"):
+        (prompt_task,) = [task for task in found.values() if task["kind"] == "question"]
+        assert prompt_task["title"] == (f"Allow Bash: {program}" if program else "Bash")
+    with and_("the typed value is in no task file, and not in the list, the brief or any task shown"):
+        names = [task["title"] for task in found.values()] + list(found)
+        assert typed_value_places(home, names) == []
+
+
+def test_the_recorded_monitor_loop_with_no_description_is_named_by_its_first_program(tasks_on):
+    home = tasks_on
+    with given("the recorded Monitor call, a for loop, sent with no description"):
+        monitor = payload(home, "PostToolUse.Monitor.json")
+        monitor["tool_input"] = {key: value for key, value in monitor["tool_input"].items() if key != "description"}
+        send(home, monitor)
+    with then("the job is named echo, the first program the loop runs, and not by the loop's keyword"):
+        assert by_key(home)["bmxlmw3bp"]["title"] == "echo"
+
+
+@pytest.mark.parametrize("url, what", [
+    (f"https://gardener:{TYPED}@seeds.example.com/orders/{TYPED}/list?token={TYPED}", "Allow WebFetch: seeds.example.com"),
+    (f"no-scheme/{TYPED}", "WebFetch"),
+    (f"https://seeds.example.com;{TYPED}/orders", "WebFetch"),
+    (f"https://seeds.example.com\\@{TYPED}/orders", "WebFetch"),
+    (f"https://seeds.example.com\t{TYPED}/orders", "WebFetch"),
+    (f"https://[2001:db8::1]/orders/{TYPED}", "Allow WebFetch: 2001:db8::1"),
+], ids=["a URL with a password and a token path", "a URL with no host", "a semicolon in the host",
+        "a backslash before an at sign", "a tab in the host", "an IPv6 host"])
+def test_a_fetch_prompt_names_only_the_host_of_its_url(tasks_on, url, what):
+    home = tasks_on
+    with given("a chat asks to fetch a page, with no description"):
+        ask = payload(home, "PermissionRequest.Bash.allowed.json", tool_name="WebFetch",
+                      tool_input={"url": url, "prompt": "List the seed orders."})
+        send(home, ask)
+    with then("the prompt names the host only, or only the tool when the URL has no plain host"):
+        (task,) = listed(home)
+        assert task["title"] == what
+    with and_("the password and the token path are in no task file and in no view"):
+        assert typed_value_places(home, [task["title"], task["id"]]) == []
+
+
+MEGABYTE = 1024 * 1024
+
+
+def timed_background_shell(home, task_id, command):
+    """Seconds the hook takes to record a background shell with this command and no description."""
+    started = time.monotonic()
+    send(home, payload(home, "PostToolUse.Bash.background.json", tool_use_id=f"toolu_{task_id}",
+                       tool_input={"command": command, "run_in_background": True},
+                       tool_response={"backgroundTaskId": task_id}))
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("command", [
+    "./compost-turn --notes '" + "turn the heap " * (MEGABYTE // 14) + "'",
+    "./compost-turn " + "c" * MEGABYTE,
+], ids=["a 1 MB quoted note", "a 1 MB word"])
+def test_a_one_megabyte_command_is_named_within_five_seconds(tasks_on, command):
+    home = tasks_on
+    with given("a background shell with a short command, timed as the baseline"):
+        short = timed_background_shell(home, "bshort1", "./compost-turn")
+    with when("a background shell runs a 1 MB command with no description"):
+        huge = timed_background_shell(home, "bhuge1", command)
+    with then("the hook takes less than five seconds longer than for the short command"):
+        assert huge - short < 5.0
+    with and_("the job is still named by its program"):
+        assert by_key(home)["bhuge1"]["title"] == "compost-turn"
