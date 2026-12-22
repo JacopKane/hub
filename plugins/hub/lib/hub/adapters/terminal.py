@@ -6,8 +6,11 @@
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
     gone(location)              whether the terminal answers that it has no such pane or tab
-    open_tab(next_to, line)     opens a new iTerm tab or tmux window next to that location and types line there,
-                                and keeps the tab that was in front there
+    open_tab_result(next_to, line)
+                                opens a new iTerm tab or tmux window next to that location and types line there,
+                                and keeps the tab that was in front there. Returns "typed", "refused", or "unsure"
+                                when the terminal gave no answer in time, so the line may have been typed
+    open_tab(next_to, line)     whether open_tab_result typed it
     focus(location)             brings that pane or tab to the front of its terminal
     in_front(location)          whether that pane or tab is the one the user sees in its terminal
     close(location, tty)        closes that pane or tab, only while it still holds that tty
@@ -47,19 +50,26 @@ def detect(env=None):
     return "plain"
 
 
-def _run(args, stdin=None):
+NO_ANSWER = "no answer"  # what _run gives, when asked, for a program that did not answer within TIMEOUT
+
+
+def _run(args, stdin=None, late=None):
+    """The finished program, or None when it is missing or fails to start. A program that does not answer within
+    TIMEOUT gives late, which is None unless the caller must tell that from a refusal."""
     program = shutil.which(args[0])
     if program is None:
         return None
     try:
         return subprocess.run([program, *args[1:]], capture_output=True, text=True, timeout=TIMEOUT, input=stdin,
                               stdin=None if stdin is not None else subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        return late
+    except OSError:
         return None
 
 
-def _tmux(server, *args):
-    return _run(["tmux", *(["-L", server] if server else []), *args])
+def _tmux(server, *args, late=None):
+    return _run(["tmux", *(["-L", server] if server else []), *args], late=late)
 
 
 def _device(tty):
@@ -203,9 +213,16 @@ def _iterm_script(session, action):
             f'  end repeat\n end repeat\nend repeat\nreturn "NONE"')
 
 
+def _iterm_result(session, action):
+    """"typed" when the script ran on that session, "unsure" when iTerm gave no answer in time, else "refused"."""
+    result = _run(["osascript", "-e", _iterm_script(session, action + '\n    return "OK"')], late=NO_ANSWER)
+    if result is NO_ANSWER:
+        return "unsure"
+    return "typed" if result and result.returncode == 0 and result.stdout.strip() == "OK" else "refused"
+
+
 def _iterm(session, action):
-    result = _run(["osascript", "-e", _iterm_script(session, action + '\n    return "OK"')])
-    return bool(result) and result.returncode == 0 and result.stdout.strip() == "OK"
+    return _iterm_result(session, action) == "typed"
 
 
 KEYS = {"enter": ("Enter", 13), "esc": ("Escape", 27), "backspace": ("BSpace", 127),
@@ -233,27 +250,42 @@ def type_into(location, text, enter=True):
     if not location:
         return False
     if location["kind"] == "tmux":
-        server, pane = location.get("server"), location["pane"]
-        if not _leave_tmux_mode(server, pane):
-            return False
-        typed = _tmux(server, "send-keys", "-t", pane, "-l", text) if text else _tmux(server, "has-session",
-                                                                                         "-t", pane)
-        if typed is None or typed.returncode != 0:
-            return False
-        if not enter:
-            return True
-        entered = _tmux(server, "send-keys", "-t", pane, "Enter")
-        return bool(entered) and entered.returncode == 0
+        return _type_into_tmux(location.get("server"), location["pane"], text, enter) == "typed"
     if location["kind"] == "iterm":
         ending = "" if enter else " newline NO"
         return _iterm(location["session"], f"tell each_session to write text {_applescript_string(text)}{ending}")
     return False
 
 
+def _type_into_tmux(server, pane, text, enter):
+    """type_into for a tmux pane. Returns "typed", "refused", or "unsure" when a key went out but tmux gave no answer
+    in time, so the text, and the Enter, may have arrived."""
+    if not _leave_tmux_mode(server, pane):
+        return "refused"
+    typed = _tmux(server, "send-keys", "-t", pane, "-l", text, late=NO_ANSWER) if text else _tmux(
+        server, "has-session", "-t", pane)
+    if typed is NO_ANSWER:
+        return "unsure"
+    if typed is None or typed.returncode != 0:
+        return "refused"
+    if not enter:
+        return "typed"
+    entered = _tmux(server, "send-keys", "-t", pane, "Enter", late=NO_ANSWER)
+    if entered is NO_ANSWER:
+        return "unsure"
+    return "typed" if entered and entered.returncode == 0 else "refused"
+
+
 def open_tab(next_to, line):
     """Open a new tab (iTerm) or window (tmux) next to the location and type line there. Returns whether it was typed."""
+    return open_tab_result(next_to, line) == "typed"
+
+
+def open_tab_result(next_to, line):
+    """open_tab, but returns "typed", "refused", or "unsure" when the terminal gave no answer in time. Unsure means
+    the tab may be there with the line typed and running, so the caller must not start the chat anywhere else."""
     if not next_to:
-        return False
+        return "refused"
     # A new shell can read one key before its prompt, as oh-my-zsh's update question does, and turn "cd" into "d".
     # The leading space gives it that key. A shell that reads no key just skips the space.
     typed = " " + line
@@ -261,28 +293,29 @@ def open_tab(next_to, line):
         server = next_to.get("server")
         window = _tmux(server, "display-message", "-p", "-t", next_to["pane"], "#{window_id}")  # new-window takes no pane
         if window is None or window.returncode != 0 or not window.stdout.strip():
-            return False
+            return "refused"
+        # A new window that did not answer in time has no line typed yet, so it counts as refused
         made = _tmux(server, "new-window", "-d", "-a", "-t", window.stdout.strip(), "-P", "-F", "#{pane_id}")
         pane = made.stdout.strip() if made is not None and made.returncode == 0 else ""
-        return bool(pane) and type_into({"kind": "tmux", "server": server, "pane": pane}, typed)
+        return _type_into_tmux(server, pane, typed, True) if pane else "refused"
     if next_to["kind"] == "iterm":
         # iTerm makes a new tab the current one and brings its window to the front, so the tab and the window that
         # were in front are selected again before the write. iTerm can have no current window, such as after its
         # front window closed while it sat behind another app, so both steps on that window sit in a try, and the
         # write still runs. A key the user types while the new tab is in front lands in its shell, so the write
         # starts with Ctrl-U (character id 21), which clears the line first.
-        return _iterm(next_to["session"], 'try\n'
-                                          '     set kept_window to current window\n'
-                                          '    end try\n'
-                                          '    set kept_tab to current tab of each_window\n'
-                                          '    tell each_window to set new_tab to (create tab with default profile)\n'
-                                          '    select kept_tab\n'
-                                          '    try\n'
-                                          '     select kept_window\n'
-                                          '    end try\n'
-                                          '    tell current session of new_tab to write text '
-                                          f'((character id 21) & {_applescript_string(typed)})')
-    return False
+        return _iterm_result(next_to["session"], 'try\n'
+                                                 '     set kept_window to current window\n'
+                                                 '    end try\n'
+                                                 '    set kept_tab to current tab of each_window\n'
+                                                 '    tell each_window to set new_tab to (create tab with default profile)\n'
+                                                 '    select kept_tab\n'
+                                                 '    try\n'
+                                                 '     select kept_window\n'
+                                                 '    end try\n'
+                                                 '    tell current session of new_tab to write text '
+                                                 f'((character id 21) & {_applescript_string(typed)})')
+    return "refused"
 
 
 def notify(title, text):

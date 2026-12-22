@@ -733,7 +733,8 @@ def worker_result(code, error_text, output=""):
                     **({"session": copied.group(1)} if copied else {}), **({"lost": lost.group()} if lost else {}))
     if "A restart or shutdown runs now" in error_text or "could not read the chat listing" in error_text:
         return {"state": "claimed"}
-    reasons = (("is gone", "folder_gone"), ("No named chat", "not_found"), ("did not show", "never_showed"))
+    reasons = (("is gone", "folder_gone"), ("No named chat", "not_found"), ("did not show", "never_showed"),
+               ("did not answer", "tab_unsure"))
     reason = next((name for words, name in reasons if words in error_text), "launch_failed")
     return {"state": "unreachable", "reason": reason, "noted": False}
 

@@ -37,6 +37,10 @@ current window, so `set kept_window to current window` and `select
 kept_window` each stop the script unless a try holds them. With
 $HUB_FAKE_TOOLS/stray-keys.txt there, its text is typed into the new tab
 right after `create tab`, as keys the user types while that tab is in front.
+With $HUB_FAKE_TOOLS/slow-tab there, a script that makes a tab does all its
+steps and then gives no answer for 60 s, as a slow iTerm does, so the caller's
+time limit ends it. With create-tab-error.txt there, such a script makes no
+tab and fails at once with that text.
 
 A script with `display dialog` opens hub's window for a key. What the user does
 there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
@@ -264,6 +268,9 @@ if TOOL == "osascript":
             save_front()
         print("OK")
         sys.exit(0)
+    if "create tab" in script and os.path.exists(os.path.join(FOLDER, "create-tab-error.txt")):
+        print(open(os.path.join(FOLDER, "create-tab-error.txt")).read(), file=sys.stderr)
+        sys.exit(1)
     if "create tab" in script:
         # The new tab is a new window of the row's tmux server, listed in iterm.json and made current in its
         # iTerm window. The write text that follows goes to it.
@@ -337,6 +344,9 @@ if TOOL == "osascript":
         print("OK")
     else:
         print("OK")
+    if "create tab" in script and os.path.exists(os.path.join(FOLDER, "slow-tab")):
+        sys.stdout.flush()
+        time.sleep(60)  # the tab is made and its line typed, but no answer comes back in time
     sys.exit(0)
 
 if TOOL in ("security", "secret-tool"):

@@ -320,6 +320,130 @@ def test_two_resumes_of_one_chat_start_it_once_from_its_newest_transcript(home, 
         assert sorted(out.split(".")[0] for out, _ in answers) == ["ORDERS already runs", "ORDERS is back"]
 
 
+TAB_UNSURE = ("The new tab for GARDEN did not answer, so nothing else was started. Look at that tab before you "
+              "try again.")
+TAB_HELD = ("No tab was opened this time, because the new tab for GARDEN did not answer a short while ago. Look at "
+            "that tab, or try again in about 5 minutes.")
+
+
+def unsure_marker(home):
+    return os.path.join(home.state, "sessions", GARDEN + ".resume.unsure")
+
+
+def resume_now(home, session, env):
+    return subprocess.run([sys.executable, step_path(home), "chats", "resume", session], cwd=home.work, env=env,
+                          capture_output=True, text=True, timeout=90)
+
+
+def tab_scripts(home):
+    return [" ".join(call["args"]) for call in os_calls(home)
+            if call["tool"] == "osascript" and "create tab" in " ".join(call["args"])]
+
+
+def test_a_slow_new_tab_brings_a_chat_back_once_and_a_refused_tab_still_falls_back(home, chats):
+    garden = folder_of(home, "garden")
+    tools = home.env["HUB_FAKE_TOOLS"]
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    line = f"cd {shlex.quote(garden)} && claude --resume {GARDEN} -n GARDEN --permission-mode auto --model {MODEL}"
+    with given("LOBBY coordinates from an iTerm tab, GARDEN closed an hour ago, and iTerm makes a new tab and types "
+               "its line but answers only after hub's time limit"):
+        lobby_coordinates(home, chats)
+        seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+        chats.set_listing([])
+        with open(os.path.join(tools, "iterm.json"), "w") as handle:
+            json.dump([[ITERM_TAB, "ttys099"]], handle)
+        open(os.path.join(tools, "slow-tab"), "w").close()
+        env = dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID=f"w0t0p0:{ITERM_TAB}",
+                   HUB_CHATS_RESUME_WAIT="2")
+    with when("LOBBY resumes GARDEN, and GARDEN never shows in the chat listing"):
+        first = resume_now(home, GARDEN, env)
+    with then("the one new tab got GARDEN's line, and no background copy was started"):
+        assert [f'write text ((character id 21) & " {line}")' in script for script in tab_scripts(home)] == [True]
+        assert not os.path.exists(launches), open(launches).read()
+    with and_("hub says the tab did not answer and exits 1, and the schedule reads that as its own reason"):
+        assert first.returncode == 1, first.stdout + first.stderr
+        assert TAB_UNSURE in first.stderr and "did not show" not in first.stderr
+        assert schedule_module().worker_result(first.returncode, first.stderr)["reason"] == "tab_unsure"
+    with when("LOBBY resumes GARDEN again at once"):
+        again = resume_now(home, GARDEN, env)
+    with then("nothing is started, not even a tab, and hub says so and when the hold ends"):
+        assert (again.returncode, len(tab_scripts(home)), os.path.exists(launches)) == (1, 1, False)
+        assert TAB_HELD in again.stderr, again.stderr
+        assert schedule_module().worker_result(again.returncode, again.stderr)["reason"] == "tab_unsure"
+    with when("five minutes later GARDEN has still not shown, LOBBY resumes it, and this time the chat in the slow "
+              "new tab shows a while after"):
+        later = dict(env, HUB_TEST_NOW=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW_EPOCH + 301)))
+        code, out, err = resume_while_it_comes_back(home, chats, GARDEN, "GARDEN",
+                                                     lambda: len(tab_scripts(home)) == 2, later)
+    with then("a second tab is tried, GARDEN is back in it, and still nothing ran in the background"):
+        assert code == 0, err
+        assert "GARDEN is back. Send it the work with SendMessage to GARDEN." in out
+        assert len(tab_scripts(home)) == 2 and not os.path.exists(launches)
+        assert not os.path.exists(unsure_marker(home))
+    with when("GARDEN closes, and iTerm now refuses the new tab at once"):
+        chats.set_listing([])
+        os.unlink(os.path.join(tools, "slow-tab"))
+        with open(os.path.join(tools, "create-tab-error.txt"), "w") as handle:
+            handle.write("execution error: iTerm got an error: Can't make a tab. (-10000)")
+        code, out, err = resume_while_it_comes_back(home, chats, GARDEN, "GARDEN",
+                                                     lambda: os.path.exists(launches), later)
+    with then("GARDEN comes back in the background, as before this change"):
+        assert code == 0, err
+        with open(launches) as handle:
+            assert [json.loads(each) for each in handle] == [
+                {"args": ["--bg", "--resume", GARDEN, "--permission-mode", "auto", "--model", MODEL], "cwd": garden}]
+        assert "GARDEN is back" in out
+    with and_("the refused tab left no hold, so the next resume is not held back"):
+        assert not os.path.exists(unsure_marker(home))
+
+
+def test_a_resume_stopped_while_its_new_tab_has_not_answered_still_holds_the_next_one_back(home, chats):
+    garden = folder_of(home, "garden")
+    tools = home.env["HUB_FAKE_TOOLS"]
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    with given("LOBBY coordinates from an iTerm tab, GARDEN closed an hour ago, and iTerm makes a new tab and types "
+               "its line but answers only after hub's time limit"):
+        lobby_coordinates(home, chats)
+        seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+        chats.set_listing([])
+        with open(os.path.join(tools, "iterm.json"), "w") as handle:
+            json.dump([[ITERM_TAB, "ttys099"]], handle)
+        open(os.path.join(tools, "slow-tab"), "w").close()
+        env = dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID=f"w0t0p0:{ITERM_TAB}",
+                   HUB_CHATS_RESUME_WAIT="2")
+    with when("LOBBY's resume of GARDEN is killed while iTerm has not answered yet"):
+        first = subprocess.Popen([sys.executable, step_path(home), "chats", "resume", GARDEN], cwd=home.work,
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+        try:
+            end = time.time() + 30
+            while time.time() < end and not tab_scripts(home) and first.poll() is None:
+                time.sleep(0.1)
+            time.sleep(0.5)  # the tab is made, and osascript waits out its 60 s
+        finally:
+            os.killpg(first.pid, 9)  # the resume and the osascript it waits on
+            first.communicate(timeout=30)
+    with and_("LOBBY resumes GARDEN again at once"):
+        again = resume_now(home, GARDEN, env)
+    with then("nothing is started, not even a tab, and hub says so and when the hold ends"):
+        assert len(tab_scripts(home)) == 1 and not os.path.exists(launches)
+        assert again.returncode == 1 and TAB_HELD in again.stderr, again.stderr
+    with when("the chat in that new tab shows, and LOBBY resumes GARDEN once more"):
+        chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP),
+                           chats.row("GARDEN", pid=os.getpid(), session=GARDEN)])
+        found = resume_now(home, GARDEN, env)
+    with then("hub says GARDEN already runs, and the hold is gone"):
+        assert found.returncode == 0 and "GARDEN already runs" in found.stdout, found.stdout + found.stderr
+        assert not os.path.exists(unsure_marker(home))
+
+
+def schedule_module():
+    lib = os.path.join(PLUGIN, "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    return importlib.import_module("hub.schedule")
+
+
 def test_a_chat_closed_inside_the_transcripts_folder_comes_back_in_home(home, chats):
     # A short project folder name, so the dashed name of the folder below stays within the file name limit
     transcripts = os.path.join(home.root, ".claude", "projects", "-w", ORDERS)

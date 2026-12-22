@@ -65,7 +65,7 @@ PLACEHOLDERS = {
     # The range and hours of a self-paced job, as schedule list shows them.
     "schedule_bounds_list.md": ["min", "max", "hours"],
 }
-REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found"}
+REASONS = {"folder_gone", "launch_failed", "never_showed", "not_found", "tab_unsure"}
 # The key=text tables, with the values each row names. The logic picks one row by its key.
 TABLES = {
     "schedule_reasons.md": {reason: [] for reason in REASONS},
