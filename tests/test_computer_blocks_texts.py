@@ -128,5 +128,5 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
             skill = handle.read()
     with then("it acts by element_token, and says as a plain fact that a click by position is not checked"):
         assert "Act on its rows by `element_token`." in skill
-        assert "A click by a position on the screen is not checked against the user's rules." in skill
+        assert "A click by a position on the screen is not checked against the user's blocks." in skill
         assert "never by a position on the screen" not in skill
