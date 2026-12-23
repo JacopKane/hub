@@ -897,10 +897,17 @@ def launcher_runs(record):
 
 
 def never_armed_lines():
-    """For the doctor: one line for each starting record whose launcher is gone, so it never became private."""
-    stuck = [record for record in read_all() if record.get("state") == STARTING and not launcher_runs(record)]
-    return [f"private chat {record['id']} never became private, so hub deleted none of its files. Its record "
-            f"{record_path(record['id'])} still says \"starting\", and you can delete it by hand." for record in stuck]
+    """For the doctor: one line for each starting record whose launcher is gone, so it never became private, and one
+    for each running record whose launcher and chat are both gone, as after a kill -9 of both, so no end ran."""
+    records = [record for record in read_all() if not launcher_runs(record)]
+    stuck = [record for record in records if record.get("state") == STARTING]
+    orphaned = [record for record in records
+                if record.get("state") == RUNNING and surely_gone(record.get("pid"), record.get("start"))]
+    return [*(f"private chat {record['id']} never became private, so hub deleted none of its files. Its record "
+              f"{record_path(record['id'])} still says \"starting\", and you can delete it by hand." for record in stuck),
+            *(f"private chat {record['id']} still says \"running\" in {record_path(record['id'])}, but its launcher "
+              "and the chat are gone, so hub deleted none of its files and ended none of its background chats."
+              for record in orphaned)]
 
 
 def leaves_end_to_launcher(record, reason):

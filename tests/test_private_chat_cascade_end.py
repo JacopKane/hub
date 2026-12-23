@@ -615,6 +615,42 @@ def test_a_kill_9_of_gardens_claude_with_no_session_end_still_stops_removes_and_
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_kill_9_of_both_the_launcher_and_gardens_claude_leaves_everything_and_the_doctor_names_the_running_record(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in a clean worktree, and PORCH running"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree tidy 'sweep the path'")
+        porch = launch()
+    with when("GARDEN's launcher and then GARDEN's claude are killed with SIGKILL, so nothing sends an end"):
+        os.kill(garden.process.pid, signal.SIGKILL)
+        garden.process.wait(timeout=30)
+        os.kill(garden.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and process_runs(garden.pid):
+            time.sleep(0.2)
+        assert not process_runs(garden.pid)
+    with then("nothing was stopped, removed or deleted, and GARDEN's record still says running"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert os.path.isdir(worktree_path(home, "tidy"))
+        assert os.path.exists(planted), planted
+        assert record_state(home, garden.session) == "running"
+        assert listed_under(home, garden) == [child["started"]], root_record(home, garden)
+    with when("sam runs hub doctor"):
+        doctor = home.step("doctor", check=False).stdout
+    with then("the doctor names GARDEN's record and says hub deleted nothing, and says nothing of PORCH"):
+        line = (f"private chat {garden.session} still says \"running\" in {record_path(home, garden.session)}, but its "
+                "launcher and the chat are gone, so hub deleted none of its files and ended none of its background "
+                "chats.")
+        assert line in doctor, doctor
+        assert porch.session not in doctor, doctor
+    with and_("the doctor deleted nothing either"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert os.path.exists(planted) and record_state(home, garden.session) == "running"
+    with and_("PORCH still ends as usual"):
+        assert porch.end() == 0
+        assert record_state(home, porch.session) == "deleted"
+
+
 def test_a_kill_9_of_only_gardens_launcher_lets_gardens_own_end_stop_and_remove_its_background_chat_then_delete_it(
         home, launch):
     with given("GARDEN, started with private-chat, with a background chat in a clean worktree"):
