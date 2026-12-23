@@ -78,7 +78,8 @@ def closed_chats(found, now):
 
 def snapshot(task):
     outside = (task.get("after") or {}).get("outside") or {}
-    return {"text": task["text"], "state": task["state"], "time": task["time"], "outside": outside.get("since", 0)}
+    return {"text": task["text"], "state": task["state"], "time": task["time"], "outside": outside.get("since", 0),
+            "free": (task.get("waits") or {}).get("since", 0)}
 
 
 def row_text(age, task, wait):
@@ -86,8 +87,9 @@ def row_text(age, task, wait):
 
 
 def stand_still(saved):
-    """A row's saved state, move time and outside wait, which stay the same only while the row stands still."""
-    return [saved["text"], saved["state"], saved["time"], saved["outside"]]
+    """A row's saved state, move time, outside wait and the time it got free of the steps it waited on, which stay
+    the same only while the row stands still. An older record without that last time reads it as 0."""
+    return [saved["text"], saved["state"], saved["time"], saved["outside"], saved.get("free", 0)]
 
 
 def item(session, rows, now, closed, hours):

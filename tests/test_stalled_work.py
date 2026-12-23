@@ -265,6 +265,51 @@ def test_a_skipped_row_that_moves_and_stalls_again_comes_back_at_its_own_time_an
         assert home.errors() == ""
 
 
+def test_a_row_that_waited_on_a_question_counts_from_the_answer_and_not_from_a_day_after_its_round(home, chats):
+    with given("GARDEN has a queued row unmoved for 4 hours, and its round goes out at 0 with that row alone"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "add", WATER)
+        found = check(home, 0)
+        delivered(home, found)
+        [round_] = sends_to(found, "GARDEN")
+        assert WATER in round_["text"]
+    with when("GARDEN asks the user about it at 0:10 and puts the row after the question, so the round is done"):
+        at_minute(home, 10, garden, "ask", "water budget", "--question", "How much water?",
+                  "--option", "a lot", "the beds get soaked", "--option", "a little", "the beds stay dry")
+        at_minute(home, 10, garden, "add", WATER, "--after", "YOU: water budget")
+        assert rows_of(home, garden)[WATER]["state"] == "queued"
+        assert sends_between(home, 30, 30, "GARDEN") == []
+    with and_("the user answers at 1 hour, which frees the row but leaves it queued with its old time"):
+        clock_at(home, HOUR)
+        typed(chats, "water budget: a lot")
+        assert rows_of(home, garden)["water budget"]["state"] == "answered"
+    with then("the row comes back 4 hours after the answer, not a day after the round"):
+        assert sends_between(home, 90, 270, "GARDEN") == []
+        [again] = sends_between(home, 300, 300, "GARDEN")
+        assert WATER in again["text"]
+        assert home.errors() == ""
+
+
+def test_a_skipped_row_whose_step_ends_comes_back_at_its_own_time_and_not_a_day_after_the_skip(home, chats):
+    with given("GARDEN's round at 0 has its queued row due, unmoved for 4 hours, and the user skips it at 4 hours"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "add", WATER)
+        delivered(home, check(home, 0))
+        checks_between(home, 30, 240)
+        [alarm] = alarms_naming(home, "GARDEN", WATER)
+        press(home, alarm, "Skip")
+    with when("GARDEN starts digging at 4:10, puts the row after the dig, and ends the dig at 5 hours"):
+        at_minute(home, 250, garden, "now", DIG)
+        at_minute(home, 250, garden, "add", WATER, "--after", f"GARDEN: {DIG}")
+        at_minute(home, 300, garden, "done", DIG)
+        assert rows_of(home, garden)[WATER]["state"] == "queued"
+    with then("the row comes back 4 hours after the dig ended, not a day after the Skip"):
+        assert sends_between(home, 270, 510, "GARDEN") == []
+        [again] = sends_between(home, 540, 540, "GARDEN")
+        assert WATER in again["text"]
+        assert home.errors() == ""
+
+
 def test_rows_of_a_closed_chat_go_to_the_coordinator_once_and_a_chat_down_for_its_restart_keeps_its_round(home,
                                                                                                            chats):
     with given("GARDEN's round went out at 0, SHED's row and PORCH's row fall due at 60"):
