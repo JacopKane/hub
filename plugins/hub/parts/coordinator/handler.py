@@ -1,4 +1,4 @@
-"""The coordinator's skill nudge, delegate nudge, question guard and sweep line, in Claude Code.
+"""The coordinator's skill nudge, delegate nudge, question guard and task sweep, in Claude Code.
 
 - start_nudge: the chat with the coordinator's name is told to load the
   hub-coordinator skill, at session start and on each prompt, until a Skill
@@ -9,14 +9,13 @@
   question dialog in any other chat is refused, and the reason gives the
   coordinator's address and asks for the whole question. The coordinator's
   own dialogs pass.
-- task_sweep: while working or queued board rows have not changed for
-  unchanged_hours, a day by default, a coordinator prompt gets one line that
-  asks for the task sweep and names them, read from the task ledgers. Later
-  rows and rows that wait on the user are never named as stale, and neither is
-  a step that waits for other rows. An outside wait that old is named. A new
-  set of due rows gets the line at once, the same set every ten prompts, and a
-  compaction starts over. The judgement stays in the skill. A row that waits
-  on the user and holds up work is named for a question dialog at once, and
+- task_sweep: a working or queued board row that has not moved for
+  unchanged_hours (4 by default), or that has waited for something outside the
+  board for outside_hours (8 by default), goes to its own chat as due work
+  (due_stalled.py), never as a line on a coordinator prompt. A row its chat
+  leaves with no result goes to the coordinator later, as late work. Later rows, rows that wait
+  on the user and steps that wait for other rows never go out that way. A row
+  that waits on the user and holds up work is named for a question dialog at once, and
   on every prompt after that until a coordinator dialog names it. A dialog
   counts as it opens, so one the user dismisses counts too, and one that hub
   refuses does not. One that closes by itself counts only while the user is away. When
@@ -27,7 +26,7 @@
   its own state file, so a compaction does not show them again.
   While the chat is idle, hub's mod may submit a prompt from the periodic
   check (check_cli.py). That prompt takes the mark the check left, and names
-  the stalled rows and the rows the check found waiting for hours, once.
+  the rows the check found waiting on the user for hours, once.
 - verify_claims: when a coordinator question dialog or reply end asks for a
   merge, push or delete because of a state, such as "CI passes", and no
   "Checked: <source>" tag matches a Read, Bash or SendMessage call recorded
