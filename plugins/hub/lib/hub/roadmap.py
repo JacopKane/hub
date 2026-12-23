@@ -458,11 +458,12 @@ def view_reason(view, task, reason, value):
         words=board.in_quotes(safe_text(value, SAID_CHARS)))
 
 
-def check_sentence(view, key, task):
-    """"<Reasons>, so you do not see <sees> yet." Two reasons join with "and", and the second starts lower case."""
+def check_sentence(view, key, task, sees=None):
+    """"<Reasons>, so you do not see <sees> yet." Two reasons join with "and", and the second starts lower case.
+    sees is the step's own --sees unless given."""
     reasons = list(dict.fromkeys(view_reason(view, task, reason, value) for reason, value in task["waits"]["why"]))
     reason = sentence(reasons[0], *[f"{words()['list_and']} {text[:1].lower()}{text[1:]}" for text in reasons[1:]])
-    sees = sees_of(task)
+    sees = sees_of(task) if sees is None else sees
     return words()["not_seen_yet"].format(reason=reason, sees=sees) if sees \
         else words()["cannot_go_on"].format(reason=reason, chat=view["names"][key[0]])
 
@@ -504,7 +505,8 @@ def step_sentence(view, key, task):
 
 def needs_you_sentence(view, key, task, waiting):
     """A question that counts now: its text, when it was asked, what the user sees once it is answered, and an early
-    yes. waiting holds the steps whose whole wait is this question, which show only here."""
+    yes. waiting holds the steps whose whole wait is this question, which show only here. A question that needs a
+    look says why in place of what the user sees once it is answered."""
     said = words()
     text = safe_text(task.get("question") or "") or safe_text(key[1])
     text = text if text[-1:] in ".?!" else text + "."
@@ -514,7 +516,10 @@ def needs_you_sentence(view, key, task, waiting):
     mark = task.get("waits", {})
     early = (said["early_yes_own"] if mark.get("other") is None else said["early_yes_other"]) if mark.get("early") \
         else ""
-    return sentence(text, when, said["when_answered"].format(sees=joined(seen, "list_and")) if seen else "", early)
+    seen_text = joined(seen, "list_and") if seen else ""
+    after = check_sentence(view, key, task, seen_text) if mark.get("state") == "look" \
+        else said["when_answered"].format(sees=seen_text) if seen else ""
+    return sentence(text, when, after, early)
 
 
 def describe_line(view, steps):
