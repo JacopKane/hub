@@ -9,7 +9,6 @@ Claude Code's session variable or the chat's process names. It writes nothing.
 import argparse
 import glob
 import os
-import re
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -18,14 +17,12 @@ if LIB not in sys.path:
 
 from hub import board, links, zone  # noqa: E402
 
-SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ZONES = ("sync",)
 
 
 def own_session():
     """The session of the chat that runs the step: Claude Code's variable in a tool call, else its parent process."""
-    found = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    return found if SESSION_ID.fullmatch(found) else board.own_session()
+    return board.calling_chat()
 
 
 def memory_folder(projects, session):
