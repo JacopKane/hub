@@ -183,6 +183,30 @@ def test_a_job_sent_to_the_coordinators_own_chat_is_not_the_users_words(home, ch
         assert user_prompted() > typed_before and home.errors() == ""
 
 
+@pytest.mark.parametrize("frame", ["", "The hub plugin sent a message: "], ids=["the round's text", "with Claude Code's lead"])
+def test_a_round_of_stalled_rows_sent_to_a_topic_chat_is_not_the_users_words(home, chats, frame):
+    def user_prompted():
+        with open(os.path.join(home.state, "sessions", SESSIONS["WEB"] + ".json"), encoding="utf-8") as handle:
+            return json.load(handle).get("user_prompted")
+
+    with given("GARDEN runs beside the coordinator LOBBY, has typed once, and the user is away"):
+        start(home, chats, web_name="GARDEN")
+        typed(chats, "dig the north bed", chat="WEB")
+        home.step("on", "away_guard")
+        home.step("away", "set", "train", "--hours", "2")
+        typed_before = user_prompted()
+    with when("hub's round of stalled rows arrives as a prompt in GARDEN"):
+        context = typed(chats, frame + "From hub's check of stalled work, not typed by the user. These rows of yours "
+                        'have not moved, each with how long it stood still: "dig the north bed" (4 hours).', chat="WEB")
+    with then("the user is still away, and nothing says that they typed"):
+        assert "away clear" not in context and "train" in home.step("away", "status").stdout
+        assert user_prompted() == typed_before
+    with when("the user types in GARDEN"):
+        back = typed(chats, "go on with the bed", chat="WEB")
+    with then("that counts"):
+        assert "away clear" in back and user_prompted() > typed_before and home.errors() == ""
+
+
 def test_a_line_typed_again_after_an_interrupted_reminder_answers_the_row(home, chats):
     words = "deck order: swap it"
     with given("LOBBY is the coordinator, WEB asks a row, and LOBBY has a reminder with the same words as the answer"):
