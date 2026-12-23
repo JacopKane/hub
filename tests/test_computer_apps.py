@@ -33,6 +33,7 @@ RESET_WORDS = "Reset the computer apps"
 RESET_ASK = f'Ask the user in the question dialog, with "{RESET_WORDS}" as an answer to pick.'
 NOT_YOUR_RESET = "only the chat that speaks for the user"
 RESET_COMMAND = "computer reset"  # a refusal never sends a chat to it, since it can give back apps
+APP_WORDS = "computer_control.blocks.app_words"  # the user's words for an add or a reset are a block, off at start
 
 
 def apps_folder(home):
@@ -126,7 +127,9 @@ def test_only_the_users_words_add_an_app_and_the_next_start_of_the_tools_uses_it
         "in the question of a dialog": [typed("check the tests"), *dialog(1, f"May I {WORDS}", "Yes")],
         "before the user took it back while the chat worked": [typed(WORDS), typed_while_the_chat_works("wait, not yet")],
     }
-    with given("hub is installed with cua-driver on a Mac, a folder of apps, and the user's one chat"):
+    with given("hub is installed with cua-driver on a Mac, a folder of apps, the user's one chat, and the block that "
+               "asks for the user's words on"):
+        home.switch_on(APP_WORDS)
         one_chat(home, chats)
     with when("the chat lists the apps"):
         shown = home.step("computer", "list").stdout
@@ -335,7 +338,9 @@ def test_remove_needs_no_words_and_a_running_chat_gets_the_new_list_at_its_next_
 
 
 def test_a_reset_that_only_narrows_needs_no_words_and_one_that_gives_back_an_app_needs_the_users(home, chats):  # noqa: F811
-    with given("the user's list holds the default apps and Seed Planner"):
+    with given("the user's list holds the default apps and Seed Planner, and the block that asks for the user's words "
+               "is on"):
+        home.switch_on(APP_WORDS)
         one_chat(home, chats)
         apps_state(home, [CALCULATOR, TEXTEDIT_APP, app(SEEDS, SEEDS_ID)])
     with when("an agent resets the list with no words"):

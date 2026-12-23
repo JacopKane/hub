@@ -499,7 +499,9 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
 
 
 def test_the_bash_group_starts_python_for_computer_control_only_when_a_command_names_cua(home):
-    with given("hub is installed without the parts that answer every call, and no chat has the coordinator's name"):
+    with given("hub is installed without the parts that answer every call, with the block on cua-driver in the "
+               "shell on, and no chat has the coordinator's name"):
+        home.switch_on("computer_control.blocks.driver_in_bash")
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
     with when("a chat runs commands that do not name the driver"):

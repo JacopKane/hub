@@ -51,6 +51,12 @@ FINDER_PID = 412
 # The rows of the Calculator read (snapshot s00000003) for 2 + 3 =.
 TWO, ADD, THREE, EQUALS = "s00000003:23", "s00000003:25", "s00000003:24", "s00000003:29"
 NOT_AROUND = "Do not try it another way"
+# Every step check is a block the user turns on, so each scenario below turns on the blocks it checks first.
+BLOCKS = "computer_control.blocks."
+PASSWORD_FIELDS, SHORTCUTS = BLOCKS + "password_fields", BLOCKS + "shortcuts"
+STEP_BLOCKS = tuple(BLOCKS + name for name in ("permission_buttons", "payment_buttons", "send_buttons",
+                                               "settings_ways", "mac_session", "password_fields", "shortcuts",
+                                               "web_links"))
 
 
 # helpers
@@ -234,7 +240,8 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
 
 
 def test_a_step_by_row_alone_goes_to_the_window_the_row_came_from(home):
-    with given("hub is installed with cua-driver, and the chat has read Calculator"):
+    with given("hub is installed with cua-driver and the password block on, and the chat has read Calculator"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home)
@@ -281,7 +288,7 @@ def stat_mode(path):
     return os.stat(path).st_mode & 0o777
 
 
-def test_the_limit_cannot_be_dropped(home):
+def test_hub_runs_only_its_own_bounded_driver_and_the_shortcut_block_refuses_keys_before_macos_15(home):
     with given("hub is installed with cua-driver, and an unbounded daemon already runs on another socket"):
         home.install()
         driver = fake_driver(home)
@@ -336,13 +343,15 @@ def test_the_limit_cannot_be_dropped(home):
         assert launcher.tools() == []
         assert "0.80.0" in started["instructions"] and TESTED in started["instructions"]
         assert launcher.end() == 0
-    with when("the Mac runs macOS 14.7, where the driver's background keys can reach menu shortcuts"):
-        launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": "14.7"})
-        started = launcher.start()
-    with then("the chat gets no tools, and the reason names both macOS versions"):
-        assert launcher.tools() == []
-        assert "14.7" in started["instructions"] and "macOS 15" in started["instructions"]
+    with when("the Mac runs macOS 14.7, where the driver's background keys can reach menu shortcuts, the shortcut "
+              "block is on, and the chat presses a key"):
+        home.step("on", SHORTCUTS)
+        launcher = started_launcher(home, HUB_TEST_MACOS_VERSION="14.7")
+        key = launcher.call("press_key", key="escape", **CALCULATOR)
+    with then("the key step is refused, and the reason names both macOS versions and the block"):
+        assert_refused(key, "14.7", "macOS 15", SHORTCUTS)
         assert launcher.end() == 0
+        home.step("off", SHORTCUTS)
     with when("the user's own list in hub's state was changed by hand"):
         apps_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}], fingerprint="1" * 64)
         launcher = Launcher(home)
@@ -527,7 +536,9 @@ def test_a_hub_user_without_the_driver_sees_nothing(home):
 
 
 def test_risky_steps_are_refused_and_the_rest_go_through(home):
-    with given("hub is installed with cua-driver, and TextEdit shows a window with a password field and buttons"):
+    with given("hub is installed with cua-driver and every step block on, and TextEdit shows a window with a password "
+               "field and buttons"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")
@@ -645,7 +656,8 @@ def test_risky_steps_are_refused_and_the_rest_go_through(home):
 
 
 def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_without_elements_is_unknown(home):
-    with given("hub is installed with cua-driver"):
+    with given("hub is installed with cua-driver and the password block on"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
     for read, snapshot, kind in (("secure_field", "s0000000c", "the subrole AXSecureTextField"),
@@ -715,16 +727,20 @@ def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_with
 
 
 def test_keys_need_macos_15_known_modifiers_a_named_window_and_a_row_for_text(home):
-    with given("hub is installed with cua-driver"):
+    with given("hub is installed with cua-driver and the shortcut and password blocks on"):
+        home.switch_on(SHORTCUTS, PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
     for version in ("13.6", "garden"):
-        with when(f"the Mac reports macOS {version!r}, older than 15 or a version hub cannot read"):
-            launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": version})
-            started = launcher.start()
-        with then("the chat gets no tools, and the reason names macOS 15"):
-            assert launcher.tools() == []
-            assert "macOS 15" in started["instructions"]
+        with when(f"the Mac reports macOS {version!r}, older than 15 or a version hub cannot read, and the chat "
+                  "presses a key in a window it read"):
+            launcher = started_launcher(home, HUB_TEST_MACOS_VERSION=version)
+            read = launcher.call("get_window_state", **TEXTEDIT)
+            key = launcher.call("press_key", key="escape", **TEXTEDIT)
+        with then("the chat gets the tools, and the key step is refused with a reason that names macOS 15"):
+            assert {tool["name"] for tool in launcher.tools()} == ALLOWED
+            assert not read.get("isError"), text(read)
+            assert_refused(key, "macOS 15", SHORTCUTS)
             assert launcher.end() == 0
     with given("the Mac runs macOS 15.1, and the chat read the TextEdit window with its elements"):
         launcher = started_launcher(home)
@@ -782,7 +798,8 @@ def test_keys_need_macos_15_known_modifiers_a_named_window_and_a_row_for_text(ho
 
 
 def test_bash_is_pointed_back_to_the_tools(home):
-    with given("hub is installed with the computer part on"):
+    with given("hub is installed with the computer part on and the Bash block on"):
+        home.switch_on(BLOCKS + "driver_in_bash")
         home.install()
     refused = ["cua-driver mcp", "/Applications/CuaDriver.app/Contents/MacOS/cua-driver call click '{}'",
                "cua-driver serve --socket /tmp/garden.sock", "cd /tmp && cua-driver stop",
@@ -897,7 +914,8 @@ def test_a_sigterm_while_the_daemon_starts_or_stops_leaves_nothing(home):
 
 def test_a_window_with_a_password_field_keeps_its_mark_by_target_and_when_the_daemon_starts_again(home):
     with given("hub is installed with cua-driver, each daemon's time runs out after one call, and TextEdit shows a "
-               "password field"):
+               "password field, with the password block on"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_EXPIRE_AFTER="1", FAKE_CUA_TEXTEDIT="made_up_rows")
@@ -937,7 +955,9 @@ def test_a_window_with_a_password_field_keeps_its_mark_by_target_and_when_the_da
 
 
 def test_the_apple_menu_and_keys_to_the_whole_mac_are_refused(home):
-    with given("hub is installed with cua-driver, and TextEdit shows its real read, whose row 1 is the Apple menu"):
+    with given("hub is installed with cua-driver and every step block on, and TextEdit shows its real read, whose row "
+               "1 is the Apple menu"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home)
@@ -1029,7 +1049,9 @@ def test_the_apple_menu_and_keys_to_the_whole_mac_are_refused(home):
 
 
 def test_a_call_in_any_shape_but_the_tested_schema_is_refused(home):
-    with given("hub is installed with cua-driver, TextEdit shows a password field, and Calculator shows none"):
+    with given("hub is installed with cua-driver and every step block on, TextEdit shows a password field, and "
+               "Calculator shows none"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")
