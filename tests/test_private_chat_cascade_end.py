@@ -1,0 +1,364 @@
+"""Behavior scenarios for the end of a private chat that started background chats of its own.
+
+Every chat started from inside a private chat is private too. When the launcher of the first one ends, it stops
+and removes each background chat that chat or its children started (`claude stop <short>`, then `claude rm
+<short>`), and only then deletes the first chat's files. A worktree such a chat ran in is unlocked, and removed with
+its branch only when it is clean and its branch holds no commit that is on no other branch or remote. Every other
+worktree stays, and sam is told which one and why. The fake claude (tests/fakes/claude_listing.py with
+HUB_FAKE_BG=1, and tests/fakes/claude_chat.py) is the only stand-in. A watching `claude` first on PATH notes each
+call with the first chat's record state at that moment, then runs the fake. GARDEN is the private chat started
+with the launcher. Every name and site is made up.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+
+from steps import and_, given, then, when
+from test_private_chat import (background_log, chats, claude_folder, launch, plant, project_name,  # noqa: F401
+                               record_path, record_state, with_fake_claude)
+
+KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed. "
+        "The private chat's text was not saved. The files in that folder are your own code and stay.")
+FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
+WATCH = '''#!{python} -I
+import json, os, sys
+try:
+    with open({paths!r}) as handle:
+        paths = json.load(handle)
+except (OSError, ValueError):
+    paths = None
+def state(path):
+    try:
+        with open(path) as handle:
+            return json.load(handle).get("state")
+    except (OSError, ValueError):
+        return None
+entry = {{"args": sys.argv[1:], "root_state": state(paths["record"]) if paths else None,
+         "root_file": os.path.exists(paths["planted"]) if paths else None}}
+with open({log!r}, "a") as handle:
+    handle.write(json.dumps(entry) + "\\n")
+os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+'''
+
+
+# the watching claude, and what it saw
+
+def watch_claude(home):
+    """A claude first on PATH that notes each call and then runs the fake one."""
+    folder = os.path.join(home.root, "watch-bin")
+    os.makedirs(folder)
+    path = os.path.join(folder, "claude")
+    with open(path, "w") as handle:
+        handle.write(WATCH.format(python=sys.executable, paths=os.path.join(home.root, "watch.json"),
+                                  log=os.path.join(home.root, "watch.jsonl"),
+                                  real=os.path.join(home.root, "replay-bin", "claude")))
+    os.chmod(path, 0o755)
+    home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+
+
+def watched_calls(home):
+    path = os.path.join(home.root, "watch.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [json.loads(line) for line in handle]
+
+
+def stop_and_remove_calls(home):
+    return [call for call in watched_calls(home) if call["args"][:1] in (["stop"], ["rm"])]
+
+
+def calls_for(home, short):
+    return [call["args"] for call in stop_and_remove_calls(home) if call["args"][1:] == [short]]
+
+
+def background_entries(home, kind, short):
+    return [entry for entry in background_log(home) if entry.get(kind) == short]
+
+
+# GARDEN, its files and its background chats
+
+def start_garden(home, launch, *args):
+    """hub, the fake claude with background chats on and the watching claude, then GARDEN from the launcher, with
+    one of its own files planted so a test can see when the launcher deletes it."""
+    with_fake_claude(home)
+    home.env["HUB_FAKE_BG"] = "1"
+    watch_claude(home)
+    garden = launch(*args)
+    planted = os.path.join(claude_folder(home), "session-env", garden.session)
+    plant(planted)
+    home.write_json(os.path.join(home.root, "watch.json"), {"record": record_path(home, garden.session),
+                                                            "planted": planted})
+    assert record_state(home, garden.session) == "running"
+    return garden, planted
+
+
+def started_entry(home, stdout):
+    """The fake's log line for the background chat whose short id the command printed."""
+    found = re.search(r"backgrounded · (\w+)", stdout)
+    assert found, stdout
+    return next(entry for entry in background_log(home) if entry.get("short") == found.group(1))
+
+
+def background_from_garden(home, garden, words):
+    answer = garden.tool("Bash", {"command": f"claude --bg {words}"}, run=True)
+    return started_entry(home, answer["response"]["stdout"])
+
+
+def matches(matcher, tool_name):
+    if not matcher:
+        return True
+    if re.fullmatch(r"[\w|]+", matcher):
+        return tool_name in matcher.split("|")
+    return re.search(matcher, tool_name) is not None
+
+
+def pre_tool_use_command(home, child, command):
+    """The command a background chat's Bash call runs: its PreToolUse hooks run first, as Claude Code runs them,
+    and the first updatedInput they hand back replaces the command."""
+    with open(os.path.join(home.plugin, "hooks", "hooks.json")) as handle:
+        groups = json.load(handle)["hooks"].get("PreToolUse", [])
+    data = json.dumps({"session_id": child["started"], "cwd": child["cwd"], "permission_mode": "default",
+                       "transcript_path": os.path.join(claude_folder(home), "projects", project_name(child["cwd"]),
+                                                       child["started"] + ".jsonl"),
+                       "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                       "tool_use_id": "toolu_fakebackground00000001"})
+    env = dict(child["env"], CLAUDE_PLUGIN_ROOT=home.plugin, CLAUDE_PROJECT_DIR=child["cwd"])
+    outputs = [subprocess.run(["sh", "-c", hook["command"]], cwd=child["cwd"], env=env, input=data,
+                              capture_output=True, text=True, timeout=60).stdout
+               for group in groups if matches(group.get("matcher", ""), "Bash") for hook in group["hooks"]]
+    updated = [answer.get("hookSpecificOutput", {}).get("updatedInput")
+               for answer in (json.loads(out) for out in outputs if out.strip().startswith("{"))
+               if isinstance(answer, dict)]
+    return next((value["command"] for value in updated if isinstance(value, dict)), command)
+
+
+def background_from_child(home, child, words):
+    """A background chat's own Bash call starts one more background chat."""
+    command = pre_tool_use_command(home, child, f"claude --bg {words}")
+    done = subprocess.run(["sh", "-c", command], cwd=child["cwd"], env=child["env"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=90)
+    return started_entry(home, done.stdout)
+
+
+def forget_background_chat(home, short):
+    """Claude Code no longer knows the chat, so `claude stop <short>` fails with exit 1."""
+    path = home.env["HUB_FAKE_LISTING"] + ".bg.jsonl"
+    kept = [entry for entry in background_log(home) if entry.get("short") != short]
+    with open(path, "w") as handle:
+        handle.write("".join(json.dumps(entry) + "\n" for entry in kept))
+
+
+# what sam sees and what git keeps
+
+def launcher_said(garden):
+    with open(garden.errors) as handle:
+        return [line.strip() for line in garden.printed + handle.read().splitlines()]
+
+
+def worktree_path(home, name):
+    return os.path.realpath(os.path.join(home.work, ".claude", "worktrees", name))
+
+
+def worktree_blocks(home):
+    """{realpath: the lines of its block} from git worktree list --porcelain."""
+    text = home.git("worktree", "list", "--porcelain").stdout
+    blocks = [block.splitlines() for block in text.strip().split("\n\n") if block.strip()]
+    return {os.path.realpath(block[0].split(" ", 1)[1]): block for block in blocks}
+
+
+def git_ok(home, *args, cwd=None):
+    done = home.git(*args, cwd=cwd)
+    assert done.returncode == 0, done.stderr
+    return done
+
+
+def has_branch(home, branch):
+    return bool(home.git("branch", "--list", branch).stdout.strip())
+
+
+def commit_in(home, folder, name):
+    with open(os.path.join(folder, name), "w") as handle:
+        handle.write("seed rows for garden.example.com\n")
+    git_ok(home, "add", name, cwd=folder)
+    git_ok(home, "commit", "-q", "-m", f"add {name}", cwd=folder)
+
+
+def assert_removed(home, name):
+    path, branch = worktree_path(home, name), f"worktree-{name}"
+    assert not os.path.exists(path), path
+    assert not has_branch(home, branch), branch
+    assert path not in worktree_blocks(home), worktree_blocks(home)
+
+
+def assert_kept(home, garden, name):
+    path, branch = worktree_path(home, name), f"worktree-{name}"
+    assert os.path.isdir(path), path
+    assert has_branch(home, branch), branch
+    block = worktree_blocks(home).get(path)
+    assert block is not None, worktree_blocks(home)
+    assert not any(line.startswith("locked") for line in block), block
+    assert KEPT.format(path=path, branch=branch) in launcher_said(garden), launcher_said(garden)
+
+
+def assert_no_kept_line_for(garden, home, name):
+    assert not any(worktree_path(home, name) in line for line in launcher_said(garden)), launcher_said(garden)
+
+
+def assert_stopped_then_removed_before_the_root_delete(home, children):
+    for child in children:
+        short = child["short"]
+        assert calls_for(home, short) == [["stop", short], ["rm", short]], stop_and_remove_calls(home)
+    assert all(call["root_state"] == "running" and call["root_file"] for call in stop_and_remove_calls(home)), \
+        stop_and_remove_calls(home)
+
+
+def assert_no_force_flag(home):
+    assert all(entry["args"] == ["rm", entry["removed"]] for entry in background_log(home) if "removed" in entry), \
+        background_log(home)
+    assert not [call for call in watched_calls(home) if set(FORCE_FLAGS) & set(call["args"])], watched_calls(home)
+
+
+def assert_root_deleted(home, garden, planted):
+    assert record_state(home, garden.session) == "deleted"
+    assert not os.path.exists(planted), planted
+
+
+# the scenarios
+
+def test_the_end_stops_then_removes_a_child_and_its_nested_child_before_garden_is_deleted_with_no_force_flag(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    with when("GARDEN's shell starts a background chat, and that chat's own shell starts one more"):
+        child = background_from_garden(home, garden, "'water the plum tree'")
+        nested = background_from_child(home, child, "'count the seed packets'")
+        assert nested["short"] != child["short"]
+    with and_("GARDEN ends"):
+        assert garden.end() == 0
+    with then("each background chat got claude stop and then claude rm, both while GARDEN's files were still there"):
+        assert_stopped_then_removed_before_the_root_delete(home, [child, nested])
+    with and_("each stop ran the chat's SessionEnd, and no rm carried a force flag"):
+        assert all(background_entries(home, "stopped", entry["short"])[0]["answers"] for entry in (child, nested))
+        assert_no_force_flag(home)
+    with and_("GARDEN itself was deleted after them"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_local_commit_or_an_unpushed_commit_keeps_it_unlocked_with_the_line(
+        home, launch):
+    with given("GARDEN, started with private-chat, in a repo with a remote"):
+        garden, planted = start_garden(home, launch)
+        origin = os.path.join(home.root, "origin.git")
+        git_ok(home, "init", "-q", "--bare", origin, cwd=home.root)
+        git_ok(home, "remote", "add", "origin", origin)
+        git_ok(home, "push", "-q", "origin", "main")
+    with when("GARDEN's shell starts six background chats, each in its own worktree"):
+        names = ("tidy", "merged", "shipped", "untracked", "local", "ahead")
+        children = [background_from_garden(home, garden, f"--worktree {name} 'look after the {name} bed'")
+                    for name in names]
+        assert all(entry["cwd"] == worktree_path(home, name) for entry, name in zip(children, names))
+    with and_("tidy is untouched, merged's commit is also on main, and shipped's branch is pushed"):
+        commit_in(home, worktree_path(home, "merged"), "merged.txt")
+        git_ok(home, "merge", "-q", "--ff-only", "worktree-merged")
+        commit_in(home, worktree_path(home, "shipped"), "shipped.txt")
+        git_ok(home, "push", "-q", "-u", "origin", "worktree-shipped", cwd=worktree_path(home, "shipped"))
+    with and_("untracked holds a new file, local a commit on no other branch, ahead a commit after its push"):
+        plant(os.path.join(worktree_path(home, "untracked"), "notes.txt"), "plum notes")
+        commit_in(home, worktree_path(home, "local"), "local.txt")
+        commit_in(home, worktree_path(home, "ahead"), "ahead.txt")
+        git_ok(home, "push", "-q", "-u", "origin", "worktree-ahead", cwd=worktree_path(home, "ahead"))
+        commit_in(home, worktree_path(home, "ahead"), "ahead-two.txt")
+    with and_("GARDEN ends"):
+        assert garden.end() == 0
+    with then("every chat was stopped and removed before GARDEN's delete, with no force flag"):
+        assert_stopped_then_removed_before_the_root_delete(home, children)
+        assert_no_force_flag(home)
+    with and_("tidy, merged and shipped are gone with their branches and entries, and sam hears nothing of them"):
+        for name in ("tidy", "merged", "shipped"):
+            assert_removed(home, name)
+            assert_no_kept_line_for(garden, home, name)
+    with and_("untracked, local and ahead stay unlocked with their branches, each with its own line"):
+        for name in ("untracked", "local", "ahead"):
+            assert_kept(home, garden, name)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_unlocked_with_the_line(
+        home, launch):
+    with given("GARDEN, started with private-chat --worktree plot"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        assert os.path.isdir(worktree_path(home, "plot"))
+    with when("GARDEN ends with the worktree untouched"):
+        assert garden.end() == 0
+    with then("plot is gone with its branch and entry, and GARDEN was deleted"):
+        assert_removed(home, "plot")
+        assert_no_kept_line_for(garden, home, "plot")
+        assert_root_deleted(home, garden, planted)
+    with when("sam starts a second private chat with --worktree bed and leaves a new file in it"):
+        shed = launch("--worktree", "bed")
+        plant(os.path.join(worktree_path(home, "bed"), "notes.txt"), "plum notes")
+    with and_("it ends"):
+        assert shed.end() == 0
+    with then("bed stays unlocked with its branch, and sam sees the line"):
+        assert_kept(home, shed, "bed")
+        assert_no_force_flag(home)
+        assert record_state(home, shed.session) == "deleted"
+
+
+def test_clear_deletes_garden_at_once_and_the_launchers_end_still_stops_and_removes_its_background_chat(
+        home, launch):
+    with given("GARDEN, started with private-chat, with one background chat"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "'rake the leaves'")
+    with when("sam runs /clear, and the new chat ends"):
+        cleared = garden.send(clear=True)
+        assert cleared["id"] != garden.session
+        assert garden.end() == 0
+    with then("GARDEN's own files are gone"):
+        assert_root_deleted(home, garden, planted)
+    with and_("its background chat was still stopped and then removed, with no force flag"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+
+
+def test_a_kill_9_of_gardens_claude_with_no_session_end_still_stops_removes_and_deletes(home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in a clean worktree"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree tidy 'sweep the path'")
+    with when("GARDEN's claude is killed with SIGKILL, so it sends no SessionEnd"):
+        os.kill(garden.pid, signal.SIGKILL)
+        assert garden.finish() == 128 + signal.SIGKILL
+    with then("the launcher still stopped and removed the background chat before GARDEN's delete"):
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+    with and_("its clean worktree went, and GARDEN was deleted"):
+        assert_removed(home, "tidy")
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chat_whose_stop_fails_with_an_unknown_short_does_not_stop_the_rest_or_gardens_delete(
+        home, launch):
+    with given("GARDEN, started with private-chat, with two background chats"):
+        garden, planted = start_garden(home, launch)
+        forgotten = background_from_garden(home, garden, "'trim the hedge'")
+        other = background_from_garden(home, garden, "'oil the shed door'")
+    with and_("Claude Code no longer knows the first one"):
+        forget_background_chat(home, forgotten["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub tried to stop the first one, and its stop failed"):
+        assert ["stop", forgotten["short"]] in calls_for(home, forgotten["short"]), stop_and_remove_calls(home)
+        assert background_entries(home, "stopped", forgotten["short"]) == [
+            {"stopped": forgotten["short"], "args": ["stop", forgotten["short"]], "answers": []}]
+    with and_("the second one was still stopped and then removed, with no force flag"):
+        assert calls_for(home, other["short"]) == [["stop", other["short"]], ["rm", other["short"]]], \
+            stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
