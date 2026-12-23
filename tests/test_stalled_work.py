@@ -66,10 +66,16 @@ def delivered(home, found):
 
 def sends_between(home, start, end, session, every=30):
     """Every message the checks from start to end hand to that session, each delivered as the mod does."""
-    found = [check(home, minute) for minute in range(start, end + 1, every)]
-    for each in found:
-        delivered(home, each)
-    return [send for each in found for send in sends_to(each, session)]
+    return [send for each in checks_between(home, start, end, every) for send in sends_to(each, session)]
+
+
+def checks_between(home, start, end, every=30):
+    """The checks from start to end, each message delivered before the next check, as the mod does."""
+    def checked_and_delivered(minute):
+        found = check(home, minute)
+        delivered(home, found)
+        return found
+    return [checked_and_delivered(minute) for minute in range(start, end + 1, every)]
 
 
 def late_lines(context):
@@ -192,7 +198,9 @@ def test_rows_of_a_closed_chat_go_to_the_coordinator_once_and_a_chat_down_for_it
         chats.send("PORCH", "SessionEnd", reason="exit")
         clock_at(home, 45)
         chats.start("PORCH", title="PORCH", live=True, commands=True)
-        sent = {session: sends_between(home, 30, 90, session) for session in ("GARDEN", "SHED", "PORCH")}
+        checks = checks_between(home, 30, 90)
+        sent = {session: [send for each in checks for send in sends_to(each, session)]
+                for session in ("GARDEN", "SHED", "PORCH")}
     with then("PORCH keeps its round, and hub sends nothing to the two closed chats"):
         assert [("oil the hinges" in send["text"]) for send in sent["PORCH"]] == [True]
         assert sent["GARDEN"] == [] and sent["SHED"] == []
@@ -215,7 +223,8 @@ def test_rows_of_a_closed_chat_go_to_the_coordinator_once_and_a_chat_down_for_it
 
 def test_a_late_row_of_a_closed_chat_named_oneil_reaches_that_chat_and_not_the_new_one_with_its_name(home, chats):
     with given("a chat titled O'NEIL has a queued row and closes, and a new chat with that title runs"):
-        lobby, old = started(home, chats, "ONEIL-OLD")
+        [lobby] = started(home, chats)
+        old = chats.start("ONEIL-OLD", title="O'NEIL", live=True, commands=True)
         at_minute(home, -5 * HOUR, old, "add", "trim the hedge")
         clock_at(home, -2 * HOUR)
         chats.send("ONEIL-OLD", "SessionEnd", reason="exit")
@@ -249,19 +258,20 @@ def test_while_the_user_is_away_rows_still_reach_their_chats_and_parked_rows_sta
     with when("the night's checks run"):
         found = check(home, 0)
         delivered(home, found)
-    with then("GARDEN's row still goes to GARDEN, and the seed delivery waits for its 8 hours"):
+    with then("GARDEN's row still goes to GARDEN, and SHED's round carries the seed delivery before its 8 hours"):
         assert [DIG in send["text"] for send in sends_to(found, "GARDEN")] == [True]
-        assert all("seed delivery" not in send["text"] for send in found["sends"])
-    with when("GARDEN only marks it checked, and the late row reaches LOBBY two hours later"):
+        assert [POTS in send["text"] for send in sends_to(found, "SHED")] == [True]
+    with when("GARDEN only marks it checked, SHED does nothing, and the late rows reach LOBBY two hours later"):
         at_minute(home, 10, garden, "checked", DIG, "--why", "still digging")
         sends_between(home, 30, 120, "GARDEN")
-        line = late_lines(typed(chats, "anything late?"))["GARDEN"]
+        lines = late_lines(typed(chats, "anything late?"))
+        line = lines["GARDEN"]
         ask_from(home, lobby, line, DIG)
+    with then("SHED's carried seed delivery needed no result, so only its row past its time lacks one"):
+        assert POTS in lines["SHED"] and "seed delivery" not in lines["SHED"]
     with then("the question waits for the user, and no alarm comes all night"):
         assert rows_of(home, garden)[DIG]["state"] == "needs_you"
-        night = [check(home, minute) for minute in range(150, 12 * HOUR + 1, HOUR)]
-        for each in night:
-            delivered(home, each)
+        night = checks_between(home, 150, 12 * HOUR, HOUR)
         assert alarms_naming(home, "GARDEN") == []
     with and_("the later row and the put-off question get no round and no alarm"):
         assert all(word not in send["text"] for each in [found, *night] for send in each["sends"]
