@@ -4,12 +4,12 @@ own chat in one round, with every open row of that chat that can fall due.
 found groups the rows by chat and leaves out a chat whose round is still open, so a chat gets one round at a time.
 An item's key is its chat and the rows that were due, each with its state, move time and wait, so a round of the same
 rows that was done or skipped comes back only after again_hours while they stand still, and at their own time once
-they moved. A skipped row stays out of the chat's rounds for again_hours, also from a round that another
-row starts. The item keeps each due row's state and times from when the round went out, and done compares
-the rows with them, never with the time alone. A due row has a result when it moved (it ended, moved to later, or went
-from queued to working), got a watched wait (it waits on another open row, or got a new wait outside the board in the
-round) or became a question (it is, or waits on, a row that waits on the user). Checked alone is no result. A row the
-round carried along before its time needs none, and its time counts from the round.
+they moved. A skipped row stays out of the chat's rounds for again_hours while it stands still, also from a round
+that another row starts. The item keeps each due row's state and times from when the round went out, and done
+compares the rows with them, never with the time alone. A due row has a result when it moved (it ended, moved to
+later, or went from queued to working), got a watched wait (it waits on another open row, or got a new wait outside
+the board in the round) or became a question (it is, or waits on, a row that waits on the user). Checked alone is no
+result. A row the round carried along before its time needs none, and its time counts from the round.
 
 A chat that ended handler.CLEANUP_AFTER ago or more has closed, and hub opens it no more. So its rows go to the
 coordinator at once as a late item, which settles them with the chat's session. A chat that is only down for its
@@ -113,7 +113,8 @@ def found(now):
     hours = handler.stand_still_hours(current_flags())
     skipped = skipped_rows(records, now)
     rows = {session: kept for session, kept
-            in ((session, [row for row in found_rows if row[1]["text"] not in skipped.get(session, set())])
+            in ((session, [row for row in found_rows
+                           if tuple(stand_still(snapshot(row[1]))) not in skipped.get(session, set())])
                 for session, found_rows in handler.due_tasks(ledgers, now, hours, carried_rows(records)).items())
             if any(is_due for *_, is_due in kept)}
     closed = closed_chats(rows, now)
@@ -121,12 +122,13 @@ def found(now):
 
 
 def skipped_rows(records, now):
-    """{session: the rows that were due in its rounds skipped less than again_hours ago}. They stay out of the chat's
-    rounds until then, also when another row of the chat falls due and so the round's key changes."""
+    """{session: the rows that were due in its rounds skipped less than again_hours ago, each as stand_still saved
+    them}. They stay out of the chat's rounds until then while they stand still, also when another row of the chat
+    falls due and so the round's key changes. A skipped row that moved since is no longer among them."""
     again = due_work.kind_named(KIND).again_hours * 3600
     young = [record for record in records
              if record["state"] == due_work.SKIPPED and now - record.get("ended_at", now) < again]
-    return {session: {due["text"] for record in young if record["chat"] == session
+    return {session: {tuple(stand_still(due)) for record in young if record["chat"] == session
                       for due in record["values"].get("due", [])}
             for session in {record["chat"] for record in young}}
 

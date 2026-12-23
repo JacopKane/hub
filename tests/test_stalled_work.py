@@ -247,6 +247,24 @@ def test_a_skipped_row_stays_out_of_its_chat_for_a_day_also_when_another_row_of_
         assert home.errors() == ""
 
 
+def test_a_skipped_row_that_moves_and_stalls_again_comes_back_at_its_own_time_and_not_a_day_later(home, chats):
+    with given("GARDEN's round at 0 has its queued row due, unmoved for 4 hours"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "add", WATER)
+        delivered(home, check(home, 0))
+    with when("GARDEN does nothing, the row goes to LOBBY, and the user presses Skip on the alarm after it"):
+        checks_between(home, 30, 240)
+        [alarm] = alarms_naming(home, "GARDEN", WATER)
+        press(home, alarm, "Skip")
+    with and_("GARDEN starts the row at 6 hours and then it stands still as working"):
+        at_minute(home, 6 * HOUR, garden, "now", WATER)
+    with then("the row comes back 4 hours after its move, not a day after the Skip"):
+        assert sends_between(home, 270, 570, "GARDEN") == []
+        [again] = sends_between(home, 630, 630, "GARDEN")
+        assert WATER in again["text"]
+        assert home.errors() == ""
+
+
 def test_rows_of_a_closed_chat_go_to_the_coordinator_once_and_a_chat_down_for_its_restart_keeps_its_round(home,
                                                                                                            chats):
     with given("GARDEN's round went out at 0, SHED's row and PORCH's row fall due at 60"):
