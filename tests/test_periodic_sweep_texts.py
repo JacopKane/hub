@@ -50,7 +50,8 @@ def test_the_periodic_prompt_says_who_sent_it_and_leaves_the_rows_to_hubs_own_li
         assert text.startswith("From hub's periodic check, not typed by the user.")
     with and_("it says why it came, and the coordinator acts on hub's lines in this turn, as on any prompt"):
         lines = sentences(text)
-        assert "hub's mod sent this prompt because the board may hold a question or a stalled task for you." in text
+        assert "hub's mod sent this prompt because the board may hold a question for you." in text
+        assert "stalled" not in text
         assert "Act in this turn on the lines hub adds to it, as on any other prompt." in lines
     with and_("it is no order from the user and no sign that they are back"):
         assert "It is not an order from the user and no sign that they are back." in lines

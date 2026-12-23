@@ -6,11 +6,10 @@ that is not the coordinator, or with upkeep off, coordinator is false and the mo
 only while task_sweep.periodic is on too.
 
 It wakes the chat only for something new. While the user is here, that is a question that has waited every_hours, at
-most once per every_hours. Stalled rows go to their own chats as due work (due_stalled.py). That clock runs from the last sweep only, so a return does not
-push it back, and a sweep that fell due while the user was away comes at the first check after the return. A
-question the return already asked waits every_hours from that return. At any time, it is also a new question that
-holds up work, which no line has shown yet, once it is three minutes old. The wait lets the asking chat's own message
-come first.
+most once per every_hours. That clock runs from the last sweep or the user's last return, whichever is later, since a
+return already brings every waiting row. At any time, it is also a new question that holds up work, which no line has
+shown yet, once it is three minutes old. The wait lets the asking chat's own message come first. Stalled rows go to
+their own chats as due work (due_stalled.py), so no wake here is for them.
 
 A row that woke the chat comes back after every_hours, then after twice and four times as long. When the user comes
 back, that starts over. A wake while the user is here leaves a mark, and the next coordinator prompt takes it
@@ -108,9 +107,10 @@ def decide(state, now, here, came_back, questions, period, busy=False):
 
     questions holds one dict per waiting row, with key (for the wake record), row (the row's key in the handler),
     holds (it holds up work), told (handler.row_told) and since (when it began to wait). Stalled rows are due work of
-    their own (due_stalled.py), so no wake here is for them. here says whether the user is at the desk, came_back is when they last came back, period is
-    every_hours in seconds, and busy says the coordinator chat is not idle, so no wake comes. A sweep left due while
-    busy is not woken yet, so the first idle check under the cap, while the user is here, wakes the chat for it."""
+    their own (due_stalled.py), so no wake here is for them. here says whether the user is at the desk, came_back is
+    when they last came back, period is every_hours in seconds, and busy says the coordinator chat is not idle, so no
+    wake comes. A sweep left due while busy is not woken yet, so the first idle check under the cap, while the user is
+    here, wakes the chat for it."""
     current = {question["key"] for question in questions}
     woken = kept_woken(state, now, came_back, current)
     wakes = [at for at in state.get("wakes", []) if is_time(at) and now - at < KEEP_SECONDS] \
@@ -170,7 +170,7 @@ def period_seconds(flags):
 
 def presence(flags):
     """Whether the user is here, and when they last came back (0 if never), as away_guard sees it. With away_guard off
-    the user never counts as here, so the sweeps for old questions and stalled tasks do not run."""
+    the user never counts as here, so the sweep for old questions does not run."""
     if not mail.runs(flags, "away_guard"):
         return False, 0
     away = loaded("hub_coordinator_check_away", os.path.join(files.PARTS_DIR, "away_guard", "away.py"))
