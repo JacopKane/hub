@@ -589,8 +589,8 @@ CASCADE_KEYS = ("children", "worktree", "branch", "repo", "launcher_pid", "launc
 WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it holds work that is not committed or "
                  "not pushed. The private chat's text was not saved. The files in that folder are your own code and "
                  "stay.")
-STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because its background chat could not "
-                    "be stopped and may still use it. The files in that folder are your own code and stay.")
+STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because the background chat in it could "
+                    "not be stopped and may still use it. The files in that folder are your own code and stay.")
 
 
 def git(folder, *words):

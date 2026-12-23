@@ -23,8 +23,8 @@ from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, cl
 
 KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed. "
         "The private chat's text was not saved. The files in that folder are your own code and stay.")
-STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because its background chat could not be stopped "
-             "and may still use it. The files in that folder are your own code and stay.")
+STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because the background chat in it could not be "
+             "stopped and may still use it. The files in that folder are your own code and stay.")
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
