@@ -153,6 +153,14 @@ def test_a_checked_row_keeps_its_time_until_it_moves_and_a_check_needs_a_reason_
         row = stored("fix the login")
         assert (row["state"], row["time"]) == ("queued", T + 7200) and "checked" not in row
         assert "checked" not in show()
+    with when("WEB checks the new running row, and later gives it a wait for CI"):
+        in_chat(home, web, "board", "task", "checked", "write the notes", "--why", "half done")
+        home.env["HUB_NOW"] = str(T + 10800)
+        in_chat(home, web, "board", "task", "add", "write the notes", "--waits-for", "CI on the notes")
+    with then("the wait moves the row to the queue, and that move ends its check too"):
+        row = stored("write the notes")
+        assert (row["state"], row["time"]) == ("queued", T + 10800) and "checked" not in row
+        assert "checked" not in show()
 
 
 def test_now_with_an_outside_wait_queues_that_row_and_leaves_the_other_working_row_running(home, chats):

@@ -117,6 +117,10 @@ def test_a_chat_gets_its_stalled_rows_with_four_ways_to_settle_each_and_no_fixed
         assert f"Start it with `{STEP} board task now '<row>'` if it is queued," in line
         assert "Move it with" not in line
         assert f"`{STEP} board task add '<row>' --waits-for '<what>'`" in line
+    with and_("the wait it asks for is a new one, because the wait the row already has keeps its old start"):
+        assert ("If it waits for something new outside that a watcher follows, such as a new CI run or a reply, run "
+                f"`{STEP} board task add '<row>' --waits-for '<what>'`. Name a wait other than the one the row already "
+                "has, since the same wait keeps its old start and settles nothing.") in line
         assert f"`{STEP} board task ask '<row>'" in line
         assert f"`{STEP} board task later '<row>'`" in line
         assert "Write any single quote inside these as '\\''." in line
