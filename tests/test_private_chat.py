@@ -525,13 +525,14 @@ class LaunchedChat:
     """A private chat that sam starts with the launcher. The fake claude under it reads one command per line and
     answers with one {"fake": ...} line. Every other line on stdout is the launcher's own."""
 
-    def __init__(self, home, args):
+    def __init__(self, home, args, cwd=None):
         self.home = home
         self.printed = []
         self.lines = queue.Queue()
         self.errors = os.path.join(home.root, "launcher-stderr.txt")
         with open(self.errors, "a") as errors:
-            self.process = subprocess.Popen([os.path.join(home.state, LAUNCHER), *args], cwd=home.work, env=home.env,
+            self.process = subprocess.Popen([os.path.join(home.state, LAUNCHER), *args], cwd=cwd or home.work,
+                                            env=home.env,
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True,
                                             start_new_session=True)
         threading.Thread(target=self.read_lines, daemon=True).start()
@@ -591,8 +592,8 @@ class LaunchedChat:
 def launch(home, chats):
     started = []
 
-    def start(*args):
-        chat = LaunchedChat(home, args)
+    def start(*args, cwd=None):
+        chat = LaunchedChat(home, args, cwd)
         started.append(chat)
         return chat.wait_ready()
 

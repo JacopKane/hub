@@ -4,7 +4,8 @@
     ~/.local/state/claude-hub/private-chat
     ~/.local/state/claude-hub/private-chat --model sonnet --add-dir ../notes "first prompt"
 
-It takes only a model, a permission mode, added folders and one first prompt, and refuses every other flag, so
+It takes only a model, a permission mode, added folders, a worktree name and one first prompt, and refuses every
+other flag, so
 nothing can resume, fork or print a chat, or turn Remote Control back on. It writes the record
 <state>/private_chats/<id>.json as "starting" and starts `claude --session-id <id>` with Remote Control off at
 start, CLAUDE_HUB_PRIVATE_CHAT=<id> and CLAUDE_CODE_SKIP_PROMPT_HISTORY=1 in claude's environment only. The
@@ -26,12 +27,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 from hub import files, links, private_chats, sessions  # noqa: E402
 
 SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
-WITH_VALUE = ("--model", "--permission-mode", "--add-dir")
+WITH_VALUE = ("--model", "--permission-mode", "--add-dir", "--worktree")
 NPM_WRAPPER = "cli-wrapper.cjs"
 REMOTE_CONTROL_OFF = '{"remoteControlAtStartup": false}'
 TEXT = os.path.join(files.PARTS_DIR, "core", "text")
 FLAG_REFUSED = ("private-chat refused {flag}, so no chat started. It takes only --model, --permission-mode, "
-                "--add-dir and one first prompt.")
+                "--add-dir, --worktree and one first prompt.")
 
 
 class Refused(Exception):
@@ -126,8 +127,9 @@ def run(words):
         return 127
     start = (sessions.process_info(child.pid) or {}).get("start")
     code = wait(child)
-    if private_chats.end_of_launch(session, claude_dir, (child.pid, start)) == private_chats.STARTING:
-        say(text("private_chat_kept.md"))
+    state, lines = private_chats.end_of_launch(session, claude_dir, (child.pid, start))
+    for line in [*lines, *([text("private_chat_kept.md")] if state == private_chats.STARTING else [])]:
+        say(line)
     return code if code >= 0 else 128 - code
 
 

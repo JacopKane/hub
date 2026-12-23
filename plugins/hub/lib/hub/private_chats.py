@@ -223,14 +223,17 @@ def record_outputs(hook_input):
     session = hook_input.get("session_id")
     if record_path(session) is None or not any(path for _, path in named_paths(hook_input)):
         return []
+    owner = (owning_record(session) or {}).get("id")  # a background chat's outputs go on its root's record
+    if record_path(owner) is None:
+        return []
     with files.locked(), files.locked(LOCK):
-        record = read(session)
-        if not is_running(record, session):
+        record = read(owner)
+        if not is_running(record, owner) or (owner != session and not lists_child(record, session)):
             return []
         known = recorded_of(record)
         added = [path for path in paths_to_record(hook_input, record.get("claude_dir")) if path not in known]
         if added:
-            files.write_json(record_path(session), dict(record, recorded=[*known, *added]))
+            files.write_json(record_path(owner), dict(record, recorded=[*known, *added]))
         return added
 
 
@@ -438,13 +441,14 @@ def remove_and_look_again(record, session):
 
 
 def mark_deleted(session, record):
-    """Mark a running record deleted, keeping only the id, the state and the two stored roots, when it still names
-    the process the delete checked. Returns None, or why the record stays as it was."""
+    """Mark a running record deleted, keeping only the id, the state, the two stored roots and what the launcher's
+    end still needs (CASCADE_KEYS), when it still names the process the delete checked. Returns None, or why the
+    record stays as it was."""
     current = read(session)
     if not is_running(current, session) or (current.get("pid"), current.get("start")) != (record.get("pid"),
                                                                                            record.get("start")):
         return "its record changed during the delete"
-    kept = {key: current[key] for key in ("id", "claude_dir", "temp_dir") if key in current}
+    kept = {key: current[key] for key in ("id", "claude_dir", "temp_dir", *CASCADE_KEYS) if key in current}
     files.write_json(record_path(session), dict(kept, state=DELETED))
     return None
 
@@ -513,15 +517,19 @@ def arm(hook_input, environment):
         temp_dir = reported_temp_root(session, environment.get("CLAUDE_CODE_CHILD_NOTES_DIR")) \
             or record.get("temp_dir")
         files.write_json(record_path(session), dict(record, state=RUNNING, pid=pid, start=info["start"],
-                                                    temp_dir=temp_dir))
+                                                    temp_dir=temp_dir, **worktree_of(hook_input.get("cwd"), pid)))
         return True
 
 
 def child_entry(session, job_dir, cwd):
     """What a root's record keeps of a background chat: its id, the short id `claude stop` and `claude rm` take,
-    which is the name of its job folder, and its folder."""
+    which is the name of its job folder, its folder, and the worktree Claude Code made for it, if any. Claude Code
+    locks that worktree with the pid of the background chat's own process, which is the hook's chat process."""
+    from . import sessions
+
     short = os.path.basename(os.path.normpath(job_dir))
-    return {"id": session, "short": short if is_plain_name(short) else session[:8], "cwd": cwd}
+    return {"id": session, "short": short if is_plain_name(short) else session[:8], "cwd": cwd,
+            **worktree_of(cwd, sessions.chat_process()[0])}
 
 
 def arm_child(hook_input, environment):
@@ -542,18 +550,140 @@ def arm_child(hook_input, environment):
         return True
 
 
+# The worktree a chat ran in, and its background chats, at the launcher's end
+
+CASCADE_KEYS = ("children", "worktree", "branch", "repo")
+WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it holds work that is not committed or "
+                 "not pushed. The private chat's text was not saved. The files in that folder are your own code and "
+                 "stay.")
+
+
+def git(folder, *words):
+    """git's output in a folder, or None when it fails."""
+    import subprocess
+
+    try:
+        done = subprocess.run(["git", "-C", folder, *words], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def lock_reason(repo, worktree):
+    """The lock reason of a worktree, "" when it is not locked, or None when git cannot list it."""
+    listing = git(repo, "worktree", "list", "--porcelain")
+    blocks = [block.splitlines() for block in (listing or "").split("\n\n") if block.strip()]
+    found = [block for block in blocks if os.path.realpath(block[0].partition(" ")[2]) == worktree]
+    if listing is None or not found:
+        return None
+    return next((line.partition(" ")[2] for line in found[0] if line.split(" ")[0] == "locked"), "")
+
+
+def worktree_shape(folder):
+    """{worktree, branch, repo} when the folder is the top of a linked worktree at <repo>/.claude/worktrees/<name>
+    on the branch worktree-<name>, the shape `claude --worktree <name>` makes. {} for every other folder."""
+    if not isinstance(folder, str) or not os.path.isabs(folder) or not os.path.isdir(folder):
+        return {}
+    top, common = git(folder, "rev-parse", "--show-toplevel"), git(folder, "rev-parse", "--path-format=absolute",
+                                                                     "--git-common-dir")
+    branch = git(folder, "symbolic-ref", "--short", "HEAD")
+    if None in (top, common, branch):
+        return {}
+    worktree, repo = os.path.realpath(top.strip()), os.path.dirname(os.path.realpath(common.strip()))
+    name = os.path.basename(worktree)
+    if not is_plain_name(name) or worktree != os.path.join(repo, ".claude", "worktrees", name) \
+            or worktree != os.path.realpath(folder) or branch.strip() != f"worktree-{name}":
+        return {}
+    return {"worktree": worktree, "branch": branch.strip(), "repo": repo}
+
+
+def worktree_of(folder, pid):
+    """The worktree Claude Code made for the chat that starts in this folder: the shape of worktree_shape, locked
+    as Claude Code locks it, by a claude session of that name and the pid of the chat's own process. {} for every
+    other folder, so a worktree sam made, or one another chat made and may still use, is never recorded."""
+    shape = worktree_shape(folder)
+    name = os.path.basename(shape.get("worktree", ""))
+    reason = lock_reason(shape["repo"], shape["worktree"]) if shape and isinstance(pid, int) else None
+    locked_by = re.match(rf"claude session {re.escape(name)} \(pid (\d+)\b", reason or "")
+    return shape if locked_by and int(locked_by.group(1)) == pid else {}
+
+
+def holds_own_work(entry):
+    """Whether the worktree holds work no other place keeps: a change or new file, or a commit of its branch that
+    no other branch and no remote holds. A git step that fails counts as work."""
+    status = git(entry["worktree"], "status", "--porcelain", "--untracked-files=all")
+    unique = git(entry["repo"], "log", "--format=%H", entry["branch"], "--not", f"--exclude={entry['branch']}",
+                 "--branches", "--remotes")
+    return status is None or unique is None or bool(status.strip()) or bool(unique.strip())
+
+
+def end_worktree(entry):
+    """Unlock a recorded worktree that still has its recorded shape, then remove it and its branch when it holds no
+    work of its own, with no force flag. Returns the line for sam when it stays, else None."""
+    recorded = {key: entry.get(key) for key in ("worktree", "branch", "repo")}
+    if not isinstance(recorded["worktree"], str) or worktree_shape(recorded["worktree"]) != recorded:
+        return None
+    git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
+    if holds_own_work(recorded) or git(recorded["repo"], "worktree", "remove", recorded["worktree"]) is None:
+        return WORKTREE_KEPT.format(**recorded)
+    git(recorded["repo"], "branch", "-d", recorded["branch"])
+    return None
+
+
+def end_child(child):
+    """`claude stop <short>`, and after a stop that worked `claude rm <short>` and the end of its worktree. Plain
+    words, no force flag. Returns the lines for sam."""
+    import subprocess
+
+    short = child.get("short")
+    if not is_plain_name(short) or short.startswith("-"):
+        return []
+    try:
+        stopped = subprocess.run(["claude", "stop", short], stdin=subprocess.DEVNULL, capture_output=True,
+                                 timeout=120).returncode == 0
+        if stopped:
+            subprocess.run(["claude", "rm", short], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    line = end_worktree(child) if stopped else None
+    return [line] if line else []
+
+
+def end_cascade(record):
+    """End every background chat the record lists, then the chat's own worktree. Returns the lines for sam."""
+    lines = [line for child in children_of(record) for line in end_child(child)]
+    own = end_worktree(record) if not any(child.get("worktree") == record.get("worktree")
+                                          for child in children_of(record)) else None
+    return [*lines, *([own] if own else [])]
+
+
+def drop_cascade_keys(session):
+    """Take what the cascade needed off a deleted record, once the cascade ran."""
+    with files.locked(), files.locked(LOCK):
+        record = read(session)
+        if isinstance(record, dict) and record.get("id") == session and record.get("state") == DELETED:
+            files.write_json(record_path(session), {key: value for key, value in record.items()
+                                                    if key not in CASCADE_KEYS})
+
+
 def end_of_launch(session, claude_dir, process):
-    """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted, and
-    a running or deleted one goes through the checked delete. Returns the state the record had."""
+    """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted. For
+    a running or deleted one, every background chat it lists is stopped and removed and the worktrees end
+    (end_cascade), and then the chat goes through the checked delete. Returns the state the record had and the
+    lines for sam."""
     record = read(session)
     state = record.get("state") if isinstance(record, dict) and record.get("id") == session else None
+    lines = []
     if state == STARTING:
         with files.locked(), files.locked(LOCK):
             if (read(session) or {}).get("state") == STARTING:
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
+        lines = end_cascade(record)
         delete(session, claude_dir, process)
-    return state
+        drop_cascade_keys(session)
+    return state, lines
 
 
 def filled(text, record):
@@ -589,9 +719,23 @@ def never_armed_lines():
             f"{record_path(record['id'])} still says \"starting\", and you can delete it by hand." for record in stuck]
 
 
-def delete_at_session_end(session):
-    """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder."""
+def leaves_end_to_launcher(record, reason):
+    """Whether a chat's SessionEnd leaves its delete to its launcher, which still runs: the chat has background
+    chats or a worktree, and the launcher ends those first (end_cascade). A /clear deletes at once, since the
+    launcher's end still sees the deleted record's children."""
+    return reason != "clear" and is_running(record, record.get("id")) \
+        and bool(children_of(record) or record.get("worktree")) and launcher_runs(record)
+
+
+def delete_at_session_end(session, reason=None):
+    """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder. A background chat
+    has no record of its own, and its root's launcher ends it, so its SessionEnd deletes nothing and notes nothing.
+    Nor does the end of a chat whose launcher ends its background chats first (leaves_end_to_launcher)."""
     from . import links, sessions
 
+    own = read(session)
+    is_own = isinstance(own, dict) and own.get("id") == session
+    if (not is_own and owning_record(session) is not None) or (is_own and leaves_end_to_launcher(own, reason)):
+        return False
     pid, info = sessions.chat_process()
     return delete(session, os.path.realpath(links.claude_dir()), (pid, info["start"]) if info else None)

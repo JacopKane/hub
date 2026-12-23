@@ -310,6 +310,63 @@ def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keep
         assert record_state(home, shed.session) == "deleted"
 
 
+def normal_chats_worktree(home, name):
+    """<repo>/.claude/worktrees/<name> on the branch worktree-<name>, locked as Claude Code locks the worktree of a
+    normal chat that still runs in it: by a claude session of that name and that chat's pid. The test's own process
+    stands in for that chat, so the pid is live and no private chat's."""
+    path = os.path.join(home.work, ".claude", "worktrees", name)
+    git_ok(home, "worktree", "add", "-q", path, "-b", f"worktree-{name}")
+    reason = f"claude session {name} (pid {os.getpid()})"
+    git_ok(home, "worktree", "lock", "--reason", reason, path)
+    return os.path.realpath(path), f"locked {reason}"
+
+
+def assert_left_alone(home, garden, path, lock):
+    assert os.path.isdir(path) and has_branch(home, "worktree-" + os.path.basename(path)), path
+    assert lock in worktree_blocks(home).get(path, []), worktree_blocks(home)
+    assert not any(path in line for line in launcher_said(garden)), launcher_said(garden)
+
+
+def test_a_private_background_chat_started_inside_a_worktree_a_live_normal_chat_made_leaves_that_worktree_alone(
+        home, launch):
+    with given("a clean worktree porch that a normal chat made and still runs in"):
+        porch, lock = normal_chats_worktree(home, "porch")
+    with and_("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    with when("GARDEN's shell starts a background chat inside porch"):
+        answer = garden.tool("Bash", {"command": f"cd {porch} && claude --bg 'sweep the porch'"}, run=True)
+        child = started_entry(home, answer["response"]["stdout"])
+        assert child["cwd"] == porch, child
+    with then("GARDEN's record does not name porch as that chat's worktree"):
+        assert "worktree" not in root_record(home, garden)["children"][0], root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the background chat was stopped and removed"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+    with and_("porch stays with its branch and the normal chat's lock, and sam gets no line about it"):
+        assert_left_alone(home, garden, porch, lock)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_private_chat_started_inside_a_worktree_a_live_normal_chat_made_leaves_that_worktree_alone(home, launch):
+    with given("a clean worktree deck that a normal chat made and still runs in"):
+        deck, lock = normal_chats_worktree(home, "deck")
+    with and_("hub and the fake claude"):
+        with_fake_claude(home)
+    with when("sam starts GARDEN with private-chat inside deck, with no --worktree"):
+        garden = launch(cwd=deck)
+        assert record_state(home, garden.session) == "running"
+    with then("GARDEN's record names no worktree"):
+        assert "worktree" not in root_record(home, garden), root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("deck stays with its branch and the normal chat's lock, and sam gets no line about it"):
+        assert_left_alone(home, garden, deck, lock)
+        assert record_state(home, garden.session) == "deleted"
+
+
 def test_clear_deletes_garden_at_once_and_the_launchers_end_still_stops_and_removes_its_background_chat(
         home, launch):
     with given("GARDEN, started with private-chat, with one background chat"):

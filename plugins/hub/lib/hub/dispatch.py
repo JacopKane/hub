@@ -394,7 +394,7 @@ def run_private(event, hook_input, tool):
             result = with_private_notice(result, hook_input.get("session_id"))
     if event == "SessionEnd" and not hook_input.get("agent_id"):
         with fails_alone("private delete"):
-            private_chats.delete_at_session_end(hook_input.get("session_id"))
+            private_chats.delete_at_session_end(hook_input.get("session_id"), hook_input.get("reason"))
     return result
 
 
