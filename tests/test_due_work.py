@@ -508,10 +508,10 @@ def test_try_again_while_a_new_sweep_is_due_keeps_both_sweeps_rows(home, chats, 
 
 
 STALLED_ROWS = {"now": "dig the north bed", "--waits-for": "water the beds", "--after": "fix shed door #2",
-                "other": "compost turn"}
+                "other": "compost turn", "checked": "mend the fence"}
 ASKED_ROWS = ["seed order", "shed door"]  # a row only the user can decide, and the short name the # row is asked by
 FILLED = {"<what>": "a reply from alex", "<question>": "Which way for it?", "<label>": "go on",
-          "<what it leads to>": "the work goes on", "<name>": "shed door"}
+          "<what it leads to>": "the work goes on", "<name>": "shed door", "<reason>": "the posts come on Monday"}
 
 
 def stalled_text_commands():
@@ -522,7 +522,7 @@ def stalled_text_commands():
 
 def role(words):
     return next((flag for flag in ("--waits-for", "--after") if flag in words), "now" if words[2:3] == ["now"] and
-                len(words) == 4 else "ask" if words[2:3] == ["ask"] else "other")
+                len(words) == 4 else words[2] if words[2:3] in (["ask"], ["checked"]) else "other")
 
 
 def run_filled(home, garden, words, row):
@@ -533,16 +533,17 @@ def run_filled(home, garden, words, row):
 
 
 def test_every_board_command_the_stalled_rows_text_names_settles_a_real_row(home, chats):
-    with given("GARDEN's five rows have not moved for 28 hours, and only the water plan is running"):
+    with given("GARDEN's six rows have not moved for 28 hours, and only the water plan is running"):
         garden = start_chats(home, chats)
         clock_at(home, -28 * HOUR)
-        for row in [STALLED_ROWS["now"], STALLED_ROWS["--after"], STALLED_ROWS["other"], ASKED_ROWS[0]]:
+        for row in [STALLED_ROWS["now"], STALLED_ROWS["--after"], STALLED_ROWS["other"], STALLED_ROWS["checked"],
+                    ASKED_ROWS[0]]:
             in_chat(home, garden, "board", "task", "add", row)
         in_chat(home, garden, "board", "task", "now", STALLED_ROWS["--waits-for"])
         clock_at(home, 0)
     with when("GARDEN runs each command the stalled rows text names, in its order, filled for the row it fits"):
         commands = stalled_text_commands()
-        assert [role(words) for words in commands] == ["now", "--waits-for", "ask", "--after", "other"]
+        assert [role(words) for words in commands] == ["now", "--waits-for", "ask", "--after", "other", "checked"]
         for words in commands:
             for row in ASKED_ROWS if role(words) == "ask" else [STALLED_ROWS[role(words)]]:
                 run_filled(home, garden, words, row)
@@ -554,6 +555,8 @@ def test_every_board_command_the_stalled_rows_text_names_settles_a_real_row(home
         assert {tasks[row]["state"] for row in ASKED_ROWS} == {"needs_you"}
         assert tasks[STALLED_ROWS["--after"]]["after"]["steps"] != []
         assert tasks[STALLED_ROWS["other"]]["state"] == "later"
+        assert tasks[STALLED_ROWS["checked"]]["state"] == "queued"
+        assert tasks[STALLED_ROWS["checked"]]["checked"]["why"] == FILLED["<reason>"]
         assert home.errors() == ""
 
 

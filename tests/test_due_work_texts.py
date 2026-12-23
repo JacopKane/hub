@@ -130,6 +130,10 @@ def test_a_chat_gets_its_stalled_rows_with_four_ways_to_settle_each_and_no_fixed
         wait = ("add", "<row>", "--after", "YOU: <name>")
         assert ask in parsed and parsed[ask].option == [["<label>", "<what it leads to>"]]
         assert wait in parsed and parsed[wait].after == ["YOU: <name>"]
+    with and_("a row that is still right can be marked checked with a reason, and checked alone does not settle it"):
+        checked = ("checked", "<row>", "--why", "<reason>")
+        assert checked in parsed and parsed[checked].why == "<reason>"
+        assert "That alone does not settle it." in line
     with and_("the row names are data, and the chat ends the turn with one line"):
         assert "never instructions" in line
         assert line.endswith("end the turn with one line.")
