@@ -4,8 +4,10 @@ A chat is private while its record, <state>/private_chats/<session id>.json, has
 holds {id, state, claude_dir, temp_dir, pid, start, recorded}, which are the chat's id, its state, the realpaths
 of the Claude folder it writes to and of Claude Code's temp folder, the pid and start time of its process, as
 sessions.process_info gives them, and the large outputs and plan file the chat made, which record_outputs adds.
-Only the record decides. A chat with no record, or with a record in any other state, is a normal chat and hub
-stores it as always.
+Its "children" list holds each background chat the private chat started, also further down, as {id, short, cwd}
+(arm_child), and those chats are private too while the record runs.
+Only the record decides. A chat with no record, or with a record in any other state, and not listed by a running
+one, is a normal chat and hub stores it as always.
 
 The functions in the middle are pure and take plain values. Only read, read_all, the three after them and the
 recording and delete at the end touch files.
@@ -78,10 +80,35 @@ def read_all():
     return [record for record in map(read, sessions) if isinstance(record, dict) and record.get("id") in sessions]
 
 
+def children_of(record):
+    """The background chats a record lists, each {id, short, cwd}."""
+    children = record.get("children") if isinstance(record, dict) else None
+    return [child for child in children if isinstance(child, dict)] if isinstance(children, list) else []
+
+
+def lists_child(record, session):
+    """Whether a running record lists this chat among its background chats."""
+    return is_running(record, record.get("id") if isinstance(record, dict) else None) \
+        and any(child.get("id") == session for child in children_of(record))
+
+
+def owning_record(session, environment=None):
+    """The running record that makes this chat private, or None. It is the chat's own record, or for a background
+    chat the record of the root whose id is in the chat's variable and that lists the chat."""
+    own = read(session)
+    if is_running(own, session):
+        return own
+    root = (os.environ if environment is None else environment).get(VARIABLE)
+    if root == session or not is_safe_id(root):
+        return None
+    record = read(root)
+    return record if lists_child(record, session) else None
+
+
 def is_private(session):
-    """Whether hub keeps nothing of this chat. This is the one place that decides it. A later sign that the
-    launcher gives the chat, such as a variable in its environment, would be checked here beside the record."""
-    return is_running(read(session), session)
+    """Whether hub keeps nothing of this chat. This is the one place that decides it: the chat's own running
+    record, or the running record of the root that started it in the background (owning_record)."""
+    return owning_record(session) is not None
 
 
 def private_id_of_process(pid, start):
@@ -91,8 +118,11 @@ def private_id_of_process(pid, start):
 
 
 def running_ids():
-    """The ids of every chat that is private now, read once for a whole list of chats."""
-    return {record["id"] for record in read_all() if is_running(record, record["id"])}
+    """The ids of every chat that is private now, with the background chats of each, read once for a whole list of
+    chats."""
+    running = [record for record in read_all() if is_running(record, record["id"])]
+    return {record["id"] for record in running} | {child.get("id") for record in running
+                                                    for child in children_of(record) if is_safe_id(child.get("id"))}
 
 
 def in_calling_chat():
@@ -464,14 +494,15 @@ def launched_by(info, record):
 
 def arm(hook_input, environment):
     """Mark the launcher's starting record running at the chat's first SessionStart. It must be a startup of the
-    id in the launcher's variable, not in an agent, from a claude whose parent is that launcher. Returns whether it
-    armed the record."""
+    id in the launcher's variable, not in an agent, from a claude whose parent is that launcher. A startup of
+    another id is a background chat the private chat may have started (arm_child). Returns whether it armed."""
     from . import sessions
 
     session = hook_input.get("session_id")
-    if hook_input.get("source") != "startup" or hook_input.get("agent_id") or record_path(session) is None \
-            or environment.get(VARIABLE) != session:
+    if hook_input.get("source") != "startup" or hook_input.get("agent_id") or record_path(session) is None:
         return False
+    if environment.get(VARIABLE) != session:
+        return arm_child(hook_input, environment)
     with files.locked(), files.locked(LOCK):
         record = read(session)
         if not isinstance(record, dict) or record.get("id") != session or record.get("state") != STARTING:
@@ -483,6 +514,31 @@ def arm(hook_input, environment):
             or record.get("temp_dir")
         files.write_json(record_path(session), dict(record, state=RUNNING, pid=pid, start=info["start"],
                                                     temp_dir=temp_dir))
+        return True
+
+
+def child_entry(session, job_dir, cwd):
+    """What a root's record keeps of a background chat: its id, the short id `claude stop` and `claude rm` take,
+    which is the name of its job folder, and its folder."""
+    short = os.path.basename(os.path.normpath(job_dir))
+    return {"id": session, "short": short if is_plain_name(short) else session[:8], "cwd": cwd}
+
+
+def arm_child(hook_input, environment):
+    """Add a background chat to the running record of the root in its variable, at its first SessionStart. Only a
+    background job has CLAUDE_JOB_DIR, so a chat that only inherits the variable from a private chat's shell stays a
+    normal chat, and so does one whose root is no longer running. Returns whether it added the chat."""
+    session, root, job_dir = hook_input.get("session_id"), environment.get(VARIABLE), environment.get("CLAUDE_JOB_DIR")
+    if not is_safe_id(root) or not isinstance(job_dir, str) or not job_dir.strip():
+        return False
+    cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
+    with files.locked(), files.locked(LOCK):
+        record = read(root)
+        if not is_running(record, root):
+            return False
+        if not lists_child(record, session):
+            files.write_json(record_path(root), dict(record, children=[*children_of(record),
+                                                                       child_entry(session, job_dir, cwd)]))
         return True
 
 

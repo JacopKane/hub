@@ -1116,8 +1116,9 @@ def test_the_fake_claude_starts_stops_and_removes_a_background_chat_in_a_worktre
     with then("it printed the short id of a new chat with its own id"):
         assert started["response"]["stdout"] == f"backgrounded · {short}\n", started["response"]
         assert chat["started"].startswith(short) and chat["started"] != garden.session
-    with and_("its env has neither private variable, has the last settings' env and names its job folder"):
-        assert VARIABLE not in chat["env"] and SKIP_HISTORY not in chat["env"]
+    with and_("its env has the private marks only with GARDEN's id from hub's settings, has the last settings' env "
+              "and names its job folder"):
+        assert chat["env"][VARIABLE] == garden.session and chat["env"][SKIP_HISTORY] == "1", chat["env"]
         assert chat["env"]["SHED_COLOUR"] == "green"
         job = os.path.join(os.path.realpath(claude_folder(home)), "jobs", short)
         assert chat["env"]["CLAUDE_JOB_DIR"] == job

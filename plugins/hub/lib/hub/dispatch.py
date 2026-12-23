@@ -49,7 +49,7 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import chat_notices, files, private_chats, prompts, resolve, signals, uninstall  # noqa: E402
+from hub import chat_notices, files, private_chats, private_starts, prompts, resolve, signals, uninstall  # noqa: E402
 
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
@@ -353,7 +353,7 @@ def with_private_notice(result, session):
     """The answer with the private chat notice, for the user and for the model, after what the parts said."""
     with open(PRIVATE_CHAT_NOTICE, encoding="utf-8") as handle:
         text = handle.read().strip()
-    record = private_chats.read(session) or {}
+    record = private_chats.owning_record(session) or {}  # a background chat's Claude folder is in its root's record
     filled = {"{id}": session, "{claude_dir}": str(record.get("claude_dir") or ""), "{state_dir}": files.state_dir()}
     for placeholder, value in filled.items():
         text = text.replace(placeholder, value)
@@ -380,11 +380,15 @@ def run_private(event, hook_input, tool):
     """The answer in a chat marked private. Only the parts marked to run there answer. hub notes no schedule, takes
     no kept notice and adds no update line, and each start of the chat gets the private chat notice. A tool call of
     the chat or its subagents records the large outputs and the new plan file it names, whether or not a part
-    runs, and the chat's own end deletes what it left (private_chats.delete)."""
+    runs, and the chat's own end deletes what it left (private_chats.delete). A Bash command that starts a
+    background chat gets the private chat's marks (private_starts), so that chat is private too."""
     if event == "PostToolUse":
         with fails_alone("private record"):
             private_chats.record_outputs(hook_input)
     result = answer_for(event, hook_input, tool, private=True)
+    if event == "PreToolUse":
+        with fails_alone("private start"):
+            result = private_starts.with_private_starts(result, hook_input, os.environ)
     if event == "SessionStart" and not hook_input.get("agent_id"):
         with fails_alone("private notice"):
             result = with_private_notice(result, hook_input.get("session_id"))

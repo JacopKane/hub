@@ -48,6 +48,10 @@
 # After a call, the permission relay only removes records of answered prompts.
 # So a PostToolUse or PostToolUseFailure marker that names only the relay starts
 # the dispatcher only while relay/waiting has a record or can not be read.
+# In a private chat, where CLAUDE_HUB_PRIVATE_CHAT is set, a PostToolUse call
+# that may name a file the chat's end deletes starts it, and so does a
+# PreToolUse call with claude and --bg or --background in it, since the
+# dispatcher gives that background chat the private chat's marks.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -208,8 +212,18 @@ private_output() {  # in a private chat, starts the dispatcher for a call that m
   esac
 }
 
+private_start() {  # in a private chat, starts the dispatcher for a call that may start a background chat
+  [ -n "$CLAUDE_HUB_PRIVATE_CHAT" ] || return 0
+  [ -n "$piped" ] || input=$(cat)
+  piped=1
+  case $input in
+    *claude*) case $input in *--bg*|*--background*) dispatch ;; esac ;;
+  esac
+}
+
 [ "$event" = Stop ] && mark_turn_end
 [ "$event" = PostToolUse ] && private_output
+[ "$event" = PreToolUse ] && private_start
 done_mark="$state/markers_done"
 [ -f "$done_mark" ] && [ -r "$done_mark" ] || dispatch
 [ "$done_mark" -ot "$state/resolved.json" ] && dispatch
