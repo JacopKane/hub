@@ -63,6 +63,22 @@ def said(value):
     return str(value)
 
 
+def app_names(apps):
+    return {app.get("name") for app in apps if isinstance(app, dict)} if isinstance(apps, list) else set()
+
+
+def computer_apps_text(line):
+    """A change to the computer apps in words, such as "model added Seed Planner to the computer apps"."""
+    before, after = app_names(line.get("apps_before")), app_names(line.get("apps_after"))
+    if line.get("action") == "undo_computer_apps":
+        return f"undone, so the computer apps are {said(sorted(after))} again"
+    if line.get("change") == "reset":
+        return f"{line.get('by', 'user')} reset the computer apps to {said(sorted(after))}"
+    verb, names = ("added", after - before) if line.get("change") == "added" else ("removed", before - after)
+    way = "to" if verb == "added" else "from"
+    return f"{line.get('by', 'user')} {verb} {said(sorted(names))} {way} the computer apps"
+
+
 def change_text(line):
     action = line.get("action")
     if action == "take_offer":
@@ -73,6 +89,8 @@ def change_text(line):
         return f"your agent {line['part']} is back"
     if action == "undo_decline_offer":
         return f"the offer of {line['part']} is back"
+    if action in ("computer_apps", "undo_computer_apps"):
+        return computer_apps_text(line)
     flag, new = line["flag"], line["new"]
     if "undoes" in line:
         return f"undone, so {flag} is {said(new)} again"
@@ -83,6 +101,8 @@ def change_text(line):
 def mark(line):
     """+ turned something on, - turned it off, ~ changed a value or undid a change."""
     action = line.get("action")
+    if action == "computer_apps":
+        return {"added": "+", "removed": "-"}.get(line.get("change"), "~")
     if action:
         return {"take_offer": "+", "decline_offer": "-"}.get(action, "~")
     if "undoes" in line:

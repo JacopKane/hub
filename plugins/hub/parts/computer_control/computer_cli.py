@@ -7,16 +7,24 @@
     computer reset --words "<the user's words>"
 
 add finds the app in the Mac's app folders and reads its bundle id from its
-Info.plist, so the app does not start. From a chat, add works only with the pass
-that handler.py leaves for the chat that speaks for the user. One whole sentence
-of the user's newest message there must be the request and nothing else, such as
-"Add Seed Planner" or "please add Seed Planner to the computer apps". The words
-after --words must be in that message. In the user's own Terminal it needs no
-words. remove needs no words, since it only narrows what a chat reaches. reset
-needs none only when every app on hub's default list is already on the user's
-list, so it gives back no app. Otherwise a chat needs the pass and the user's
-words, such as "Reset the computer apps", as for add. A chat's computer tools
-read the list again at their next call.
+Info.plist, so the app does not start. An app on the never list is never added.
+A chat needs no words of the user's to add an app or reset the list, until the
+user turns on computer_control.blocks.app_words. While it is on, a chat's add
+works only with the pass that handler.py leaves for the chat that speaks for the
+user. One whole sentence of the user's newest message there must be the request
+and nothing else, such as "Add Seed Planner" or "please add Seed Planner to the
+computer apps". The words after --words must be in that message. In the user's
+own Terminal it needs no words. remove needs no words, since it only narrows
+what a chat reaches. While the block is on, reset needs none only when every app
+on hub's default list is already on the user's list, so it gives back no app.
+Otherwise a chat needs the pass and the user's words, such as "Reset the
+computer apps", as for add. When hub cannot read whether the block is on, add
+and reset are refused. A chat's computer tools read the list again at their
+next call.
+
+Every change goes into the list's own log and hub's history, with the time, who
+made it (by model in a tool call, else by user) and the calling chat's id, so
+hub's undo takes it back through undo_change.
 """
 import os
 import plistlib
@@ -27,8 +35,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import launch  # noqa: E402  it puts hub's lib on the path too
-from handler import WORDS_PASS  # noqa: E402
-from hub import files, private_chats  # noqa: E402
+from handler import APP_WORDS, WORDS_PASS  # noqa: E402
+from hub import board, files, history, private_chats  # noqa: E402
 
 FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 LOG_LENGTH = 200  # the newest changes the list keeps
@@ -98,16 +106,48 @@ def current_log():
     return log if isinstance(log, list) else []
 
 
+def made_by():
+    """(by, chat): by model with the calling chat's id inside a tool call, else by user with no chat.
+
+    A private chat's id is left out too, since hub keeps nothing of that chat."""
+    if not files.in_tool_call():
+        return "user", None
+    return "model", None if private_chats.in_calling_chat() else board.calling_chat()
+
+
 def log_entry(change, app=None, words=None):
     """One line of the list's log. A private chat's words are left out, since hub keeps nothing of that chat."""
     named = {"name": app["name"], "bundle_id": app["bundle_id"]} if app else {}
     said = {"words": words} if words and not private_chats.in_calling_chat() else {}
-    return {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "change": change, **named, **said}
+    by, chat = made_by()
+    return {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "change": change, **named, **said,
+            "by": by, "chat": chat}
 
 
 def write_list(apps, entries):
     files.write_json(list_path(), {"apps": apps, "fingerprint": launch.fingerprint(apps),
                                    "log": [*current_log(), *entries][-LOG_LENGTH:]})
+
+
+def change_list(change, apps_before, apps_after, entries, action="computer_apps", undoes=None):
+    """Write the new list and its log, and the same change into hub's history, so undo can take it back."""
+    write_list(apps_after, entries)
+    by, chat = made_by()
+    history.add_action(action, history.STEP_DOOR, undoes=undoes, change=change, apps_before=apps_before,
+                       apps_after=apps_after, by=by, chat=chat)
+
+
+def filled_text(file_name, **fields):
+    return launch.read_text(file_name).format(**fields)
+
+
+def app_words_on():
+    """Whether the user blocks adds and resets without their words. Refused when hub cannot read its settings."""
+    flags = launch.read_flags()
+    if flags is None:
+        raise Refused(f"hub could not read its settings, so it cannot tell whether the user blocks adding apps "
+                      f"without their words ({APP_WORDS}). Nothing was changed. Tell the user.")
+    return bool(flags.get(APP_WORDS, {}).get("runs"))
 
 
 def matches(app, name):
@@ -185,11 +225,10 @@ def add_app(name, words):
     if app["bundle_id"].lower() in never:
         raise Refused(f"{app['name']} is on the never list, so nothing was added. A chat never gets it, also when the "
                       "user asks.")
-    if from_a_chat():
+    if app_words_on() and from_a_chat():
         check_add_words(app["name"], words)
-    write_list([*apps, app], [log_entry("added", app, words)])
-    print(f"Added {app['name']} ({app['bundle_id']}) to the computer apps. A chat's computer tools reach it at their "
-          f"next call. To take it back: computer remove \"{app['name']}\"")
+    change_list("added", apps, [*apps, app], [log_entry("added", app, words)])
+    print(filled_text("app_added.md", name=app["name"], bundle_id=app["bundle_id"]))
 
 
 def remove_app(name):
@@ -199,7 +238,7 @@ def remove_app(name):
         print(f"{name} is not on the list, so nothing changed.")
         return
     kept = [app for app in apps if not matches(app, name)]
-    write_list(kept, [log_entry("removed", app) for app in gone])
+    change_list("removed", apps, kept, [log_entry("removed", app) for app in gone])
     left = "No app is left, so the computer tools are off." if not kept else \
         "A chat's computer tools lose it at their next call."
     print(f"Removed {', '.join(app['name'] for app in gone)} from the computer apps. {left}")
@@ -215,14 +254,41 @@ def reset_list(words):
     apps = launch.default_apps()
     current, _, _ = launch.app_list(files.state_dir())
     in_chat = from_a_chat()
-    checked = in_chat and not only_narrows(apps, current)
+    checked = app_words_on() and in_chat and not only_narrows(apps, current)
     if checked:
         check_reset_words(words)
     elif in_chat:
         from hub import user_words
         user_words.take_pass(WORDS_PASS, os.environ.get("CLAUDE_CODE_SESSION_ID"))  # an unused pass serves no later call
-    write_list(apps, [log_entry("reset", words=words if checked else None)])
-    print(f"The computer apps are hub's default list again: {', '.join(app['name'] for app in apps)}.")
+    change_list("reset", current, apps, [log_entry("reset", words=words or None)])
+    print(filled_text("reset_done.md", apps=", ".join(app["name"] for app in apps)))
+
+
+def same_apps(first, second):
+    return isinstance(first, list) and isinstance(second, list) and \
+        [app["bundle_id"].lower() for app in first] == [app["bundle_id"].lower() for app in second]
+
+
+def undo_change(line):
+    """Put back the list from before the change in this history line, while the list still holds what it made.
+
+    Apps that are now on the never list stay off. While app_words is on, a chat's undo that would give an app back
+    is refused, since an undo cannot carry the user's words. The user's own undo, such as the strip's Undo button,
+    goes through."""
+    apps = current_apps()
+    if not same_apps(apps, line.get("apps_after")):
+        raise Refused(f"{line['id']} can not be undone, because the computer apps changed since. They are "
+                      f"{', '.join(app['name'] for app in apps) or 'empty'} now. Change them again by name.")
+    never, _ = launch.never_list(files.state_dir())
+    before = line.get("apps_before")
+    back = [app for app in before if app["bundle_id"].lower() not in never] if isinstance(before, list) else \
+        launch.default_apps()  # a reset of a broken list had no list before it
+    now = {app["bundle_id"].lower() for app in apps}
+    given_back = [app for app in back if app["bundle_id"].lower() not in now]
+    if given_back and files.in_tool_call() and app_words_on():
+        raise Refused(filled_text("undo_needs_words.md", apps=", ".join(app["name"] for app in given_back)))
+    change_list("undone", apps, back, [log_entry("undone")], action="undo_computer_apps", undoes=line["id"])
+    return back
 
 
 def from_a_chat():

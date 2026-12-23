@@ -320,7 +320,9 @@ def test_remove_needs_no_words_and_a_running_chat_gets_the_new_list_at_its_next_
         assert_refused(broken, "does not match its fingerprint")
         refused(adding, "does not match its fingerprint", "Tell the user")
         assert RESET_COMMAND not in adding.stderr and RESET_COMMAND not in text(broken)
-    with when("the user asked for a reset, and an agent of the chat runs it"):
+    with when("the user turns on the block that asks for their words, asks for a reset, and an agent of the chat "
+              "runs it"):
+        home.step("on", APP_WORDS)
         transcript(chats, "LOBBY", [typed(RESET_WORDS)])
         by_agent = reset(chats, RESET_WORDS, agent_id="a1b2c3", agent_type="worker")
     with then("it is refused, since a reset from a broken list can give back apps, and the list stays as it is"):

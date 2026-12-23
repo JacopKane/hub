@@ -17,8 +17,8 @@ import sys
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_computer_apps import (SEEDS, SEEDS_ID, WATER, WATER_ID, add, app, apps_folder, command_line, in_chat,
-                                listed, log, one_chat, refused, run_in_chat)
+from test_computer_apps import (SEEDS, SEEDS_ID, SENSOR, WATER, WATER_ID, add, app, apps_folder, command_line,
+                                in_chat, listed, log, one_chat, refused, run_in_chat)
 from test_computer_control import (ALLOWED, NOT_AROUND, TEXTEDIT, apps_state, assert_refused, fake_driver,
                                    never_state, records, started_launcher, text)
 from test_state_files import chats  # noqa: F401
@@ -221,21 +221,30 @@ def test_bash_and_app_adds_at_their_defaults_log_the_chat_and_with_their_blocks_
     with then("the never list still refuses it"):
         refused(barred, WATER)
         never_state(home, [])
-    with when("the user turns on both blocks"):
+    with when("the user turns on only the Bash block, and a chat runs cua-driver in Bash and adds Garden Sensor"):
         home.step("on", DRIVER_IN_BASH)
+        bash = home.hook("claude_code", "PreToolUse", "cua-driver click '{}'")
+        sensor = add(chats, words=None, name=SENSOR)
+    with then("Bash is refused and pointed to the tools, with no other block on, and the add still needs no words"):
+        assert bash.refused and DRIVER_IN_BASH in bash.reason and NOT_AROUND in bash.reason
+        assert sensor.returncode == 0, sensor.stderr
+        assert SENSOR in listed(home)
+    with when("the user turns the Bash block off and only app_words on, and a chat runs cua-driver and adds Water Plan"):
+        home.step("off", DRIVER_IN_BASH)
         home.step("on", APP_WORDS)
         bash = home.hook("claude_code", "PreToolUse", "cua-driver click '{}'")
         bare = add(chats, words=None, name=WATER)
-    with then("Bash is refused and pointed to the tools, and the add needs the user's words as before"):
-        assert bash.refused and DRIVER_IN_BASH in bash.reason and NOT_AROUND in bash.reason
+    with then("Bash goes through again, and the add needs the user's words as before, with no other block on"):
+        assert bash.ran, bash.reason
         refused(bare)
         assert WATER not in listed(home)
     with when("the settings file stops parsing, and a chat adds an app"):
         with open(home.user_file, "w") as handle:
             handle.write("{")
         unreadable = run_in_chat(home, command_line(home, "add", WATER), SESSIONS["LOBBY"])
-    with then("the add is refused and names the cause"):
-        refused(unreadable, "app_words")
+    with then("the add is refused, names the settings file that does not parse as the cause, and adds nothing"):
+        refused(unreadable, home.user_file, "not valid JSON")
+        assert WATER not in listed(home)
 
 
 def test_the_macos_rule_follows_the_shortcut_block_in_a_running_chat(home):

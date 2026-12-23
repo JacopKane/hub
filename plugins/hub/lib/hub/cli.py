@@ -331,6 +331,8 @@ def main(argv=None):
                 print(f"moved {line['held']} back to {line['source']}")
             elif line.get("action") == "decline_offer":
                 print(f"the offer of {line['part']} is back")
+            elif line.get("action") == "computer_apps":
+                print(f"took back the change to the computer apps: {screen.change_text(line)}")
             else:
                 print(f"restored {line['flag']} to {json.dumps(line['old'], ensure_ascii=False)}")
                 print_lines(notes)
