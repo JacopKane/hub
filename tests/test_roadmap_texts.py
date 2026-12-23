@@ -39,7 +39,22 @@ WORDS = {
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
     "away_count": ["parts"], "count_one": ["did"], "count_many": ["count", "did"], "count_more": ["count", "did"],
     "ended": [], "started": [], "got_free": [], "got_waits": [], "list_and": [], "no_steps": [], "steps_one": [], "steps_many": ["count"],
+    "needs_you_head": [], "no_date": [], "asked_today": [], "asked_on": ["date"], "when_answered": ["sees"],
+    "early_yes_own": [], "early_yes_other": [], "next_free": ["ending", "chat"], "next_running": ["ending", "chat"],
+    "later_aside": ["ending", "chat"], "after_seen_one": ["first", "ending"],
+    "after_seen_two": ["first", "second", "ending"], "after_steps": ["count", "ending"], "after_own_step": ["chat", "ending"], "after_you_say": ["labels", "ending"],
+    "list_or": [], "asks_from": ["hub", "time"], "asks_from_on": ["hub", "time", "date"], "asks_once": ["hub", "first"],
+    "asks_after_own_step": ["hub", "chat"], "asks_once_done": ["hub", "wait"], "asks_after_steps": ["hub", "count"],
+    "you_see": ["sees"], "then_you_see": ["sees"], "not_described": ["chat"], "then_not_described": ["chat"],
+    "no_date_yet": [], "not_seen_yet": ["reason", "sees"], "cannot_go_on": ["reason", "chat"], "nothing_needs_you": [],
+    "asked_to_describe": ["hub", "steps"], "view_dropped": [], "view_gone": [], "view_links_lost": [],
+    "view_yes_missing": [], "view_said_decision": ["words"], "view_said_approval": ["words"], "view_own_answer": [],
+    "view_own_yes": [],
 }
+# The view's words are whole sentences that a phone wraps, and a chat's name there is an upper-case name in a
+# sentence that calls the user "you". So they skip the quote and width rules below and use only plain words.
+VIEW_WORDS = {"waits_for", "also_waits_for", *list(WORDS)[list(WORDS).index("needs_you_head"):]}
+PLAIN_WORDS = re.compile(r'[A-Za-z0-9 ,.:"{}_-]+')
 LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
@@ -108,11 +123,14 @@ def test_the_roadmap_words_fit_a_phone_and_the_skill_explains_its_marks():
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):
         assert {key: VALUE.findall(text) for key, text in words.items()} == WORDS
-    with and_("a chat's name always stands in quotes after the word chat, so no name reads as the user"):
-        assert all('chat "{chat}" ' in text for text in words.values() if "{chat}" in text), words
-    with and_("with short values, each fits a phone's width below a step, with its indent of three"):
-        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()}
+    outside_view = {key: text for key, text in words.items() if key not in VIEW_WORDS}
+    with and_("outside the view, a chat's name stands in quotes after the word chat, so no name reads as the user"):
+        assert all('chat "{chat}" ' in text for text in outside_view.values() if "{chat}" in text), outside_view
+    with and_("outside the view, with short values, each fits a phone's width below a step, with its indent of three"):
+        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in outside_view.items()}
         assert all(len(text) + 3 <= PHONE_COLUMNS for text in filled.values()), filled
+    with and_("the view's sentences use plain words, with no sign, em dash or code mark"):
+        assert all(PLAIN_WORDS.fullmatch(words[key]) for key in VIEW_WORDS), {key: words[key] for key in VIEW_WORDS}
     with and_("the marks the skill explains are the drawing's, each mark differs, and each legend line fits a phone"):
         signs = {key: words[key][0] for names in LEGEND_LINES for key in names}
         assert len(set(signs.values())) == 5
