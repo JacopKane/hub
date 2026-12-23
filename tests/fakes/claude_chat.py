@@ -33,7 +33,7 @@ Then it reads one JSON command per line on stdin and prints one {"fake": ...} li
   same process, with the files of a new chat and SessionStart with the source "clear". It prints
   {"fake": "cleared", "id", "answers"}.
 - {"exit": reason} sends SessionEnd with that reason, adds {"ended", "reason", "code"} to the same log and
-  exits 0.
+  exits 0, after $HUB_FAKE_EXIT_DELAY seconds when set, as a chat that takes a while to shut down.
 
 With `--worktree <name>` it first adds and locks <repo>/.claude/worktrees/<name> on the branch worktree-<name>
 and runs there, as claude_listing.py does for a background chat.
@@ -273,6 +273,9 @@ def prompt(text):
 def end(reason, code):
     send("SessionEnd", reason=reason)
     log({"ended": session, "reason": reason, "code": code})
+    import time
+
+    time.sleep(float(os.environ.get("HUB_FAKE_EXIT_DELAY") or 0))
     sys.exit(code)
 
 

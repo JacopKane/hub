@@ -933,7 +933,16 @@ def delete_at_session_end(session, reason=None):
 # Code for a python3 -I -c that runs end_after_exit with the words after it: hub's lib folder, then its arguments.
 END_AFTER_EXIT = "import sys; sys.path.insert(0, sys.argv[1]); from hub import private_chats; " \
                  "private_chats.end_after_exit(*sys.argv[2:])"
-EXIT_WAIT = 120  # seconds the end waits for the chat's process to go before it goes on
+def exit_wait():
+    """Seconds the end waits for the chat's process to go: 120, or HUB_PRIVATE_CHAT_EXIT_WAIT, which the scenarios
+    set to keep short."""
+    try:
+        return float(os.environ.get("HUB_PRIVATE_CHAT_EXIT_WAIT") or 120)
+    except ValueError:
+        return 120.0
+
+
+EXIT_WAIT = exit_wait()
 
 
 def start_end_after_exit(session, claude_dir, process):
@@ -961,7 +970,8 @@ def start_end_after_exit(session, claude_dir, process):
 def end_after_exit(session, claude_dir, pid, start):
     """The launcher's end for a chat whose launcher is gone, run after the chat's SessionEnd hook returned. It waits
     up to EXIT_WAIT seconds for the chat's process to go, as the launcher waits for claude, then runs end_of_launch
-    and writes each line for sam to the doctor log."""
+    and writes each line for sam to the doctor log. When the process still runs after the wait, it writes one doctor
+    line and ends nothing, since the record names that process and the delete would take it as ended."""
     import time
 
     from . import sessions
@@ -970,6 +980,11 @@ def end_after_exit(session, claude_dir, pid, start):
     deadline = time.monotonic() + EXIT_WAIT
     while process and not surely_gone(*process) and time.monotonic() < deadline:
         time.sleep(0.2)
+    if process and not surely_gone(*process):
+        named = session if is_safe_id(session) else "(no safe id)"
+        sessions.doctor_line(f"private chat {named} still ran {EXIT_WAIT:g} seconds after it ended, so hub stopped "
+                             "none of its background chats and deleted none of its files.")
+        return
     try:
         _, lines = end_of_launch(session, claude_dir, process)
     except Exception as error:  # no hook is left to log it, so the doctor log names it

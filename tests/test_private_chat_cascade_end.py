@@ -650,6 +650,40 @@ def test_with_the_launcher_gone_a_stop_that_takes_longer_than_the_session_end_ho
         assert not {"children", "launcher_pid", "worktree"} & set(root_record(home, garden)), root_record(home, garden)
 
 
+def test_with_the_launcher_gone_a_chat_process_that_outlives_the_wait_after_its_end_gets_a_doctor_line_and_nothing_is_stopped_removed_or_deleted(
+        home, launch):
+    with given("the end waits 2 seconds for the chat's process, and GARDEN's process lives 8 seconds after its end"):
+        home.env["HUB_PRIVATE_CHAT_EXIT_WAIT"] = "2"
+        home.env["HUB_FAKE_EXIT_DELAY"] = "8"
+    with and_("GARDEN, started with private-chat, with a background chat in a clean worktree"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree porch 'sand the porch'")
+    with when("only the launcher is killed with SIGKILL, and GARDEN then ends on its own with its SessionEnd"):
+        end_garden_without_its_launcher(garden)
+    with then("the doctor says GARDEN still ran after the wait, so hub stopped and deleted nothing"):
+        line = (f"private chat {garden.session} still ran 2 seconds after it ended, so hub stopped none of its "
+                "background chats and deleted none of its files.")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not any(line in text for text in doctor_lines(home)):
+            time.sleep(0.2)
+        assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
+    with and_("claude stop and claude rm never ran, the worktree stays locked, and GARDEN's files and record stay"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        block = worktree_blocks(home).get(worktree_path(home, "porch"))
+        assert block is not None and any(line.startswith("locked") for line in block), worktree_blocks(home)
+        assert os.path.exists(planted), planted
+        assert record_state(home, garden.session) == "running"
+        assert listed_under(home, garden) == [child["started"]], root_record(home, garden)
+
+
+def doctor_lines(home):
+    path = os.path.join(home.state, "doctor.log")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return handle.readlines()
+
+
 def test_a_claude_p_run_from_gardens_shell_is_private_gets_no_stop_or_rm_and_its_files_go_with_garden_while_shed_keeps_its_own(
         home, launch):
     with given("GARDEN, started with private-chat, and SHED's files beside it"):
