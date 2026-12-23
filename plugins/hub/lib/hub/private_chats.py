@@ -705,13 +705,37 @@ def worktree_of(folder, pid):
     return shape if locked_by and int(locked_by.group(1)) == pid else {}
 
 
+# Folders a build or an install makes again, so a git-ignored file inside one is not work of sam's own.
+REBUILDABLE_FOLDERS = frozenset(("node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+                                 ".ruff_cache", ".cache", ".next", "dist", "build", "target", "coverage"))
+
+
+def is_rebuildable(ignored_path):
+    """Whether a path git ignores sits in, or is, a folder a build makes again. A file that only has such a name
+    is not one, so it counts as work."""
+    parts = ignored_path.rstrip("/").split("/")
+    folders = parts if ignored_path.endswith("/") else parts[:-1]
+    return any(part in REBUILDABLE_FOLDERS for part in folders)
+
+
+def unrebuildable_ignored(status):
+    """The git-ignored paths of `git status --porcelain -z --ignored=matching` output that no build makes again,
+    such as a .env or a local config. Matching mode names each path an ignore rule matches, so a folder that holds
+    only ignored files is not named in their place."""
+    ignored = [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
+    return [path for path in ignored if not is_rebuildable(path)]
+
+
 def holds_own_work(entry):
-    """Whether the worktree holds work no other place keeps: a change or new file, or a commit of its branch that
-    no other branch and no remote holds. A git step that fails counts as work."""
+    """Whether the worktree holds work no other place keeps: a change or new file, a git-ignored file that no build
+    makes again, or a commit of its branch that no other branch and no remote holds. A git step that fails counts as
+    work."""
     status = git(entry["worktree"], "status", "--porcelain", "--untracked-files=all")
+    ignored = git(entry["worktree"], "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal")
     unique = git(entry["repo"], "log", "--format=%H", entry["branch"], "--not", f"--exclude={entry['branch']}",
                  "--branches", "--remotes")
-    return status is None or unique is None or bool(status.strip()) or bool(unique.strip())
+    return None in (status, ignored, unique) or bool(status.strip()) or bool(unrebuildable_ignored(ignored)) \
+        or bool(unique.strip())
 
 
 def end_worktree(entry):

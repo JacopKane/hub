@@ -250,6 +250,13 @@ def commit_in(home, folder, name):
     git_ok(home, "commit", "-q", "-m", f"add {name}", cwd=folder)
 
 
+def write_file(path, text):
+    """A file at path whatever its name, with its folders."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
 def assert_removed(home, name):
     path, branch = worktree_path(home, name), f"worktree-{name}"
     assert not os.path.exists(path), path
@@ -356,6 +363,61 @@ def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_loc
             assert CHILD_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
                 launcher_said(garden)
         assert listed_under(home, garden) == [child["started"] for child in children[3:]], root_record(home, garden)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_ignored_env_or_local_config_even_beside_them_or_in_an_odd_named_folder_stays_with_the_line(
+        home, launch):
+    with given("a repo whose .gitignore, committed on main, ignores build folders, .env and local config"):
+        write_file(os.path.join(home.work, ".gitignore"),
+                   "node_modules/\n.venv/\n__pycache__/\ndist/\n.next/\n.env\nsettings.local.json\nlogs/\nbuild\n")
+        git_ok(home, "add", ".gitignore")
+        git_ok(home, "commit", "-q", "-m", "ignore build folders")
+    with and_("GARDEN, started with private-chat, whose shell starts six background chats, each in its own worktree"):
+        garden, planted = start_garden(home, launch)
+        names = ("built", "secrets", "config", "mixed", "logged", "scripted")
+        children = [background_from_garden(home, garden, f"--worktree {name} 'water the {name} bed'")
+                    for name in names]
+    with and_("built holds only rebuildable folders, also nested ones; secrets holds a .env; config a local config"):
+        built = worktree_path(home, "built")
+        for name in ("node_modules/left-pad/index.js", ".venv/bin/python", "web/.next/cache.json",
+                     "src/__pycache__/beds.cpython-313.pyc", "dist/garden.js"):
+            write_file(os.path.join(built, name), "rebuilt on the next install")
+        write_file(os.path.join(worktree_path(home, "secrets"), ".env"), "API_KEY=not-a-real-key")
+        write_file(os.path.join(worktree_path(home, "config"), "app", "settings.local.json"), "{}")
+    with and_("mixed holds node_modules beside a .env; logged an ignored logs folder; scripted only a file named "
+              "build that is not a folder"):
+        write_file(os.path.join(worktree_path(home, "mixed"), "node_modules", "left-pad", "index.js"), "rebuilt")
+        write_file(os.path.join(worktree_path(home, "mixed"), ".env"), "API_KEY=not-a-real-key")
+        write_file(os.path.join(worktree_path(home, "logged"), "logs", "porch.log"), "kept by sam")
+        write_file(os.path.join(worktree_path(home, "scripted"), "tools", "build"), "a script sam wrote")
+    with and_("each worktree is clean for plain git status"):
+        for name in names:
+            assert git_ok(home, "status", "--porcelain", cwd=worktree_path(home, name)).stdout == "", name
+    with and_("GARDEN ends"):
+        assert garden.end() == 0
+    with then("built's chat was stopped and removed before GARDEN's delete, with no force flag"):
+        assert_stopped_then_removed_before_the_root_delete(home, children[:1])
+        assert_no_force_flag(home)
+    with and_("built is gone with its branch and its rebuildable folders, and sam hears nothing of it"):
+        assert_removed(home, "built")
+        assert_no_kept_line_for(garden, home, "built")
+    with and_("secrets, config, mixed, logged and scripted stay unlocked with their branches and their ignored files, "
+              "each with its own line"):
+        for name in names[1:]:
+            assert_kept(home, garden, name)
+        assert os.path.isfile(os.path.join(worktree_path(home, "secrets"), ".env"))
+        assert os.path.isfile(os.path.join(worktree_path(home, "config"), "app", "settings.local.json"))
+        assert os.path.isfile(os.path.join(worktree_path(home, "mixed"), "node_modules", "left-pad", "index.js"))
+        assert os.path.isfile(os.path.join(worktree_path(home, "scripted"), "tools", "build"))
+    with and_("their chats were stopped, claude rm never ran for them, and each stays on GARDEN's record with a line"):
+        reason = "its worktree holds work that is not committed or not pushed"
+        for child in children[1:]:
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+            assert CHILD_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
+                launcher_said(garden)
+        assert listed_under(home, garden) == [child["started"] for child in children[1:]], root_record(home, garden)
     with and_("GARDEN was deleted"):
         assert_root_deleted(home, garden, planted)
 
