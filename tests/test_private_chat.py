@@ -679,6 +679,10 @@ def plant_the_day(home, session):
             plant(os.path.join(folder, name.replace(session, other)), "SHED's")
     for path in pass_files(home, session):
         home.write_json(path, {"id": session})
+    # What the lab saw stay after a background subagent: its meta file, a dangling link to its output, an empty folder
+    plant(os.path.join(claude, "projects", here, session, "subagents", "agent-a1.meta.json"), "plum agent")
+    os.symlink(os.path.join(temp, "gone", "a1.output"), os.path.join(temp, here, session, "tasks-a1.output"))
+    os.makedirs(os.path.join(temp, here, session, "started"), exist_ok=True)
     plant(os.path.join(claude, "projects", here, SHED, "tool-results", "bash-shed.txt"), "SHED's output")
     os.symlink(os.path.join(claude, "projects", here, SHED), os.path.join(claude, "projects", here, "shed-link"))
     plant(os.path.join(claude, "projects", here, session + ".jsonl.wakatime"), "another tool's file")
@@ -930,3 +934,160 @@ def test_a_closed_tab_still_deletes_the_chat_sighup_to_launcher_and_claude_sends
     with and_("GARDEN's pass files are gone, and its record is marked deleted"):
         assert [os.path.exists(path) for path in pass_files(home, garden.session)] == [False, False]
         assert record_state(home, garden.session) == "deleted"
+
+
+REFUSED = [["--resume", SHED], ["-r"], ["-c"], ["--continue"], ["--session-id", SHED], ["--fork-session"], ["-p"],
+           ["--print"], ["--teleport"], ["--from-pr", "7"], ["--bg"], ["--settings", "{}"],
+           ["--dangerously-skip-permissions"], ["--model"], ["water the plum", "and the fern"]]
+
+
+def run_launcher(home, *args):
+    return subprocess.run([os.path.join(home.state, LAUNCHER), *args], cwd=home.work, env=home.env,
+                          capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+
+
+def records(home):
+    folder = os.path.dirname(record_path(home, GARDEN))
+    return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+
+def core_text(name):
+    with open(os.path.join(PLUGIN, "parts", "core", "text", name), encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+def test_the_launcher_refuses_every_flag_off_its_allow_list_before_claude_runs_and_passes_the_allowed_ones_after_the_id(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME"):
+        with_fake_claude(home)
+    for words in REFUSED:
+        with when(f"sam runs private-chat {' '.join(words)}"):
+            refused = run_launcher(home, *words)
+        with then("it exits 2 and says no chat started, claude never ran, and no record was written"):
+            assert refused.returncode == 2 and "no chat started" in refused.stderr, (words, refused.stderr)
+            assert not os.path.exists(home.env["HUB_FAKE_LISTING"] + ".chats.jsonl"), words
+            assert records(home) == [], words
+    with when("sam starts GARDEN with a model, a permission mode, an added folder in both forms and one prompt"):
+        garden = launch("--model", "sonnet", "--permission-mode=plan", "--add-dir", home.work, "--add-dir=" + home.work,
+                        PROMPT)
+        list_both(chats, garden)
+        started = next(entry for entry in fake_chat_log(home) if entry.get("started") == garden.session)
+    with then("claude got the prompt first, then the fixed id and Remote Control off, then the allowed options"):
+        assert started["args"] == [PROMPT, "--session-id", garden.session, "--settings", '{"remoteControlAtStartup": false}',
+                                   "--model", "sonnet", "--permission-mode", "plan", "--add-dir", home.work,
+                                   "--add-dir", home.work], started["args"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("its record is marked deleted"):
+        assert record_state(home, garden.session) == "deleted"
+
+
+def test_with_the_npm_wrapper_the_launcher_says_so_exits_1_and_starts_no_chat_and_writes_no_record(home):
+    with given("hub, and a claude on PATH that is the npm wrapper cli-wrapper.cjs"):
+        home.install()
+        npm = os.path.join(home.root, "npm", "lib", "node_modules", "claude-code")
+        os.makedirs(npm)
+        wrapper, log = os.path.join(npm, "cli-wrapper.cjs"), os.path.join(home.root, "npm-claude.json")
+        with open(wrapper, "w") as handle:
+            handle.write(f"#!{sys.executable}\nimport json, os, sys\njson.dump({{'args': sys.argv[1:], 'env': "
+                         f"dict(os.environ)}}, open({log!r}, 'w'))\n")
+        os.chmod(wrapper, 0o755)
+        os.makedirs(os.path.join(home.root, "npm", "bin"))
+        os.symlink(wrapper, os.path.join(home.root, "npm", "bin", "claude"))
+        home.env["PATH"] = os.path.join(home.root, "npm", "bin") + os.pathsep + home.env["PATH"]
+    with when("sam runs private-chat with a model and a first prompt"):
+        refused = run_launcher(home, "--model", "sonnet", PROMPT)
+    with then("the launcher prints the npm line and exits 1"):
+        assert refused.returncode == 1, (refused.returncode, refused.stderr)
+        assert core_text("private_chat_npm.md") in refused.stderr, refused.stderr
+    with and_("claude never ran and no record was written"):
+        assert not os.path.exists(log), log
+        assert records(home) == []
+
+
+def test_a_chat_that_never_armed_keeps_every_file_says_so_and_the_doctor_names_a_starting_record_whose_launcher_is_gone(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME, but a claude whose hooks never run, as when the first fails"):
+        with_fake_claude(home)
+        silent = os.path.join(home.root, "silent-plugin")
+        home.write_json(os.path.join(silent, "hooks", "hooks.json"), {"hooks": {}})
+        home.env["HUB_FAKE_PLUGIN"] = silent
+    with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's"):
+        garden = launch()
+        plant_the_day(home, garden.session)
+        assert record_state(home, garden.session) == "starting"
+        before = snapshot(home)
+    with and_("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the launcher says the chat did not become private, deletes nothing and drops the record"):
+        assert core_text("private_chat_kept.md") in garden.printed, garden.printed
+        assert_only_removed(before, snapshot(home), [])
+        assert records(home) == []
+    with when("starting records stay for SHED, written by hand, and for a chat whose launcher was killed, while a "
+              "third chat's launcher still runs"):
+        write_record(home, SHED, "starting")
+        home.write_json(record_path(home, STRAY), {"id": STRAY, "state": "starting", "launcher_pid": garden.process.pid,
+                                                   "launcher_start": "us:1"})
+        home.write_json(record_path(home, CHILD), {"id": CHILD, "state": "starting", "launcher_pid": os.getpid(),
+                                                   "launcher_start": start_of(home, os.getpid())})
+        doctor = home.step("doctor", check=False).stdout
+    with then("the doctor names the first two records, and not the one whose launcher runs"):
+        named = [line for line in doctor.splitlines() if "never became private" in line]
+        assert sorted(session for session in (SHED, STRAY, CHILD) for line in named if session in line) == sorted(
+            [SHED, STRAY]), doctor
+        assert any(record_path(home, SHED) in line for line in named), named
+
+
+def test_uninstall_names_each_private_chat_not_deleted_yet_with_its_recorded_files_and_not_one_that_was(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME"):
+        with_fake_claude(home)
+    with when("SHED is started private and ends, so its record is marked deleted"):
+        shed = launch()
+        list_both(chats, shed)
+        shed.end()
+        assert record_state(home, shed.session) == "deleted"
+    with and_("GARDEN saves a large output, and claude and the launcher are killed together"):
+        garden = launch()
+        list_both(chats, garden)
+        output = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
+        garden.stop()
+        assert record_state(home, garden.session) == "running"
+    with when("sam uninstalls hub"):
+        printed = home.step("uninstall").stdout
+    with then("one line names GARDEN with its Claude folder, and its recorded file follows on its own line"):
+        lines = printed.splitlines()
+        [line] = [text for text in lines if garden.session in text]
+        assert os.path.realpath(claude_folder(home)) in line, line
+        assert lines[lines.index(line) + 1] == f"  {output}", lines
+    with and_("SHED, whose files were deleted, has no line"):
+        assert shed.session not in printed, printed
+
+
+def test_clear_in_a_private_chat_deletes_garden_shows_the_clear_line_and_keeps_the_new_chat(home, chats, launch):
+    with given("hub and the fake claude in sam's HOME"):
+        with_fake_claude(home)
+    with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's"):
+        garden = launch()
+        list_both(chats, garden)
+        plant_the_day(home, garden.session)
+        before = snapshot(home)
+    with and_("sam runs /clear in it"):
+        cleared = garden.send(clear=True)
+        new = cleared["id"]
+    with then("sam sees the clear line, and GARDEN's record is marked deleted"):
+        messages = [entry["answer"].get("systemMessage", "") for entry in cleared["answers"]]
+        assert any(core_text("private_chat_cleared.md") in message for message in messages), messages
+        assert record_state(home, garden.session) == "deleted"
+        assert not os.path.exists(record_path(home, new))
+    with when("the new chat ends, and the launcher looks again"):
+        assert garden.end() == 0
+    with then("every per-id path of GARDEN is gone, and the new chat's files and everything else stay"):
+        after = snapshot(home)
+        new_paths = [path for path in after if new in os.path.basename(path)]
+        assert new_paths and all(os.path.exists(path) for path in new_paths)
+        assert_only_removed(before, without(after, new_paths), per_id_paths(home, garden.session))
+    with and_("the start of a normal chat with no variable shows no clear line"):
+        assert core_text("private_chat_cleared.md") not in json.dumps(
+            hook_in_shell(home, chats, chats.start(SHED, title="SHED", live=True, commands=True), SHED,
+                          "SessionStart", source="clear"))

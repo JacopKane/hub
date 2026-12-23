@@ -65,6 +65,8 @@ KEPT_AS_WRITTEN_FALLBACK = ("hub refused this call because its part {part} chang
                             "which auto mode may not judge.")
 # What a private chat is told at each start, with its id, its Claude folder and hub's state folder filled in.
 PRIVATE_CHAT_NOTICE = os.path.join(files.PARTS_DIR, "core", "text", "private_chat_notice.md")
+# What the user sees when /clear in a private chat started a new chat, which is no longer private in hub.
+PRIVATE_CHAT_CLEARED = os.path.join(files.PARTS_DIR, "core", "text", "private_chat_cleared.md")
 
 failed = False  # whether a step of this hook logged an error
 in_private_chat = False  # whether this hook runs for a chat marked private, so its errors keep none of its words
@@ -361,6 +363,19 @@ def with_private_notice(result, session):
     return result
 
 
+def with_cleared_line(result, hook_input):
+    """The answer with the clear line for the user, when /clear in a chat the launcher started gave a new chat. That
+    chat has another id than the launcher's variable, so it is a normal chat."""
+    private_id = os.environ.get(private_chats.VARIABLE)
+    if hook_input.get("source") != "clear" or not private_id or private_id == hook_input.get("session_id"):
+        return result
+    with open(PRIVATE_CHAT_CLEARED, encoding="utf-8") as handle:
+        line = handle.read().strip()
+    result = dict(result or {})
+    result["notice"] = "\n".join(part for part in (result.get("notice"), line) if part)
+    return result
+
+
 def run_private(event, hook_input, tool):
     """The answer in a chat marked private. Only the parts marked to run there answer. hub notes no schedule, takes
     no kept notice and adds no update line, and each start of the chat gets the private chat notice. A tool call of
@@ -392,6 +407,9 @@ def run(event, hook_input, tool="claude_code"):
     if uninstall.is_out():
         return None
     session = hook_input.get("session_id")
+    if event == "SessionStart" and tool == "claude_code" and os.environ.get(private_chats.VARIABLE):
+        with fails_alone("private arm"):  # before the check below, which is true only for an armed record
+            private_chats.arm(hook_input, os.environ)
     in_private_chat = tool == "claude_code" and private_chats.is_private(session)
     if in_private_chat:
         return run_private(event, hook_input, tool)
@@ -406,6 +424,8 @@ def run(event, hook_input, tool="claude_code"):
         result = answer_for(event, hook_input, tool)
         if event == "SessionStart" and tool == "claude_code" and not hook_input.get("agent_id"):
             result = with_update_lines(result, hook_input)
+            with fails_alone("private clear line"):
+                result = with_cleared_line(result, hook_input)
         return with_handover(with_notices(result, notices), marked)
     except Exception:
         if notices:  # the error answer has no room for them, so they wait for the next hook

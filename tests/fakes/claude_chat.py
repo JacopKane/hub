@@ -26,6 +26,9 @@ Then it reads one JSON command per line on stdin and prints one {"fake": ...} li
   whose first line names the file and ends in a full stop, and a test gives mcp_server as the lab saw it, such as
   {"name": "big", "source": "user"}. "report_path" names the output by that path, as given, and saves it
   at the path's normal form. The reply holds the file's path and the tool's answer.
+- {"clear": true} does what /clear does: SessionEnd with the reason "clear", then a new chat under a new id in the
+  same process, with the files of a new chat and SessionStart with the source "clear". It prints
+  {"fake": "cleared", "id", "answers"}.
 - {"exit": reason} sends SessionEnd with that reason, adds {"ended", "reason", "code"} to the same log and
   exits 0.
 
@@ -220,6 +223,23 @@ def end(reason, code):
     sys.exit(code)
 
 
+def files_of_a_new_chat():
+    write_file(os.path.join(claude, "session-env", session, "sessionstart-hook-0.sh"), "")
+    write_file(os.path.join(claude, "debug", session + ".txt"), "startup\n")
+    write_file(os.path.join(temp_root, project, session, "tasks", "started.output"), "")
+
+
+def clear():
+    """/clear: SessionEnd with the reason "clear" for the chat, then a new chat under a new id in the same process,
+    with its own large-output folder, as the lab saw. Its SessionStart has the source "clear"."""
+    global session, output_folder
+    ended = send("SessionEnd", reason="clear")
+    session = str(uuid.uuid4())
+    output_folder = os.path.join(claude, "projects", project, str(uuid.uuid4()), "tool-results")
+    files_of_a_new_chat()
+    reply("cleared", id=session, answers=ended + send("SessionStart", source="clear"))
+
+
 def on_hangup(*_):
     raise Hangup()
 
@@ -227,9 +247,7 @@ def on_hangup(*_):
 log({"started": session, "args": sys.argv[1:], "env": dict(os.environ), "pid": os.getpid(),
      "signals": {name: disposition(getattr(signal, name)) for name in ("SIGHUP", "SIGTERM", "SIGINT")}})
 signal.signal(signal.SIGHUP, on_hangup)
-write_file(os.path.join(claude, "session-env", session, "sessionstart-hook-0.sh"), "")
-write_file(os.path.join(claude, "debug", session + ".txt"), "startup\n")
-write_file(os.path.join(temp_root, project, session, "tasks", "started.output"), "")
+files_of_a_new_chat()
 reply("ready", id=session, pid=os.getpid(), answers=send("SessionStart", source="startup"))
 try:
     while True:
@@ -241,6 +259,8 @@ try:
             end(command["exit"], 0)
         elif "prompt" in command:
             prompt(command["prompt"])
+        elif "clear" in command:
+            clear()
         else:
             tool_call(command)
 except Hangup:

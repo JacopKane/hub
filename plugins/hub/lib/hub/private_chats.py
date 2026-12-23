@@ -436,6 +436,102 @@ def delete(session, claude_dir, process):
     return reason is None
 
 
+VARIABLE = "CLAUDE_HUB_PRIVATE_CHAT"  # the launcher puts the chat's id in claude's environment
+SKIP_HISTORY = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"  # Claude Code's switch: no transcript and no prompt history
+
+
+def reported_temp_root(session, notes_dir):
+    """The temp root from CLAUDE_CODE_CHILD_NOTES_DIR, <root>/<project>/<id>/started, three levels above its
+    "started", or None unless its id part is the chat's id."""
+    if not is_folder_path(notes_dir):
+        return None
+    folder, started = os.path.split(notes_dir)
+    if started != "started" or os.path.basename(folder) != session:
+        return None
+    return os.path.realpath(os.path.dirname(os.path.dirname(folder)))
+
+
+def launched_by(info, record):
+    """Whether the chat process's parent is the launcher that wrote the starting record."""
+    from . import sessions
+
+    parent = info.get("ppid") if isinstance(info, dict) else None
+    if not isinstance(parent, int) or parent != record.get("launcher_pid"):
+        return False
+    return (sessions.process_info(parent) or {}).get("start") == record.get("launcher_start") is not None
+
+
+def arm(hook_input, environment):
+    """Mark the launcher's starting record running at the chat's first SessionStart. It must be a startup of the
+    id in the launcher's variable, not in an agent, from a claude whose parent is that launcher. Returns whether it
+    armed the record."""
+    from . import sessions
+
+    session = hook_input.get("session_id")
+    if hook_input.get("source") != "startup" or hook_input.get("agent_id") or record_path(session) is None \
+            or environment.get(VARIABLE) != session:
+        return False
+    with files.locked(), files.locked(LOCK):
+        record = read(session)
+        if not isinstance(record, dict) or record.get("id") != session or record.get("state") != STARTING:
+            return False
+        pid, info = sessions.chat_process()
+        if pid is None or not launched_by(info, record):
+            return False
+        temp_dir = reported_temp_root(session, environment.get("CLAUDE_CODE_CHILD_NOTES_DIR")) \
+            or record.get("temp_dir")
+        files.write_json(record_path(session), dict(record, state=RUNNING, pid=pid, start=info["start"],
+                                                    temp_dir=temp_dir))
+        return True
+
+
+def end_of_launch(session, claude_dir, process):
+    """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted, and
+    a running or deleted one goes through the checked delete. Returns the state the record had."""
+    record = read(session)
+    state = record.get("state") if isinstance(record, dict) and record.get("id") == session else None
+    if state == STARTING:
+        with files.locked(), files.locked(LOCK):
+            if (read(session) or {}).get("state") == STARTING:
+                os.unlink(record_path(session))
+    elif state in (RUNNING, DELETED):
+        delete(session, claude_dir, process)
+    return state
+
+
+def filled(text, record):
+    """A text with the record's id and stored roots in place of {id}, {claude_dir} and {temp_dir}."""
+    values = {"{id}": record["id"], "{claude_dir}": str(record.get("claude_dir") or ""),
+              "{temp_dir}": str(record.get("temp_dir") or "")}
+    for placeholder, value in values.items():
+        text = text.replace(placeholder, value)
+    return text
+
+
+def uninstall_lines():
+    """For uninstall: one line for each record not marked deleted, then its recorded files, one per line."""
+    line = (files.read_text(os.path.join(files.PARTS_DIR, "core", "text", "private_chat_uninstall.md")) or "").strip()
+    kept = [record for record in read_all() if record.get("state") != DELETED]
+    return [text for record in kept for text in (filled(line, record), *(f"  {path}" for path in recorded_of(record)))]
+
+
+def launcher_runs(record):
+    """Whether the launcher that wrote a starting record still runs, by its pid and its start time."""
+    from . import sessions
+
+    pid, start = record.get("launcher_pid"), record.get("launcher_start")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(start, str):
+        return False
+    return (sessions.process_info(pid) or {}).get("start") == start
+
+
+def never_armed_lines():
+    """For the doctor: one line for each starting record whose launcher is gone, so it never became private."""
+    stuck = [record for record in read_all() if record.get("state") == STARTING and not launcher_runs(record)]
+    return [f"private chat {record['id']} never became private, so hub deleted nothing of it. Its record "
+            f"{record_path(record['id'])} still says \"starting\" and can be deleted by hand." for record in stuck]
+
+
 def delete_at_session_end(session):
     """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder."""
     from . import links, sessions

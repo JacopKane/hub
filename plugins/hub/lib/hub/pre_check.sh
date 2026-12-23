@@ -152,7 +152,7 @@ mark_turn_end() {  # a restart run that waits for this chat learns that its turn
 named_tool() {  # starts the dispatcher unless the call's tool surely has no marker in the folder $1
   tools="$state/$1"
   { [ -d "$tools" ] && [ -r "$tools" ] && [ -x "$tools" ]; } || dispatch
-  input=$(cat)
+  [ -n "$piped" ] || input=$(cat)
   piped=1
   rest=${input#*'"tool_name"'}
   [ "$rest" = "$input" ] && dispatch
@@ -198,7 +198,18 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
   [ -n "$named" ]
 }
 
+private_output() {  # in a private chat, starts the dispatcher for a call that may name a file its end deletes
+  [ -n "$CLAUDE_HUB_PRIVATE_CHAT" ] || return 0
+  [ -n "$piped" ] || input=$(cat)
+  piped=1
+  case $input in
+    *'"persistedOutputPath"'*|*'Output has been saved to '*) dispatch ;;
+    *'"Write"'*) case $input in *'"create"'*) dispatch ;; esac ;;
+  esac
+}
+
 [ "$event" = Stop ] && mark_turn_end
+[ "$event" = PostToolUse ] && private_output
 done_mark="$state/markers_done"
 [ -f "$done_mark" ] && [ -r "$done_mark" ] || dispatch
 [ "$done_mark" -ot "$state/resolved.json" ] && dispatch
