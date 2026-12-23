@@ -426,6 +426,10 @@ def run(event, hook_input, tool="claude_code"):
             marked = chat_notices.take_marked(session, chat_notices.AT_STOP)
     try:
         result = answer_for(event, hook_input, tool)
+        if event == "PreToolUse" and tool == "claude_code" and os.environ.get(private_chats.VARIABLE):
+            with fails_alone("private start after clear"):  # the chat /clear made still starts private chats
+                if private_chats.is_cleared_chat(session, os.environ):
+                    result = private_starts.with_private_starts(result, hook_input, os.environ)
         if event == "SessionStart" and tool == "claude_code" and not hook_input.get("agent_id"):
             result = with_update_lines(result, hook_input)
             with fails_alone("private clear line"):

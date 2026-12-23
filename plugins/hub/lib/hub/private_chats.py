@@ -5,9 +5,10 @@ holds {id, state, claude_dir, temp_dir, pid, start, recorded}, which are the cha
 of the Claude folder it writes to and of Claude Code's temp folder, the pid and start time of its process, as
 sessions.process_info gives them, and the large outputs and plan file the chat made, which record_outputs adds.
 Its "children" list holds each background chat the private chat started, also further down, as {id, short, cwd}
-(arm_child), and those chats are private too while the record runs.
-Only the record decides. A chat with no record, or with a record in any other state, and not listed by a running
-one, is a normal chat and hub stores it as always.
+(arm_child), and those chats are private too while the record runs. After /clear deleted the record, they stay
+private while its launcher runs, and so does a background chat the chat /clear made starts (keeps_children_private).
+Only the record decides. A chat with no record, or with a record in any other state, and not listed by a record
+that keeps its background chats private, is a normal chat and hub stores it as always.
 
 The functions in the middle are pure and take plain values. Only read, read_all, the three after them and the
 recording and delete at the end touch files.
@@ -86,9 +87,16 @@ def children_of(record):
     return [child for child in children if isinstance(child, dict)] if isinstance(children, list) else []
 
 
+def keeps_children_private(record, root):
+    """Whether the root's background chats are private now: its record runs, or /clear deleted it and the launcher,
+    which still has to end them, runs."""
+    is_cleared = isinstance(record, dict) and record.get("id") == root and record.get("state") == DELETED
+    return is_running(record, root) or (is_cleared and launcher_runs(record))
+
+
 def lists_child(record, session):
-    """Whether a running record lists this chat among its background chats."""
-    return is_running(record, record.get("id") if isinstance(record, dict) else None) \
+    """Whether a record that keeps its background chats private lists this chat among them."""
+    return keeps_children_private(record, record.get("id") if isinstance(record, dict) else None) \
         and any(child.get("id") == session for child in children_of(record))
 
 
@@ -120,9 +128,10 @@ def private_id_of_process(pid, start):
 def running_ids():
     """The ids of every chat that is private now, with the background chats of each, read once for a whole list of
     chats."""
-    running = [record for record in read_all() if is_running(record, record["id"])]
-    return {record["id"] for record in running} | {child.get("id") for record in running
-                                                    for child in children_of(record) if is_safe_id(child.get("id"))}
+    records = read_all()
+    roots = [record for record in records if children_of(record) and keeps_children_private(record, record["id"])]
+    return {record["id"] for record in records if is_running(record, record["id"])} | \
+        {child.get("id") for record in roots for child in children_of(record) if is_safe_id(child.get("id"))}
 
 
 def in_calling_chat():
@@ -228,7 +237,8 @@ def record_outputs(hook_input):
         return []
     with files.locked(), files.locked(LOCK):
         record = read(owner)
-        if not is_running(record, owner) or (owner != session and not lists_child(record, session)):
+        if (owner == session and not is_running(record, owner)) or (owner != session and not lists_child(record,
+                                                                                                         session)):
             return []
         known = recorded_of(record)
         added = [path for path in paths_to_record(hook_input, record.get("claude_dir")) if path not in known]
@@ -535,14 +545,15 @@ def child_entry(session, job_dir, cwd):
 def arm_child(hook_input, environment):
     """Add a background chat to the running record of the root in its variable, at its first SessionStart. Only a
     background job has CLAUDE_JOB_DIR, so a chat that only inherits the variable from a private chat's shell stays a
-    normal chat, and so does one whose root is no longer running. Returns whether it added the chat."""
+    normal chat, and so does one whose root no longer keeps its background chats private. Returns whether it added
+    the chat."""
     session, root, job_dir = hook_input.get("session_id"), environment.get(VARIABLE), environment.get("CLAUDE_JOB_DIR")
     if not is_safe_id(root) or not isinstance(job_dir, str) or not job_dir.strip():
         return False
     cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
     with files.locked(), files.locked(LOCK):
         record = read(root)
-        if not is_running(record, root):
+        if not keeps_children_private(record, root):
             return False
         if not lists_child(record, session):
             files.write_json(record_path(root), dict(record, children=[*children_of(record),
@@ -552,10 +563,13 @@ def arm_child(hook_input, environment):
 
 # The worktree a chat ran in, and its background chats, at the launcher's end
 
-CASCADE_KEYS = ("children", "worktree", "branch", "repo")
+# The launcher's pid and start stay on a record /clear deleted, so its background chats stay private until it ends.
+CASCADE_KEYS = ("children", "worktree", "branch", "repo", "launcher_pid", "launcher_start")
 WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it holds work that is not committed or "
                  "not pushed. The private chat's text was not saved. The files in that folder are your own code and "
                  "stay.")
+STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because its background chat could not "
+                    "be stopped and may still use it. The files in that folder are your own code and stay.")
 
 
 def git(folder, *words):
@@ -631,6 +645,15 @@ def end_worktree(entry):
     return None
 
 
+def kept_after_failed_stop(child):
+    """The line for sam when a background chat that could not be stopped ran in a worktree that still has its
+    recorded shape, else None. The worktree stays as it is, lock and all."""
+    recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
+    if not isinstance(recorded["worktree"], str) or worktree_shape(recorded["worktree"]) != recorded:
+        return None
+    return STOP_FAILED_KEPT.format(**recorded)
+
+
 def end_child(child):
     """`claude stop <short>`, and after a stop that worked `claude rm <short>` and the end of its worktree. Plain
     words, no force flag. Returns the lines for sam."""
@@ -642,11 +665,14 @@ def end_child(child):
     try:
         stopped = subprocess.run(["claude", "stop", short], stdin=subprocess.DEVNULL, capture_output=True,
                                  timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        stopped = False
+    try:
         if stopped:
             subprocess.run(["claude", "rm", short], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return []
-    line = end_worktree(child) if stopped else None
+    line = end_worktree(child) if stopped else kept_after_failed_stop(child)
     return [line] if line else []
 
 
@@ -658,13 +684,15 @@ def end_cascade(record):
     return [*lines, *([own] if own else [])]
 
 
-def drop_cascade_keys(session):
-    """Take what the cascade needed off a deleted record, once the cascade ran."""
+def drop_cascade_keys(session, files_gone):
+    """Take what the cascade needed off a deleted record, once the cascade ran. When the delete took every file,
+    the outputs background chats recorded after /clear go off the record too."""
+    dropped = (*CASCADE_KEYS, *(("recorded",) if files_gone else ()))
     with files.locked(), files.locked(LOCK):
         record = read(session)
         if isinstance(record, dict) and record.get("id") == session and record.get("state") == DELETED:
             files.write_json(record_path(session), {key: value for key, value in record.items()
-                                                    if key not in CASCADE_KEYS})
+                                                    if key not in dropped})
 
 
 def end_of_launch(session, claude_dir, process):
@@ -681,9 +709,23 @@ def end_of_launch(session, claude_dir, process):
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
         lines = end_cascade(record)
-        delete(session, claude_dir, process)
-        drop_cascade_keys(session)
+        drop_cascade_keys(session, delete(session, claude_dir, process))
     return state, lines
+
+
+def is_cleared_chat(session, environment):
+    """Whether this normal chat is the one /clear made in a private chat whose launcher still runs: the root in its
+    variable is deleted, and the chat's process is that launcher's child. Its background chats are private too."""
+    from . import sessions
+
+    root = environment.get(VARIABLE)
+    if root == session or not is_safe_id(root):
+        return False
+    record = read(root)
+    if not (isinstance(record, dict) and record.get("id") == root and record.get("state") == DELETED):
+        return False
+    _, info = sessions.chat_process()
+    return launched_by(info, record)
 
 
 def filled(text, record):
