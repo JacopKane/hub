@@ -23,7 +23,8 @@ Then it reads one JSON command per line on stdin and prints one {"fake": ...} li
   saves a 500 KB output under projects/<project>/<folder>/tool-results/, where <folder> is one random name for
   the whole process, as the lab saw for the chat and its subagents alike. A Bash call names that file in
   tool_response.persistedOutputPath, unless "path_in_response" is false. An mcp__ tool's answer is the error text
-  that names the file, ending in a full stop. "report_path" names the output by that path, as given, and saves it
+  whose first line names the file and ends in a full stop, and a test gives mcp_server as the lab saw it, such as
+  {"name": "big", "source": "user"}. "report_path" names the output by that path, as given, and saves it
   at the path's normal form. The reply holds the file's path and the tool's answer.
 - {"exit": reason} sends SessionEnd with that reason, adds {"ended", "reason", "code"} to the same log and
   exits 0.
@@ -39,7 +40,7 @@ import subprocess
 import sys
 import uuid
 
-LARGE = "plum " * 100_000  # 500 KB
+LARGE = ("plum " * 99 + "plum\n") * 1_000  # 500 KB in 1,000 lines
 
 
 class Hangup(Exception):
@@ -137,11 +138,36 @@ def send(event, tool_name=None, **fields):
     return answers
 
 
+def random_letters(count, letters="abcdefghijklmnopqrstuvwxyz"):
+    return "".join(letters[byte % len(letters)] for byte in os.urandom(count))
+
+
+def output_name(name):
+    """The file name Claude Code 2.1.357 gave a large output: b and eight letters or digits for Bash, as in
+    bc2my33tr.txt, and the tool's name with dashes and twelve letters for an MCP tool, as in
+    mcp-big-dump-kcrouiazkfkr.txt."""
+    if name.startswith("mcp__"):
+        return f"{re.sub(r'_+', '-', name)}-{random_letters(12)}.txt"
+    if name == "Bash":
+        return f"b{random_letters(8, 'abcdefghijklmnopqrstuvwxyz0123456789')}.txt"
+    return f"{project_name(name.lower())}-{uuid.uuid4().hex[:12]}.txt"
+
+
+def mcp_answer(path):
+    """Claude Code's answer for a large MCP output, as the lab saw it in PostToolUse: a string whose first line
+    names the file and ends in a full stop. The real text goes on with about 1,500 more characters of reading
+    advice, which the lab log cut."""
+    return (f"Error: result ({len(LARGE):,} characters across {LARGE.count(chr(10)):,} lines) exceeds maximum "
+            f"allowed tokens. Output has been saved to {path}.\nFormat: Plain text\nUse offset and limit parameters "
+            "to read specific portions of the file, search within it for specific content, and jq to make "
+            "structured queries.\nREQUIREMENTS FOR SUMMARIZATION/ANALYSIS/REVIEW:\n")
+
+
 def large_output(name, options):
     """Save a large output where Claude Code saves it, and return (the path it reports, the path it saved)."""
     if "report_path" in options:
         return options["report_path"], os.path.normpath(options["report_path"])
-    path = os.path.join(output_folder, f"{project_name(name.lower())}-{uuid.uuid4().hex[:12]}.txt")
+    path = os.path.join(output_folder, output_name(name))
     return path, path
 
 
@@ -160,8 +186,7 @@ def run_tool(name, tool_input, options):
     reported, saved = large_output(name, options)
     write_file(saved, LARGE)
     if name.startswith("mcp__"):
-        return (f"Error: result (500,000 characters) exceeds maximum allowed tokens. "
-                f"Output has been saved to {reported}."), saved
+        return mcp_answer(reported), saved
     if options.get("path_in_response", True):
         response = dict(response, stdout=LARGE[:2000], persistedOutputPath=reported)
     return response, saved

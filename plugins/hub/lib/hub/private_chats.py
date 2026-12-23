@@ -1,11 +1,14 @@
 """hub's record of a private chat, and the questions the other modules ask of it.
 
 A chat is private while its record, <state>/private_chats/<session id>.json, has the state "running". The record
-holds {id, state, claude_dir, pid, start}, which are the chat's id, its state, the Claude folder it writes to, and
-the pid and start time of its process, as sessions.process_info gives them. Only the record decides. A chat with
-no record, or with a record in any other state, is a normal chat and hub stores it as always.
+holds {id, state, claude_dir, temp_dir, pid, start, recorded}, which are the chat's id, its state, the realpaths
+of the Claude folder it writes to and of Claude Code's temp folder, the pid and start time of its process, as
+sessions.process_info gives them, and the large outputs and plan file the chat made, which record_outputs adds.
+Only the record decides. A chat with no record, or with a record in any other state, is a normal chat and hub
+stores it as always.
 
-The functions in the middle are pure and take plain values. Only read, read_all and the three at the end touch files.
+The functions in the middle are pure and take plain values. Only read, read_all, the three after them and the
+recording and delete at the end touch files.
 """
 import os
 import re
@@ -100,3 +103,342 @@ def in_calling_chat():
     from . import board
 
     return is_private(os.environ.get("CLAUDE_CODE_SESSION_ID") or board.own_session())
+
+
+# What a private chat leaves, recorded while it runs and deleted when it ends
+
+LOCK = "private_chats.lock"
+# Claude Code's answer for a large MCP output. The path runs to the end of the first line, then a full stop.
+SAVED_TO = re.compile(r"Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to (.+)\.")
+PER_ID_FOLDERS = ("file-history", "session-env", "uploads", "dev-mods")
+PASS_FOLDERS = ("key-remove", "computer-words")  # hub's own pass files, key_store/remove_pass.py and computer_control
+
+
+def is_plain_name(name):
+    return isinstance(name, str) and name not in ("", ".", "..") and os.sep not in name and "\0" not in name
+
+
+def parts_under(path, root):
+    """The parts of path below root, or None when path is not a plain absolute path inside root, equal to its
+    normpath, with no part that is empty, "." or ".."."""
+    if not all(isinstance(value, str) and os.path.isabs(value) and value == os.path.normpath(value)
+               for value in (path, root)):
+        return None
+    prefix = root.rstrip(os.sep) + os.sep
+    parts = path[len(prefix):].split(os.sep) if path.startswith(prefix) else []
+    return parts if parts and all(map(is_plain_name, parts)) else None
+
+
+def is_output_shape(path, claude_dir):
+    """Whether path is <Claude folder>/projects/<one>/<one>/tool-results/<one>, where Claude Code saves a large
+    output. The folder above tool-results has a random name, so the hook's path is the only tie to the chat."""
+    parts = parts_under(path, claude_dir)
+    return parts is not None and len(parts) == 5 and parts[0] == "projects" and parts[3] == "tool-results"
+
+
+def is_plan_shape(path, claude_dir):
+    """Whether path is <Claude folder>/plans/<one>.md, where plan mode writes its plan."""
+    parts = parts_under(path, claude_dir)
+    return parts is not None and len(parts) == 2 and parts[0] == "plans" and parts[1].endswith(".md") \
+        and len(parts[1]) > len(".md")
+
+
+def is_recordable(path, claude_dir):
+    return is_output_shape(path, claude_dir) or is_plan_shape(path, claude_dir)
+
+
+def saved_to(text):
+    """The path in Claude Code's answer for a large MCP output, cut from its first line without the full stop."""
+    match = SAVED_TO.fullmatch(text.split("\n", 1)[0]) if isinstance(text, str) else None
+    return match.group(1) if match else None
+
+
+def named_paths(hook_input):
+    """(shape check, path) for each file a PostToolUse names that the delete at the end may take: a large output
+    in persistedOutputPath or in an MCP tool's answer text, and the file of a Write that made a new file."""
+    response, tool = hook_input.get("tool_response"), hook_input.get("tool_name")
+    tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
+    if isinstance(response, dict):
+        made = tool == "Write" and response.get("type") == "create"
+        return [(is_output_shape, response.get("persistedOutputPath")),
+                *([(is_plan_shape, tool_input.get("file_path"))] if made else [])]
+    if isinstance(response, str) and isinstance(tool, str) and tool.startswith("mcp__"):
+        return [(is_output_shape, saved_to(response))]
+    return []
+
+
+def real_form(path):
+    """The path with the links in its folder resolved and its own name kept, or None when it is no plain absolute
+    path. Claude Code names large outputs by their realpath, and the stored Claude folder is one too."""
+    if not (isinstance(path, str) and os.path.isabs(path) and path == os.path.normpath(path)):
+        return None
+    folder, name = os.path.split(path)
+    return os.path.join(os.path.realpath(folder), name)
+
+
+def paths_to_record(hook_input, claude_dir):
+    """The paths of the hook input that have their exact shape inside the stored Claude folder, each once."""
+    found = [(fits, real_form(path)) for fits, path in named_paths(hook_input) if path is not None]
+    return list(dict.fromkeys(real for fits, real in found if real is not None and fits(real, claude_dir)))
+
+
+def recorded_of(record):
+    recorded = record.get("recorded") if isinstance(record, dict) else None
+    return [path for path in recorded if isinstance(path, str)] if isinstance(recorded, list) else []
+
+
+def record_outputs(hook_input):
+    """Add to a running record the large outputs and the new plan file a PostToolUse of the chat or its subagents
+    names, each once and only in its exact shape. Returns the paths it added."""
+    session = hook_input.get("session_id")
+    if record_path(session) is None or not any(path for _, path in named_paths(hook_input)):
+        return []
+    with files.locked(), files.locked(LOCK):
+        record = read(session)
+        if not is_running(record, session):
+            return []
+        known = recorded_of(record)
+        added = [path for path in paths_to_record(hook_input, record.get("claude_dir")) if path not in known]
+        if added:
+            files.write_json(record_path(session), dict(record, recorded=[*known, *added]))
+        return added
+
+
+def start_kind(start):
+    """The format of a start time from sessions.process_info: "us" (sysctl), "ticks" (Linux) or "lstart" (ps)."""
+    kind, colon, _ = start.partition(":")
+    return kind if colon and kind in ("us", "ticks") else "lstart"
+
+
+def surely_gone(pid, start):
+    """Whether the process is surely gone: no process has the pid, or one with the pid started at another time,
+    read in the same format as start. A process hub cannot see, or a start it cannot read, counts as running."""
+    from . import sessions
+
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    now = (sessions.process_info(pid) or {}).get("start")
+    return isinstance(now, str) and isinstance(start, str) and bool(now) and bool(start) \
+        and start_kind(now) == start_kind(start) and now != start
+
+
+def has_ended(record, process):
+    """Whether the chat has ended for this caller. process is (pid, start) of the chat the caller holds: its own
+    chat for SessionEnd, the child that exited for the launcher. A running record must name it, or name a process
+    that is surely gone. A deleted record holds no process, so the caller's must be gone."""
+    pid, start = process if process else (None, None)
+    if record.get("state") == RUNNING:
+        named = pid is not None and (record.get("pid"), record.get("start")) == (pid, start)
+        return named or surely_gone(record.get("pid"), record.get("start"))
+    return surely_gone(pid, start)
+
+
+def session_file_pids(claude_dir, session):
+    """The pids of Claude Code's sessions/<pid>.json files that name the chat, or None when the folder cannot be
+    read."""
+    from . import phone_names
+
+    folder = os.path.join(claude_dir, "sessions")
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    stems = [name[:-len(".json")] for name in names if re.fullmatch(r"[0-9]+\.json", name)]
+    return [int(stem) for stem in stems
+            if phone_names.read_file(os.path.join(folder, stem + ".json")).get("sessionId") == session]
+
+
+def why_open_elsewhere(record, session, claude_dir, process):
+    """Why another process may still have the chat open, or None when nobody else has it. It asks Claude Code's
+    listing uncached, since the cached one hides private rows, and its sessions files."""
+    from . import sessions
+
+    ours = {record.get("pid"), process[0] if process else None} - {None}
+    rows, failure = sessions.run_listing()
+    if rows is None:
+        return f"the chat listing failed ({failure})"
+    if any(isinstance(row, dict) and row.get("sessionId") == session and isinstance(row.get("pid"), int)
+           and row["pid"] not in ours for row in rows):
+        return "the chat listing shows it in another process"
+    pids = session_file_pids(claude_dir, session)
+    if pids is None:
+        return "Claude Code's sessions folder could not be read"
+    if any(pid not in ours and not surely_gone(pid, None) for pid in pids):
+        return "a sessions file names it for another process"
+    return None
+
+
+def why_kept(record, session, claude_dir, process):
+    """Why the delete must not start, or None when it may."""
+    if not isinstance(record, dict) or record.get("id") != session:
+        return "it has no record"
+    if record.get("state") not in (RUNNING, DELETED):
+        return "its record is neither running nor deleted"
+    if not isinstance(claude_dir, str) or record.get("claude_dir") != claude_dir:
+        return "its record names another Claude folder"
+    if not has_ended(record, process):
+        return "its process may still run"
+    return why_open_elsewhere(record, session, claude_dir, process)
+
+
+def names_in(folder):
+    """The plain names directly in a folder, [] when it is missing, or None when it cannot be read."""
+    try:
+        return [name for name in sorted(os.listdir(folder)) if is_plain_name(name)]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
+def is_folder_path(value):
+    return isinstance(value, str) and os.path.isabs(value) and value == os.path.normpath(value)
+
+
+def per_id_targets(record, session):
+    """(root, parts) of every path of the delete list for the id, or None when a folder to look in cannot be read.
+    Each one is built from a stored root and the exact id, never from a prefix or a glob over names."""
+    claude_dir, temp_dir = record["claude_dir"], record.get("temp_dir")
+    project_names = names_in(os.path.join(claude_dir, "projects"))
+    telemetry_names = names_in(os.path.join(claude_dir, "telemetry"))
+    temp_names = names_in(temp_dir) if is_folder_path(temp_dir) else []
+    if None in (project_names, telemetry_names, temp_names):
+        return None
+    telemetry = re.compile(r"1p_failed_events\." + re.escape(session) + r"\.[A-Za-z0-9-]+\.json")
+    return [*[(claude_dir, ["projects", name, end]) for name in project_names for end in (session + ".jsonl", session)],
+            *[(claude_dir, [folder, session]) for folder in PER_ID_FOLDERS],
+            (claude_dir, ["debug", session + ".txt"]),
+            *[(claude_dir, ["telemetry", name]) for name in telemetry_names if telemetry.fullmatch(name)],
+            *[(temp_dir, [name, session]) for name in temp_names],
+            *[(files.state_dir(), [folder, session + ".json"]) for folder in PASS_FOLDERS]]
+
+
+def locate(root, parts):
+    """What is at root/parts, checked from the root down with lstat: ("absent", None), ("there", mode), or
+    ("linked", None) when a link above the last part leads to something there. Only the last part may be a link."""
+    import stat
+
+    path = root
+    for index, part in enumerate(["", *parts]):
+        path = os.path.join(path, part) if part else path
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return "absent", None
+        is_last = index == len(parts)
+        if is_last:
+            return "there", mode
+        if stat.S_ISLNK(mode):
+            return ("linked", None) if os.path.lexists(os.path.join(root, *parts)) else ("absent", None)
+        if not stat.S_ISDIR(mode):
+            return "absent", None
+    return "absent", None
+
+
+def remove_folder(path):
+    """Remove a folder and what is in it, bottom up, without following a link: links and files are unlinked and
+    folders removed with rmdir."""
+    for folder, folders, names in os.walk(path, topdown=False, followlinks=False):
+        for name in names:
+            os.unlink(os.path.join(folder, name))
+        for name in folders:
+            child = os.path.join(folder, name)
+            (os.unlink if os.path.islink(child) else os.rmdir)(child)
+    os.rmdir(path)
+
+
+def remove_exact(root, parts):
+    """Remove the one path root/parts. Returns None when nothing is left there, or why it stays."""
+    import stat
+
+    try:
+        found, mode = locate(root, parts)
+        if found == "linked":
+            return "a link sits above one of its paths"
+        if found == "there":
+            path = os.path.join(root, *parts)
+            (remove_folder if stat.S_ISDIR(mode) else os.unlink)(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return "one of its paths could not be removed"
+    return None
+
+
+def remove_empty_output_folders(claude_dir, parts):
+    """rmdir the tool-results folder of a recorded output and the folder above it, which fails while either
+    still holds a file hub did not record, so nothing else goes. A link above either folder stops it."""
+    for depth in (4, 3):
+        if locate(claude_dir, parts[:depth])[0] != "there":
+            return
+        try:
+            os.rmdir(os.path.join(claude_dir, *parts[:depth]))
+        except OSError:
+            return
+
+
+def remove_and_look_again(record, session):
+    """Remove every per-id path and recorded file, then look at each again. Returns None when all are gone, or why
+    something stays."""
+    claude_dir = record["claude_dir"]
+    targets = per_id_targets(record, session)
+    if targets is None:
+        return "a folder of its paths could not be read"
+    if not all(is_recordable(path, claude_dir) for path in recorded_of(record)):
+        return "a recorded path has another shape"
+    recorded = [parts_under(path, claude_dir) for path in recorded_of(record)]
+    everything = [*targets, *((claude_dir, parts) for parts in recorded)]
+    reasons = [reason for reason in (remove_exact(root, parts) for root, parts in everything) if reason]
+    for parts in recorded:
+        if parts[0] == "projects":
+            remove_empty_output_folders(claude_dir, parts)
+    if reasons:
+        return reasons[0]
+    if any(locate(root, parts)[0] != "absent" for root, parts in everything):
+        return "one of its paths is still there"
+    return None
+
+
+def mark_deleted(session, record):
+    """Mark a running record deleted, keeping only the id, the state and the two stored roots, when it still names
+    the process the delete checked. Returns None, or why the record stays as it was."""
+    current = read(session)
+    if not is_running(current, session) or (current.get("pid"), current.get("start")) != (record.get("pid"),
+                                                                                           record.get("start")):
+        return "its record changed during the delete"
+    kept = {key: current[key] for key in ("id", "claude_dir", "temp_dir") if key in current}
+    files.write_json(record_path(session), dict(kept, state=DELETED))
+    return None
+
+
+def delete(session, claude_dir, process):
+    """Delete what a private chat left under its id, and mark its running record deleted. This is the only
+    function that deletes. claude_dir is the realpath of the Claude folder the caller holds, and process the
+    (pid, start) of the chat it holds. Every check that fails deletes nothing more, keeps the record and writes
+    one doctor line with the id and the reason, never the chat's text. Returns whether everything is gone."""
+    from . import sessions
+
+    with files.locked(), files.locked(LOCK):
+        record = read(session)
+        reason = why_kept(record, session, claude_dir, process) or remove_and_look_again(record, session)
+        if reason is None and record.get("state") == RUNNING:
+            reason = mark_deleted(session, record)
+    if reason is not None:
+        sessions.doctor_line(f"private chat {session if is_safe_id(session) else '(no safe id)'} kept: {reason}")
+    return reason is None
+
+
+def delete_at_session_end(session):
+    """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder."""
+    from . import links, sessions
+
+    pid, info = sessions.chat_process()
+    return delete(session, os.path.realpath(links.claude_dir()), (pid, info["start"]) if info else None)

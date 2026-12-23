@@ -518,6 +518,7 @@ def test_the_one_line_texts_of_a_private_chat_fill_only_their_values():
 LAUNCHER = "private-chat"
 SKIP_HISTORY = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"
 TELEMETRY_ID = "00000000-0000-4000-8000-0000000000e1"
+MCP_SERVER = {"name": "big", "source": "user"}  # as the lab saw it in the hook input
 
 
 class LaunchedChat:
@@ -815,14 +816,14 @@ def test_the_end_deletes_exactly_the_chats_files_with_its_persisted_output_its_m
         shell = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
         agent = garden.tool("Bash", {"command": "cat plum-roots.txt"}, large=True, agent_id="agent-plum-1",
                             agent_type="general-purpose")["path"]
-        mcp_call = garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server="big")
+        mcp_call = garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server=MCP_SERVER)
         mcp = mcp_call["path"]
         unnamed = garden.tool("Bash", {"command": "cat plum-bark.txt"}, large=True, path_in_response=False)["path"]
     with then("all four sit in the one random folder of GARDEN's process, whose name does not hold the id"):
         folders = {os.path.dirname(os.path.dirname(path)) for path in (shell, agent, mcp, unnamed)}
         assert len(folders) == 1 and garden.session not in folders.copy().pop(), folders
-    with and_("the MCP answer names the file only in its text, which ends in a full stop"):
-        assert isinstance(mcp_call["response"], str) and mcp_call["response"].endswith(mcp + ".")
+    with and_("the MCP answer names the file only in its text, at the end of its first line before a full stop"):
+        assert isinstance(mcp_call["response"], str) and mcp_call["response"].splitlines()[0].endswith(f" {mcp}.")
     with and_("the record lists the shell, subagent and MCP outputs once each, the MCP one without the full stop, "
               "and not the output that came without its path"):
         found = record_strings(home, garden.session)
@@ -879,7 +880,7 @@ def test_nothing_outside_the_exact_shapes_is_recorded_or_deleted_paths_outside_t
             garden.tool("Bash", {"command": "cat plum.txt"}, large=True, report_path=path)
     with and_("an MCP answer names a path outside the Claude folder"):
         mcp_outside = os.path.join(home.root, "elsewhere", "mcp-big-dump.txt")
-        garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server="big", report_path=mcp_outside)
+        garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server=MCP_SERVER, report_path=mcp_outside)
     with and_("new files from Write in a sub folder of plans/, not ending in .md, outside the Claude folder and "
               "with a .. part, and a Write that updates SHED's plan"):
         plan_paths = [os.path.join(claude, "plans", "sub", "nested.md"), os.path.join(claude, "plans", "notes.txt"),

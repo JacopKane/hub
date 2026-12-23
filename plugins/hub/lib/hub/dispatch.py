@@ -363,11 +363,19 @@ def with_private_notice(result, session):
 
 def run_private(event, hook_input, tool):
     """The answer in a chat marked private. Only the parts marked to run there answer. hub notes no schedule, takes
-    no kept notice and adds no update line, and each start of the chat gets the private chat notice."""
+    no kept notice and adds no update line, and each start of the chat gets the private chat notice. A tool call of
+    the chat or its subagents records the large outputs and the new plan file it names, whether or not a part
+    runs, and the chat's own end deletes what it left (private_chats.delete)."""
+    if event == "PostToolUse":
+        with fails_alone("private record"):
+            private_chats.record_outputs(hook_input)
     result = answer_for(event, hook_input, tool, private=True)
     if event == "SessionStart" and not hook_input.get("agent_id"):
         with fails_alone("private notice"):
             result = with_private_notice(result, hook_input.get("session_id"))
+    if event == "SessionEnd" and not hook_input.get("agent_id"):
+        with fails_alone("private delete"):
+            private_chats.delete_at_session_end(hook_input.get("session_id"))
     return result
 
 
