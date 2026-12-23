@@ -211,7 +211,7 @@ def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
     handed = dict(record, attempt=attempt, out_at=out_at, state=OUT)
     if record["route"] == MARK:
         values = record.get("values", {})
-        due = None if fresh else {"at": now, "rows": values.get("rows", []), "stale": bool(values.get("stale"))}
+        due = None if fresh else {"at": now, "rows": values.get("rows", [])}
         return handed, [], [], due, due is not None
     if record["chat"] in (COORDINATOR, coordinator) or record.get("late_to") == COORDINATOR:
         return handed, [], [(coordinator, record["text"])], None, True
@@ -259,13 +259,12 @@ def next_step(kind, item_key, record, item, done, now, late=None):
 
 def joined_mark(current, mark, woken):
     """The due mark once a mark goes out again. A mark that is still due, which no prompt took yet, stays, with the
-    rows of both and stale when either is stale. Otherwise the new mark is due. woken says whether a prompt went out
-    for it, so a mark that goes out while the chat is busy or the day's wakes are used up wakes it at an idle check."""
+    rows of both. Otherwise the new mark is due. woken says whether a prompt went out for it, so a mark that goes out
+    while the chat is busy or the day's wakes are used up wakes it at an idle check."""
     if not (isinstance(current, dict) and is_time(current.get("at"))):
         return dict(mark, woken=woken)
     rows = current.get("rows") if isinstance(current.get("rows"), list) else []
-    return dict(current, rows=rows + [row for row in mark["rows"] if row not in rows],
-                stale=bool(current.get("stale")) or mark["stale"], woken=woken)
+    return dict(current, rows=rows + [row for row in mark["rows"] if row not in rows], woken=woken)
 
 
 def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10):

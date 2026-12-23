@@ -24,7 +24,7 @@ def found(now):
     if at is None:
         return []
     return [{"key": f"mark-{at}", "chat": due_work.COORDINATOR, "since": at,
-             "values": {"rows": mark.get("rows", []), "stale": bool(mark.get("stale"))}}]
+             "values": {"rows": mark.get("rows", [])}}]
 
 
 def done(record, now):
