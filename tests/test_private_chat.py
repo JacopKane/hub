@@ -10,14 +10,18 @@ cua-driver. GARDEN is the private chat and SHED a normal one beside it. Every na
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
+import threading
 
 import pytest
 
-from chats import Chats
+from chats import FAKES, Chats
 from conftest import DASH, PLUGIN, REPO
 from steps import and_, given, then, when
 from test_computer_apps import apps_folder, command_line as computer_command
@@ -502,3 +506,426 @@ def test_the_one_line_texts_of_a_private_chat_fill_only_their_values():
             assert set(re.findall(r"\{([a-z_]+)\}", text)) == values, name
         with and_("it has no em dash and names no home folder"):
             assert DASH not in text and not re.search(r"~/|/Users/|/home/", text), name
+
+
+# The launcher and the delete at the end.
+#
+# From here the real launcher, <state>/private-chat, starts the chat and takes its id from it. Its `claude` is the
+# fake chat in tests/fakes/claude_chat.py, first on PATH, which sends hub's hooks the way hooks.json starts them,
+# through pre_check.sh, and writes files where the lab saw Claude Code write them. The chat listing stays the fake
+# `claude agents --json`. Those two are the only mocks left, since a real claude needs a sign-in and a model.
+
+LAUNCHER = "private-chat"
+SKIP_HISTORY = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"
+TELEMETRY_ID = "00000000-0000-4000-8000-0000000000e1"
+
+
+class LaunchedChat:
+    """A private chat that sam starts with the launcher. The fake claude under it reads one command per line and
+    answers with one {"fake": ...} line. Every other line on stdout is the launcher's own."""
+
+    def __init__(self, home, args):
+        self.home = home
+        self.printed = []
+        self.lines = queue.Queue()
+        self.errors = os.path.join(home.root, "launcher-stderr.txt")
+        with open(self.errors, "a") as errors:
+            self.process = subprocess.Popen([os.path.join(home.state, LAUNCHER), *args], cwd=home.work, env=home.env,
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True,
+                                            start_new_session=True)
+        threading.Thread(target=self.read_lines, daemon=True).start()
+
+    def read_lines(self):
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def wait_ready(self):
+        self.ready = self.reply()
+        self.session, self.pid = self.ready["id"], self.ready["pid"]
+        return self
+
+    def reply(self):
+        while True:
+            line = self.lines.get(timeout=90)
+            if line is None:
+                with open(self.errors) as handle:
+                    raise AssertionError(f"the chat ended before it answered: {self.printed} {handle.read()}")
+            if line.startswith('{"fake"'):
+                return json.loads(line)
+            self.printed.append(line.rstrip("\n"))
+
+    def send(self, **command):
+        self.process.stdin.write(json.dumps(command) + "\n")
+        self.process.stdin.flush()
+        return self.reply()
+
+    def tool(self, name, tool_input, **options):
+        return self.send(tool=name, input=tool_input, **options)
+
+    def finish(self):
+        """Wait for the launcher to exit, and keep what it printed."""
+        self.process.wait(timeout=90)
+        while (line := self.lines.get(timeout=30)) is not None:
+            self.printed.append(line.rstrip("\n"))
+        return self.process.returncode
+
+    def end(self, reason="prompt_input_exit"):
+        self.process.stdin.write(json.dumps({"exit": reason}) + "\n")
+        self.process.stdin.flush()
+        return self.finish()
+
+    def hang_up(self):
+        """Close sam's tab: SIGHUP goes to the launcher and to claude, which share the tab's process group."""
+        os.killpg(self.process.pid, signal.SIGHUP)
+        return self.finish()
+
+    def stop(self):
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.wait(timeout=30)
+
+
+@pytest.fixture
+def launch(home, chats):
+    started = []
+
+    def start(*args):
+        chat = LaunchedChat(home, args)
+        started.append(chat)
+        return chat.wait_ready()
+
+    yield start
+    for chat in started:
+        chat.stop()
+
+
+def with_fake_claude(home):
+    """hub installed, and the fake claude chat first on PATH, with its temp root inside the test's HOME."""
+    home.install()
+    home.env.update(HUB_FAKE_CHAT=os.path.join(FAKES, "claude_chat.py"), HUB_FAKE_PLUGIN=home.plugin,
+                    CLAUDE_CODE_TMPDIR=os.path.join(home.root, "tmp"))
+    os.makedirs(home.env["CLAUDE_CODE_TMPDIR"])
+
+
+def fake_chat_log(home):
+    with open(home.env["HUB_FAKE_LISTING"] + ".chats.jsonl") as handle:
+        return [json.loads(line) for line in handle]
+
+
+def claude_folder(home):
+    return os.path.join(home.root, ".claude")
+
+
+def temp_root(home):
+    return os.path.join(os.path.realpath(home.env["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
+
+
+def project_name(path):
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(path))
+
+
+def projects(home):
+    """The chat's project folder, and the one of a second folder it moved to with /cd."""
+    return project_name(home.work), project_name(os.path.join(home.root, "work", "shed"))
+
+
+def per_id_paths(home, session):
+    """Every path of the delete list for one id, made concrete for this HOME."""
+    claude, temp = claude_folder(home), temp_root(home)
+    here, there = projects(home)
+    return [os.path.join(claude, "projects", here, session), os.path.join(claude, "projects", there, session + ".jsonl"),
+            os.path.join(claude, "projects", there, session), os.path.join(claude, "file-history", session),
+            os.path.join(claude, "session-env", session), os.path.join(claude, "uploads", session),
+            os.path.join(claude, "dev-mods", session), os.path.join(claude, "debug", session + ".txt"),
+            os.path.join(claude, "telemetry", f"1p_failed_events.{session}.{TELEMETRY_ID}.json"),
+            os.path.join(temp, here, session), os.path.join(temp, there, session)]
+
+
+def pass_files(home, session):
+    return [os.path.join(home.state, "key-remove", session + ".json"),
+            os.path.join(home.state, "computer-words", session + ".json")]
+
+
+def is_file_name(name):
+    return name.endswith((".jsonl", ".json", ".txt", ".md"))
+
+
+def plant(path, text="kept"):
+    """A file at path, or for a folder name a folder with one file in it."""
+    target = path if is_file_name(os.path.basename(path)) else os.path.join(path, "keep.txt")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if not os.path.exists(target):
+        with open(target, "w") as handle:
+            handle.write(text)
+
+
+def look_alikes(session):
+    """SHED's id and two names that share all but the end with the chat's id, and must never match it."""
+    changed = session[:30] + ("1" if session[30] != "1" else "2") + session[31:]
+    return [SHED, changed, session + "-copy"]
+
+
+def plant_the_day(home, session):
+    """What a private day leaves under the chat's id, and beside each path SHED's files, look-alike names and the
+    files every chat shares."""
+    claude, temp = claude_folder(home), temp_root(home)
+    here, _ = projects(home)
+    for path in per_id_paths(home, session):
+        plant(path)
+        folder, name = os.path.split(path)
+        for other in look_alikes(session):
+            plant(os.path.join(folder, name.replace(session, other)), "SHED's")
+    for path in pass_files(home, session):
+        home.write_json(path, {"id": session})
+    plant(os.path.join(claude, "projects", here, SHED, "tool-results", "bash-shed.txt"), "SHED's output")
+    os.symlink(os.path.join(claude, "projects", here, SHED), os.path.join(claude, "projects", here, "shed-link"))
+    plant(os.path.join(claude, "projects", here, session + ".jsonl.wakatime"), "another tool's file")
+    plant(os.path.join(claude, "projects", here, "memory", "MEMORY.md"), "memory")
+    plant(os.path.join(claude, "history.jsonl"), json.dumps({"display": "paint the shed", "sessionId": SHED}) + "\n")
+    plant(os.path.join(claude, "jobs", SHED[:8], "state.json"), "{}")
+    plant(os.path.join(claude, "paste-cache", "shed.txt"), "pasted")
+    os.symlink(os.path.join(claude, "debug", SHED + ".txt"), os.path.join(claude, "debug", "latest"))
+    plant(os.path.join(temp, "s", "423", "scratchpad", "notes.txt"), "scratch")
+
+
+def shed_plan(home):
+    path = os.path.join(claude_folder(home), "plans", "shed-paint-quiet-fern.md")
+    plant(path, "paint the shed green")
+    return path
+
+
+def file_hash(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def snapshot(home):
+    """{path: what is there} for every file, link and folder under the Claude folder and Claude Code's temp root."""
+    found = {}
+    for root in (claude_folder(home), temp_root(home)):
+        for folder, folders, names in os.walk(root, followlinks=False):
+            for name in folders + names:
+                path = os.path.join(folder, name)
+                found[path] = ("link", os.readlink(path)) if os.path.islink(path) else (
+                    "folder" if os.path.isdir(path) else file_hash(path))
+    return found
+
+
+def without(found, removed):
+    return {path: kind for path, kind in found.items()
+            if not any(path == gone or path.startswith(gone + os.sep) for gone in removed)}
+
+
+def assert_only_removed(before, after, removed):
+    expected = without(before, removed)
+    missing = sorted(set(expected) - set(after))
+    extra = sorted(set(after) - set(expected))
+    changed = sorted(path for path in set(expected) & set(after) if expected[path] != after[path])
+    assert (missing, extra, changed) == ([], [], []), {"deleted but should stay": missing,
+                                                       "should be deleted": extra, "changed": changed}
+
+
+def strings_in(value):
+    """Every string inside a JSON value, so a test can look for a path in a record whatever its field."""
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in strings_in(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in strings_in(item)]
+    return [value] if isinstance(value, str) else []
+
+
+def record_strings(home, session):
+    with open(record_path(home, session)) as handle:
+        return strings_in(json.load(handle))
+
+
+def record_state(home, session):
+    with open(record_path(home, session)) as handle:
+        return json.load(handle)["state"]
+
+
+def start_answer(chat):
+    """The dispatcher's SessionStart answer, which carries the notice for sam and for the model."""
+    return next(entry["answer"] for entry in chat.ready["answers"] if "dispatch.py" in entry["command"])
+
+
+def list_both(chats, chat):
+    chats.set_listing([chats.row("SHED", session=SHED), chats.row("GARDEN", pid=chat.pid, session=chat.session)])
+
+
+def test_the_launcher_starts_claude_under_a_fixed_id_with_no_prompt_history_and_its_notice_says_other_apps_hooks_see_it(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME"):
+        with_fake_claude(home)
+    with when("sam starts GARDEN with private-chat"):
+        garden = launch()
+        list_both(chats, garden)
+        started = next(entry for entry in fake_chat_log(home) if entry.get("started") == garden.session)
+    with then("claude got --session-id with a new id of the full uuid shape, and Remote Control off at the start"):
+        arguments = started["args"]
+        assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", garden.session)
+        assert arguments[arguments.index("--session-id") + 1] == garden.session, arguments
+        assert json.loads(arguments[arguments.index("--settings") + 1]) == {"remoteControlAtStartup": False}
+    with and_("claude's environment has the launcher's variable with that id and the prompt history switch at 1"):
+        assert started["env"].get(VARIABLE) == garden.session, started["env"].get(VARIABLE)
+        assert started["env"].get(SKIP_HISTORY) == "1", started["env"].get(SKIP_HISTORY)
+    with and_("claude found SIGHUP, SIGTERM and SIGINT at their defaults"):
+        assert started["signals"] == {"SIGHUP": "default", "SIGTERM": "default", "SIGINT": "default"}
+    with and_("the first SessionStart armed the record, which names claude's own process"):
+        assert record_state(home, garden.session) == "running"
+        with open(record_path(home, garden.session)) as handle:
+            assert json.load(handle)["pid"] == garden.pid
+    with and_("the notice for sam and for the model gives the hand-delete paths with GARDEN's id"):
+        answer = start_answer(garden)
+        shown = [answer.get("systemMessage", ""), answer.get("hookSpecificOutput", {}).get("additionalContext", "")]
+        for text in shown:
+            assert garden.session + ".jsonl" in text, text
+    with and_("it has one general line that hooks from other apps still see a private chat"):
+        for text in shown:
+            assert any("hook" in line and "other app" in line for line in text.lower().splitlines()), text
+    with and_("it no longer says the plan file in plans/ stays, since the delete now takes it"):
+        for text in shown:
+            assert not any("plans/" in line and "stay" in line for line in text.splitlines()), text
+    with when("GARDEN gets a prompt that names the plum"):
+        garden.send(prompt=PROMPT)
+    with then("Claude Code saved no transcript and no history line for it"):
+        assert not os.path.exists(os.path.join(claude_folder(home), "projects", projects(home)[0],
+                                               garden.session + ".jsonl"))
+        history = os.path.join(claude_folder(home), "history.jsonl")
+        assert not os.path.exists(history) or "plum" not in open(history).read()
+    with when("GARDEN ends with /exit"):
+        garden.end()
+    with then("its record is marked deleted, and stays"):
+        assert record_state(home, garden.session) == "deleted"
+
+
+def test_the_end_deletes_exactly_the_chats_files_with_its_persisted_output_its_mcp_output_named_only_in_text_its_subagents_output_and_its_new_plan(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME, and SHED's plan file in plans/"):
+        with_fake_claude(home)
+        theirs = shed_plan(home)
+    with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's and look-alike names"):
+        garden = launch()
+        list_both(chats, garden)
+        plant_the_day(home, garden.session)
+        garden.send(prompt=PROMPT)
+    with and_("GARDEN saves a large shell output, a subagent saves one, and an MCP tool saves one named only in its "
+              "answer's text, and one more large output comes without its path"):
+        shell = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
+        agent = garden.tool("Bash", {"command": "cat plum-roots.txt"}, large=True, agent_id="agent-plum-1",
+                            agent_type="general-purpose")["path"]
+        mcp_call = garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server="big")
+        mcp = mcp_call["path"]
+        unnamed = garden.tool("Bash", {"command": "cat plum-bark.txt"}, large=True, path_in_response=False)["path"]
+    with then("all four sit in the one random folder of GARDEN's process, whose name does not hold the id"):
+        folders = {os.path.dirname(os.path.dirname(path)) for path in (shell, agent, mcp, unnamed)}
+        assert len(folders) == 1 and garden.session not in folders.copy().pop(), folders
+    with and_("the MCP answer names the file only in its text, which ends in a full stop"):
+        assert isinstance(mcp_call["response"], str) and mcp_call["response"].endswith(mcp + ".")
+    with and_("the record lists the shell, subagent and MCP outputs once each, the MCP one without the full stop, "
+              "and not the output that came without its path"):
+        found = record_strings(home, garden.session)
+        assert [found.count(path) for path in (shell, agent, mcp)] == [1, 1, 1], found
+        assert mcp + "." not in found and unnamed not in found, found
+    with when("in plan mode GARDEN's Write makes a new plan file, and another Write updates SHED's plan"):
+        plan = os.path.join(claude_folder(home), "plans", "plum-move-squishy-petal.md")
+        made = garden.tool("Write", {"file_path": plan, "content": PROMPT})
+        updated = garden.tool("Write", {"file_path": theirs, "content": "paint the shed blue"})
+    with then("Claude Code answers create for the new file and update for SHED's, and only the new one is recorded"):
+        assert (made["response"]["type"], updated["response"]["type"]) == ("create", "update")
+        found = record_strings(home, garden.session)
+        assert found.count(plan) == 1 and theirs not in found, found
+    with when("GARDEN ends with /exit"):
+        before = snapshot(home)
+        garden.end()
+    with then("SessionEnd came with the reason prompt_input_exit, and claude exited on its own"):
+        assert {"ended": garden.session, "reason": "prompt_input_exit", "code": 0} in fake_chat_log(home)
+    with and_("every per-id path, the three recorded outputs and the new plan are gone, and nothing else changed: "
+              "SHED's files, the look-alike names, the link to SHED's folder, debug/latest, history.jsonl, jobs/, "
+              "paste-cache/, memory/, the scratchpad and the other tool's file with the id in its name"):
+        removed = per_id_paths(home, garden.session) + [shell, agent, mcp, plan]
+        assert_only_removed(before, snapshot(home), removed)
+    with and_("the output that came without its path stays, so its tool-results folder and the random folder stay"):
+        assert os.path.exists(unnamed)
+    with and_("SHED's plan keeps the update and is not deleted"):
+        with open(theirs) as handle:
+            assert handle.read() == "paint the shed blue"
+    with and_("GARDEN's pass files are gone, and its record is marked deleted and stays"):
+        assert [os.path.exists(path) for path in pass_files(home, garden.session)] == [False, False]
+        assert record_state(home, garden.session) == "deleted"
+
+
+def test_nothing_outside_the_exact_shapes_is_recorded_or_deleted_paths_outside_the_claude_folder_one_level_short_or_deep_with_dot_dot_plans_in_a_sub_folder_or_not_md(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME, and SHED's plan file in plans/"):
+        with_fake_claude(home)
+        theirs = shed_plan(home)
+    with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's"):
+        garden = launch()
+        list_both(chats, garden)
+        plant_the_day(home, garden.session)
+        claude, here = claude_folder(home), projects(home)[0]
+        folder = os.path.join(claude, "projects", here, "00000000-0000-4000-8000-0000000000f1")
+    with and_("GARDEN saves one large output of the exact shape, which hub must record"):
+        recorded = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
+    with and_("its shell outputs name paths outside the Claude folder, one level short, one level deep and with a "
+              ".. part"):
+        shell_paths = [os.path.join(home.root, "elsewhere", "projects", here, "f", "tool-results", "outside.txt"),
+                       os.path.join(claude, "projects", here, "tool-results", "short.txt"),
+                       os.path.join(folder, "tool-results", "sub", "deep.txt"),
+                       os.path.join(folder, "tool-results", "..", "dot-dot.txt")]
+        for path in shell_paths:
+            garden.tool("Bash", {"command": "cat plum.txt"}, large=True, report_path=path)
+    with and_("an MCP answer names a path outside the Claude folder"):
+        mcp_outside = os.path.join(home.root, "elsewhere", "mcp-big-dump.txt")
+        garden.tool("mcp__big__dump", {"what": "plum"}, large=True, mcp_server="big", report_path=mcp_outside)
+    with and_("new files from Write in a sub folder of plans/, not ending in .md, outside the Claude folder and "
+              "with a .. part, and a Write that updates SHED's plan"):
+        plan_paths = [os.path.join(claude, "plans", "sub", "nested.md"), os.path.join(claude, "plans", "notes.txt"),
+                      os.path.join(home.work, "plans", "local.md"), os.path.join(claude, "plans", "..", "plum-notes.md")]
+        answers = [garden.tool("Write", {"file_path": path, "content": PROMPT})["response"]["type"]
+                   for path in plan_paths]
+        updated = garden.tool("Write", {"file_path": theirs, "content": "paint the shed blue"})["response"]["type"]
+        assert answers == ["create"] * 4 and updated == "update", (answers, updated)
+    with then("the record holds the exact output and none of the other paths, in any spelling"):
+        found = {os.path.normpath(text) for text in record_strings(home, garden.session)}
+        assert recorded in found, found
+        assert found.isdisjoint(os.path.normpath(path) for path in [*shell_paths, mcp_outside, *plan_paths, theirs])
+    with when("GARDEN ends with /exit"):
+        outside = {path: file_hash(path) for path in (shell_paths[0], mcp_outside, plan_paths[2])}
+        before = snapshot(home)
+        garden.end()
+    with then("only the per-id paths and the exact output are gone, with the random folder it emptied"):
+        removed = [*per_id_paths(home, garden.session), os.path.dirname(os.path.dirname(recorded))]
+        assert_only_removed(before, snapshot(home), removed)
+    with and_("the files outside the Claude folder and the temp root are there as they were"):
+        assert {path: file_hash(path) for path in outside} == outside
+    with and_("the record is marked deleted"):
+        assert record_state(home, garden.session) == "deleted"
+
+
+def test_a_closed_tab_still_deletes_the_chat_sighup_to_launcher_and_claude_sends_session_end_with_reason_other(
+        home, chats, launch):
+    with given("hub and the fake claude in sam's HOME"):
+        with_fake_claude(home)
+    with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's"):
+        garden = launch()
+        list_both(chats, garden)
+        plant_the_day(home, garden.session)
+    with and_("GARDEN saves one large output, the only file in its random folder"):
+        output = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
+        assert record_strings(home, garden.session).count(output) == 1
+    with when("sam closes the tab, so SIGHUP reaches the launcher and claude"):
+        before = snapshot(home)
+        garden.hang_up()
+    with then("claude ran SessionEnd with the reason other and exited 129 on its own, so the launcher neither killed "
+              "it nor stopped waiting for it"):
+        assert {"ended": garden.session, "reason": "other", "code": 129} in fake_chat_log(home)
+    with and_("every per-id path and the output are gone, with its tool-results folder and the random folder above "
+              "it, and nothing else changed"):
+        removed = [*per_id_paths(home, garden.session), os.path.dirname(os.path.dirname(output))]
+        assert_only_removed(before, snapshot(home), removed)
+    with and_("GARDEN's pass files are gone, and its record is marked deleted"):
+        assert [os.path.exists(path) for path in pass_files(home, garden.session)] == [False, False]
+        assert record_state(home, garden.session) == "deleted"

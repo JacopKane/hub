@@ -12,7 +12,8 @@ A `--bg --resume` of one shows it live under that pid. As Claude Code 2.1.346
 does, it wakes the same session when it gets no flags, and with flags it
 starts a copy with a new session id and prints the copy's short id. Every other
 call goes to the recorded replay beside this file (claude-replay), so a test
-still never reaches a real sign-in or a live chat.
+still never reaches a real sign-in or a live chat. A call with --session-id goes to the fake chat that
+$HUB_FAKE_CHAT names (claude_chat.py), when a test sets it, under the same pid.
 """
 import json
 import os
@@ -54,6 +55,8 @@ if "--bg" in sys.argv[1:]:
             json.dump(listing, handle)
         os.replace(os.environ["HUB_FAKE_LISTING"] + ".new", os.environ["HUB_FAKE_LISTING"])
     sys.exit(0)
+if "--session-id" in sys.argv[1:] and os.environ.get("HUB_FAKE_CHAT"):
+    os.execv(sys.executable, [sys.executable, os.environ["HUB_FAKE_CHAT"], *sys.argv[1:]])
 version_file = os.environ.get("HUB_FAKE_LISTING", "") + ".version"
 if sys.argv[1:] == ["--version"] and os.path.exists(version_file):
     with open(version_file) as handle:

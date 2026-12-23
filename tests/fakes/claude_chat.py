@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Stand-in for an interactive `claude --session-id <id>` chat, for the private chat scenarios.
+
+claude_listing.py hands a call with --session-id to this file when $HUB_FAKE_CHAT names it, so the process the
+launcher starts is this one, under the same pid. It does what the lab saw Claude Code 2.1.355 do, with no model
+and no sign-in. Its Claude folder is $CLAUDE_CONFIG_DIR or ~/.claude, and its temp root is claude-<uid> in
+$CLAUDE_CODE_TMPDIR, which a test must set, so nothing lands in the real temp folder.
+
+At start it adds one JSON line to $HUB_FAKE_LISTING.chats.jsonl with its arguments, its environment, its pid and
+how it found SIGHUP, SIGTERM and SIGINT ("default", "ignored" or "handled"). It writes the files Claude Code
+writes for a new chat, session-env/<id>/, debug/<id>.txt and <temp root>/<project>/<id>/. Then it runs every
+SessionStart hook of the plugin in $HUB_FAKE_PLUGIN, as its hooks/hooks.json starts them, and prints
+{"fake": "ready", "id", "pid", "answers"}.
+
+Then it reads one JSON command per line on stdin and prints one {"fake": ...} line for each:
+
+- {"prompt": text} sends UserPromptSubmit. Without CLAUDE_CODE_SKIP_PROMPT_HISTORY=1 it also adds the prompt to
+  the chat's transcript and to history.jsonl, as Claude Code does. With it, it writes neither.
+- {"tool": name, "input": {...}} sends PreToolUse, runs the tool and sends PostToolUse. "response" is the tool's
+  answer, "agent_id" and "agent_type" mark a call from a subagent, and every other key not listed here goes into
+  both hook inputs as it is, such as "mcp_server". A Write writes its file, keeps a copy in file-history/<id>/ and
+  answers {"type": "create"} for a new file and {"type": "update"} for one that was there. With "large": true it
+  saves a 500 KB output under projects/<project>/<folder>/tool-results/, where <folder> is one random name for
+  the whole process, as the lab saw for the chat and its subagents alike. A Bash call names that file in
+  tool_response.persistedOutputPath, unless "path_in_response" is false. An mcp__ tool's answer is the error text
+  that names the file, ending in a full stop. "report_path" names the output by that path, as given, and saves it
+  at the path's normal form. The reply holds the file's path and the tool's answer.
+- {"exit": reason} sends SessionEnd with that reason, adds {"ended", "reason", "code"} to the same log and
+  exits 0.
+
+On SIGHUP it sends SessionEnd with the reason "other" and exits 129, as Claude Code did when its tab closed.
+When stdin closes it exits 0 and sends nothing.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import uuid
+
+LARGE = "plum " * 100_000  # 500 KB
+
+
+class Hangup(Exception):
+    pass
+
+
+def disposition(number):
+    handler = signal.getsignal(number)
+    if handler == signal.SIG_IGN:
+        return "ignored"
+    if handler in (signal.SIG_DFL, signal.default_int_handler):
+        return "default"
+    return "handled"
+
+
+def argument_after(flag):
+    arguments = sys.argv[1:]
+    return arguments[arguments.index(flag) + 1] if flag in arguments[:-1] else None
+
+
+def project_name(path):
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+session = argument_after("--session-id")
+cwd = os.path.realpath(os.getcwd())
+claude = os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude"))
+temp_root = os.path.join(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
+project = project_name(cwd)
+output_folder = os.path.join(claude, "projects", project, str(uuid.uuid4()), "tool-results")
+saves_history = os.environ.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY") != "1"
+log_path = os.environ["HUB_FAKE_LISTING"] + ".chats.jsonl"
+plugin = os.environ["HUB_FAKE_PLUGIN"]
+calls = 0
+
+
+def log(entry):
+    with open(log_path, "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def reply(kind, **fields):
+    sys.stdout.write(json.dumps({"fake": kind, **fields}) + "\n")
+    sys.stdout.flush()
+
+
+def write_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
+def append_line(path, entry):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def matches(matcher, tool_name):
+    if tool_name is None or not matcher:
+        return True
+    if re.fullmatch(r"[\w|]+", matcher):
+        return tool_name in matcher.split("|")
+    return re.search(matcher, tool_name) is not None
+
+
+def hook_commands(event, tool_name=None):
+    with open(os.path.join(plugin, "hooks", "hooks.json")) as handle:
+        groups = json.load(handle)["hooks"].get(event, [])
+    return [hook["command"] for group in groups if matches(group.get("matcher", ""), tool_name)
+            for hook in group["hooks"]]
+
+
+def hook_input(event, **fields):
+    return {"session_id": session, "transcript_path": os.path.join(claude, "projects", project, session + ".jsonl"),
+            "cwd": cwd, "permission_mode": "default", "hook_event_name": event, **fields}
+
+
+def send(event, tool_name=None, **fields):
+    """Run every hook of the event at once, as Claude Code does, and return what each printed."""
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin, CLAUDE_PROJECT_DIR=cwd,
+               CLAUDE_CODE_CHILD_NOTES_DIR=os.path.join(temp_root, project, session, "started"))
+    data = json.dumps(hook_input(event, **({"tool_name": tool_name} if tool_name else {}), **fields))
+    started = [(command, subprocess.Popen(["sh", "-c", command], cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+               for command in hook_commands(event, tool_name)]
+    answers = []
+    for command, process in started:
+        out, err = process.communicate(data, timeout=60)
+        try:
+            parsed = json.loads(out) if out.strip() else {}
+        except ValueError:
+            parsed = {"text": out}
+        answers.append({"command": command, "code": process.returncode, "answer": parsed, "stderr": err})
+    return answers
+
+
+def large_output(name, options):
+    """Save a large output where Claude Code saves it, and return (the path it reports, the path it saved)."""
+    if "report_path" in options:
+        return options["report_path"], os.path.normpath(options["report_path"])
+    path = os.path.join(output_folder, f"{project_name(name.lower())}-{uuid.uuid4().hex[:12]}.txt")
+    return path, path
+
+
+def run_tool(name, tool_input, options):
+    """The tool's answer and the large output's path, if it saved one."""
+    if name == "Write":
+        path = tool_input["file_path"]
+        kind = "update" if os.path.exists(path) else "create"
+        write_file(path, tool_input.get("content", ""))
+        write_file(os.path.join(claude, "file-history", session, f"{uuid.uuid4().hex[:16]}@v1"),
+                   tool_input.get("content", ""))
+        return {"type": kind, "filePath": path, "content": tool_input.get("content", ""), "structuredPatch": []}, None
+    response = options.get("response", {"stdout": "done", "stderr": "", "interrupted": False, "isImage": False})
+    if not options.get("large"):
+        return response, None
+    reported, saved = large_output(name, options)
+    write_file(saved, LARGE)
+    if name.startswith("mcp__"):
+        return (f"Error: result (500,000 characters) exceeds maximum allowed tokens. "
+                f"Output has been saved to {reported}."), saved
+    if options.get("path_in_response", True):
+        response = dict(response, stdout=LARGE[:2000], persistedOutputPath=reported)
+    return response, saved
+
+
+def tool_call(command):
+    global calls
+    calls += 1
+    name, tool_input = command["tool"], command.get("input", {})
+    known = {"tool", "input", "response", "large", "path_in_response", "report_path"}
+    extra = {key: value for key, value in command.items() if key not in known}
+    shared = dict(tool_input=tool_input, tool_use_id=f"toolu_fake{calls:018d}", **extra)
+    before = send("PreToolUse", name, **shared)
+    response, saved = run_tool(name, tool_input, command)
+    after = send("PostToolUse", name, tool_response=response, **shared)
+    reply("tool", path=saved, response=response, answers=before + after)
+
+
+def prompt(text):
+    answers = send("UserPromptSubmit", prompt=text)
+    if saves_history:
+        append_line(os.path.join(claude, "projects", project, session + ".jsonl"),
+                    {"type": "user", "sessionId": session, "message": {"role": "user", "content": text}})
+        append_line(os.path.join(claude, "history.jsonl"), {"display": text, "project": cwd, "sessionId": session})
+    reply("prompt", answers=answers)
+
+
+def end(reason, code):
+    send("SessionEnd", reason=reason)
+    log({"ended": session, "reason": reason, "code": code})
+    sys.exit(code)
+
+
+def on_hangup(*_):
+    raise Hangup()
+
+
+log({"started": session, "args": sys.argv[1:], "env": dict(os.environ), "pid": os.getpid(),
+     "signals": {name: disposition(getattr(signal, name)) for name in ("SIGHUP", "SIGTERM", "SIGINT")}})
+signal.signal(signal.SIGHUP, on_hangup)
+write_file(os.path.join(claude, "session-env", session, "sessionstart-hook-0.sh"), "")
+write_file(os.path.join(claude, "debug", session + ".txt"), "startup\n")
+write_file(os.path.join(temp_root, project, session, "tasks", "started.output"), "")
+reply("ready", id=session, pid=os.getpid(), answers=send("SessionStart", source="startup"))
+try:
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        command = json.loads(line)
+        if "exit" in command:
+            end(command["exit"], 0)
+        elif "prompt" in command:
+            prompt(command["prompt"])
+        else:
+            tool_call(command)
+except Hangup:
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    end("other", 129)
