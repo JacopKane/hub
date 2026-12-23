@@ -1,1 +1,1 @@
-The private chat {id} is not deleted yet, and without hub its files may stay. Once it has ended, delete the files with its id in {claude_dir} by hand.
+The private chat {id} is not deleted yet, and without hub its files stay. After it ends, delete by hand the files with its id in {claude_dir} and in each folder of {temp_dir}, and any file listed below.

@@ -432,7 +432,8 @@ def delete(session, claude_dir, process):
         if reason is None and record.get("state") == RUNNING:
             reason = mark_deleted(session, record)
     if reason is not None:
-        sessions.doctor_line(f"private chat {session if is_safe_id(session) else '(no safe id)'} kept: {reason}")
+        sessions.doctor_line(f"hub kept the files of private chat {session if is_safe_id(session) else '(no safe id)'}"
+                             f", because {reason}.")
     return reason is None
 
 
@@ -528,8 +529,8 @@ def launcher_runs(record):
 def never_armed_lines():
     """For the doctor: one line for each starting record whose launcher is gone, so it never became private."""
     stuck = [record for record in read_all() if record.get("state") == STARTING and not launcher_runs(record)]
-    return [f"private chat {record['id']} never became private, so hub deleted nothing of it. Its record "
-            f"{record_path(record['id'])} still says \"starting\" and can be deleted by hand." for record in stuck]
+    return [f"private chat {record['id']} never became private, so hub deleted none of its files. Its record "
+            f"{record_path(record['id'])} still says \"starting\", and you can delete it by hand." for record in stuck]
 
 
 def delete_at_session_end(session):

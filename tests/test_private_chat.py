@@ -46,7 +46,7 @@ GUARDS = {"state_files", "setup_guard", "computer_control", "key_store", "knowle
 # uninstall print the last four once their steps land, so the texts can be reviewed first.
 ONE_LINE_TEXTS = {"private_chat_refusal.md": set(), "private_chat_cleared.md": set(),
                   "private_chat_kept.md": set(), "private_chat_npm.md": set(),
-                  "private_chat_uninstall.md": {"id", "claude_dir"}}
+                  "private_chat_uninstall.md": {"id", "claude_dir", "temp_dir"}}
 # Every command a private chat runs as a read: the cli's own reads and the views of board and tasks.
 READS = [["show"], ["screen", "--json"], ["screen", "--json", "--band"], ["doctor"], ["offers"], ["alarms"],
          ["board"], ["board", "chats"], ["board", "tasks"], ["board", "show", "SHED"], ["board", "roadmap"],
@@ -1053,12 +1053,16 @@ def test_uninstall_names_each_private_chat_not_deleted_yet_with_its_recorded_fil
         output = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
         garden.stop()
         assert record_state(home, garden.session) == "running"
+        with open(record_path(home, garden.session)) as handle:
+            temp_dir = json.load(handle)["temp_dir"]
     with when("sam uninstalls hub"):
         printed = home.step("uninstall").stdout
-    with then("one line names GARDEN with its Claude folder, and its recorded file follows on its own line"):
+    with then("one line names GARDEN with its Claude folder and its temp root, and its recorded file follows on its "
+              "own line"):
         lines = printed.splitlines()
         [line] = [text for text in lines if garden.session in text]
         assert os.path.realpath(claude_folder(home)) in line, line
+        assert temp_dir and temp_dir in line, (temp_dir, line)
         assert lines[lines.index(line) + 1] == f"  {output}", lines
     with and_("SHED, whose files were deleted, has no line"):
         assert shed.session not in printed, printed

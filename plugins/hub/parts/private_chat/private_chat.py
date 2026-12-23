@@ -30,8 +30,8 @@ WITH_VALUE = ("--model", "--permission-mode", "--add-dir")
 NPM_WRAPPER = "cli-wrapper.cjs"
 REMOTE_CONTROL_OFF = '{"remoteControlAtStartup": false}'
 TEXT = os.path.join(files.PARTS_DIR, "core", "text")
-FLAG_REFUSED = ("private-chat takes only --model, --permission-mode, --add-dir and one first prompt, so {flag} "
-                "was refused and no chat started.")
+FLAG_REFUSED = ("private-chat refused {flag}, so no chat started. It takes only --model, --permission-mode, "
+                "--add-dir and one first prompt.")
 
 
 class Refused(Exception):
