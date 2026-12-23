@@ -198,8 +198,11 @@ def test_a_private_day_beside_a_normal_chat_keeps_nothing_of_the_private_one(hom
         with open(os.path.join(home.root, f"start-{GARDEN}.json.answer.json")) as handle:
             answer = json.load(handle)
         for shown in (answer.get("systemMessage", ""), answer.get("hookSpecificOutput", {}).get("additionalContext", "")):
-            for word in ("/clear", "/branch", "/background", "Remote Control", "history.jsonl", GARDEN + ".jsonl"):
+            for word in ("/clear", "/branch", "/background", "/fork", "Remote Control", "history.jsonl",
+                         GARDEN + ".jsonl"):
                 assert word in shown, (word, shown)
+            background_line = next(line for line in shown.splitlines() if "/background" in line)
+            assert "is not private" in background_line and "may" not in background_line.split(), background_line
     with when("GARDEN gets the prompt, runs an agent, saves tool output and writes a plan file"):
         chats.send(GARDEN, "UserPromptSubmit", prompt=PROMPT)
         chats.tool(GARDEN, "Agent", {"description": "plum check", "prompt": PROMPT, "subagent_type": "general-purpose"})
