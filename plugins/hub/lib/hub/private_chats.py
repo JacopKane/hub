@@ -650,6 +650,9 @@ WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it 
                  "stay.")
 STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because the background chat in it could "
                     "not be stopped and may still use it. The files in that folder are your own code and stay.")
+MOVED_KEPT = ("hub kept the worktree {worktree} as it is, because it is no longer on its branch {branch} in that "
+              "place, so hub could not check it for work. The files in that folder are your own code and stay.")
+MOVED = "its worktree is no longer on its branch in that place"
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
 NOT_STOPPED = "it could not be stopped"
 
@@ -740,10 +743,13 @@ def holds_own_work(entry):
 
 def end_worktree(entry):
     """Unlock a recorded worktree that still has its recorded shape, then remove it and its branch when it holds no
-    work of its own, with no force flag. Returns the line for sam when it stays, else None."""
+    work of its own, with no force flag. A recorded worktree that lost that shape, such as after `git switch` in it,
+    cannot be checked for work, so it stays as it is. Returns the line for sam when it stays, else None."""
     recorded = {key: entry.get(key) for key in ("worktree", "branch", "repo")}
-    if not isinstance(recorded["worktree"], str) or worktree_shape(recorded["worktree"]) != recorded:
+    if not isinstance(recorded["worktree"], str):
         return None
+    if worktree_shape(recorded["worktree"]) != recorded:
+        return MOVED_KEPT.format(**recorded)
     git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
     if holds_own_work(recorded) or git(recorded["repo"], "worktree", "remove", recorded["worktree"]) is None:
         return WORKTREE_KEPT.format(**recorded)
@@ -782,11 +788,14 @@ def stop_child(child):
 
 def why_not_removed(child, stopped, held):
     """Why `claude rm` must not run for a background chat, or None. held is the worktrees of the chats that could
-    not be stopped. A worktree that holds work is checked before rm, so rm never takes that work."""
+    not be stopped. A worktree that holds work is checked before rm, so rm never takes that work, and one that lost
+    its recorded shape cannot be checked, so rm never runs for it."""
     recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
     has_shape = isinstance(recorded["worktree"], str) and worktree_shape(recorded["worktree"]) == recorded
     if not stopped:
         return NOT_STOPPED
+    if isinstance(recorded["worktree"], str) and not has_shape:
+        return MOVED
     if has_shape and recorded["worktree"] in held:
         return "a background chat that could not be stopped still uses its worktree"
     if has_shape and holds_own_work(recorded):

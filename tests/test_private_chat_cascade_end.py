@@ -27,6 +27,8 @@ KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work th
 STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because the background chat in it could not be "
              "stopped and may still use it. The files in that folder are your own code and stay.")
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
+MOVED_KEPT = ("hub kept the worktree {path} as it is, because it is no longer on its branch {branch} in that place, "
+              "so hub could not check it for work. The files in that folder are your own code and stay.")
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
@@ -420,6 +422,49 @@ def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_i
         assert listed_under(home, garden) == [child["started"] for child in children[1:]], root_record(home, garden)
     with and_("GARDEN was deleted"):
         assert_root_deleted(home, garden, planted)
+
+
+def test_a_worktree_whose_chat_switched_it_to_another_branch_is_kept_as_it_is_with_no_rm_and_a_line_and_so_is_the_launchers_own(
+        home, launch):
+    with given("GARDEN, started with private-chat, whose shell starts two background chats, each in its own worktree"):
+        garden, planted = start_garden(home, launch)
+        children = [background_from_garden(home, garden, f"--worktree {name} 'prune the {name} bed'")
+                    for name in ("tidy", "switched")]
+    with and_("the chat in switched moved its worktree to a new branch fix/porch with a new file on it"):
+        switched = worktree_path(home, "switched")
+        git_ok(home, "switch", "-q", "-c", "fix/porch", cwd=switched)
+        write_file(os.path.join(switched, "porch.txt"), "new porch boards")
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("tidy's chat was stopped and removed, and tidy is gone with its branch, with no line"):
+        assert_stopped_then_removed_before_the_root_delete(home, children[:1])
+        assert_removed(home, "tidy")
+        assert_no_kept_line_for(garden, home, "tidy")
+    with and_("switched's chat was stopped, but claude rm never ran for it"):
+        short = children[1]["short"]
+        assert calls_for(home, short) == [["stop", short]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("switched stays with its new file, its branch and both branches, and sam sees why"):
+        assert os.path.isfile(os.path.join(switched, "porch.txt"))
+        assert has_branch(home, "worktree-switched") and has_branch(home, "fix/porch")
+        assert switched in worktree_blocks(home), worktree_blocks(home)
+        assert MOVED_KEPT.format(path=switched, branch="worktree-switched") in launcher_said(garden), \
+            launcher_said(garden)
+        reason = "its worktree is no longer on its branch in that place"
+        assert CHILD_KEPT.format(short=short, reason=reason) in launcher_said(garden), launcher_said(garden)
+        assert listed_under(home, garden) == [children[1]["started"]], root_record(home, garden)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+    with when("sam starts SHED with private-chat --worktree bed, switches it to fix/shed, and it ends"):
+        shed = launch("--worktree", "bed")
+        bed = worktree_path(home, "bed")
+        git_ok(home, "switch", "-q", "-c", "fix/shed", cwd=bed)
+        assert shed.end() == 0
+    with then("bed stays with both branches, and sam sees the same line for it"):
+        assert os.path.isdir(bed) and bed in worktree_blocks(home), worktree_blocks(home)
+        assert has_branch(home, "worktree-bed") and has_branch(home, "fix/shed")
+        assert MOVED_KEPT.format(path=bed, branch="worktree-bed") in launcher_said(shed), launcher_said(shed)
+        assert record_state(home, shed.session) == "deleted"
 
 
 def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_unlocked_with_the_line(
