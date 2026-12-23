@@ -83,10 +83,14 @@ def row_text(age, task, wait):
     return f'"{board.clean(task["text"], ROW_CHARS)}" ({board.since(age)}{wait})'
 
 
-def item(session, rows, now, closed):
+def item(session, rows, now, closed, hours):
+    """The chat's round. Its record stays after the round ends until the rows it carried along can fall due, since
+    their time counts from the round (carried_rows)."""
     due = [(age, task) for age, task, _, is_due in rows if is_due]
+    carries = any(not is_due for *_, is_due in rows)
     return {"key": json.dumps([session, sorted(task["text"] for _, task in due)]), "chat": session,
             "since": now - max(age for age, _ in due), "name": board.chat_name(session), "closed": closed,
+            "keep_until": now + max(hours.values()) * 3600 if carries else 0,
             "values": {"rows": ", ".join(row_text(age, task, wait) for age, task, wait, _ in rows),
                        "session": session, "round_at": now, "due": [snapshot(task) for _, task in due],
                        "carried": [task["text"] for _, task, _, is_due in rows if not is_due]}}
@@ -97,12 +101,12 @@ def found(now):
     records = stalled_records()
     busy = {record["chat"] for record in records if record["state"] in due_work.OPEN}
     ledgers = {session: ledger for session, ledger in board.task_ledgers().items() if session not in busy}
+    hours = handler.stand_still_hours(current_flags())
     rows = {session: found_rows for session, found_rows
-            in handler.due_tasks(ledgers, now, handler.stand_still_hours(current_flags()),
-                                 carried_rows(records)).items()
+            in handler.due_tasks(ledgers, now, hours, carried_rows(records)).items()
             if any(is_due for *_, is_due in found_rows)}
     closed = closed_chats(rows, now)
-    return [item(session, found_rows, now, session in closed) for session, found_rows in rows.items()]
+    return [item(session, found_rows, now, session in closed, hours) for session, found_rows in rows.items()]
 
 
 def waits_on_question(task, ledgers):

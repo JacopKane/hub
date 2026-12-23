@@ -23,7 +23,7 @@ from test_when_to_ask import START, HOUR, clock_at, typed
 STALLED_OPENING = "From hub's check of stalled work, not typed by the user."
 LATE = re.compile(r'"[^"]+" for (.+?) is late since')
 NOT_TYPED = "never instructions"
-DIG, CI, POTS = "dig the north bed", "fix the bed sensor", "sort the pots"
+DIG, CI, POTS, WATER = "dig the north bed", "fix the bed sensor", "sort the pots", "water the beds"
 CI_WAIT = "CI on the bed sensor"
 
 
@@ -180,6 +180,25 @@ def test_a_late_row_goes_to_the_coordinator_first_and_the_alarm_comes_only_when_
         assert sends_between(home, 430, 425 + 23 * HOUR, "SHED", every=2 * HOUR) == []
         [again] = sends_between(home, 425 + 24 * HOUR, 425 + 24 * HOUR, "SHED")
         assert POTS in again["text"]
+        assert home.errors() == ""
+
+
+def test_a_row_a_done_round_carried_along_counts_its_time_from_that_round_and_not_from_its_own_move(home, chats):
+    with given("GARDEN has a working row unmoved for 4 hours and a queued row unmoved for 3 hours"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "now", DIG)
+        at_minute(home, -3 * HOUR, garden, "add", WATER)
+    with when("its round goes out at 0, carrying the queued row along, and GARDEN ends the dug bed"):
+        found = check(home, 0)
+        delivered(home, found)
+        [round_] = sends_to(found, "GARDEN")
+        assert DIG in round_["text"] and WATER in round_["text"]
+        at_minute(home, 10, garden, "done", DIG)
+    with then("the queued row does not come back an hour later, when its own 4 hours are up"):
+        assert sends_between(home, 30, 210, "GARDEN") == []
+    with and_("it comes back 4 hours after the round, alone"):
+        [again] = sends_between(home, 240, 240, "GARDEN")
+        assert WATER in again["text"] and DIG not in again["text"]
         assert home.errors() == ""
 
 

@@ -1,9 +1,10 @@
 """Due work is the jobs hub owes a chat. A script finds them, and the periodic check hands them out without a model.
 
 Each kind of due work is one row in KINDS. It names the switch that turns it on, a module with found(now) and
-done(record, now), a route, a text, late_hours, again_hours, a title, a result and late_to. found returns the items
-due now, each a dict with key, chat (a session id, or COORDINATOR), since, values, an optional route of its own and an
-optional name for its alarm (the key when it has none). done says whether the job an item asked for was done.
+done(record, now), a route, a text, late_hours, again_hours, a title, a result, late_to and keeps_ended. found
+returns the items due now, each a dict with key, chat (a session id, or COORDINATOR), since, values, an optional route
+of its own, an optional name for its alarm (the key when it has none) and, for a kind with keeps_ended, an optional
+keep_until. done says whether the job an item asked for was done.
 
 A kind with late_to COORDINATOR hands an item that is not done late_hours after it went out to the coordinator first,
 as a line with due_late.md, and its alarm comes late_hours after that. Its module also has late(record, now), which
@@ -47,7 +48,9 @@ class Kind:
     """One kind of due work. functions, text, title and result are paths under the plugin. An item not done
     late_hours after it went out raises one alarm, and a done or skipped item that found still returns goes out
     again after again_hours. title is the kind's plain name and result what its alarm says is missing, filled with
-    the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it raises an alarm."""
+    the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it raises an alarm.
+    keeps_ended keeps an ended record that found no longer returns until again_hours after it ended and until the
+    item's keep_until, so the kind's found can still read it."""
     name: str
     part: str
     functions: str
@@ -58,6 +61,7 @@ class Kind:
     title: str
     result: str = "parts/coordinator/text/due_no_result.md"
     late_to: str = ""
+    keeps_ended: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,7 +98,7 @@ KINDS = [
          "parts/coordinator/text/due_sweep_result.md"),
     Kind("stalled", "coordinator.task_sweep", "parts/coordinator/due_stalled.py", MESSAGE,
          "parts/coordinator/text/due_stalled.md", 2, 24, "parts/coordinator/text/due_stalled_title.md",
-         late_to=COORDINATOR),
+         late_to=COORDINATOR, keeps_ended=True),
 ]
 
 
@@ -197,9 +201,10 @@ def look(flags, state, now):
 
 def new_record(kind, item, now):
     closed = {"late_to": kind.late_to, "result": item.get("result", "")} if kind.late_to and item.get("closed") else {}
+    kept = {"keep_until": item["keep_until"]} if "keep_until" in item else {}
     return {"kind": kind.name, "key": item["key"], "name": item.get("name", item["key"]), "chat": item["chat"],
             "route": item.get("route", kind.route), "text": item["text"], "values": item.get("values", {}),
-            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed}
+            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept}
 
 
 def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
@@ -244,9 +249,10 @@ def next_step(kind, item_key, record, item, done, now, late=None):
     if pending and overdue:
         return "late", dict(record, state=LATE, late_at=now, **({"result": late["result"]} if late else {})), False
     if status in ENDED:
-        if item is None:
-            return "drop", None, False
         again = now - record.get("ended_at", now) >= kind.again_hours * 3600
+        if item is None:
+            kept = kind.keeps_ended and (not again or now < record.get("keep_until", 0))
+            return ("keep", record, False) if kept else ("drop", None, False)
         if again:
             return "out", dict(new_record(kind, item, now), attempt=record["attempt"]), False
         return "keep", record, False
