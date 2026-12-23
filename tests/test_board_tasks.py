@@ -116,6 +116,64 @@ def test_add_queues_a_row_kept_for_later_and_leaves_a_running_or_waiting_row_as_
             "needs_you": ["deck order"], "working": ["fix the login"], "queued": ["ship it", "tidy the notes"]}
 
 
+def test_a_checked_row_keeps_its_time_until_it_moves_and_a_check_needs_a_reason_and_an_open_row(home, chats):
+    def stored(words):
+        with open(os.path.join(home.state, "board", "tasks", SESSIONS["WEB"] + ".json"), encoding="utf-8") as handle:
+            return next(task for task in json.load(handle)["tasks"] if task["text"] == words)
+
+    def show():
+        return in_chat(home, web, "board", "show", "WEB", "--plain")
+
+    with given("WEB runs a row, which then stands still for an hour"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "fix the login")
+        home.env["HUB_NOW"] = str(T + 3600)
+    with when("WEB marks it checked, spelled in other case, with the reason"):
+        in_chat(home, web, "board", "task", "checked", "Fix the Login", "--why", "CI still runs")
+    with then("the row keeps its state and the time it last moved, and stores when and why it was checked"):
+        row = stored("fix the login")
+        assert (row["state"], row["time"], row["checked"]) == ("working", T, {"at": T + 3600, "why": "CI still runs"})
+        assert "fix the login (checked, not moved: CI still runs)" in show()
+    with when("WEB checks with no reason, checks a row it does not have, or gives --why to another verb"):
+        no_reason = web.run(step_args(home, "board", "task", "checked", "fix the login"))
+        no_row = web.run(step_args(home, "board", "task", "checked", "paint the gate", "--why", "later"))
+        other_verb = web.run(step_args(home, "board", "task", "now", "fix the login", "--why", "CI"))
+    with then("each is refused and the row is as it was"):
+        assert no_reason[0] == 2 and "--why" in no_reason[2]
+        assert no_row[0] == 1 and "paint the gate" in no_row[2] and "fix the login" in no_row[2]
+        assert other_verb[0] == 2 and "only with checked" in other_verb[2]
+        assert stored("fix the login")["checked"]["at"] == T + 3600
+    with when("the row moves to the queue when WEB starts another one"):
+        home.env["HUB_NOW"] = str(T + 7200)
+        in_chat(home, web, "board", "task", "now", "write the notes")
+    with then("the move ends the check, so the board no longer says checked"):
+        row = stored("fix the login")
+        assert (row["state"], row["time"]) == ("queued", T + 7200) and "checked" not in row
+        assert "checked" not in show()
+
+
+def test_now_with_an_outside_wait_queues_that_row_and_leaves_the_other_working_row_running(home, chats):
+    with given("WEB runs one row"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        web = chats.start("WEB", title="WEB", live=True, commands=True)
+        in_chat(home, web, "board", "task", "now", "fix the login")
+    with when("WEB starts a second row that says it waits for CI"):
+        said = in_chat(home, web, "board", "task", "now", "ship the fix", "--waits-for", "CI on the fix")
+    with then("that row waits in the queue for CI, and the first still runs"):
+        assert dict(ledger_rows(home, "WEB")) == {"fix the login": "working", "ship the fix": "queued"}
+        assert "CI on the fix" in said
+    with when("WEB names a row before it with now, which only add, later and ask take"):
+        refused = web.run(step_args(home, "board", "task", "now", "fix the login", "--after", "WEB: ship the fix"))
+    with then("it is refused and nothing changed"):
+        assert refused[0] == 2 and "--after works with add, later and ask" in refused[2]
+        assert dict(ledger_rows(home, "WEB")) == {"fix the login": "working", "ship the fix": "queued"}
+
+
 def ledger_rows(home, name):
     with open(os.path.join(home.state, "board", "tasks", SESSIONS[name] + ".json"), encoding="utf-8") as handle:
         return [(task["text"], task["state"]) for task in json.load(handle)["tasks"]]

@@ -74,6 +74,7 @@ COPIES_DAYS = 30
 TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
+CHECKED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "checked_marker.md")
 ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
 ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early_look.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
@@ -396,7 +397,15 @@ def task_of(task, ledger_time):
     closed = clean(task.get("closed"), 40) if state == "done" and isinstance(task.get("closed"), str) else ""
     marks = {"closed": closed, "told": task.get("told") is True} if closed else {}
     sees = clean(task.get("sees")) if isinstance(task.get("sees"), str) else ""
-    return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {})}
+    return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {}),
+            **checked_part(task, state)}
+
+
+def checked_part(task, state):
+    """When the chat last checked the open row without moving it, and why, as {"checked": {"at", "why"}}, or {}."""
+    checked = task.get("checked")
+    whole = state not in ENDED and isinstance(checked, dict) and is_number(checked.get("at"))
+    return {"checked": {"at": checked["at"], "why": clean(checked.get("why"))}} if whole else {}
 
 
 def tasks_of(data, ledger_time):
@@ -1349,8 +1358,16 @@ def render_show(data, name, plain=False):
     table = icons()
     lines = [f"{glyph(card['state'], plain, table)} {card['name']}  {WORDS[card['state']]}"]
     lines += [] if card["state"] == "ended" else ["  " + now_text(card)]
-    lines += [f"  {glyph(task_mark(task), plain, table)} {task_label(task)}" for task in card["tasks"]]
+    lines += [f"  {glyph(task_mark(task), plain, table)} {shown_label(task)}" for task in card["tasks"]]
     return "\n".join(lines) + "\n"
+
+
+def shown_label(task):
+    """A row's label in one chat's view, which also says when the chat checked the row and it has not moved since."""
+    checked = task.get("checked")
+    if not checked or checked["at"] < task["time"]:
+        return task_label(task)
+    return part_text(CHECKED_MARKER).format(task=task_label(task), why=checked["why"])
 
 
 def plain_wanted(argv_plain=False):
