@@ -1041,7 +1041,7 @@ def tell_free_steps(ledgers, answer):
 def tracked_keys(ledgers, shown, *more):
     """The steps the news follows: the drawn ones, the ones shown last time, and any more key sets."""
     from hub import roadmap
-    return set(roadmap.steps_to_draw(ledgers)) | set(shown) | {key for keys in more for key in keys}
+    return set(roadmap.linked_steps(ledgers)) | set(shown) | {key for keys in more for key in keys}
 
 
 def roadmap_news(ledgers, answer, came_back):
@@ -1053,7 +1053,7 @@ def roadmap_news(ledgers, answer, came_back):
     with files.locked(ROADMAP_LOCK):
         last = roadmap_state()
         shown = roadmap.from_rows(last.get("shown"))
-        drawn = set(roadmap.steps_to_draw(ledgers))
+        drawn = set(roadmap.linked_steps(ledgers))
         new = roadmap.step_states(ledgers, drawn | set(shown or {}), at)
         found = roadmap.changes(shown, new) if shown is not None else []
         back = bool(came_back) and came_back != last.get("returned")

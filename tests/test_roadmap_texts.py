@@ -12,7 +12,6 @@ from steps import and_, given, then, when
 
 BOARD_TEXT = os.path.join(PLUGIN, "parts", "chat_board", "text")
 COORDINATOR_TEXT = os.path.join(PLUGIN, "parts", "coordinator", "text")
-SKILL = os.path.join(PLUGIN, "parts", "coordinator", "skill")
 STEP = "python3 -I hub_switch.py"
 VALUES = {
     "link_refused.md": (BOARD_TEXT, ["name", "steps", "open"]),
@@ -30,11 +29,10 @@ VALUES = {
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
 }
 WORDS = {
-    "you": [], "your_turn": [], "running": [], "can_start": [], "then": [], "check": [],
-    "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
+    "you": [], "waits_for": ["wait"], "also_waits_for": ["wait"],
     "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
     "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
-    "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
+    "step_dropped": [], "yes_missing": [], "step_gone": [],
     "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
     "away_count": ["parts"], "count_one": ["did"], "count_many": ["count", "did"], "count_more": ["count", "did"],
@@ -55,7 +53,6 @@ WORDS = {
 # sentence that calls the user "you". So they skip the quote and width rules below and use only plain words.
 VIEW_WORDS = {"waits_for", "also_waits_for", *list(WORDS)[list(WORDS).index("needs_you_head"):]}
 PLAIN_WORDS = re.compile(r'[A-Za-z0-9 ,.:"{}_-]+')
-LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
@@ -118,7 +115,7 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
         assert f'`{STEP} board task done cart --session cart`' in hint
 
 
-def test_the_roadmap_words_fit_a_phone_and_the_skill_explains_its_marks():
+def test_the_roadmap_words_fit_a_phone_and_the_view_reads_as_plain_sentences():
     with given("the words the drawing uses"):
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):
@@ -131,9 +128,3 @@ def test_the_roadmap_words_fit_a_phone_and_the_skill_explains_its_marks():
         assert all(len(text) + 3 <= PHONE_COLUMNS for text in filled.values()), filled
     with and_("the view's sentences use plain words, with no sign, em dash or code mark"):
         assert all(PLAIN_WORDS.fullmatch(words[key]) for key in VIEW_WORDS), {key: words[key] for key in VIEW_WORDS}
-    with and_("the marks the skill explains are the drawing's, each mark differs, and each legend line fits a phone"):
-        signs = {key: words[key][0] for names in LEGEND_LINES for key in names}
-        assert len(set(signs.values())) == 5
-        section = read(SKILL, "SKILL.md").split("hub:section coordinator.instructions.roadmap", 1)[1].split("hub:end", 1)[0]
-        assert re.findall(r"`(\W)`", section) == [signs["your_turn"], signs["check"]]
-        assert all(len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS for names in LEGEND_LINES)

@@ -364,7 +364,9 @@ def ask(tasks, args, words, at):
     row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
                                 asked=asked_time(args.asked_at, at))
     index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
-    if index is None:
+    if index is None:  # asked again after an answer: the new row keeps what the user sees from the last one
+        earlier = next((task for task in reversed(tasks) if task["text"] == words and task.get("sees")), None)
+        row = dict(row, sees=earlier["sees"]) if earlier else row
         tasks.append(row)
     else:
         kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees") if key in tasks[index]}

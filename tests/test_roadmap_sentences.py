@@ -73,7 +73,8 @@ def ledger(home, name):
 
 
 def row(home, chat, name):
-    return next(entry for entry in ledger(home, chat)["tasks"] if entry["text"] == name)
+    """The chat's newest row of that name, since a question asked again after its answer gets a new row."""
+    return [entry for entry in ledger(home, chat)["tasks"] if entry["text"] == name][-1]
 
 
 def rewrite(home, name, change):
@@ -159,14 +160,14 @@ def test_a_job_over_two_chats_reads_as_plain_steps_with_every_open_question_firs
             extra=("--sees", "the bed plan"))
         at(home, DEC_23)
         task(home, garden, "now", "water plan", "--sees", "the new water plan")
-        ask(home, shed, "seed order", "order now", "wait for the sale", question="Should we buy the seeds today?",
+        ask(home, shed, "seed order", "order now", "wait for the sale", question="Should we get the seeds today?",
             extra=("--after", "GARDEN: water plan", "--sees", "the seed order"))
         task(home, shed, "add", "plant seeds", "--after", "YOU: seed order", "--sees", "the planting dates")
     with when("sam asks for all steps"):
         shown = all_steps(home)
     with then("the question of 21 Dec comes first, and each step reads as a plain sentence under No date yet"):
         plain(shown, "bed size", "seed order", "plant seeds")
-        assert "the seed order" not in shown and "Should we buy the seeds today?" not in shown, shown
+        assert "the seed order" not in shown and "Should we get the seeds today?" not in shown, shown
         entry = question(shown, "How big should the new bed be?")
         assert "Asked on 21 Dec. When you answer, you see the bed plan." in entry, shown
         assert "GARDEN" not in entry and len(questions(shown)) == 1, shown
@@ -182,7 +183,7 @@ def test_a_job_over_two_chats_reads_as_plain_steps_with_every_open_question_firs
         shown = all_steps(home)
     with then("the seed question needs sam, with what the planting step brings, and the step shows only there"):
         plain(shown, "bed size", "seed order", "plant seeds")
-        entry = question(shown, "Should we buy the seeds today?")
+        entry = question(shown, "Should we get the seeds today?")
         assert "Asked today. When you answer, you see the planting dates." in entry, shown
         assert "the seed order" not in shown and "the bed plan" not in shown, shown
         assert len(questions(shown)) == 1 and not any("the planting dates" in line
@@ -433,7 +434,7 @@ def test_every_check_reason_and_every_early_yes_read_in_plain_words(home, chats)
         task(home, garden, "done", "feed ok")
         typed(chats, "turn pick: maybe")
         typed(chats, "water ok: hmm")
-        task(home, porch, "answer", "weed ok", "go ahead")
+        task(home, porch, "answer", "weed ok", "not sure")
         task(home, porch, "answer", "net ok", "yes")
     with and_("two SHED questions wait on GARDEN steps and get a yes before their turn, and a third is put off"):
         for name in ("seed sort", "paint mix", "door prep"):
