@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 from steps import and_, given, then, when
 from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
@@ -468,6 +469,38 @@ def test_a_kill_9_of_gardens_claude_with_no_session_end_still_stops_removes_and_
     with and_("its clean worktree went, and GARDEN was deleted"):
         assert_removed(home, "tidy")
         assert_root_deleted(home, garden, planted)
+
+
+def test_a_kill_9_of_only_gardens_launcher_lets_gardens_own_end_stop_and_remove_its_background_chat_then_delete_it(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in a clean worktree"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree porch 'sweep the porch'")
+    with when("only the launcher is killed with SIGKILL, so GARDEN's claude still runs"):
+        os.kill(garden.process.pid, signal.SIGKILL)
+        garden.process.wait(timeout=30)
+        assert process_runs(garden.pid)
+    with and_("GARDEN then ends on its own and sends its SessionEnd"):
+        garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
+        garden.process.stdin.flush()
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and process_runs(garden.pid):
+            time.sleep(0.2)
+        assert not process_runs(garden.pid)
+    with then("GARDEN's end stopped and removed the background chat while GARDEN's files were still there"):
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+    with and_("its clean worktree went, and GARDEN was deleted"):
+        assert_removed(home, "porch")
+        assert_root_deleted(home, garden, planted)
+
+
+def process_runs(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def test_a_background_chat_whose_stop_fails_with_an_unknown_short_does_not_stop_the_rest_or_gardens_delete(

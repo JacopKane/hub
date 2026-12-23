@@ -845,7 +845,8 @@ def leaves_end_to_launcher(record, reason):
 def delete_at_session_end(session, reason=None):
     """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder. A background chat
     has no record of its own, and its root's launcher ends it, so its SessionEnd deletes nothing and notes nothing.
-    Nor does the end of a chat whose launcher ends its background chats first (leaves_end_to_launcher)."""
+    Nor does the end of a chat whose launcher ends its background chats first (leaves_end_to_launcher). When that
+    launcher is gone, the chat's own end runs the launcher's end instead (end_of_launch)."""
     from . import links, sessions
 
     own = read(session)
@@ -853,4 +854,15 @@ def delete_at_session_end(session, reason=None):
     if (not is_own and owning_record(session) is not None) or (is_own and leaves_end_to_launcher(own, reason)):
         return False
     pid, info = sessions.chat_process()
-    return delete(session, os.path.realpath(links.claude_dir()), (pid, info["start"]) if info else None)
+    claude_dir, process = os.path.realpath(links.claude_dir()), (pid, info["start"]) if info else None
+    if is_own and reason != "clear" and is_running(own, session) and (children_of(own) or own.get("worktree")):
+        _, lines = end_of_launch(session, claude_dir, process)
+        for line in lines:
+            sessions.doctor_line(line)
+        return record_state_is_deleted(session)
+    return delete(session, claude_dir, process)
+
+
+def record_state_is_deleted(session):
+    record = read(session)
+    return isinstance(record, dict) and record.get("state") == DELETED
