@@ -5,7 +5,7 @@ When this chat ends, hub deletes every Claude Code file with this chat's id, wit
 Some things are not private or not deleted:
 - `/clear` ends this chat, and hub deletes its files. The new chat is not private in hub, so hub keeps it. Claude Code still saves no transcript of it. A plan's "clear context" option carries the plan into that new chat.
 - `/branch` starts a chat that is not private in hub, and hub does not delete it.
-- `/background` is refused.
+- Background chats you start from this chat's shell with `claude --bg` are private too. When this chat ends, hub stops them and deletes their files. `/background` is not refused, but the chat it starts may not be private.
 - The scratchpad folder stays, because its name does not hold the chat's id.
 - Remote Control does not connect at start. If you connect it with /remote-control, or your organization's managed settings do, Anthropic's servers keep a copy that hub cannot delete.
 - Hooks from other apps still see this chat. Copies outside hub stay too, such as backups, sync tools, pasted text in `paste-cache/` and other tools' files.
