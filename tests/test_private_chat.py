@@ -1098,7 +1098,11 @@ def test_clear_in_a_private_chat_deletes_garden_shows_the_clear_line_and_keeps_t
 
 
 def background_log(home):
-    with open(home.env["HUB_FAKE_LISTING"] + ".bg.jsonl") as handle:
+    """The fake's log of background chats, empty when none started."""
+    path = home.env["HUB_FAKE_LISTING"] + ".bg.jsonl"
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
         return [json.loads(line) for line in handle]
 
 

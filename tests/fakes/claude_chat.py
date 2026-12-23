@@ -35,6 +35,9 @@ Then it reads one JSON command per line on stdin and prints one {"fake": ...} li
 - {"exit": reason} sends SessionEnd with that reason, adds {"ended", "reason", "code"} to the same log and
   exits 0.
 
+With `--worktree <name>` it first adds and locks <repo>/.claude/worktrees/<name> on the branch worktree-<name>
+and runs there, as claude_listing.py does for a background chat.
+
 On SIGHUP it sends SessionEnd with the reason "other" and exits 129, as Claude Code did when its tab closed.
 When stdin closes it exits 0 and sends nothing.
 """
@@ -71,7 +74,23 @@ def project_name(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
+def add_worktree(name):
+    """What `claude --worktree <name>` does first: add <repo>/.claude/worktrees/<name> on the branch
+    worktree-<name>, lock it with a reason that names this pid, and run there, as claude_listing.py does for a
+    background chat."""
+    repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    path = os.path.join(repo, ".claude", "worktrees", name)
+    subprocess.run(["git", "worktree", "add", path, "-b", f"worktree-{name}"], cwd=repo, capture_output=True,
+                   check=True)
+    subprocess.run(["git", "worktree", "lock", "--reason", f"claude session {name} (pid {os.getpid()})", path],
+                   cwd=repo, capture_output=True, check=True)
+    os.chdir(path)
+
+
 session = argument_after("--session-id")
+if argument_after("--worktree"):
+    add_worktree(argument_after("--worktree"))
 cwd = os.path.realpath(os.getcwd())
 claude = os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude"))
 temp_root = os.path.join(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
