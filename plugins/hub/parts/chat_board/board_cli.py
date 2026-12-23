@@ -33,8 +33,8 @@ rows under "chat ended", and --chat finds it by the name its rows kept.
 A row can wait. --after names a row before it and repeats, and --waits-for names one thing outside the board. "none"
 clears that kind and leaves the other. An approval needs exactly one yes option. `board roadmap` draws the waits.
 
---sees is a short noun phrase for what the user gets once the row is done, such as "the new scores of the 9B local
-model". The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
+--sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
+The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the

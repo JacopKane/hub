@@ -490,6 +490,8 @@ def step_sentence(view, key, task):
         return said[word].format(ending=ending(view, key, task), chat=chat)
     links, outside = links_left(task), outside_of(task)
     waits = [outside] if outside else []
+    if not links and task["state"] == "later":
+        return sentence(said["later_aside"].format(ending=ending(view, key, task), chat=chat), also_waits(waits))
     if not links:
         return sentence(said["waits_for"].format(wait=outside), then_sees(view, key, task), said["no_date_yet"])
     kinds = [link_kind(view, near) for near in links]
@@ -549,8 +551,11 @@ def drawing(ledgers, at, every=False):
     questions = asked_questions(ledgers, at)
     if not steps and not questions:
         return ""
+    shown = [*(task for task, _ in steps.values()), *questions.values()]
+    linked = [row for row in (newest(ledgers.get(session, (None, []))[1], text)
+                              for task in shown for session, text in links_left(task)) if row is not None]
     sessions = {session for session, _ in [*steps, *questions]} | \
-        {near[0] for task, _ in steps.values() for near in links_left(task)}
+        {near[0] for task in [*shown, *linked] for near in links_left(task)}  # a linked question names its own links
     view = {"ledgers": ledgers, "at": at, "ended": ended, "hub": safe_text(coordinator_name()),
             "rows": {**questions, **{key: task for key, (task, _) in steps.items()}},
             "names": {session: safe_text(board.chat_name(session)) for session in sessions}}

@@ -311,6 +311,13 @@ def test_a_free_row_with_nothing_after_it_shows_and_only_the_view_widens(home, c
         assert "- Later, SHED goes on with a step it has not described yet. SHED put it aside for now." in steps, shown
         assert "- After you see the new water plan, you see the new seed tray." in steps, shown
         plain(shown, "weed paths", "paint door")
+    with when("SHED's row put aside also waits for something outside the board"):
+        task(home, shed, "later", "paint door", "--sees", "the painted door", "--waits-for", "the paint")
+        shown = all_steps(home)
+    with then("it still reads as put aside, with the outside wait after it"):
+        assert ("- Later, you see the painted door. SHED put it aside for now. Also waits for: the paint. "
+                "No date yet.") in section(shown, NO_DATE), shown
+        plain(shown, "paint door")
     with when("GARDEN ends the path step and then the water plan, and sam types in LOBBY"):
         typed(chats, "status")
         at(home, DEC_23 + HOUR)
@@ -545,6 +552,25 @@ def test_a_question_of_a_chat_that_ended_still_needs_you_with_the_step_that_wait
         entry = question(shown, "Which seed trays should we use?")
         assert "Asked today. When you answer, you see the tray list." in entry, shown
         assert len(questions(shown)) == 1 and not section(shown, NO_DATE), shown
+
+
+def test_a_chain_of_ended_chats_still_draws_and_names_the_chat_at_its_end(home, chats):
+    with given("POTTING's open soil step, SHED's held question after it, and GARDEN's sowing after that question"):
+        lobby, garden, shed, potting = start(home, chats, "GARDEN", "SHED", "POTTING")
+        task(home, potting, "add", "mix soil", "--sees", "the soil mix")
+        ask(home, shed, "pot pick", "clay pots", "paper pots", question="Which pots should we use?",
+            extra=("--after", "POTTING: mix soil"))
+        task(home, garden, "add", "sow seeds", "--after", "YOU: pot pick", "--sees", "the sown beds")
+    with when("POTTING's and SHED's chats end, and sam asks for all steps"):
+        for name, chat in (("POTTING", potting), ("SHED", shed)):
+            chats.send(name, "SessionEnd", reason="exit")
+            chat.end()
+        shown = all_steps(home)
+    with then("the view draws, and the sowing names the ended chat the held question waits on"):
+        assert section(shown, NO_DATE) == [
+            "- LOBBY asks you after an earlier step of POTTING is done. Then you see the sown beds."], shown
+        assert nothing_needs_you(shown), shown
+        plain(shown, "pot pick", "mix soil", "sow seeds")
 
 
 def test_a_long_question_shows_whole(home, chats):
