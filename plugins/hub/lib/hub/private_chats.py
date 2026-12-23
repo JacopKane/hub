@@ -714,11 +714,9 @@ REBUILDABLE_FOLDERS = frozenset(("node_modules", ".venv", "venv", "__pycache__",
 
 
 def is_rebuildable(ignored_path):
-    """Whether a path git ignores sits in, or is, a folder a build makes again. A file that only has such a name
-    is not one, so it counts as work."""
-    parts = ignored_path.rstrip("/").split("/")
-    folders = parts if ignored_path.endswith("/") else parts[:-1]
-    return any(part in REBUILDABLE_FOLDERS for part in folders)
+    """Whether a path git ignores is a wholly ignored folder whose own name is one a build makes again. A file, even
+    one inside such a folder that git tracks (build/.env), and a folder of another name count as work."""
+    return ignored_path.endswith("/") and ignored_path.rstrip("/").split("/")[-1] in REBUILDABLE_FOLDERS
 
 
 def unrebuildable_ignored(status):

@@ -424,6 +424,42 @@ def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_i
         assert_root_deleted(home, garden, planted)
 
 
+def test_an_ignored_file_inside_a_tracked_build_or_dist_folder_keeps_the_worktree_while_a_wholly_ignored_dist_folder_goes(
+        home, launch):
+    with given("a repo that ignores dist/ and build/ but tracks one file in each, committed on main"):
+        write_file(os.path.join(home.work, ".gitignore"), "dist/\nbuild/\n")
+        write_file(os.path.join(home.work, "dist", "README.md"), "the porch pages go here")
+        write_file(os.path.join(home.work, "build", "keep.txt"), "keep")
+        git_ok(home, "add", ".gitignore")
+        git_ok(home, "add", "-f", "dist/README.md", "build/keep.txt")
+        git_ok(home, "commit", "-q", "-m", "track dist and build")
+    with and_("GARDEN, started with private-chat, whose shell starts three background chats, each in its own worktree"):
+        garden, planted = start_garden(home, launch)
+        names = ("rebuilt", "certs", "envs")
+        children = [background_from_garden(home, garden, f"--worktree {name} 'paint the {name} fence'")
+                    for name in names]
+    with and_("rebuilt holds a wholly ignored web/dist folder; certs a dist/cert.p12; envs a build/.env"):
+        write_file(os.path.join(worktree_path(home, "rebuilt"), "web", "dist", "porch.js"), "rebuilt on the next build")
+        write_file(os.path.join(worktree_path(home, "certs"), "dist", "cert.p12"), "not a real cert")
+        write_file(os.path.join(worktree_path(home, "envs"), "build", ".env"), "API_KEY=not-a-real-key")
+        for name in names:
+            assert git_ok(home, "status", "--porcelain", cwd=worktree_path(home, name)).stdout == "", name
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("rebuilt's chat was stopped and removed, and rebuilt is gone with its branch, with no line"):
+        assert_stopped_then_removed_before_the_root_delete(home, children[:1])
+        assert_removed(home, "rebuilt")
+        assert_no_kept_line_for(garden, home, "rebuilt")
+    with and_("certs and envs stay unlocked with their branches and their files, and claude rm never ran for them"):
+        for name, child, kept in zip(names[1:], children[1:], ("dist/cert.p12", "build/.env")):
+            assert_kept(home, garden, name)
+            assert os.path.isfile(os.path.join(worktree_path(home, name), kept)), kept
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_worktree_whose_chat_switched_it_to_another_branch_is_kept_as_it_is_with_no_rm_and_a_line_and_so_is_the_launchers_own(
         home, launch):
     with given("GARDEN, started with private-chat, whose shell starts two background chats, each in its own worktree"):
