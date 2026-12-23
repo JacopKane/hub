@@ -846,7 +846,8 @@ def delete_at_session_end(session, reason=None):
     """The delete at the chat's own SessionEnd, with its own chat process and its Claude folder. A background chat
     has no record of its own, and its root's launcher ends it, so its SessionEnd deletes nothing and notes nothing.
     Nor does the end of a chat whose launcher ends its background chats first (leaves_end_to_launcher). When that
-    launcher is gone, the chat's own end runs the launcher's end instead (end_of_launch)."""
+    launcher is gone, the chat's own end starts the launcher's end in a process of its own and returns
+    (start_end_after_exit)."""
     from . import links, sessions
 
     own = read(session)
@@ -856,13 +857,54 @@ def delete_at_session_end(session, reason=None):
     pid, info = sessions.chat_process()
     claude_dir, process = os.path.realpath(links.claude_dir()), (pid, info["start"]) if info else None
     if is_own and reason != "clear" and is_running(own, session) and (children_of(own) or own.get("worktree")):
-        _, lines = end_of_launch(session, claude_dir, process)
-        for line in lines:
-            sessions.doctor_line(line)
-        return record_state_is_deleted(session)
+        return start_end_after_exit(session, claude_dir, process)
     return delete(session, claude_dir, process)
 
 
-def record_state_is_deleted(session):
-    record = read(session)
-    return isinstance(record, dict) and record.get("state") == DELETED
+# Code for a python3 -I -c that runs end_after_exit with the words after it: hub's lib folder, then its arguments.
+END_AFTER_EXIT = "import sys; sys.path.insert(0, sys.argv[1]); from hub import private_chats; " \
+                 "private_chats.end_after_exit(*sys.argv[2:])"
+EXIT_WAIT = 120  # seconds the end waits for the chat's process to go before it goes on
+
+
+def start_end_after_exit(session, claude_dir, process):
+    """Start end_after_exit in a process of its own session, with no tie to the hook, and return at once. Each
+    claude stop and claude rm may take longer than the SessionEnd hook's 15 s, and Claude Code kills a hook at its
+    timeout. When that process cannot start, the end runs here, as far as the hook's time allows. Returns whether it
+    started."""
+    import subprocess
+
+    from . import sessions
+
+    pid, start = process if process else (0, "")
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        subprocess.Popen([sys.executable, "-I", "-c", END_AFTER_EXIT, lib, session, claude_dir, str(pid), start],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+    except OSError:
+        for line in end_of_launch(session, claude_dir, process)[1]:
+            sessions.doctor_line(line)
+        return False
+    return True
+
+
+def end_after_exit(session, claude_dir, pid, start):
+    """The launcher's end for a chat whose launcher is gone, run after the chat's SessionEnd hook returned. It waits
+    up to EXIT_WAIT seconds for the chat's process to go, as the launcher waits for claude, then runs end_of_launch
+    and writes each line for sam to the doctor log."""
+    import time
+
+    from . import sessions
+
+    process = (int(pid), start) if pid.isdigit() and int(pid) > 0 and start else None
+    deadline = time.monotonic() + EXIT_WAIT
+    while process and not surely_gone(*process) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    try:
+        _, lines = end_of_launch(session, claude_dir, process)
+    except Exception as error:  # no hook is left to log it, so the doctor log names it
+        lines = [f"hub could not finish the end of private chat {session if is_safe_id(session) else '(no safe id)'}"
+                 f" ({type(error).__name__})."]
+    for line in lines:
+        sessions.doctor_line(line)

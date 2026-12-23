@@ -23,7 +23,7 @@ CLAUDE_JOB_DIR=<Claude folder>/jobs/<short>. With `--worktree <name>` it adds th
 <repo>/.claude/worktrees/<name> on the branch worktree-<name>, locks it with a reason that names its pid, and runs
 there. It writes jobs/<short>/state.json with no worktreePath, runs every SessionStart hook of $HUB_FAKE_PLUGIN
 with the source "startup" and prints "backgrounded · <short>". `stop` runs SessionEnd with the reason "other" for
-that chat, and `rm` deletes jobs/<short> and keeps the worktree. Each call adds one JSON line to the same path
+that chat, after $HUB_FAKE_STOP_DELAY seconds when set, and `rm` deletes jobs/<short> and keeps the worktree. Each call adds one JSON line to the same path
 plus ".bg.jsonl": {"started", "short", "args", "env", "cwd", "answers"}, {"stopped", "args", "answers"} or
 {"removed", "args"}.
 """
@@ -121,6 +121,7 @@ def start_background(arguments):
 
 
 def stop_background(short):
+    time.sleep(float(os.environ.get("HUB_FAKE_STOP_DELAY") or 0))  # a stop that takes this many seconds
     chat = next((entry for entry in reversed(background_chats()) if entry["short"] == short), None)
     answers = run_hooks("SessionEnd", chat["started"], chat["cwd"], chat["env"], reason="other") if chat else []
     background_log({"stopped": short, "args": sys.argv[1:], "answers": answers})

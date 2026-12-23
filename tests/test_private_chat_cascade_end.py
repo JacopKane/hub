@@ -476,23 +476,58 @@ def test_a_kill_9_of_only_gardens_launcher_lets_gardens_own_end_stop_and_remove_
     with given("GARDEN, started with private-chat, with a background chat in a clean worktree"):
         garden, planted = start_garden(home, launch)
         child = background_from_garden(home, garden, "--worktree porch 'sweep the porch'")
-    with when("only the launcher is killed with SIGKILL, so GARDEN's claude still runs"):
-        os.kill(garden.process.pid, signal.SIGKILL)
-        garden.process.wait(timeout=30)
-        assert process_runs(garden.pid)
-    with and_("GARDEN then ends on its own and sends its SessionEnd"):
-        garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
-        garden.process.stdin.flush()
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and process_runs(garden.pid):
-            time.sleep(0.2)
-        assert not process_runs(garden.pid)
+    with when("only the launcher is killed with SIGKILL, and GARDEN then ends on its own with its SessionEnd"):
+        end_garden_without_its_launcher(garden)
     with then("GARDEN's end stopped and removed the background chat while GARDEN's files were still there"):
+        wait_for_the_end(home, garden)
         assert_stopped_then_removed_before_the_root_delete(home, [child])
         assert_no_force_flag(home)
     with and_("its clean worktree went, and GARDEN was deleted"):
         assert_removed(home, "porch")
         assert_root_deleted(home, garden, planted)
+
+
+def test_with_the_launcher_gone_a_stop_that_takes_longer_than_the_session_end_hooks_timeout_still_ends_the_background_chat_and_deletes_garden(
+        home, launch):
+    with given("Claude Code kills a SessionEnd hook after 3 seconds, and each claude stop takes 6"):
+        home.env["HUB_FAKE_SESSION_END_TIMEOUT"] = "3"
+        home.env["HUB_FAKE_STOP_DELAY"] = "6"
+    with and_("GARDEN, started with private-chat, with a background chat in a clean worktree"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree shed 'oil the hinges'")
+    with when("only the launcher is killed with SIGKILL, and GARDEN then ends on its own with its SessionEnd"):
+        end_garden_without_its_launcher(garden)
+    with then("the end went on after the hook's time: the background chat was stopped, then removed"):
+        wait_for_the_end(home, garden)
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+    with and_("its clean worktree went, and GARDEN was deleted with nothing left on its record for the end"):
+        assert_removed(home, "shed")
+        assert_root_deleted(home, garden, planted)
+        assert not {"children", "launcher_pid", "worktree"} & set(root_record(home, garden)), root_record(home, garden)
+
+
+def end_garden_without_its_launcher(garden):
+    """Kill only the launcher with SIGKILL, so GARDEN's claude still runs, then let GARDEN end with its SessionEnd
+    and wait until its process is gone."""
+    os.kill(garden.process.pid, signal.SIGKILL)
+    garden.process.wait(timeout=30)
+    assert process_runs(garden.pid)
+    garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
+    garden.process.stdin.flush()
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and process_runs(garden.pid):
+        time.sleep(0.2)
+    assert not process_runs(garden.pid)
+
+
+def wait_for_the_end(home, garden):
+    """Wait until GARDEN's end has run to its last step, which takes the launcher's keys off the deleted record.
+    With its launcher gone, GARDEN's end runs on after its SessionEnd hook has returned."""
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and not (record_state(home, garden.session) == "deleted"
+                                               and "launcher_pid" not in root_record(home, garden)):
+        time.sleep(0.2)
 
 
 def process_runs(pid):

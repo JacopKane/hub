@@ -40,6 +40,10 @@ and runs there, as claude_listing.py does for a background chat.
 
 On SIGHUP it sends SessionEnd with the reason "other" and exits 129, as Claude Code did when its tab closed.
 When stdin closes it exits 0 and sends nothing.
+
+With $HUB_FAKE_SESSION_END_TIMEOUT set to a number of seconds, a SessionEnd hook that runs longer is killed with
+its whole process group at that point, as Claude Code ends a hook at its timeout. Its answer then has the code
+"timeout".
 """
 import json
 import os
@@ -149,12 +153,23 @@ def send(event, tool_name=None, **fields):
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin, CLAUDE_PROJECT_DIR=cwd,
                CLAUDE_CODE_CHILD_NOTES_DIR=os.path.join(temp_root, project, session, "started"))
     data = json.dumps(hook_input(event, **({"tool_name": tool_name} if tool_name else {}), **fields))
+    limit = os.environ.get("HUB_FAKE_SESSION_END_TIMEOUT") if event == "SessionEnd" else None
     started = [(command, subprocess.Popen(["sh", "-c", command], cwd=cwd, env=env, stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                          start_new_session=limit is not None))
                for command in hook_commands(event, tool_name)]
     answers = []
     for command, process in started:
-        out, err = process.communicate(data, timeout=60)
+        if limit is not None:
+            try:
+                out, err = process.communicate(data, timeout=float(limit))
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+                answers.append({"command": command, "code": "timeout", "answer": {}, "stderr": ""})
+                continue
+        else:
+            out, err = process.communicate(data, timeout=60)
         try:
             parsed = json.loads(out) if out.strip() else {}
         except ValueError:
