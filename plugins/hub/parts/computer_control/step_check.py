@@ -1,4 +1,11 @@
-"""Checks each call of the computer tools against the user's standing rules, before it reaches cua-driver.
+"""Checks each call of the computer tools against the blocks the user turned on, before it reaches cua-driver.
+
+Every block starts off. Each rule below runs only while its block is on
+(computer_control.blocks.<name>), and a refusal names the block after its
+reason. The user's own word list blocks rows and menu items that say one of
+its words, the way the built-in words below do. The check that the tool is a
+tested one and that its arguments are an object always runs, since the server
+cannot read a call of another shape.
 
 It remembers the rows of the last read of each window: role, title,
 description, id, help and placeholder, and the subrole the read's elements give
@@ -43,8 +50,11 @@ title that differs only in letter case. A click by position cannot be checked
 against words. The bounded daemon already refuses windows of other apps, such
 as a permission prompt.
 """
+import os
 import re
 import unicodedata
+
+HERE = os.path.dirname(os.path.realpath(__file__))
 
 ROW = re.compile(r"^\s*- \[(\d+)\] (AX\w+)(.*)$")
 TITLE = re.compile(r'^ "((?:[^"\\]|\\.)*)"')
@@ -53,21 +63,21 @@ ID = re.compile(r"(?:\[|\s)id=(.+?)(?= help=| placeholder=| enabled=| actions=| 
 HELP = re.compile(r'help="((?:[^"\\]|\\.)*)"')
 PLACEHOLDER = re.compile(r'placeholder="((?:[^"\\]|\\.)*)"')
 TOKEN = re.compile(r"^(s[0-9a-f]{8}):(\d+)$")
-# Each rule's English words, then its German words.
+# Each rule's block, its English words, then its German words.
 RULES = {
-    "permission": ("a permission or trust button", (
+    "permission_buttons": ("a permission or trust button", (
         "allow", "always allow", "trust", "open anyway", "approve",
         "erlauben", "immer erlauben", "zulassen", "vertrauen", "trotzdem öffnen", "genehmigen")),
-    "payment": ("a payment button", (
+    "payment_buttons": ("a payment button", (
         "pay", "buy", "order", "checkout", "check out", "subscribe", "transfer",
         "bezahlen", "kaufen", "bestellen", "zur kasse", "abonnieren", "überweisen")),
-    "public": ("a button that sends or posts", (
+    "send_buttons": ("a button that sends or posts", (
         "send", "post", "publish", "share",
         "senden", "absenden", "posten", "veröffentlichen", "teilen")),
-    "settings": ("a way into System Settings", (
+    "settings_ways": ("a way into System Settings", (
         "services", "system settings", "system preferences",
         "dienste", "systemeinstellungen")),
-    "session": ("a way to restart, shut down, log out, lock or sleep the Mac", (
+    "mac_session": ("a way to restart, shut down, log out, lock or sleep the Mac", (
         "restart", "shut down", "log out", "lock screen", "sleep",
         "neustart", "neu starten", "ausschalten", "abmelden", "bildschirm sperren", "ruhezustand")),
 }
@@ -196,13 +206,49 @@ def is_secret(row):
                    for index in (0, 1)))
 
 
-def broken_rule(texts):
-    """(what, word) for the first rule a text breaks in either word pass, or None."""
+STEP_BLOCKS = frozenset({*RULES, "password_fields", "shortcuts", "web_links"})
+# The blocks whose rules need the rows of a read this server saw.
+ROW_BLOCKS = frozenset({*RULES, "password_fields"})
+
+
+def block_lines():
+    """The refusal line of each block, from text/block_refused.md, by its name."""
+    with open(os.path.join(HERE, "text", "block_refused.md"), encoding="utf-8") as handle:
+        return dict(line.rstrip("\n").split("=", 1) for line in handle if "=" in line)
+
+
+def blocked(reason, line, word=""):
+    """A refusal with today's reason first, when it has one, and then the line that names the block."""
+    named = block_lines()[line].format(word=word)
+    return f"{reason} {named}" if reason else named
+
+
+def usable_words(words):
+    """The user's words that have letters or digits. A blank word, or one of only punctuation, blocks nothing, since
+    it would match any double space in the joined text."""
+    return tuple(word for word in words if isinstance(word, str) and word_passes(word)[0])
+
+
+def rules_on(blocks, words):
+    """(block, what, words) for each word rule that is on, the user's own words last with no what."""
+    built_in = tuple((block, what, listed) for block, (what, listed) in RULES.items() if block in blocks)
+    return built_in + ((("words", None, words),) if words else ())
+
+
+def broken_rule(texts, rules):
+    """(block, what, word) for the first rule that is on and that a text breaks in either word pass, or None."""
     passes = [word_passes(text) for text in texts]
-    return next(((what, word) for index in (0, 1)
-                 for words in [" " + " ".join(found[index] for found in passes) + " "]
-                 for what, listed in RULES.values() for word in listed
-                 if f" {word_passes(word)[0]} " in words), None)
+    return next(((block, what, word) for index in (0, 1)
+                 for joined in [" " + " ".join(found[index] for found in passes) + " "]
+                 for block, what, listed in rules for word in listed
+                 if f" {word_passes(word)[0]} " in joined), None)
+
+
+def word_refusal(prefix, broken):
+    """The refusal for a row or menu item that says a blocked word."""
+    block, what, word = broken
+    shown = word.title()
+    return blocked(f"{prefix} {what} ({shown})." if what else "", block, shown)
 
 
 def remember(windows, result):
@@ -393,65 +439,88 @@ def fields_refusal(prefix, schema, fields):
                 None)
 
 
-def refusal(windows, name, arguments, schemas, marked=frozenset()):
+def refusal(windows, name, arguments, schemas, marked=frozenset(), blocks=frozenset(), words=()):
     """Why a call is refused, as one sentence, or None when it may go to the driver.
 
-    schemas maps each computer tool to the input schema hub tested. The shape
-    check runs first and fails closed. marked holds the (pid, window_id) of
-    windows that showed a password field in a read of an earlier daemon, whose
-    rows are gone."""
+    schemas maps each computer tool to the input schema hub tested. blocks
+    holds the names of the blocks the user turned on, and words the user's own
+    words. The shape check runs while any step block is on or the word list
+    has a word, and fails closed. marked holds the (pid, window_id) of windows
+    that showed a password field in a read of an earlier daemon, whose rows
+    are gone."""
     if not isinstance(name, str) or name not in schemas:
         return f"{name} is not one of the computer tools."
     if not isinstance(arguments, dict):
         return f"The arguments of {name} must be an object, as each tool's schema says."
-    shape = fields_refusal("", schemas[name], arguments) if schemas[name].get("properties") else (
-        f"hub has no tested schema for the arguments of {name}.")
-    if shape:
-        return f"{shape} The driver would rewrite another shape before it acts, past hub's checks."
-    if name == "check_permissions" and arguments.get("prompt"):
-        return "A chat may not raise the system's permission prompts."
-    if name == "launch_app":
+    blocks, words = frozenset(blocks), usable_words(words)
+    rules = rules_on(blocks, words)
+    if blocks & STEP_BLOCKS or words:
+        shape = fields_refusal("", schemas[name], arguments) if schemas[name].get("properties") else (
+            f"hub has no tested schema for the arguments of {name}.")
+        if shape:
+            return f"{shape} The driver would rewrite another shape before it acts, past hub's checks."
+    if "permission_buttons" in blocks and name == "check_permissions" and arguments.get("prompt"):
+        return blocked("", "permission_prompts")
+    if "web_links" in blocks and name == "launch_app":
         links = [link for link in arguments.get("urls") or [] if not FILE_LINK.match(str(link))]
         if links:
-            return f"launch_app opens only files, and {links[0]} is another kind of link."
+            return blocked(f"launch_app opens only files, and {links[0]} is another kind of link.", "web_links")
     if name == "invoke_menu":
         path = arguments.get("path") or []
-        broken = broken_rule(path)
+        broken = broken_rule(path, rules) if rules else None  # with no rule on, a path of any shape goes on
         if broken:
-            return f"The menu item is {broken[0]} ({broken[1].title()})."
-        if path and is_apple(path[0]):
-            return "Every item of the Apple menu is refused, since it can restart, shut down, log out or lock the Mac."
-    if name in KEYS and comparable(arguments.get("delivery_mode")) == "foreground":
+            return word_refusal("The menu item is", broken)
+        if "mac_session" in blocks and path and is_apple(path[0]):
+            return blocked("Every item of the Apple menu is refused, since it can restart, shut down, log out or lock "
+                           "the Mac.", "apple_menu")
+    key_reason = key_refusal(name, arguments) if "shortcuts" in blocks and name in KEYS else None
+    if key_reason:
+        return blocked(key_reason, "shortcuts")
+    if ("password_fields" in blocks and name in TYPES and "target" in arguments
+            and window_target(arguments["target"]) is None):
+        return blocked("A typing or key step may target only one window, named by its pid and window_id.",
+                       "password_fields")
+    token = arguments.get("element_token")
+    if token:
+        return row_refusal(windows, name, token, blocks, rules)
+    if name in TYPES and "password_fields" in blocks:
+        reason = rowless_refusal(windows, name, arguments, marked)
+        return blocked(reason, "password_fields") if reason else None
+    return None
+
+
+def key_refusal(name, arguments):
+    """Why a key step could run a menu shortcut or reach the whole Mac, or None."""
+    if comparable(arguments.get("delivery_mode")) == "foreground":
         return ("A key press in the foreground goes to the whole Mac, where a key combination can lock the screen or "
                 "log out. Use the background mode.")
-    modifiers = modifier_refusal(name, arguments) if name in KEYS else None
+    modifiers = modifier_refusal(name, arguments)
     if modifiers:
         return modifiers
-    shortcut = menu_shortcut(name, arguments) if name in KEYS else None
+    shortcut = menu_shortcut(name, arguments)
     if shortcut and shortcut not in ALLOWED_SHORTCUTS:
         return ("In the background, command with one character runs the menu item with that shortcut, past hub's "
                 "menu word rules. Use invoke_menu with the item's path to run a menu item. Only command and A, C, V, "
                 "X, Z or S, and shift, command and Z go through as keys.")
-    if name in TYPES and "target" in arguments and window_target(arguments["target"]) is None:
-        return "A typing or key step may target only one window, named by its pid and window_id."
-    token = arguments.get("element_token")
-    if token:
-        return row_refusal(windows, name, token)
-    if name in TYPES:
-        place = window_target(arguments["target"]) if "target" in arguments else arguments
-        if place.get("window_id") is None:
-            return ("A typing or key step without a target row must name its window by window_id, since the driver "
-                    "sends it to whichever window of the app is in front.")
-        window = window_of(windows, place)
-        if (window and window["secret"]) or any(names_window(key, place) for key in marked):
-            return ("A read of this window showed a password field, so typing or a key press without a target row "
-                    "is refused.")
-        if window is None:
-            return UNREAD_WINDOW
-        if window["fields_unknown"]:
-            return UNKNOWN_FIELDS.format(what="this window's rows")
-        if name in ("type_text", "set_value") or types_a_character(name, arguments):
-            return TYPING_NEEDS_ROW
+    return None
+
+
+def rowless_refusal(windows, name, arguments, marked):
+    """Why a typing or key step without a target row may reach a password field, or None."""
+    place = window_target(arguments["target"]) if "target" in arguments else arguments
+    if place.get("window_id") is None:
+        return ("A typing or key step without a target row must name its window by window_id, since the driver "
+                "sends it to whichever window of the app is in front.")
+    window = window_of(windows, place)
+    if (window and window["secret"]) or any(names_window(key, place) for key in marked):
+        return ("A read of this window showed a password field, so typing or a key press without a target row "
+                "is refused.")
+    if window is None:
+        return UNREAD_WINDOW
+    if window["fields_unknown"]:
+        return UNKNOWN_FIELDS.format(what="this window's rows")
+    if name in ("type_text", "set_value") or types_a_character(name, arguments):
+        return TYPING_NEEDS_ROW
     return None
 
 
@@ -463,19 +532,22 @@ UNKNOWN_FIELDS = ("The last read did not list the elements of {what}, so hub can
                   "another field. Read the window again with tree_format \"both\".")
 
 
-def row_refusal(windows, name, token):
+def row_refusal(windows, name, token, blocks, rules):
     found = TOKEN.match(str(token))
     window = windows.get(found.group(1)) if found else None
     row = window["rows"].get(int(found.group(2))) if window else None
     if row is None:
-        return "That row comes from no window read this server saw. Read the window with get_window_state first."
-    if name in TYPES and is_secret(row):
-        return "The row is a password field."
-    if name in TYPES and not row.get("element_read"):
-        return UNKNOWN_FIELDS.format(what="this row")
-    if row.get("apple_menu"):
-        return "The row is the Apple menu or one of its items, which can restart, shut down, log out or lock the Mac."
+        needs_rows = blocks & ROW_BLOCKS or any(block == "words" for block, _, _ in rules)
+        return ("That row comes from no window read this server saw. Read the window with get_window_state first."
+                if needs_rows else None)
+    if "password_fields" in blocks and name in TYPES and is_secret(row):
+        return blocked("The row is a password field.", "password_fields")
+    if "password_fields" in blocks and name in TYPES and not row.get("element_read"):
+        return blocked(UNKNOWN_FIELDS.format(what="this row"), "password_fields")
+    if "mac_session" in blocks and row.get("apple_menu"):
+        return blocked("The row is the Apple menu or one of its items, which can restart, shut down, log out or lock "
+                       "the Mac.", "apple_menu")
     if name not in WORD_CHECKED:
         return None
-    broken = broken_rule((row["title"], row["description"], row["id"], row["help"]))
-    return f"The row is {broken[0]} ({broken[1].title()})." if broken else None
+    broken = broken_rule((row["title"], row["description"], row["id"], row["help"]), rules)
+    return word_refusal("The row is", broken) if broken else None

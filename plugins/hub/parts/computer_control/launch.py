@@ -19,6 +19,12 @@ that is broken, does not match its fingerprint or names an app on the never list
 server still answers, so Claude Code reports no failed server. The last two
 cases tell the chat why in the server's instructions.
 
+Every step check is a block the user turns on, and all start off. The server
+reads the blocks at each call, so a block turned on or off reaches a running
+chat at its next call. When that read fails, it keeps the last good one. The
+force-quit block sets the manifest's terminate rule, so a change to it starts
+the daemon again. On macOS older than 15 the shortcut block refuses key steps.
+
 The user's own list is computer-apps.json in hub's state folder, with the
 sha256 fingerprint of its apps, which the launcher checks. Without that file
 the list is default-list.yaml.
@@ -67,8 +73,15 @@ CALL_WAIT = 120  # seconds for one call
 EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
-NOT_AROUND = ("hub's checks refuse this on purpose. Do not try it another way, such as with Bash, "
-              "osascript, another app or a click by position. Tell the user what was refused and why.")
+BLOCKS = "computer_control.blocks."
+
+
+def read_text(name):
+    with open(os.path.join(HERE, "text", name), encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+NOT_AROUND = read_text("not_around.md")
 
 
 def read_json(name):
@@ -145,15 +158,30 @@ def never_named(never, arguments):
     return never.get(bundle) or by_name.get(shown.lower())
 
 
-def part_runs():
+def part_flags():
+    """hub's resolved flags for Claude Code. Raises when hub cannot read them."""
+    from hub import resolve, uninstall
+    return {} if uninstall.is_out() else resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+
+
+def part_runs(flags):
+    return bool(flags.get(PART, {}).get("runs"))
+
+
+def blocks_in(flags):
+    """(the names of the blocks that are on, the user's words) from hub's resolved flags."""
+    names = frozenset(flag_id[len(BLOCKS):] for flag_id, record in flags.items()
+                      if flag_id.startswith(BLOCKS) and flag_id != BLOCKS + "words" and record.get("runs"))
+    words = (flags.get(BLOCKS + "words") or {}).get("value")
+    return names, tuple(words) if isinstance(words, list) and flags[BLOCKS + "words"].get("runs") else ()
+
+
+def read_flags():
+    """hub's resolved flags, or None when hub cannot read them, as with a settings file that does not parse."""
     try:
-        from hub import resolve, uninstall
-        if uninstall.is_out():
-            return False
-        flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
-        return bool(flags.get(PART, {}).get("runs"))
+        return part_flags()
     except Exception:  # a broken hub gives no tools, never a failed server
-        return False
+        return None
 
 
 def driver_path():
@@ -182,9 +210,9 @@ def macos_major(version):
     return int(head) if head.isascii() and head.isdigit() else 0
 
 
-def readiness():
+def readiness(flags):
     """(driver, apps, never list, why not). why not is None when the user has nothing to fix, as on Linux."""
-    if (os.environ.get("HUB_TEST_SYSTEM") or platform.system()) != "Darwin" or not part_runs():
+    if (os.environ.get("HUB_TEST_SYSTEM") or platform.system()) != "Darwin" or not part_runs(flags or {}):
         return None, None, None, None
     driver = driver_path()
     if driver is None:
@@ -194,12 +222,6 @@ def readiness():
     if version != tested:
         return None, None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
                                   f"{tested}. The computer tools stay off until they match.")
-    macos = os.environ.get("HUB_TEST_MACOS_VERSION") or platform.mac_ver()[0]
-    if macos_major(macos) < OLDEST_MACOS:
-        found = f"This Mac runs macOS {macos}" if macos else "hub could not read this Mac's macOS version"
-        return None, None, None, (f"{found}, and the computer tools need macOS {OLDEST_MACOS} or later. On older "
-                                  "versions the driver's keys to a background app can reach its menu shortcuts, so "
-                                  "the tools stay off.")
     apps, never, why = app_list(state_folder())
     return (driver, apps, never, None) if apps else (None, None, None, why or "The app list is empty.")
 
@@ -209,9 +231,20 @@ def state_folder():
     return files.state_dir()
 
 
-def manifest_text(apps):
+def old_macos_refusal():
+    """Why key steps are refused on this Mac while the shortcut block is on, or None on macOS 15 or later."""
+    macos = os.environ.get("HUB_TEST_MACOS_VERSION") or platform.mac_ver()[0]
+    if macos_major(macos) >= OLDEST_MACOS:
+        return None
+    found = f"This Mac runs macOS {macos}" if macos else "hub could not read this Mac's macOS version"
+    return (f"{found}. Before macOS {OLDEST_MACOS} the driver's keys to a background app can reach its menu "
+            "shortcuts.")
+
+
+def manifest_text(apps, terminate="any"):
+    """The manifest for the daemon. terminate is driver_launched while the force-quit block is on, else any."""
     entries = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
-                      "      terminate: driver_launched\n" for app in apps)
+                      f"      terminate: {terminate}\n" for app in apps)
     tools = "".join(f"    - {tool['name']}\n" for tool in read_json("tested-driver.json")["tools"])
     return (f"version: {MANIFEST_VERSION}\nexpires_after: 1h\nidle_timeout: 20m\n\nallow:\n  tools:\n{tools}\n"
             f"resources:\n  apps:\n{entries}\n  desktop:\n    display: false\n")
@@ -240,8 +273,8 @@ def status_problem(text, expected_fingerprint):
 class Daemon:
     """One bounded daemon and the MCP connection to it."""
 
-    def __init__(self, driver, apps):
-        self.driver, self.apps = driver, apps
+    def __init__(self, driver, apps, terminate="any"):
+        self.driver, self.apps, self.terminate = driver, apps, terminate
         self.folder = self.process = self.proxy = None
         self.lines = queue.Queue()
         self.next_id = 0
@@ -262,7 +295,7 @@ class Daemon:
     def start_and_check(self):
         self.folder = tempfile.mkdtemp(prefix="hub-computer-")
         manifest = os.path.join(self.folder, "apps.yaml")
-        data = manifest_text(self.apps).encode("utf-8")
+        data = manifest_text(self.apps, self.terminate).encode("utf-8")
         with open(manifest, "wb") as handle:
             handle.write(data)
         self.socket = os.path.join(self.folder, "driver.sock")
@@ -422,24 +455,31 @@ def refused_by_driver(result):
     return result
 
 
+def force_quit_refused(result):
+    """The driver's refusal of kill_app on an app it did not launch, with the line that names the force-quit block.
+    Any other answer, such as a pid that has already ended, passes on as the driver's own."""
+    if not (result.get("isError") and (result.get("structuredContent") or {}).get("status") == "refused"):
+        return result
+    line = step_check.blocked("", "force_quit")
+    return dict(result, content=[*(result.get("content") or []), {"type": "text", "text": line}])
+
+
 class Server:
     def __init__(self):
-        self.driver, self.apps, self.never, self.why_not = readiness()
+        flags = read_flags()
+        self.blocks, self.words = blocks_in(flags or {})
+        self.driver, self.apps, self.never, self.why_not = readiness(flags)
         self.tools = read_json("tested-driver.json")["tools"] if self.driver else []
         self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
         self.daemon = None
+        self.terminate = None
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
         self.last_expiry = None
 
     def instructions(self):
         if self.driver:
-            names = ", ".join(app["name"] for app in self.apps)
-            return (f"The computer tools work only in these apps: {names}. Start an app with launch_app, pass "
-                    "its pid to list_windows and get_window_state, then act on the rows by element_token. A call "
-                    "without a pid reads the whole screen and is refused. A refused step failed one of hub's "
-                    "checks. Tell the user, and do not try it another way, such as with Bash, osascript or "
-                    "another app.")
+            return read_text("instructions.md").format(apps=", ".join(app["name"] for app in self.apps))
         return f"The computer tools are off. {self.why_not}" if self.why_not else None
 
     def answer(self, message):
@@ -459,7 +499,13 @@ class Server:
     def call(self, name, arguments):
         if not self.driver:
             return refused("The computer tools are off. " + (self.why_not or ""))
-        reason = step_check.refusal(self.windows, name, arguments, self.schemas, self.secret_windows)
+        flags = read_flags()
+        if flags is not None:  # a failed read keeps the last good one
+            self.blocks, self.words = blocks_in(flags)
+        reason = step_check.refusal(self.windows, name, arguments, self.schemas, self.secret_windows,
+                                    self.blocks, self.words)
+        if not reason and "shortcuts" in self.blocks and name in step_check.KEYS and old_macos_refusal():
+            reason = step_check.blocked(old_macos_refusal(), "shortcuts")
         if reason:
             return refused(reason)
         barred = never_named(self.never, arguments) if name == "launch_app" else None
@@ -471,6 +517,8 @@ class Server:
         if name == "get_window_state":
             self.windows = step_check.remember(self.windows, result)
             self.secret_windows |= step_check.secret_windows(self.windows)
+        if name == "kill_app" and self.terminate == "driver_launched":
+            result = force_quit_refused(result)
         return refused_by_driver(result)
 
     def relay(self, name, arguments):
@@ -497,12 +545,13 @@ class Server:
         if not apps:
             self.stop()
             return why or "The app list is empty."
-        if self.daemon is not None and apps == self.apps:
+        terminate = "driver_launched" if "force_quit" in self.blocks else "any"
+        if self.daemon is not None and manifest_text(apps, terminate) == manifest_text(self.apps, self.terminate):
             return None
         self.stop()
-        self.apps = apps
+        self.apps, self.terminate = apps, terminate
         # Held before it starts, so a stop at exit reaches a daemon that a SIGTERM caught half started.
-        self.daemon = Daemon(self.driver, self.apps)
+        self.daemon = Daemon(self.driver, self.apps, self.terminate)
         why = self.daemon.start()
         if why is None:
             self.windows = {}

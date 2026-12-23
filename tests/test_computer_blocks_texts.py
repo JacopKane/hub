@@ -4,11 +4,9 @@ Every step refusal the computer tools add today will start off and stay in the c
 plain words, such as "block send buttons". A later PR wires each block to a switch. This scenario pins the words
 first, so they can be reviewed before the logic: the refusal line of each block, the general line that follows every
 refusal, the server's instruction line, the refusal of cua-driver in a shell, the lines for an app added or a list
-reset without the user's words, and the refusal of an undo that would give an app back. No code reads these files
-yet, so every live text stays true until the logic lands. The logic PR replaces the last check here with its own
-scenarios, which read these files in real refusals.
+reset without the user's words, and the refusal of an undo that would give an app back. The scenarios in
+test_computer_blocks.py read these files in real refusals.
 """
-import glob
 import os
 import re
 
@@ -132,16 +130,3 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
         assert "Act on its rows by `element_token`." in skill
         assert "A click by a position on the screen is not checked against the user's rules." in skill
         assert "never by a position on the screen" not in skill
-
-    with then("no code reads the new files yet, so every live refusal text stays true until the logic lands"):
-        # hub's text readers add ".md" themselves, as text("not_around") would, so the search is for the bare names.
-        # Many parts use "instructions" as a switch id, so that name is searched only in the computer part's code.
-        names = [name[:-len(".md")] for name in every if name != "instructions.md"]
-        code = [path for pattern in ("**/*.py", "**/*.json", "**/*.ts", "**/*.tsx", "**/*.sh")
-                for path in glob.glob(os.path.join(PLUGIN, pattern), recursive=True)]
-        for path in code:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                found = handle.read()
-            assert not [name for name in names if re.search(rf"\b{name}\b", found)], path
-            if path.startswith(PART + os.sep):
-                assert not re.search(r"[\"']instructions(?:\.md)?[\"']", found), path

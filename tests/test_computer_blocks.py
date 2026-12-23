@@ -84,6 +84,7 @@ def test_with_no_block_on_every_step_hub_refused_before_reaches_the_driver_in_ge
                                         "clientInfo": {"name": "claude-code", "version": "2.1.0"}})
         assert BLOCKS not in said["result"]["instructions"]
         assert "launch_app" in said["result"]["instructions"] and "pid" in said["result"]["instructions"]
+        assert "A block being off is not a permission." in said["result"]["instructions"]
         fresh.end()
     with when("the chat calls a tool with a list for its arguments, or a tool hub has not tested"):
         as_list = launcher.ask("tools/call", {"name": "click", "arguments": [SEND_ROW]})["result"]
@@ -128,6 +129,7 @@ def test_a_block_turned_on_refuses_at_the_next_call_survives_a_project_file_and_
         assert len(serves) == 2 and "terminate: driver_launched" in serves[1]["manifest"]
         assert names_called(home)[-1] == "kill_app"
         assert_refused(killed, FORCE_QUIT)
+        went_through(launcher.call("get_window_state", **TEXTEDIT))  # a new daemon's rows start from a new read
     with when("the user's settings file stops parsing mid-chat"):
         with open(home.user_file) as handle:
             good = handle.read()
@@ -184,8 +186,8 @@ def test_the_users_own_words_block_rows_and_menu_items_in_any_case_and_a_cleared
                    launcher.call("set_value", element_token=ALWAYS_ALLOW, value="1", **TEXTEDIT)]
     with then("everything goes through, and show prints the words row as none and runs"):
         went_through(*cleared)
-        row = next(line for line in home.step("show").stdout.splitlines() if "words" in line and "blocks" in line)
-        assert "none" in row and "runs" in row, row
+        row = next(line for line in home.step("show").stdout.splitlines() if line.strip().startswith("blocks.words"))
+        assert row.split() == ["blocks.words", "none", "runs,", "set", "by", "user", "(user)"], row
     with when("the list holds only blank words or punctuation, and a menu path is a number"):
         home.step("set", WORDS, " ", "...")
         number = launcher.call("invoke_menu", path=7, **TEXTEDIT)
