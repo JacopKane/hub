@@ -25,7 +25,10 @@ Then it reads one JSON command per line on stdin and prints one {"fake": ...} li
   tool_response.persistedOutputPath, unless "path_in_response" is false. An mcp__ tool's answer is the error text
   whose first line names the file and ends in a full stop, and a test gives mcp_server as the lab saw it, such as
   {"name": "big", "source": "user"}. "report_path" names the output by that path, as given, and saves it
-  at the path's normal form. The reply holds the file's path and the tool's answer.
+  at the path's normal form. The reply holds the file's path and the tool's answer. A Bash call with "run": true
+  runs its command with sh in the chat's env and folder, and answers with its stdout and stderr. The command is the
+  one in PreToolUse's updatedInput when a hook gave one, else the original, and PostToolUse gets that input too.
+  So a `claude --bg` inside it reaches claude_listing.py and runs its own hooks.
 - {"clear": true} does what /clear does: SessionEnd with the reason "clear", then a new chat under a new id in the
   same process, with the files of a new chat and SessionStart with the source "clear". It prints
   {"fake": "cleared", "id", "answers"}.
@@ -183,6 +186,10 @@ def run_tool(name, tool_input, options):
         write_file(os.path.join(claude, "file-history", session, f"{uuid.uuid4().hex[:16]}@v1"),
                    tool_input.get("content", ""))
         return {"type": kind, "filePath": path, "content": tool_input.get("content", ""), "structuredPatch": []}, None
+    if name == "Bash" and options.get("run"):
+        done = subprocess.run(["sh", "-c", tool_input["command"]], cwd=cwd, env=os.environ, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120)
+        return {"stdout": done.stdout, "stderr": done.stderr, "interrupted": False, "isImage": False}, None
     response = options.get("response", {"stdout": "done", "stderr": "", "interrupted": False, "isImage": False})
     if not options.get("large"):
         return response, None
@@ -195,14 +202,26 @@ def run_tool(name, tool_input, options):
     return response, saved
 
 
+def updated_input(answers):
+    """The updatedInput a PreToolUse hook gave, or None."""
+    for answer in answers:
+        output = answer["answer"].get("hookSpecificOutput") if isinstance(answer["answer"], dict) else None
+        if isinstance(output, dict) and "updatedInput" in output:
+            return output["updatedInput"]
+    return None
+
+
 def tool_call(command):
     global calls
     calls += 1
     name, tool_input = command["tool"], command.get("input", {})
-    known = {"tool", "input", "response", "large", "path_in_response", "report_path"}
+    known = {"tool", "input", "response", "large", "path_in_response", "report_path", "run"}
     extra = {key: value for key, value in command.items() if key not in known}
     shared = dict(tool_input=tool_input, tool_use_id=f"toolu_fake{calls:018d}", **extra)
     before = send("PreToolUse", name, **shared)
+    if command.get("run"):
+        tool_input = updated_input(before) or tool_input
+        shared["tool_input"] = tool_input
     response, saved = run_tool(name, tool_input, command)
     after = send("PostToolUse", name, tool_response=response, **shared)
     reply("tool", path=saved, response=response, answers=before + after)

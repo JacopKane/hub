@@ -1095,3 +1095,44 @@ def test_clear_in_a_private_chat_deletes_garden_shows_the_clear_line_and_keeps_t
         assert core_text("private_chat_cleared.md") not in json.dumps(
             hook_in_shell(home, chats, chats.start(SHED, title="SHED", live=True, commands=True), SHED,
                           "SessionStart", source="clear"))
+
+
+def background_log(home):
+    with open(home.env["HUB_FAKE_LISTING"] + ".bg.jsonl") as handle:
+        return [json.loads(line) for line in handle]
+
+
+def test_the_fake_claude_starts_stops_and_removes_a_background_chat_in_a_worktree_from_a_chats_shell(home, launch):
+    with given("hub and the fake claude with background chats on in sam's HOME"):
+        with_fake_claude(home)
+        home.env["HUB_FAKE_BG"] = "1"
+        garden = launch()
+    with when("GARDEN's shell runs claude --bg with a worktree and two --settings, the last one with an env"):
+        settings = shlex.quote(json.dumps({"env": {"SHED_COLOUR": "green"}}))
+        started = garden.tool("Bash", {"command": f"claude --bg --worktree shed --settings '{{}}' "
+                                                  f"--settings {settings} 'tidy the shed'"}, run=True)
+        chat = background_log(home)[-1]
+        short = chat["short"]
+    with then("it printed the short id of a new chat with its own id"):
+        assert started["response"]["stdout"] == f"backgrounded · {short}\n", started["response"]
+        assert chat["started"].startswith(short) and chat["started"] != garden.session
+    with and_("its env has neither private variable, has the last settings' env and names its job folder"):
+        assert VARIABLE not in chat["env"] and SKIP_HISTORY not in chat["env"]
+        assert chat["env"]["SHED_COLOUR"] == "green"
+        job = os.path.join(os.path.realpath(claude_folder(home)), "jobs", short)
+        assert chat["env"]["CLAUDE_JOB_DIR"] == job
+    with and_("it runs in a locked worktree, its state.json has no worktreePath, and its SessionStart ran"):
+        worktree = os.path.realpath(os.path.join(home.work, ".claude", "worktrees", "shed"))
+        assert chat["cwd"] == worktree
+        assert "locked" in home.git("worktree", "list", "--porcelain").stdout
+        with open(os.path.join(job, "state.json")) as handle:
+            assert "worktreePath" not in json.load(handle)
+        assert chat["answers"] and all(answer["code"] == 0 for answer in chat["answers"]), chat["answers"]
+    with when("GARDEN's shell stops and removes it"):
+        garden.tool("Bash", {"command": f"claude stop {short} && claude rm {short}"}, run=True)
+    with then("stop ran its SessionEnd, rm took the job folder, and the worktree stays"):
+        stopped, removed = background_log(home)[-2:]
+        assert stopped["args"] == ["stop", short] and stopped["answers"]
+        assert removed["args"] == ["rm", short]
+        assert not os.path.exists(job) and os.path.isdir(worktree)
+    garden.end()

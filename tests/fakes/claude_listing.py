@@ -14,11 +14,134 @@ starts a copy with a new session id and prints the copy's short id. Every other
 call goes to the recorded replay beside this file (claude-replay), so a test
 still never reaches a real sign-in or a live chat. A call with --session-id goes to the fake chat that
 $HUB_FAKE_CHAT names (claude_chat.py), when a test sets it, under the same pid.
+
+With HUB_FAKE_BG=1 a `--bg` or `--background` launch without --resume starts a background chat as the lab saw
+Claude Code do it, and `stop <short>` and `rm <short>` act on one. The chat gets a new id, its short id is the
+first 8 characters, and nothing stays running. Its env is this process's env without CLAUDE_HUB_PRIVATE_CHAT and
+CLAUDE_CODE_SKIP_PROMPT_HISTORY, plus the "env" of the last --settings (inline JSON or a file's path), plus
+CLAUDE_JOB_DIR=<Claude folder>/jobs/<short>. With `--worktree <name>` it adds the worktree
+<repo>/.claude/worktrees/<name> on the branch worktree-<name>, locks it with a reason that names its pid, and runs
+there. It writes jobs/<short>/state.json with no worktreePath, runs every SessionStart hook of $HUB_FAKE_PLUGIN
+with the source "startup" and prints "backgrounded · <short>". `stop` runs SessionEnd with the reason "other" for
+that chat, and `rm` deletes jobs/<short> and keeps the worktree. Each call adds one JSON line to the same path
+plus ".bg.jsonl": {"started", "short", "args", "env", "cwd", "answers"}, {"stopped", "args", "answers"} or
+{"removed", "args"}.
 """
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import time
+import uuid
+
+PRIVATE_VARIABLES = ("CLAUDE_HUB_PRIVATE_CHAT", "CLAUDE_CODE_SKIP_PROMPT_HISTORY")
+
+
+def claude_folder():
+    return os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude"))
+
+
+def background_log(entry):
+    with open(os.environ["HUB_FAKE_LISTING"] + ".bg.jsonl", "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def background_chats():
+    try:
+        with open(os.environ["HUB_FAKE_LISTING"] + ".bg.jsonl") as handle:
+            return [json.loads(line) for line in handle if '"started"' in line]
+    except FileNotFoundError:
+        return []
+
+
+def settings_env(arguments):
+    """The "env" of the last --settings, which is inline JSON or a file's path. Only the last one counts."""
+    last = None
+    for place, word in enumerate(arguments):
+        if word == "--settings" and place + 1 < len(arguments):
+            last = arguments[place + 1]
+        elif word.startswith("--settings="):
+            last = word.split("=", 1)[1]
+    if last is None:
+        return {}
+    if not last.lstrip().startswith("{"):
+        with open(last) as handle:
+            last = handle.read()
+    return {key: str(value) for key, value in json.loads(last).get("env", {}).items()}
+
+
+def run_hooks(event, session, cwd, env, **fields):
+    """Run every hook of the event in the plugin's hooks.json, one after the other, and return what each printed."""
+    plugin = os.environ["HUB_FAKE_PLUGIN"]
+    with open(os.path.join(plugin, "hooks", "hooks.json")) as handle:
+        groups = json.load(handle)["hooks"].get(event, [])
+    transcript = os.path.join(claude_folder(), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), session + ".jsonl")
+    data = json.dumps({"session_id": session, "transcript_path": transcript, "cwd": cwd,
+                       "permission_mode": "default", "hook_event_name": event, **fields})
+    hook_env = dict(env, CLAUDE_PLUGIN_ROOT=plugin, CLAUDE_PROJECT_DIR=cwd)
+    answers = []
+    for hook in (hook for group in groups for hook in group["hooks"]):
+        done = subprocess.run(["sh", "-c", hook["command"]], cwd=cwd, env=hook_env, input=data,
+                              capture_output=True, text=True, timeout=60)
+        answers.append({"command": hook["command"], "code": done.returncode, "stdout": done.stdout,
+                        "stderr": done.stderr})
+    return answers
+
+
+def add_worktree(cwd, name):
+    """Add and lock <repo>/.claude/worktrees/<name> on the branch worktree-<name>, and return its path."""
+    repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    path = os.path.join(repo, ".claude", "worktrees", name)
+    subprocess.run(["git", "worktree", "add", path, "-b", f"worktree-{name}"], cwd=repo, capture_output=True,
+                   check=True)
+    subprocess.run(["git", "worktree", "lock", "--reason", f"claude session {name} (pid {os.getpid()})", path],
+                   cwd=repo, capture_output=True, check=True)
+    return os.path.realpath(path)
+
+
+def start_background(arguments):
+    session = str(uuid.uuid4())
+    short = session[:8]
+    job = os.path.join(claude_folder(), "jobs", short)
+    env = {key: value for key, value in os.environ.items() if key not in PRIVATE_VARIABLES}
+    env.update(settings_env(arguments), CLAUDE_JOB_DIR=job)
+    cwd = os.path.realpath(os.getcwd())
+    if "--worktree" in arguments[:-1]:
+        cwd = add_worktree(cwd, arguments[arguments.index("--worktree") + 1])
+    os.makedirs(job, exist_ok=True)
+    with open(os.path.join(job, "state.json"), "w") as handle:
+        json.dump({"sessionId": session, "cwd": cwd}, handle)
+    answers = run_hooks("SessionStart", session, cwd, env, source="startup")
+    background_log({"started": session, "short": short, "args": arguments, "env": env, "cwd": cwd,
+                    "answers": answers})
+    print(f"backgrounded · {short}")
+
+
+def stop_background(short):
+    chat = next((entry for entry in reversed(background_chats()) if entry["short"] == short), None)
+    answers = run_hooks("SessionEnd", chat["started"], chat["cwd"], chat["env"], reason="other") if chat else []
+    background_log({"stopped": short, "args": sys.argv[1:], "answers": answers})
+    if chat is None:
+        print(f"no background session {short}", file=sys.stderr)
+        sys.exit(1)
+
+
+def remove_background(short):
+    background_log({"removed": short, "args": sys.argv[1:]})
+    shutil.rmtree(os.path.join(claude_folder(), "jobs", short), ignore_errors=True)
+
+
+if os.environ.get("HUB_FAKE_BG") == "1":
+    arguments = sys.argv[1:]
+    if len(arguments) == 2 and arguments[0] in ("stop", "rm"):
+        (stop_background if arguments[0] == "stop" else remove_background)(arguments[1])
+        sys.exit(0)
+    if {"--bg", "--background"} & set(arguments) and "--resume" not in arguments:
+        start_background(arguments)
+        sys.exit(0)
 
 if sys.argv[1:] == ["agents", "--json"]:
     path = os.environ["HUB_FAKE_LISTING"]
