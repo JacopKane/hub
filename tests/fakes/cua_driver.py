@@ -19,7 +19,9 @@ string of ASCII digits as that number at any depth, but a pid only at the top
 level, and it refuses a window target whose pid is not a number. It refuses
 an input call, such as a click, that names no pid or window_id at the top
 level as desktop-wide input, as the real daemon does under a manifest with
-display: false, even when the call has an element_token.
+display: false, even when the call has an element_token. While the manifest
+says terminate: driver_launched, it refuses kill_app on an app that its own
+launch_app did not start.
 
 The reads were taken with the default tree_format "markdown", so they hold the
 tree only. A read asked for with tree_format "both" or "elements", or with
@@ -243,6 +245,22 @@ def listed_bundles(manifest):
         return re.findall(r"bundle_id:\s*(\S+)", handle.read())
 
 
+def only_launched_end(manifest):
+    """Whether the manifest lets kill_app end only the apps this daemon launched."""
+    with open(manifest) as handle:
+        return "terminate: driver_launched" in handle.read()
+
+
+def terminate_refused(pid):
+    """The refusal of kill_app on an app the daemon did not launch, in the shape of the driver's other refusals.
+    The real driver's words for it are not recorded yet."""
+    message = ("protected resource is outside the capability manifest: "
+               f"terminate pid {pid} was not launched by cua-driver")
+    return {"content": [{"type": "text", "text": message}], "isError": True,
+            "structuredContent": {"status": "refused",
+                                  "refusal": {"code": "bounded_resource_outside_manifest", "message": message}}}
+
+
 class Windows:
     """The answers of one MCP connection, from the real reads."""
 
@@ -250,6 +268,7 @@ class Windows:
         self.data = data
         self.calls = 0
         self.pressed = []
+        self.launched = set()
         self.textedit_reads = os.environ.get("FAKE_CUA_TEXTEDIT", "read").split(",")
 
     def answer(self, name, arguments):
@@ -270,6 +289,7 @@ class Windows:
                 answer = fixture("launch_refused")
                 answer["content"][0]["text"] = answer["content"][0]["text"].replace("com.apple.Notes", bundle)
                 return answer
+            self.launched.add(PIDS.get(bundle))
             return fixture("launch_textedit")
         if pid is not None and pid not in allowed:
             return fixture("outside_manifest")
@@ -289,6 +309,8 @@ class Windows:
             return fixture("type_text")
         if name in ("hotkey", "press_key"):
             return fixture("hotkey")
+        if name == "kill_app" and pid not in self.launched and only_launched_end(self.data["manifest"]):
+            return terminate_refused(pid)
         return {"content": [{"type": "text", "text": f"{name} done"}]}
 
 
