@@ -2,8 +2,9 @@
 own chat in one round, with every open row of that chat that can fall due.
 
 found groups the rows by chat and leaves out a chat whose round is still open, so a chat gets one round at a time.
-An item's key is its chat and the rows that were due, so a round of the same rows that was done or skipped comes back
-only after again_hours. A skipped row stays out of the chat's rounds for again_hours, also from a round that another
+An item's key is its chat and the rows that were due, each with its state, move time and wait, so a round of the same
+rows that was done or skipped comes back only after again_hours while they stand still, and at their own time once
+they moved. A skipped row stays out of the chat's rounds for again_hours, also from a round that another
 row starts. The item keeps each due row's state and times from when the round went out, and done compares
 the rows with them, never with the time alone. A due row has a result when it moved (it ended, moved to later, or went
 from queued to working), got a watched wait (it waits on another open row, or got a new wait outside the board in the
@@ -84,12 +85,19 @@ def row_text(age, task, wait):
     return f'"{board.clean(task["text"], ROW_CHARS)}" ({board.since(age)}{wait})'
 
 
+def stand_still(saved):
+    """A row's saved state, move time and outside wait, which stay the same only while the row stands still."""
+    return [saved["text"], saved["state"], saved["time"], saved["outside"]]
+
+
 def item(session, rows, now, closed, hours):
-    """The chat's round. Its record stays after the round ends until the rows it carried along can fall due, since
-    their time counts from the round (carried_rows)."""
+    """The chat's round. Its key holds each due row's saved state, move time and wait, so a row that moved since an
+    ended round is a new round, and only a round of rows that stood still waits for again_hours. Its record stays
+    after the round ends until the rows it carried along can fall due, since their time counts from the round
+    (carried_rows)."""
     due = [(age, task) for age, task, _, is_due in rows if is_due]
     carries = any(not is_due for *_, is_due in rows)
-    return {"key": json.dumps([session, sorted(task["text"] for _, task in due)]), "chat": session,
+    return {"key": json.dumps([session, sorted(stand_still(snapshot(task)) for _, task in due)]), "chat": session,
             "since": now - max(age for age, _ in due), "name": board.chat_name(session), "closed": closed,
             "keep_until": now + max(hours.values()) * 3600 if carries else 0,
             "values": {"rows": ", ".join(row_text(age, task, wait) for age, task, wait, _ in rows),

@@ -202,6 +202,29 @@ def test_a_row_a_done_round_carried_along_counts_its_time_from_that_round_and_no
         assert home.errors() == ""
 
 
+def test_a_row_that_moved_after_its_done_round_counts_from_its_move_also_after_a_new_outside_wait(home, chats):
+    with given("GARDEN has a queued row unmoved for 4 hours, and its round goes out at 0 with that row alone"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "add", WATER)
+        found = check(home, 0)
+        delivered(home, found)
+        [round_] = sends_to(found, "GARDEN")
+        assert WATER in round_["text"]
+    with when("GARDEN starts the row at 0:10, so the round is done, and then the row stands still as working"):
+        at_minute(home, 10, garden, "now", WATER)
+    with then("the row comes back 4 hours after its move, not a day after the round"):
+        assert sends_between(home, 30, 240, "GARDEN") == []
+        [again] = sends_between(home, 270, 270, "GARDEN")
+        assert WATER in again["text"]
+    with when("GARDEN gives the row a new outside wait at 4:40, so that round is done too"):
+        at_minute(home, 280, garden, "now", WATER, "--waits-for", CI_WAIT)
+    with then("the row comes back 8 hours after the wait's start, not a day after its round"):
+        assert sends_between(home, 300, 750, "GARDEN") == []
+        [waited] = sends_between(home, 780, 780, "GARDEN")
+        assert WATER in waited["text"]
+        assert home.errors() == ""
+
+
 def test_a_skipped_row_stays_out_of_its_chat_for_a_day_also_when_another_row_of_that_chat_falls_due(home, chats):
     with given("GARDEN's round at 0 has its working row due and carries a queued row along"):
         lobby, garden = started(home, chats, "GARDEN")
