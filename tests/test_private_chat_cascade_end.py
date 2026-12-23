@@ -17,11 +17,13 @@ import subprocess
 import sys
 
 from steps import and_, given, then, when
-from test_private_chat import (background_log, chats, claude_folder, launch, plant, project_name,  # noqa: F401
-                               record_path, record_state, with_fake_claude)
+from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
+                               plant, project_name, record_path, record_state, with_fake_claude)
 
 KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed. "
         "The private chat's text was not saved. The files in that folder are your own code and stay.")
+STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because its background chat could not be stopped "
+             "and may still use it. The files in that folder are your own code and stay.")
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
@@ -116,20 +118,25 @@ def matches(matcher, tool_name):
     return re.search(matcher, tool_name) is not None
 
 
-def pre_tool_use_command(home, child, command):
-    """The command a background chat's Bash call runs: its PreToolUse hooks run first, as Claude Code runs them,
-    and the first updatedInput they hand back replaces the command."""
+def child_bash_hooks(home, child, event, command, **fields):
+    """What a background chat's hooks of the event print for one Bash call, run as Claude Code runs them."""
     with open(os.path.join(home.plugin, "hooks", "hooks.json")) as handle:
-        groups = json.load(handle)["hooks"].get("PreToolUse", [])
+        groups = json.load(handle)["hooks"].get(event, [])
     data = json.dumps({"session_id": child["started"], "cwd": child["cwd"], "permission_mode": "default",
                        "transcript_path": os.path.join(claude_folder(home), "projects", project_name(child["cwd"]),
                                                        child["started"] + ".jsonl"),
-                       "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
-                       "tool_use_id": "toolu_fakebackground00000001"})
+                       "hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": command},
+                       "tool_use_id": "toolu_fakebackground00000001", **fields})
     env = dict(child["env"], CLAUDE_PLUGIN_ROOT=home.plugin, CLAUDE_PROJECT_DIR=child["cwd"])
-    outputs = [subprocess.run(["sh", "-c", hook["command"]], cwd=child["cwd"], env=env, input=data,
-                              capture_output=True, text=True, timeout=60).stdout
-               for group in groups if matches(group.get("matcher", ""), "Bash") for hook in group["hooks"]]
+    return [subprocess.run(["sh", "-c", hook["command"]], cwd=child["cwd"], env=env, input=data,
+                           capture_output=True, text=True, timeout=60).stdout
+            for group in groups if matches(group.get("matcher", ""), "Bash") for hook in group["hooks"]]
+
+
+def pre_tool_use_command(home, child, command):
+    """The command a background chat's Bash call runs: its PreToolUse hooks run first, as Claude Code runs them,
+    and the first updatedInput they hand back replaces the command."""
+    outputs = child_bash_hooks(home, child, "PreToolUse", command)
     updated = [answer.get("hookSpecificOutput", {}).get("updatedInput")
                for answer in (json.loads(out) for out in outputs if out.strip().startswith("{"))
                if isinstance(answer, dict)]
@@ -150,6 +157,47 @@ def forget_background_chat(home, short):
     kept = [entry for entry in background_log(home) if entry.get("short") != short]
     with open(path, "w") as handle:
         handle.write("".join(json.dumps(entry) + "\n" for entry in kept))
+
+
+def large_output_from_child(home, child, name):
+    """A background chat's Bash call whose output Claude Code saved under the chat's project, as it saves a large
+    one, and the PostToolUse hooks that name its path. Returns the path."""
+    path = os.path.join(os.path.realpath(claude_folder(home)), "projects", project_name(child["cwd"]),
+                        f"folder-{name}", "tool-results", f"bash-{name}.txt")
+    plant(path, "rows of seed packets from garden.example.com\n" * 100)
+    child_bash_hooks(home, child, "PostToolUse", "cat seed-rows.csv",
+                     tool_response={"stdout": "rows of seed packets", "stderr": "", "interrupted": False,
+                                    "persistedOutputPath": path})
+    return path
+
+
+# what hub keeps
+
+def root_record(home, garden):
+    with open(record_path(home, garden.session)) as handle:
+        return json.load(handle)
+
+
+def listed_under(home, garden):
+    return [child.get("id") for child in root_record(home, garden).get("children", [])]
+
+
+def stored(home, session):
+    return os.path.exists(os.path.join(home.state, "sessions", session + ".json"))
+
+
+def kept_files_lines(home):
+    path = os.path.join(home.state, "doctor.log")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [line for line in handle if "kept the files" in line]
+
+
+def assert_private_child(home, garden, child):
+    assert child["env"].get(VARIABLE) == garden.session and child["env"].get(SKIP_HISTORY) == "1", child["env"]
+    assert child["started"] in listed_under(home, garden), root_record(home, garden)
+    assert not stored(home, child["started"]), child["started"]
 
 
 # what sam sees and what git keeps
@@ -419,3 +467,84 @@ def test_a_background_chat_whose_stop_fails_with_an_unknown_short_does_not_stop_
         assert_no_force_flag(home)
     with and_("GARDEN was still deleted"):
         assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chat_whose_stop_fails_keeps_its_worktree_locked_with_its_branch_and_sam_sees_why(home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in the worktree hedge"):
+        garden, planted = start_garden(home, launch)
+        forgotten = background_from_garden(home, garden, "--worktree hedge 'trim the hedge'")
+        assert forgotten["cwd"] == worktree_path(home, "hedge")
+    with and_("Claude Code no longer knows it, so its stop fails"):
+        forget_background_chat(home, forgotten["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub tried the stop and never removed the chat"):
+        assert calls_for(home, forgotten["short"]) == [["stop", forgotten["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("hedge is still there with its branch and its lock"):
+        path = worktree_path(home, "hedge")
+        assert os.path.isdir(path) and has_branch(home, "worktree-hedge"), path
+        assert any(line.startswith("locked") for line in worktree_blocks(home)[path]), worktree_blocks(home)
+    with and_("sam sees the line that names hedge, its branch and the failed stop, and not the uncommitted-work line"):
+        assert STOP_KEPT.format(path=path, branch="worktree-hedge") in launcher_said(garden), launcher_said(garden)
+        assert KEPT.format(path=path, branch="worktree-hedge") not in launcher_said(garden)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chats_large_output_goes_with_gardens_delete_and_its_own_session_end_notes_no_kept_files(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "'count the seed rows'")
+    with when("the background chat's Bash call leaves a large output"):
+        output = large_output_from_child(home, child, "rows")
+    with then("the output is on GARDEN's record, and still on disk while GARDEN runs"):
+        assert output in root_record(home, garden).get("recorded", []), root_record(home, garden)
+        assert os.path.exists(output)
+    with when("GARDEN ends, and the stop runs the background chat's own SessionEnd"):
+        assert garden.end() == 0
+        assert background_entries(home, "stopped", child["short"])[0]["answers"]
+    with then("the output is gone, with its tool-results folder and the folder above it"):
+        assert not os.path.exists(output)
+        assert not os.path.exists(os.path.dirname(os.path.dirname(output)))
+    with and_("no doctor line says hub kept the files of any chat"):
+        assert kept_files_lines(home) == []
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_after_clear_an_earlier_background_chat_stays_private_one_from_the_cleared_chat_is_private_at_once_and_the_launchers_end_stops_and_removes_all(
+        home, launch):
+    with given("GARDEN, started with private-chat, with one background chat"):
+        garden, planted = start_garden(home, launch)
+        earlier = background_from_garden(home, garden, "'rake the leaves'")
+    with when("sam runs /clear"):
+        cleared = garden.send(clear=True)
+        assert cleared["id"] != garden.session
+        assert record_state(home, garden.session) == "deleted"
+    with and_("the earlier background chat's own shell starts one more"):
+        nested = background_from_child(home, earlier, "'bag the leaves'")
+    with then("that one carries GARDEN's marks, is listed under GARDEN and is not stored"):
+        assert_private_child(home, garden, nested)
+    with when("the chat /clear made starts a background chat"):
+        late = background_from_garden(home, garden, "'sweep the porch'")
+    with then("it carries GARDEN's marks at once, is listed under GARDEN and is not stored"):
+        assert_private_child(home, garden, late)
+    with when("that late chat's Bash call leaves a large output"):
+        output = large_output_from_child(home, late, "porch")
+    with then("the output is on GARDEN's record"):
+        assert output in root_record(home, garden).get("recorded", []), root_record(home, garden)
+    with when("the launcher ends"):
+        assert garden.end() == 0
+    with then("all three background chats got claude stop and then claude rm, with no force flag"):
+        for entry in (earlier, nested, late):
+            assert calls_for(home, entry["short"]) == [["stop", entry["short"]], ["rm", entry["short"]]], \
+                stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("the late chat's output is gone, GARDEN stays deleted, and its record lists no chat any more"):
+        assert not os.path.exists(output)
+        assert_root_deleted(home, garden, planted)
+        assert "children" not in root_record(home, garden), root_record(home, garden)
+    with and_("no doctor line says hub kept the files of any chat"):
+        assert kept_files_lines(home) == []
