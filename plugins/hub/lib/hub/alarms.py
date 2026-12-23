@@ -79,6 +79,14 @@ def chat_gone(check):
     return pid is not None and not sessions.pid_runs(pid)
 
 
+def due_item_gone(check):
+    """Whether the item behind a due work alarm is gone: the periodic check no longer holds it as late. Reads its
+    state without the check's lock."""
+    from . import due_work
+
+    return due_work.late_gone(check.get("item"))
+
+
 def never_gone(check):
     return False
 
@@ -88,6 +96,10 @@ SOURCES = {
         "retry": ("Try again", ("schedule", "decide", "{subject}", "run")),
         "run_now": ("Run now", ("schedule", "decide", "{subject}", "run")),
         "skip": ("Skip", ("schedule", "decide", "{subject}", "skip")),
+    }},
+    "due": {"part": "coordinator.upkeep", "subject": "item", "gone": due_item_gone, "actions": {
+        "retry": ("Try again", ("check", "decide", "{subject}", "run")),
+        "skip": ("Skip", ("check", "decide", "{subject}", "skip")),
     }},
     "compaction": {"part": "context_budget.compaction_loop", "subject": "session", "gone": chat_gone, "actions": {}},
     COORDINATOR_SOURCE: {"part": "coordinator", "subject": None, "gone": never_gone, "actions": {}},

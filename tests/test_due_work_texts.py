@@ -116,9 +116,9 @@ def test_a_chat_gets_its_stalled_rows_with_four_ways_to_settle_each_and_no_fixed
     with and_("`now` is offered only to start a queued row, because on a working row it only sets a new time"):
         assert f"Start it with `{STEP} board task now '<row>'` if it is queued," in line
         assert "Move it with" not in line
-        assert f"`{STEP} board task now '<row>' --waits-for '<what>'`" in line
+        assert f"`{STEP} board task add '<row>' --waits-for '<what>'`" in line
         assert f"`{STEP} board task ask '<row>'" in line
-        assert f"`{STEP} board task checked '<row>' --why '<reason>'`" in line
+        assert f"`{STEP} board task later '<row>'`" in line
         assert "Write any single quote inside these as '\\''." in line
     with and_("a row whose name can not name a question is asked under a short name, and waits on that question"):
         assert ("A question's name has at most 6 words, and no mark inside it but ' and -. For a row whose name breaks "
