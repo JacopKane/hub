@@ -20,9 +20,8 @@ from steps import and_, given, then, when
 from test_alarm_widget import block
 from test_board_kinds import in_chat
 from test_due_work_texts import COORDINATOR as TEXTS, STEP, fill
-from test_periodic_sweep import DIALOG, HOUR, PERIODIC, STALE, broken_lock, periodic_state, stalled, state_file, \
-    stays_here
-from test_when_to_ask import START, ask, away_status, clock_at, holds_up, rows_in, start_chats, typed
+from test_periodic_sweep import DIALOG, HOUR, PERIODIC, broken_lock, periodic_state, state_file, stays_here
+from test_when_to_ask import START, ask, away_status, clock_at, holds_up, rows_in, shown, start_chats, typed
 
 GARDEN = SESSIONS.get("GARDEN", "GARDEN")
 COORDINATOR = "coordinator"  # the chat an item names when it is for the coordinator, whatever its session
@@ -238,11 +237,10 @@ def test_due_work_reaches_every_chat_while_the_coordinator_is_never_idle(home, c
 
 
 def test_the_sweep_moves_into_due_work_and_waits_for_a_busy_coordinator(home, chats):
-    with given("the water plan has not moved for 28 hours, GARDEN asks about the seed order, and frost check is on"):
+    with given("GARDEN asks about the seed order, and the frost check is on"):
         garden = start_chats(home, chats)
         frost_kind(home)
         stays_here(home)
-        stalled(home, garden, 28)
         typed(chats, "good morning")
         ask(home, garden, "seed order")
     with when("the user types at 4:50, and the check runs at 5:00 while LOBBY is idle"):
@@ -254,7 +252,7 @@ def test_the_sweep_moves_into_due_work_and_waits_for_a_busy_coordinator(home, ch
         lines = typed(chats, found["prompt"])
         assert rows_in(lines, DIALOG) == ["seed order"]
         assert len(wakes(home)) == 1
-    with when("the user types good night at 5:30 and comes back at 10:40, and LOBBY is busy at the next check"):
+    with when("the user types good night at 5:30, comes back at 10:40, and stays at the desk"):
         home.step("set", "away_guard.idle_minutes", "60")  # back to the default, so the night counts as away
         clock_at(home, 5 * HOUR + 30)
         typed(chats, "good night")
@@ -262,21 +260,23 @@ def test_the_sweep_moves_into_due_work_and_waits_for_a_busy_coordinator(home, ch
         clock_at(home, 10 * HOUR + 40)
         typed(chats, "good morning")
         assert away_status(home) == "not away"
-        comeback = check(home, 10 * HOUR + 45)
+        stays_here(home)
+    with and_("LOBBY is busy at the check at 14:45, four hours after the return"):
+        later = check(home, 14 * HOUR + 45)
     with then("it prints no prompt and counts no wake, and it leaves the sweep due"):
-        assert quiet(comeback) and len(wakes(home)) == 1
+        assert quiet(later) and len(wakes(home)) == 1
         assert "due" in periodic_state(home)
-    with and_("LOBBY's next prompt names the water plan as stalled"):
-        clock_at(home, 10 * HOUR + 50)
+    with and_("LOBBY's next prompt names the seed order for a dialog"):
+        clock_at(home, 14 * HOUR + 50)
         lines = typed(chats, "what did I miss?")
-        assert STALE in lines and 'GARDEN "water plan"' in lines
+        assert rows_in(lines, DIALOG) == ["seed order"]
         assert "due" not in periodic_state(home)
     with when("the check woke LOBBY ten times in the last day, and the frost check finds a bed for the coordinator"):
         state = periodic_state(home)
-        state["wakes"] = [(START + (10 * HOUR + 50) * 60) - hour * 3600 for hour in range(10)]
+        state["wakes"] = [(START + (14 * HOUR + 50) * 60) - hour * 3600 for hour in range(10)]
         write_state(home, "coordinator_periodic.json", state)
-        due(home, bed("seed tray", COORDINATOR, 11 * HOUR))
-        capped = check(home, 11 * HOUR, busy=False)
+        due(home, bed("seed tray", COORDINATOR, 15 * HOUR))
+        capped = check(home, 15 * HOUR, busy=False)
     with then("no prompt comes even while LOBBY is idle, and the line waits for LOBBY's next prompt"):
         assert quiet(capped) and len(wakes(home)) == 10
         assert line("seed tray") in typed(chats, "back again")
@@ -287,10 +287,17 @@ def due_alarms(home):
     return [row for row in block(home)["rows"] if row["id"].startswith("due:")]
 
 
+def waited(home, garden, name, hours_ago=5):
+    """GARDEN asked about this that long ago, so the question has waited past the four-hour period."""
+    clock_at(home, -hours_ago * HOUR)
+    ask(home, garden, name)
+    clock_at(home, 0)
+
+
 def test_try_again_on_a_lost_sweep_leaves_one_new_sweep_that_ends_once_taken(home, chats):
-    with given("the water plan has not moved for 28 hours, and the user typed at 23:55 and then went to bed"):
+    with given("the seed order has waited five hours, and the user typed at 23:55 and then went to bed"):
         garden = start_chats(home, chats)
-        stalled(home, garden, 28)
+        waited(home, garden, "seed order")
         clock_at(home, -5)
         typed(chats, "good night")
     with when("the check runs at midnight while LOBBY is busy, and nobody types for two hours"):
@@ -310,10 +317,9 @@ def test_try_again_on_a_lost_sweep_leaves_one_new_sweep_that_ends_once_taken(hom
         assert "due" in periodic_state(home)
         assert woken["prompt"] is not None and woken["prompt"].startswith(PERIODIC) and len(wakes(home)) == 1
         assert quiet(check(home, 4 * HOUR + 17, busy=False)) and len(wakes(home)) == 1
-    with when("the woken prompt takes the new sweep, and GARDEN finishes the water plan"):
+    with when("the woken prompt takes the new sweep, whose lines name the seed order for a dialog"):
         clock_at(home, 4 * HOUR + 20)
-        assert STALE in typed(chats, woken["prompt"])
-        in_chat(home, garden, "board", "task", "done", "water plan")
+        assert rows_in(typed(chats, woken["prompt"]), DIALOG) == ["seed order"]
     with then("the next check counts the sweep as done, and no alarm comes back in the next six hours"):
         check(home, 4 * HOUR + 30)
         assert {record["state"] for record in periodic_state(home)["items"].values()} == {"done"}
@@ -323,9 +329,9 @@ def test_try_again_on_a_lost_sweep_leaves_one_new_sweep_that_ends_once_taken(hom
 
 
 def test_skip_on_a_late_sweep_ends_it_until_the_next_period(home, chats):
-    with given("the water plan has not moved for 28 hours, and the user typed at 23:55 and then went to bed"):
+    with given("the seed order has waited five hours, and the user typed at 23:55 and then went to bed"):
         garden = start_chats(home, chats)
-        stalled(home, garden, 28)
+        waited(home, garden, "seed order")
         clock_at(home, -5)
         typed(chats, "good night")
     with when("the midnight sweep stays untaken while LOBBY is busy, and the user presses Skip on its alarm at 2:05"):
@@ -344,26 +350,34 @@ def test_skip_on_a_late_sweep_ends_it_until_the_next_period(home, chats):
     with then("it does not wake LOBBY for the skipped sweep, which is no longer due"):
         assert quiet(idle) and wakes(home) == []
         assert "due" not in periodic_state(home)
-    with and_("LOBBY's next prompt at 2:35 does not name the skipped sweep"):
+    with and_("LOBBY's next prompt at 2:35 names the seed order only as the return brings it, and LOBBY asks it"):
         clock_at(home, 2 * HOUR + 35)
-        assert STALE not in typed(chats, "anything new?")
+        assert rows_in(typed(chats, "anything new?"), DIALOG) == ["seed order"]
+        shown(chats, "Is the seed order still wanted?")
+    with and_("the prompt after it names nothing, and no sweep is due"):
+        clock_at(home, 2 * HOUR + 38)
+        assert rows_in(typed(chats, "and the beds?"), DIALOG) == []
+        assert "due" not in periodic_state(home)
     with then("the checks until the next period leave no new sweep and raise no alarm"):
         assert loud_checks(home, 2 * HOUR + 40, 3 * HOUR + 50, every=10) == []
         assert loud_checks(home, 4 * HOUR, 4 * HOUR + 30, every=10) == []
         assert due_alarms(home) == [] and "due" not in periodic_state(home)
-    with when("the user comes back in GARDEN at 6:40, and the check runs at 6:45 while LOBBY is idle"):
+    with when("the user comes back in GARDEN at 6:40 and stays, and the check runs at 10:45 while LOBBY is idle"):
         clock_at(home, 6 * HOUR + 40)
         typed(chats, "I am back", chat="GARDEN")
-        found = check(home, 6 * HOUR + 45, busy=False)
-    with then("the next period's sweep wakes LOBBY as usual"):
+        stays_here(home)
+        found = check(home, 10 * HOUR + 45, busy=False)
+    with then("the next period's sweep wakes LOBBY as usual, for the seed order that still waits"):
         assert found["prompt"] is not None and found["prompt"].startswith(PERIODIC)
+        clock_at(home, 10 * HOUR + 46)
+        assert rows_in(typed(chats, found["prompt"]), DIALOG) == ["seed order"]
         assert home.errors() == ""
 
 
 def test_a_try_again_sweep_counts_as_the_sweep_so_the_return_does_not_bring_a_second(home, chats):
-    with given("the water plan has not moved for 28 hours, and the user typed at 23:55 and then went to bed"):
+    with given("the seed order has waited five hours, and the user typed at 23:55 and then went to bed"):
         garden = start_chats(home, chats)
-        stalled(home, garden, 28)
+        waited(home, garden, "seed order")
         clock_at(home, -5)
         typed(chats, "good night")
     with when("the midnight sweep is lost while nobody types, and the user presses Try again at 4:10"):
@@ -376,10 +390,10 @@ def test_a_try_again_sweep_counts_as_the_sweep_so_the_return_does_not_bring_a_se
         press(home, alarm, "Try again")
         assert quiet(check(home, 4 * HOUR + 15))
         assert periodic_state(home)["due"]["woken"] is False
-    with and_("the user comes back at 4:20, and that prompt takes the new sweep, which names the water plan"):
+    with and_("the user comes back at 4:20, and that prompt takes the new sweep, which names the seed order"):
         clock_at(home, 4 * HOUR + 20)
-        assert STALE in typed(chats, "what did I miss?")
-        assert away_status(home) == "not away"
+        assert rows_in(typed(chats, "what did I miss?"), DIALOG) == ["seed order"]
+        assert away_status(home) == "not away" and "due" not in periodic_state(home)
     with then("the checks while LOBBY is idle in the next hours bring no second sweep"):
         assert loud_checks(home, 4 * HOUR + 25, 5 * HOUR + 25, every=30, busy=False) == []
         assert "due" not in periodic_state(home) and wakes(home) == []
@@ -387,10 +401,10 @@ def test_a_try_again_sweep_counts_as_the_sweep_so_the_return_does_not_bring_a_se
 
 
 def test_a_sweep_left_due_while_lobby_is_busy_wakes_it_once_idle_under_the_cap_with_the_user_here(home, chats):
-    with given("the water plan has not moved for 28 hours, and the user is at the desk"):
+    with given("the seed order has waited five hours, and the user is at the desk"):
         garden = start_chats(home, chats)
         stays_here(home)
-        stalled(home, garden, 28)
+        waited(home, garden, "seed order")
         typed(chats, "good morning")
     with when("the check runs at 5:00 while LOBBY is busy"):
         assert quiet(check(home, 5 * HOUR))
@@ -416,10 +430,9 @@ def test_a_sweep_left_due_while_lobby_is_busy_wakes_it_once_idle_under_the_cap_w
     with then("it wakes LOBBY with the sweep, and counts one wake"):
         assert found["prompt"] is not None and found["prompt"].startswith(PERIODIC)
         assert len(wakes(home)) == 11 and wakes(home)[-1] == START + (5 * HOUR + 25) * 60
-    with and_("the woken prompt names the water plan as stalled and takes the sweep"):
+    with and_("the woken prompt names the seed order for a dialog and takes the sweep"):
         clock_at(home, 5 * HOUR + 26)
-        lines = typed(chats, found["prompt"])
-        assert STALE in lines and 'GARDEN "water plan"' in lines
+        assert rows_in(typed(chats, found["prompt"]), DIALOG) == ["seed order"]
         assert "due" not in periodic_state(home)
     with then("the idle checks in the next hour do not wake LOBBY again"):
         assert loud_checks(home, 5 * HOUR + 30, 6 * HOUR + 30, every=10, busy=False) == []
@@ -427,9 +440,9 @@ def test_a_sweep_left_due_while_lobby_is_busy_wakes_it_once_idle_under_the_cap_w
 
 
 def test_a_question_that_holds_up_work_wakes_lobby_while_the_user_is_away_and_a_busy_sweep_waits(home, chats):
-    with given("the water plan has not moved for 28 hours, and the user typed good night at midnight"):
+    with given("the seed order has waited five hours, and the user typed good night at midnight"):
         garden = start_chats(home, chats)
-        stalled(home, garden, 28)
+        waited(home, garden, "seed order")
         typed(chats, "good night")
     with when("the check runs at midnight while LOBBY is busy, and again at 1:30 while LOBBY is idle"):
         assert quiet(check(home, 0))
@@ -445,11 +458,12 @@ def test_a_question_that_holds_up_work_wakes_lobby_while_the_user_is_away_and_a_
         assert quiet(check(home, 2 * HOUR + 1, busy=False))
     with when("the idle check runs at 2:05"):
         woken = check(home, 2 * HOUR + 5, busy=False)
-    with then("it wakes LOBBY once, and LOBBY's lines name the frost cover for a dialog while the user is away"):
+    with then("it wakes LOBBY once, whose lines take the left sweep and name the frost cover for a dialog while the "
+              "user is away"):
         assert woken["prompt"] is not None and woken["prompt"].startswith(PERIODIC) and len(wakes(home)) == 1
         clock_at(home, 2 * HOUR + 6)
         assert rows_in(typed(chats, woken["prompt"]), DIALOG) == ["frost cover"]
-        assert away_status(home) != "not away"
+        assert away_status(home) != "not away" and "due" not in periodic_state(home)
     with and_("the idle checks in the next two hours do not wake LOBBY again"):
         assert loud_checks(home, 2 * HOUR + 10, 4 * HOUR + 10, every=20, busy=False) == []
         assert len(wakes(home)) == 1 and home.errors() == ""
@@ -457,34 +471,39 @@ def test_a_question_that_holds_up_work_wakes_lobby_while_the_user_is_away_and_a_
 
 @pytest.mark.parametrize("pressed", [3 * HOUR + 55, 4 * HOUR + 2])
 def test_try_again_while_a_new_sweep_is_due_keeps_both_sweeps_rows(home, chats, pressed):
-    with given("the water plan has not moved for 28 hours, GARDEN asks about the seed order, and LOBBY lists it"):
+    with given("GARDEN asked about the fence paint at 15:00, and a sweep at 20:00 named it for a dialog"):
         garden = start_chats(home, chats)
         stays_here(home)
-        stalled(home, garden, 28)
+        clock_at(home, -9 * HOUR)
+        ask(home, garden, "fence paint")
+        typed(chats, "good evening")
+        first = check(home, -4 * HOUR, busy=False)
+        assert rows_in(typed(chats, first["prompt"]), DIALOG) == ["fence paint"]
+    with and_("GARDEN asks about the seed order at 23:55, and LOBBY lists it"):
         clock_at(home, -5)
         ask(home, garden, "seed order")
         assert "seed order" in typed(chats, "good morning")
-    with when("the midnight sweep stays untaken while LOBBY is busy, so one alarm comes at 2:00"):
+    with when("the midnight sweep for the fence paint stays untaken while LOBBY is busy, so one alarm comes at 2:00"):
         assert quiet(check(home, 0))
-        assert periodic_state(home)["due"]["rows"] == []
+        assert [row[1] for row in periodic_state(home)["due"]["rows"]] == ["fence paint"]
         assert loud_checks(home, 60, 3 * HOUR) == []
         [alarm] = due_alarms(home)
-    with and_("the 4:00 check leaves a new sweep for the seed order, and the user presses Try again just before or "
-              "after it"):
+    with and_("the 4:00 check leaves a new sweep for the seed order alone, since the fence paint now waits eight "
+              "hours, and the user presses Try again just before or after it"):
         after_press = pressed + 5 - pressed % 5
         if pressed > 4 * HOUR:
             assert quiet(check(home, 4 * HOUR))
+            assert [row[1] for row in periodic_state(home)["due"]["rows"]] == ["seed order"]
         clock_at(home, pressed)
         press(home, alarm, "Try again")
         assert quiet(check(home, after_press))
-    with then("one sweep is due, and it holds the seed order and the stalled water plan"):
+    with then("one sweep is due, and it holds the rows of both sweeps"):
         mark = periodic_state(home)["due"]
-        assert mark["rows"] != [] and mark["stale"] is True
-    with and_("LOBBY's next prompt names the seed order, already listed, for a dialog, and the water plan as stalled"):
+        assert sorted(row[1] for row in mark["rows"]) == ["fence paint", "seed order"]
+    with and_("LOBBY's next prompt names the fence paint and the seed order, already listed, for a dialog"):
         clock_at(home, after_press + 5)
         lines = typed(chats, "what did I miss?")
-        assert rows_in(lines, DIALOG) == ["seed order"]
-        assert STALE in lines and 'GARDEN "water plan"' in lines
+        assert rows_in(lines, DIALOG) == ["fence paint", "seed order"]
         assert "due" not in periodic_state(home) and home.errors() == ""
 
 
