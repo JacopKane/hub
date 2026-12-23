@@ -1,4 +1,4 @@
-"""The roadmap: which board rows wait for others, when they get free, and the drawing of it.
+"""The roadmap: which board rows wait for others, when they get free, and the view of it.
 
 A row's `after` names the rows it waits for and at most one wait outside the board. Nothing here is stored. Each
 read works out a mark, `waits`, for every row that has one (marked):
@@ -12,26 +12,27 @@ read works out a mark, `waits`, for every row that has one (marked):
     why    the reasons to look, as [word, value]
     left   the rows it still waits for
 
-A running row keeps its waits, but they do not count while it runs. drawing() turns marked ledgers into the text
-that the coordinator copies, at most 40 cells wide. free_steps() lists the steps whose turn it is. Both start no
-process but `ps`, and read no chat listing.
+A running row keeps its waits, but they do not count while it runs. drawing() turns marked ledgers into the plain
+lines that the coordinator shows when the user asks for all steps. free_steps() lists the steps whose turn it is.
+Both start no process but `ps`, and read no chat listing.
 
-In the drawing an arrow means one thing: the step below it waits for the step right above it. A step with more waits
-names each one, and a step that does not wait for the line above it stands apart from it. A mark stands only on a step
-that can move now or needs a person or a check.
+The view has no signs. "Needs you" lists each question that counts now, in its own text. "No date yet" has one
+sentence for every other open row of a live chat. Each sentence opens with what the step waits for and ends with
+what the user sees, the row's `sees`, or says that the chat goes on with a step it has not described yet. A step
+whose whole wait is a question shows only with that question.
 """
 import functools
 import os
+import time
 
-from . import board, files, needs_you
+from . import board, closed_chats, files, mail, needs_you
 
 WORDS = os.path.join(files.PARTS_DIR, "chat_board", "text", "roadmap_words.md")
-COLUMNS = 39  # of a step's text, which stands one cell in, so a line is at most 40 cells wide
-ARROW_LINE = " " * 5 + "↓"  # two cells into a step's name, which starts after a space, the mark and a space
-LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
 NAME_CELLS = 12  # a chat's name is cut to this many cells, unless two would then look the same
-STEP_LINES = 30  # the steps take at most this many lines
-SAID_CHARS = 60  # of the user's words under a step
+SAID_CHARS = 60  # of the user's words in a reason
+VIEW_REASONS = {"step_dropped": "view_dropped", "step_gone": "view_gone", "links_lost": "view_links_lost",
+                "yes_missing": "view_yes_missing", "answered": "view_own_answer", "unsure_who": "view_own_answer",
+                "recorded_yes": "view_own_yes"}  # each reason to look, in the view's words. "said" has two
 DAY = 86400
 
 
@@ -210,7 +211,7 @@ def with_after(task, links, clear_links, outside, clear_outside, at):
     return {**task, **queued, "after": after}
 
 
-# the drawing
+# the view: every open step as a plain sentence
 
 @functools.lru_cache(maxsize=1)
 def words():
@@ -223,38 +224,45 @@ def safe_text(text, chars=board.TEXT_CHARS):
     return board.clean(text, chars).replace("`", "'")
 
 
-def wrapped(text, indent):
-    """The text as lines of at most COLUMNS cells. Every line after the first starts with four spaces."""
-    lines, line = [], indent
-    for word in text.split():
-        joined = line + word if not line.strip() else f"{line} {word}"
-        if board.cells(joined) > COLUMNS and line.strip():
-            lines, joined = [*lines, line], "    " + word
-        while board.cells(joined) > COLUMNS:
-            size = next(size for size in range(len(joined), 0, -1) if board.cells(joined[:size]) <= COLUMNS)
-            lines, joined = [*lines, joined[:size]], "    " + joined[size:]
-        line = joined
-    return [*lines, line]
+def links_left(task):
+    """The (session, name) of each row the step still waits for, none for a step that is free."""
+    mark = task.get("waits", {})
+    return [(link["session"], link["text"]) for link in mark.get("left", [])] if mark.get("state") != "free" else []
 
 
-def steps_to_draw(ledgers, ended=frozenset()):
+def linked_steps(ledgers, ended=frozenset()):
     """{(session, name): (row, the open rows it waits for)} for each row that waits or needs a look, each yes that
-    came back, and the rows they wait for. The steps of the chats in ended are left out, so a step that waits on one
-    of them names it in its own lines instead."""
+    came back, and the rows they wait for. The steps of the chats in ended are left out. The news, the checks and
+    the cleanup follow these steps; the view shows every open row (view_steps)."""
     rows = {}
     for session, task in rows_of(ledgers):
         if board.is_open(task) and session not in ended:
             rows.setdefault((session, task["text"]), task)
 
     def waits_on(task):
-        mark = task.get("waits", {})
-        keys = [(link["session"], link["text"]) for link in mark.get("left", [])] if mark.get("state") != "free" else []
-        return [key for key in keys if key in rows]
+        return [key for key in links_left(task) if key in rows]
 
     waiting = [key for key, task in rows.items() if task.get("waits") and
                (task["waits"]["state"] != "free" or task["waits"].get("early"))]
-    drawn = dict.fromkeys(waiting + [key for waiter in waiting for key in waits_on(rows[waiter])])
-    return {key: (rows[key], waits_on(rows[key])) for key in drawn}
+    linked = dict.fromkeys(waiting + [key for waiter in waiting for key in waits_on(rows[waiter])])
+    return {key: (rows[key], waits_on(rows[key])) for key in linked}
+
+
+def view_steps(ledgers, ended):
+    """{(session, name): (row, the open rows it waits for)} of every open row of a chat that did not end."""
+    rows = {}
+    for session, task in rows_of(ledgers):
+        if board.is_open(task) and session not in ended:
+            rows.setdefault((session, task["text"]), task)
+    return {key: (task, [near for near in links_left(task) if near in rows]) for key, task in rows.items()}
+
+
+def asked_questions(ledgers, at):
+    """{(session, name): row} of every question that counts now, from every ledger, ended chats' included, as the
+    band counts them."""
+    every = view_steps(ledgers, frozenset())
+    return dict(needs_you.counted([(key, task) for key, (task, _) in every.items() if task["state"] == "needs_you"],
+                                  at))
 
 
 def all_before(steps):
@@ -296,7 +304,7 @@ def chat_labels(names):
 
 
 def mark_word(task, at):
-    """The legend's word for a step's mark, or None for a step that has no mark because it waits."""
+    """The word for a step's state in the news and the checks, or None for a step that waits."""
     mark = task.get("waits", {})
     if mark.get("why") and mark["state"] != "free":
         return "check"
@@ -327,108 +335,248 @@ def early_line(task):
                          else ("unsure_who", "")))
 
 
-def after_lines(nears, steps, labels):
-    """One line for each step the row waits for, with its chat only where the name alone would fit two steps."""
-    def short(text):
-        return board.cut_cells("  " + words()["after"].format(step=safe_text(text)), COLUMNS)
-
-    def line(key):
-        alike = sum(1 for _, text in steps if short(text) == short(key[1]))
-        return [short(key[1])] if alike == 1 else wrapped(words()["after"].format(step=labels[key]), "  ")
-    return [text for near in nears for text in line(near)]
-
-
-def ended_lines(task, ended):
-    """One line for each open row of an ended chat that the step still waits for, since that row is not drawn.
-    ended is {session: the chat's short name}."""
-    mark = task.get("waits", {})
-    links = mark.get("left", []) if mark.get("state") != "free" else []
-    said = words()
-    return [line for link in links if link["session"] in ended
-            for line in wrapped(said["after"].format(step=ended[link["session"]] + ": " + safe_text(link["text"]))
-                                + ", " + said["chat_ended"], "  ")]
-
-
-def detail_lines(key, steps, labels, ended, at, named, also):
-    """The lines under a step's name: why it needs a look, the steps in named that it waits for, the rows of ended
-    chats it waits for, and its other waits. also says that the drawing already shows a wait for it. ended is
-    {session: the chat's short name} of the chats that ended."""
-    task = steps[key][0]
-    mark = task.get("waits", {})
-    outside = task.get("after", {}).get("outside") if mark.get("state") in ("waits", "look") else None
-    early = [early_line(task)] if mark.get("early") and mark["state"] == "free" else []
-    reasons = [reason_line(reason, value) for reason, value in mark.get("why", []) if mark["state"] == "look"]
-    age = at - outside["since"] if outside else 0
-    wait = [words()["also_waits_for" if also else "waits_for"].format(
-        wait=safe_text(outside["text"]) + (f", {board.since(age)}" if age >= DAY else ""))] if outside else []
-    put_off = [words()["waits_for"].format(wait=board.time.strftime("%Y-%m-%d %H:%M", board.time.localtime(task["until"])))] \
-        if needs_you.is_time(task.get("until")) and task["until"] > at else []
-    return [*[line for text in dict.fromkeys(reasons + early) for line in wrapped(text, "  ")],
-            *after_lines(named, steps, labels),
-            *ended_lines(task, ended),
-            *[line for text in wait + put_off for line in wrapped(text, "  ")]]
-
-
-def linked_groups(groups, steps):
-    """The groups as runs of steps, where each step after the first waits for the one right above it."""
-    runs = []
-    for group in groups:
-        for place, key in enumerate(group):
-            if place and group[place - 1] in steps[key][1]:
-                runs[-1].append(key)
-            else:
-                runs.append([key])
-    return runs
-
-
-def within(groups, limit):
-    """The groups' lines up to the limit, and how many steps did not fit. The cut can fall inside a group."""
-    kept, room, left = [], limit, sum(len(group) for group in groups)
-    for group in groups:
-        lines = []
-        for step in group:
-            if limit is not None and len(step) > room:
-                return kept + [lines + [words()["more_steps"].format(count=left)]], left
-            lines, room, left = lines + step, (room or 0) - len(step), left - 1
-        kept.append(lines)
-    return kept, 0
-
-
 def ended_chats(ledgers):
     """The sessions with open rows whose chats ended."""
     return board.chats_ended({session for session, task in rows_of(ledgers) if board.is_open(task)})
 
 
-def drawing(ledgers, at, every=False):
-    """The roadmap as text, or "" when no step waits. ledgers come from board.task_ledgers(). every shows all steps,
-    else at most STEP_LINES lines of them."""
+def coordinator_name():
+    """The coordinator's name, found the way board.speaks_for_user finds it, or the default name when the flags can
+    not be resolved, so the view never fails just for a name in its text."""
+    from . import resolve  # only the view and the yes check pay for resolving the flags
+    try:
+        flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    except Exception:  # noqa: BLE001  the name only fills the text, and the default is a safe stand-in
+        return closed_chats.COORDINATOR_NAME
+    return mail.coordinator_name(flags)
+
+
+def day_text(moment):
+    clock = time.localtime(moment)
+    return f"{clock.tm_mday} {time.strftime('%b', clock)}"
+
+
+def same_day(one, other):
+    return time.localtime(one)[:3] == time.localtime(other)[:3]
+
+
+def joined(parts, word):
+    """The parts as "a", "a word b", or "a, b word c"."""
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} {words()[word]} {parts[-1]}"
+
+
+def sentence(*parts):
+    return " ".join(part for part in parts if part)
+
+
+def sees_of(task):
+    return safe_text(task.get("sees") or "")
+
+
+def outside_of(task):
+    """The text of the step's wait outside the board while it waits, else ""."""
+    outside = (task.get("after") or {}).get("outside")
+    held = task.get("waits", {}).get("state") == "waits"
+    return safe_text(outside["text"]) if held and isinstance(outside, dict) else ""
+
+
+def also_waits(waits):
+    """ "Also waits for: <wait>." for each wait, and that no date is known, or "" with no wait."""
+    return sentence(*[words()["also_waits_for"].format(wait=wait) for wait in waits],
+                    words()["no_date_yet"] if waits else "")
+
+
+def ending(view, key, task):
+    """How a step's sentence ends: what the user sees, or that its chat goes on with a step it has not described."""
+    sees = sees_of(task)
+    return words()["you_see"].format(sees=sees) if sees else words()["not_described"].format(chat=view["names"][key[0]])
+
+
+def then_sees(view, key, task):
+    """The same as a sentence of its own."""
+    sees = sees_of(task)
+    return words()["then_you_see"].format(sees=sees) if sees \
+        else words()["then_not_described"].format(chat=view["names"][key[0]])
+
+
+def is_asked_now(task, at):
+    return task["state"] == "needs_you" and not needs_you.put_off(task, at)
+
+
+def link_kind(view, near):
+    """What the user waits for in a link: a question that needs the user now, one that is held or put off, a row
+    with what the user sees, or a row the user knows nothing about, such as one of a chat that ended."""
+    task = linked_row(view, near)
+    if task is not None and task["state"] == "needs_you":
+        return "asked_now" if is_asked_now(task, view["at"]) else "asked_later"
+    return "described" if task is not None and near[0] not in view["ended"] and sees_of(task) else "undescribed"
+
+
+def linked_row(view, near):
+    return view["rows"].get(near) or newest(view["ledgers"].get(near[0], (None, []))[1], near[1])
+
+
+def single_link(task):
+    """The one row a waiting step waits for, else None."""
+    links = links_left(task)
+    return links[0] if task.get("waits", {}).get("state") == "waits" and len(links) == 1 else None
+
+
+def clearing_labels(task):
+    """The answers that let the steps after a question go on, each in double quotes: an approval's one yes option,
+    else "yes", or every label of a decision."""
+    options = task.get("options") or []
+    yes_labels = needs_you.yes_options(options)
+    labels = (yes_labels if len(yes_labels) == 1 else ["yes"]) if needs_you.reads_as_approval(task) \
+        else [option["label"] for option in options] or ["yes"]
+    return joined([f'"{board.in_quotes(safe_text(label))}"' for label in labels], "list_or")
+
+
+def asks_opening(view, task):
+    """When the coordinator asks a held or put-off question: from a time, or once the steps before it are done."""
+    said, hub, at = words(), view["hub"], view["at"]
+    until = task.get("until")
+    if needs_you.is_time(until) and until > at:
+        hour = time.strftime("%H:%M", time.localtime(until))
+        return said["asks_from"].format(hub=hub, time=hour) if same_day(until, at) \
+            else said["asks_from_on"].format(hub=hub, time=hour, date=day_text(until))
+    links = links_left(task)
+    if not links:
+        return said["asks_once_done"].format(hub=hub, wait=outside_of(task))
+    if len(links) > 1:
+        return said["asks_after_steps"].format(hub=hub, count=len(links))
+    if link_kind(view, links[0]) == "described":
+        return said["asks_once"].format(hub=hub, first=sees_of(linked_row(view, links[0])))
+    return said["asks_after_own_step"].format(hub=hub, chat=view["names"][links[0][0]])
+
+
+def question_waits(view, task):
+    """The outside wait a held question keeps after the opening, which names only its links."""
+    outside = outside_of(task)
+    return [outside] if outside and links_left(task) and not (needs_you.is_time(task.get("until"))
+                                                              and task["until"] > view["at"]) else []
+
+
+def view_reason(view, task, reason, value):
+    """One reason why a step needs a look, in the view's words."""
+    said = words()
+    if reason != "said":
+        return said[VIEW_REASONS[reason]]
+    answered = [row for row in (linked_row(view, near) for near in
+                                [(link["session"], link["text"]) for link in task["waits"].get("left", [])])
+                if row is not None and row["state"] == "answered" and (row.get("answer") or "") == value]
+    approval = any(needs_you.reads_as_approval(row) for row in answered)
+    return said["view_said_approval" if approval else "view_said_decision"].format(
+        words=board.in_quotes(safe_text(value, SAID_CHARS)))
+
+
+def check_sentence(view, key, task, sees=None):
+    """"<Reasons>, so you do not see <sees> yet." Two reasons join with "and", and the second starts lower case.
+    sees is the step's own --sees unless given."""
+    reasons = list(dict.fromkeys(view_reason(view, task, reason, value) for reason, value in task["waits"]["why"]))
+    reason = sentence(reasons[0], *[f"{words()['list_and']} {text[:1].lower()}{text[1:]}" for text in reasons[1:]])
+    sees = sees_of(task) if sees is None else sees
+    return words()["not_seen_yet"].format(reason=reason, sees=sees) if sees \
+        else words()["cannot_go_on"].format(reason=reason, chat=view["names"][key[0]])
+
+
+def step_sentence(view, key, task):
+    """The step's line, or None when the step shows only under Needs you. What it waits for opens the line."""
+    said, mark = words(), task.get("waits", {})
+    state, chat = mark.get("state", "free"), view["names"][key[0]]
+    if state == "look":
+        return check_sentence(view, key, task)
+    if task["state"] == "needs_you":
+        return sentence(asks_opening(view, task), then_sees(view, key, task), also_waits(question_waits(view, task)))
+    if state == "free":
+        word = "next_running" if task["state"] == "working" else "later_aside" if task["state"] == "later" \
+            else "next_free"
+        return said[word].format(ending=ending(view, key, task), chat=chat)
+    links, outside = links_left(task), outside_of(task)
+    waits = [outside] if outside else []
+    if not links and task["state"] == "later":
+        return sentence(said["later_aside"].format(ending=ending(view, key, task), chat=chat), also_waits(waits))
+    if not links:
+        return sentence(said["waits_for"].format(wait=outside), then_sees(view, key, task), said["no_date_yet"])
+    kinds = [link_kind(view, near) for near in links]
+    if kinds == ["asked_now"]:
+        labels = clearing_labels(linked_row(view, links[0]))
+        return sentence(said["after_you_say"].format(labels=labels, ending=ending(view, key, task)),
+                        also_waits(waits)) if waits else None
+    if kinds == ["asked_later"]:
+        question = linked_row(view, links[0])
+        return sentence(asks_opening(view, question), then_sees(view, key, task),
+                        also_waits(question_waits(view, question) + waits))
+    seen = [sees_of(linked_row(view, near)) for near in links] if set(kinds) == {"described"} else []
+    opening = said["after_seen_one"].format(first=seen[0], ending=ending(view, key, task)) \
+        if kinds == ["described"] else \
+        said["after_seen_two"].format(first=seen[0], second=seen[1], ending=ending(view, key, task)) \
+        if kinds == ["described", "described"] else \
+        said["after_own_step"].format(chat=view["names"][links[0][0]], ending=ending(view, key, task)) \
+        if kinds == ["undescribed"] else said["after_steps"].format(count=len(links), ending=ending(view, key, task))
+    return sentence(opening, also_waits(waits))
+
+
+def needs_you_sentence(view, key, task, waiting):
+    """A question that counts now: its text, when it was asked, what the user sees once it is answered, and an early
+    yes. waiting holds the steps whose whole wait is this question, which show only here. A question that needs a
+    look says why in place of what the user sees once it is answered."""
+    said = words()
+    text = safe_text(task.get("question") or "", board.LONG_CHARS) or safe_text(key[1])
+    text = text if text[-1:] in ".?!" else text + "."
+    asked = next((task[name] for name in ("asked", "time") if needs_you.is_time(task.get(name))), view["at"])
+    when = said["asked_today"] if same_day(asked, view["at"]) else said["asked_on"].format(date=day_text(asked))
+    seen = list(dict.fromkeys(sees for sees in map(sees_of, waiting) if sees)) or [sees_of(task)] * bool(sees_of(task))
+    mark = task.get("waits", {})
+    early = (said["early_yes_own"] if mark.get("other") is None else said["early_yes_other"]) if mark.get("early") \
+        else ""
+    seen_text = joined(seen, "list_and") if seen else ""
+    after = check_sentence(view, key, task, seen_text) if mark.get("state") == "look" \
+        else said["when_answered"].format(sees=seen_text) if seen else ""
+    return sentence(text, when, after, early)
+
+
+def describe_line(view, steps):
+    """The coordinator's own line that names the open steps of other live chats with no text for the user."""
+    hub = view["hub"]
+    found = [f"{view['names'][session]}: {safe_text(text)}" for (session, text), (task, _) in steps.items()
+             if task["state"] != "needs_you" and not sees_of(task)
+             and not board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))]
+    return words()["asked_to_describe"].format(hub=hub, steps=", ".join(found)) if found else ""
+
+
+def drawing(ledgers, at):
+    """The roadmap as plain lines, or "" when no question counts and no live chat has an open row. ledgers come
+    from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. No date yet
+    has one sentence for every other open row of a live chat, in the order of groups_of."""
     ended = ended_chats(ledgers)
-    steps = steps_to_draw(ledgers, ended)
-    if not steps:
+    steps = view_steps(ledgers, ended)
+    questions = asked_questions(ledgers, at)
+    if not steps and not questions:
         return ""
-    sessions = {session for session, _ in steps}
-    names = chat_labels({session: safe_text(board.chat_name(session)) for session in sessions | ended})
-    labels = {key: f"{words()['you'] if task['state'] == 'needs_you' else names[key[0]]}: {safe_text(key[1])}"
-              for key, (task, _) in steps.items()}
-    ended = {session: names[session] for session in ended}
-    marks = {key: mark_word(task, at) for key, (task, _) in steps.items()}
-    alerts = {key for key, mark in marks.items() if mark in ("your_turn", "check")}
-    runs = linked_groups(groups_of(steps, all_before(steps), alerts), steps)
-
-    def lines_of(key, above):
-        nears, sign = steps[key][1], words()[marks[key]][0] if marks[key] else " "
-        name = wrapped(labels[key], "  ")
-        body = [sign + name[0][1:], *name[1:],
-                *detail_lines(key, steps, labels, ended, at, [] if nears == [above] else nears, above is not None)]
-        return [ARROW_LINE] * (above is not None) + [" " + line for line in body]
-
-    blocks, left = within([[lines_of(key, above) for above, key in zip([None, *run], run)] for run in runs],
-                          None if every else STEP_LINES)
-    drawn = [(place, key) for run in runs for place, key in enumerate(run)]
-    drawn = drawn[:len(drawn) - left]
-    shown = {marks[key] for _, key in drawn} | ({"then"} if any(place for place, _ in drawn) else set())
-    legend = ["  ".join(words()[name] for name in names if name in shown) for names in LEGEND_LINES]
-    return "\n\n".join("\n".join(lines) for lines in [*blocks, [line for line in legend if line]] if lines)
+    shown = [*(task for task, _ in steps.values()), *questions.values()]
+    linked = [row for row in (newest(ledgers.get(session, (None, []))[1], text)
+                              for task in shown for session, text in links_left(task)) if row is not None]
+    sessions = {session for session, _ in [*steps, *questions]} | \
+        {near[0] for task in [*shown, *linked] for near in links_left(task)}  # a linked question names its own links
+    view = {"ledgers": ledgers, "at": at, "ended": ended, "hub": safe_text(coordinator_name()),
+            "rows": {**questions, **{key: task for key, (task, _) in steps.items()}},
+            "names": {session: safe_text(board.chat_name(session)) for session in sessions}}
+    single = {key: single_link(task) for key, (task, _) in steps.items()}
+    asked_now = sorted(questions, key=lambda key: (needs_you.waiting_since(questions[key], at), key))
+    only_there = {key for key, near in single.items() if near in asked_now and not outside_of(steps[key][0])}
+    taken_over = {near for key, near in single.items() if near in steps and steps[near][0]["state"] == "needs_you"
+                  and near not in asked_now}
+    alerts = {key for key, (task, _) in steps.items() if task.get("waits", {}).get("state") == "look"}
+    order = [key for group in groups_of(steps, all_before(steps), alerts) for key in group]
+    lines = [step_sentence(view, key, steps[key][0]) for key in order
+             if key not in asked_now and key not in only_there and key not in taken_over]
+    needs = [needs_you_sentence(view, key, questions[key], [steps[waiter][0] for waiter in sorted(only_there)
+                                                            if single[waiter] == key]) for key in asked_now]
+    blocks = [[words()["needs_you_head"], *[f"- {line}" for line in needs or [words()["nothing_needs_you"]]]],
+              [words()["no_date"], *[f"- {line}" for line in lines if line]] if any(lines) else [],
+              [describe_line(view, steps)]]
+    return "\n\n".join("\n".join(block) for block in blocks if any(block))
 
 
 # the news: what changed on the roadmap since the coordinator last showed it
@@ -549,12 +697,13 @@ def count_line(found):
     return f"{said['away_count'].format(parts=listed)} {said['see_map']}"
 
 
-# the checks: the steps marked ? and what to check about each
+# the checks: the steps that need a look and what to check about each
 
 def check_steps(ledgers, ended, at):
-    """[[session, name, reasons], ...] of each drawn step marked ?, with its reasons in words about the user."""
+    """[[session, name, reasons], ...] of each linked step that needs a check, with its reasons in words about the
+    user."""
     return [[key[0], key[1], reasons_text(task, False)]
-            for key, (task, _) in sorted(steps_to_draw(ledgers, ended).items()) if mark_word(task, at) == "check"]
+            for key, (task, _) in sorted(linked_steps(ledgers, ended).items()) if mark_word(task, at) == "check"]
 
 
 def check_line(ledgers, found):
@@ -566,10 +715,10 @@ def check_line(ledgers, found):
 # the cleanup: an ended chat's steps on the roadmap
 
 def chat_steps(ledgers):
-    """{session: [name, ...]} of each chat's roadmap steps, the open rows the drawing shows, with later rows left out,
+    """{session: [name, ...]} of each chat's roadmap steps, the open rows linked_steps holds, with later rows left out,
     since they wait for a time and not for the chat."""
     found = {}
-    for (session, text), (task, _) in sorted(steps_to_draw(ledgers).items()):
+    for (session, text), (task, _) in sorted(linked_steps(ledgers).items()):
         if task["state"] != "later":
             found.setdefault(session, []).append(text)
     return found
@@ -577,7 +726,7 @@ def chat_steps(ledgers):
 
 def waiting_on(ledgers, session):
     """The labels of the steps of other chats that wait on one of the chat's rows."""
-    steps = steps_to_draw(ledgers)
+    steps = linked_steps(ledgers)
     keys = [key for key, (_, nears) in sorted(steps.items())
             if key[0] != session and any(near[0] == session for near in nears)]
     names = chat_labels({other: safe_text(board.chat_name(other)) for other, _ in keys})

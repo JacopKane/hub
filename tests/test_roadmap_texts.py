@@ -12,7 +12,6 @@ from steps import and_, given, then, when
 
 BOARD_TEXT = os.path.join(PLUGIN, "parts", "chat_board", "text")
 COORDINATOR_TEXT = os.path.join(PLUGIN, "parts", "coordinator", "text")
-SKILL = os.path.join(PLUGIN, "parts", "coordinator", "skill")
 STEP = "python3 -I hub_switch.py"
 VALUES = {
     "link_refused.md": (BOARD_TEXT, ["name", "steps", "open"]),
@@ -30,17 +29,30 @@ VALUES = {
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
 }
 WORDS = {
-    "you": [], "your_turn": [], "running": [], "can_start": [], "then": [], "check": [],
-    "after": ["step"], "waits_for": ["wait"], "also_waits_for": ["wait"],
+    "you": [], "waits_for": ["wait"], "also_waits_for": ["wait"],
     "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
-    "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
-    "step_dropped": [], "yes_missing": [], "step_gone": [], "more_steps": ["count"],
+    "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [],
+    "step_dropped": [], "yes_missing": [], "step_gone": [],
     "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
     "away_count": ["parts"], "count_one": ["did"], "count_many": ["count", "did"], "count_more": ["count", "did"],
     "ended": [], "started": [], "got_free": [], "got_waits": [], "list_and": [], "no_steps": [], "steps_one": [], "steps_many": ["count"],
+    "needs_you_head": [], "no_date": [], "asked_today": [], "asked_on": ["date"], "when_answered": ["sees"],
+    "early_yes_own": [], "early_yes_other": [], "next_free": ["ending", "chat"], "next_running": ["ending", "chat"],
+    "later_aside": ["ending", "chat"], "after_seen_one": ["first", "ending"],
+    "after_seen_two": ["first", "second", "ending"], "after_steps": ["count", "ending"], "after_own_step": ["chat", "ending"], "after_you_say": ["labels", "ending"],
+    "list_or": [], "asks_from": ["hub", "time"], "asks_from_on": ["hub", "time", "date"], "asks_once": ["hub", "first"],
+    "asks_after_own_step": ["hub", "chat"], "asks_once_done": ["hub", "wait"], "asks_after_steps": ["hub", "count"],
+    "you_see": ["sees"], "then_you_see": ["sees"], "not_described": ["chat"], "then_not_described": ["chat"],
+    "no_date_yet": [], "not_seen_yet": ["reason", "sees"], "cannot_go_on": ["reason", "chat"], "nothing_needs_you": [],
+    "asked_to_describe": ["hub", "steps"], "view_dropped": [], "view_gone": [], "view_links_lost": [],
+    "view_yes_missing": [], "view_said_decision": ["words"], "view_said_approval": ["words"], "view_own_answer": [],
+    "view_own_yes": [],
 }
-LEGEND_LINES = (("your_turn", "running", "can_start"), ("then", "check"))
+# The view's words are whole sentences that a phone wraps, and a chat's name there is an upper-case name in a
+# sentence that calls the user "you". So they skip the quote and width rules below and use only plain words.
+VIEW_WORDS = {"waits_for", "also_waits_for", *list(WORDS)[list(WORDS).index("needs_you_head"):]}
+PLAIN_WORDS = re.compile(r'[A-Za-z0-9 ,.:"{}_-]+')
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
@@ -103,19 +115,16 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
         assert f'`{STEP} board task done cart --session cart`' in hint
 
 
-def test_the_roadmap_words_fit_a_phone_and_the_skill_explains_its_marks():
+def test_the_roadmap_words_fit_a_phone_and_the_view_reads_as_plain_sentences():
     with given("the words the drawing uses"):
         words = roadmap_words()
     with then("each has its own key and the values the drawing fills in"):
         assert {key: VALUE.findall(text) for key, text in words.items()} == WORDS
-    with and_("a chat's name always stands in quotes after the word chat, so no name reads as the user"):
-        assert all('chat "{chat}" ' in text for text in words.values() if "{chat}" in text), words
-    with and_("with short values, each fits a phone's width below a step, with its indent of three"):
-        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in words.items()}
+    outside_view = {key: text for key, text in words.items() if key not in VIEW_WORDS}
+    with and_("outside the view, a chat's name stands in quotes after the word chat, so no name reads as the user"):
+        assert all('chat "{chat}" ' in text for text in outside_view.values() if "{chat}" in text), outside_view
+    with and_("outside the view, with short values, each fits a phone's width below a step, with its indent of three"):
+        filled = {key: text.format(**{value: "12" for value in WORDS[key]}) for key, text in outside_view.items()}
         assert all(len(text) + 3 <= PHONE_COLUMNS for text in filled.values()), filled
-    with and_("the marks the skill explains are the drawing's, each mark differs, and each legend line fits a phone"):
-        signs = {key: words[key][0] for names in LEGEND_LINES for key in names}
-        assert len(set(signs.values())) == 5
-        section = read(SKILL, "SKILL.md").split("hub:section coordinator.instructions.roadmap", 1)[1].split("hub:end", 1)[0]
-        assert re.findall(r"`(\W)`", section) == [signs["your_turn"], signs["check"]]
-        assert all(len("  ".join(words[name] for name in names)) <= PHONE_COLUMNS for names in LEGEND_LINES)
+    with and_("the view's sentences use plain words, with no sign, em dash or code mark"):
+        assert all(PLAIN_WORDS.fullmatch(words[key]) for key in VIEW_WORDS), {key: words[key] for key in VIEW_WORDS}

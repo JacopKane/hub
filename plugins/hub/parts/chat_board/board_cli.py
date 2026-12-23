@@ -6,9 +6,10 @@ chats write their rows with `board task`. None of it is a terminal command.
     board [--all] [--json] [--plain]
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
-    board roadmap [--all]
+    board roadmap   (always every step; --all is still accepted and changes nothing)
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... [--waits-for <text> or none]   (add, later and ask)
+        [--sees <what the user gets> or none]   (now, add, later and ask)
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
     board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
@@ -31,6 +32,9 @@ rows under "chat ended", and --chat finds it by the name its rows kept.
 
 A row can wait. --after names a row before it and repeats, and --waits-for names one thing outside the board. "none"
 clears that kind and leaves the other. An approval needs exactly one yes option. `board roadmap` draws the waits.
+
+--sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
+The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
@@ -99,7 +103,7 @@ BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing
 BAD_UNTIL = '--until takes a later local date or time such as "2026-01-02" or "2026-01-02 10:15", so nothing changed.'
 AFTER_VERBS = ("add", "later", "ask")
 NO_AFTER = "--after and --waits-for take a value, and work with add, later and ask, so nothing changed."
-NO_ROADMAP = "No step waits, so there is no roadmap."
+NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
 NO_WAITS_LEFT = '"{name}" waits for nothing now.'
 DRAW_FAILED = "hub could not draw the roadmap ({error}). Every row is still in /hub board tasks."
@@ -289,20 +293,35 @@ def end(task, state, at, **marks):
     task.update(state=state, time=at, was=task["state"], **marks)
 
 
-def work(tasks, verb, words, at):
+def put_sees(task, sees):
+    """Give the row the --sees text, one plain line. "none" or an empty text clears it, and no --sees keeps it."""
+    if sees is None:
+        return
+    text = "" if clears(sees) else board.clean(sees)
+    if text:
+        task["sees"] = text
+    else:
+        task.pop("sees", None)
+
+
+def work(tasks, verb, words, at, sees=None):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
-    later row, and leaves a row that is queued, working or waiting as it is."""
+    later row, and leaves a row that is queued, working or waiting as it is. A given sees replaces the row's, except
+    on done, which ignores it."""
     found = open_row(tasks, words)
     if verb == "now":
         for task in tasks:
             if task["state"] == "working" and task is not found:
                 task.update(state="queued", time=at)
     if found is None:
-        tasks.append({"text": words, "state": STATE_OF[verb], "time": at, "from": "hub"})
+        found = {"text": words, "state": STATE_OF[verb], "time": at, "from": "hub"}
+        tasks.append(found)
     elif verb == "done":
         end(found, "done", at)
     elif verb != "add" or found["state"] == "later":
         found.update(state=STATE_OF[verb], time=at)
+    if verb != "done":
+        put_sees(found, sees)
 
 
 def asked_time(value, at):
@@ -345,10 +364,14 @@ def ask(tasks, args, words, at):
     row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
                                 asked=asked_time(args.asked_at, at))
     index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
-    if index is None:
+    if index is None:  # asked again after an answer: the new row keeps what the user sees from the last one
+        earlier = next((task for task in reversed(tasks) if task["text"] == words and task.get("sees")), None)
+        row = dict(row, sees=earlier["sees"]) if earlier else row
         tasks.append(row)
     else:
-        tasks[index] = dict(row, **{key: tasks[index][key] for key in ("from", "after", "waits") if key in tasks[index]})
+        kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees") if key in tasks[index]}
+        row = tasks[index] = dict(row, **kept)
+    put_sees(row, args.sees)
 
 
 def reopen(tasks, task, args, at):
@@ -390,7 +413,7 @@ def change_rows(targets, args, words, by):
             still_open = rows_where({home: ledgers[home]}, board.is_open)
             if args.verb == "done" and not named and still_open:
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
-            work(ledgers[home], args.verb, words, at)
+            work(ledgers[home], args.verb, words, at, args.sees)
         elif args.verb == "ask":
             ask(ledgers[home], args, words, at)
         elif args.verb == "drop":
@@ -564,6 +587,7 @@ def task_parser():
     parser.add_argument("--approval", action="store_true")
     parser.add_argument("--after", action="append", metavar="CHAT: ROW")
     parser.add_argument("--waits-for", metavar="TEXT")
+    parser.add_argument("--sees", metavar="TEXT")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
     parser.add_argument("--until")
@@ -586,7 +610,7 @@ def main(argv):
     if args.view == "roadmap":
         try:
             from hub import roadmap
-            drawn = roadmap.drawing(board.task_ledgers(), board.now(), every=args.all)
+            drawn = roadmap.drawing(board.task_ledgers(), board.now())
         except Exception as error:  # noqa: BLE001  the caller gets one line and exit code 1
             print(DRAW_FAILED.format(error=type(error).__name__), file=sys.stderr)
             return 1
