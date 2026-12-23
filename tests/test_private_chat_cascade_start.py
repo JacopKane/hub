@@ -21,6 +21,8 @@ from test_private_chat import (SHED, SKIP_HISTORY, VARIABLE, chats, claude_folde
                                record_state, with_fake_claude)
 
 OURS = {VARIABLE, SKIP_HISTORY}
+START_MARK = "CLAUDE_HUB_PRIVATE_START"  # only a start hub rewrote carries it, so only such a chat arms as a child
+UNSET = OURS | {START_MARK}
 
 
 # the background chats the fake claude started
@@ -142,12 +144,13 @@ def settings_values(words):
 def private_start(command, root, typed_words):
     """Check the shape of a rewritten private start, and return the env of its one inline --settings."""
     names, words = unset_prefix(command)
-    assert sorted(names) == sorted(OURS), command
+    assert sorted(names) == sorted(UNSET), command
     values, rest = settings_values(words)
     assert len(values) == 1, command
     assert rest == typed_words, (rest, typed_words)
     environment = json.loads(values[0])["env"]
     assert environment[VARIABLE] == root and environment[SKIP_HISTORY] == "1", environment
+    assert environment[START_MARK] == root, environment
     return environment
 
 
@@ -189,7 +192,7 @@ def child_entry(home, root, child):
 
 
 def private_settings_for(root):
-    return shlex.quote(json.dumps({"env": {VARIABLE: root, SKIP_HISTORY: "1"}}))
+    return shlex.quote(json.dumps({"env": {VARIABLE: root, SKIP_HISTORY: "1", START_MARK: root}}))
 
 
 def test_claude_bg_in_a_private_chat_gets_the_unset_prefix_and_the_root_id_in_settings_for_bg_background_and_a_full_path_while_a_normal_chat_and_a_quoted_mention_stay_as_typed(
@@ -281,7 +284,7 @@ def test_the_users_own_inline_settings_keep_their_values_lose_a_hand_set_private
         command = the_one_rewrite(ran["answers"], typed)
     with then("one --settings is left, and the background chat has the file's value and both marks"):
         names, words = unset_prefix(command)
-        assert sorted(names) == sorted(OURS) and len(settings_values(words)[0]) == 1, command
+        assert sorted(names) == sorted(UNSET) and len(settings_values(words)[0]) == 1, command
         chat = started_chats(home)[-1]
         assert chat["env"].get("SHED_COLOUR") == "green" and private_marks(chat, garden.session), chat["env"]
     with and_("the file's sha256, size and mtime are the same as before"):
@@ -360,3 +363,30 @@ def test_a_normal_chats_background_start_after_a_private_one_carries_neither_pri
             assert not OURS & set(chat["env"]), {key: chat["env"][key] for key in OURS & set(chat["env"])}
     with and_("Claude Code's own settings file is as it was"):
         assert (stat_of(settings) if os.path.exists(settings) else None) == settings_before
+
+
+def test_a_background_chat_that_carries_both_private_variables_but_not_hubs_start_mark_stays_a_normal_chat(
+        home, launch):
+    # The fake claude drops both variables from a background chat's environment itself, so it cannot show a daemon
+    # that kept them. This scenario sends the background chat's SessionStart by hand with both variables and a job
+    # folder, the way such a daemon would start SHED's next background chat, and checks only the arm.
+    with given("hub and the fake claude with background chats on, and GARDEN started private"):
+        with_background_chats(home)
+        garden = launch()
+    with when("a background chat of SHED starts with GARDEN's two variables and a job folder, but no start mark"):
+        stray = str(uuid.uuid4())
+        job = os.path.join(claude_folder(home), "jobs", stray[:8])
+        os.makedirs(job)
+        environment = dict(normal_environment(home), **{VARIABLE: garden.session, SKIP_HISTORY: "1"},
+                           CLAUDE_JOB_DIR=job)
+        run_hooks(home, "SessionStart", stray, environment, os.path.realpath(home.work), source="startup")
+    with then("hub did not record it under GARDEN, gave it no record of its own and stored it as a normal chat"):
+        assert child_entry(home, garden.session, stray) is None, child_entries(home, garden.session)
+        assert not os.path.exists(record_path(home, stray))
+        assert stored(home, stray)
+    with when("a background chat starts with GARDEN's marks, start mark included, as hub's rewrite gives them"):
+        done = in_shell_of(home.env, home.work, f"claude --bg --settings {private_settings_for(garden.session)} x")
+        assert done.returncode == 0, done.stderr
+        child = started_chats(home)[-1]
+    with then("it arms under GARDEN"):
+        assert child_entry(home, garden.session, child["started"]) is not None, child_entries(home, garden.session)

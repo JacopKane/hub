@@ -25,6 +25,7 @@ KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work th
         "The private chat's text was not saved. The files in that folder are your own code and stay.")
 STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because the background chat in it could not be "
              "stopped and may still use it. The files in that folder are your own code and stay.")
+CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
@@ -335,9 +336,12 @@ def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_loc
         commit_in(home, worktree_path(home, "ahead"), "ahead-two.txt")
     with and_("GARDEN ends"):
         assert garden.end() == 0
-    with then("every chat was stopped and removed before GARDEN's delete, with no force flag"):
-        assert_stopped_then_removed_before_the_root_delete(home, children)
+    with then("the chats of tidy, merged and shipped were stopped and removed before GARDEN's delete"):
+        assert_stopped_then_removed_before_the_root_delete(home, children[:3])
         assert_no_force_flag(home)
+    with and_("the chats of untracked, local and ahead were stopped, but claude rm never ran for them"):
+        for child in children[3:]:
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
     with and_("tidy, merged and shipped are gone with their branches and entries, and sam hears nothing of them"):
         for name in ("tidy", "merged", "shipped"):
             assert_removed(home, name)
@@ -345,6 +349,12 @@ def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_loc
     with and_("untracked, local and ahead stay unlocked with their branches, each with its own line"):
         for name in ("untracked", "local", "ahead"):
             assert_kept(home, garden, name)
+    with and_("each of their chats has its own kept line and stays on GARDEN's record, and the others do not"):
+        reason = "its worktree holds work that is not committed or not pushed"
+        for child in children[3:]:
+            assert CHILD_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
+                launcher_said(garden)
+        assert listed_under(home, garden) == [child["started"] for child in children[3:]], root_record(home, garden)
     with and_("GARDEN was deleted"):
         assert_root_deleted(home, garden, planted)
 
@@ -501,6 +511,38 @@ def test_a_background_chat_whose_stop_fails_keeps_its_worktree_locked_with_its_b
     with and_("sam sees the line that names hedge, its branch and the failed stop, and not the uncommitted-work line"):
         assert STOP_KEPT.format(path=path, branch="worktree-hedge") in launcher_said(garden), launcher_said(garden)
         assert KEPT.format(path=path, branch="worktree-hedge") not in launcher_said(garden)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_worktree_locked_skip_rm_for_both_and_stay_on_the_record_with_a_line_each(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in the worktree hedge"):
+        garden, planted = start_garden(home, launch)
+        first = background_from_garden(home, garden, "--worktree hedge 'trim the hedge'")
+        path = worktree_path(home, "hedge")
+    with and_("a second background chat started in hedge too"):
+        answer = garden.tool("Bash", {"command": f"cd '{path}' && claude --bg 'rake under the hedge'"}, run=True)
+        second = started_entry(home, answer["response"]["stdout"])
+        assert second["cwd"] == path == first["cwd"]
+    with and_("Claude Code no longer knows the second one, so its stop fails"):
+        forget_background_chat(home, second["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("both were asked to stop, and claude rm ran for neither"):
+        for child in (first, second):
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("hedge is still there with its branch and its lock, and sam sees the failed-stop line"):
+        assert os.path.isdir(path) and has_branch(home, "worktree-hedge"), path
+        assert any(line.startswith("locked") for line in worktree_blocks(home)[path]), worktree_blocks(home)
+        assert STOP_KEPT.format(path=path, branch="worktree-hedge") in launcher_said(garden), launcher_said(garden)
+    with and_("each chat has its own kept line and stays on GARDEN's record"):
+        for child, reason in ((first, "a background chat that could not be stopped still uses its worktree"),
+                              (second, "it could not be stopped")):
+            assert CHILD_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
+                launcher_said(garden)
+        assert sorted(listed_under(home, garden)) == sorted([first["started"], second["started"]])
     with and_("GARDEN was still deleted"):
         assert_root_deleted(home, garden, planted)
 

@@ -504,6 +504,7 @@ def delete(session, claude_dir, process, child=None, stopped=False):
 
 VARIABLE = "CLAUDE_HUB_PRIVATE_CHAT"  # the launcher puts the chat's id in claude's environment
 SKIP_HISTORY = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"  # Claude Code's switch: no transcript and no prompt history
+START_MARK = "CLAUDE_HUB_PRIVATE_START"  # the root's id, only in the --settings of a start hub rewrote
 
 
 def reported_temp_root(session, notes_dir):
@@ -565,11 +566,13 @@ def child_entry(session, job_dir, cwd):
 
 def arm_child(hook_input, environment):
     """Add a background chat to the running record of the root in its variable, at its first SessionStart. Only a
-    background job has CLAUDE_JOB_DIR, so a chat that only inherits the variable from a private chat's shell stays a
-    normal chat, and so does one whose root no longer keeps its background chats private. Returns whether it added
-    the chat."""
+    background job has CLAUDE_JOB_DIR, and only a start hub rewrote has the root's id in START_MARK. So a chat that
+    only inherits the variables, from a private chat's shell or from a daemon such a shell started, stays a normal
+    chat, and so does one whose root no longer keeps its background chats private. Returns whether it added the
+    chat."""
     session, root, job_dir = hook_input.get("session_id"), environment.get(VARIABLE), environment.get("CLAUDE_JOB_DIR")
-    if not is_safe_id(root) or not isinstance(job_dir, str) or not job_dir.strip():
+    if not is_safe_id(root) or environment.get(START_MARK) != root or not isinstance(job_dir, str) \
+            or not job_dir.strip():
         return False
     cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
     with files.locked(), files.locked(LOCK):
@@ -591,6 +594,8 @@ WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it 
                  "stay.")
 STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because the background chat in it could "
                     "not be stopped and may still use it. The files in that folder are your own code and stay.")
+CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
+NOT_STOPPED = "it could not be stopped"
 
 
 def git(folder, *words):
@@ -675,54 +680,73 @@ def kept_after_failed_stop(child):
     return STOP_FAILED_KEPT.format(**recorded)
 
 
-def end_child(child):
-    """`claude stop <short>`, and after a stop that worked `claude rm <short>` and the end of its worktree. Plain
-    words, no force flag. Returns whether the stop worked, and the lines for sam."""
+def run_claude(*words):
+    """Whether `claude <words>` exited 0. Plain words, no force flag."""
     import subprocess
 
+    try:
+        return subprocess.run(["claude", *words], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def stop_child(child):
+    """`claude stop <short>`. Returns whether the stop worked."""
     short = child.get("short")
-    if not is_plain_name(short) or short.startswith("-"):
-        return False, []
-    try:
-        stopped = subprocess.run(["claude", "stop", short], stdin=subprocess.DEVNULL, capture_output=True,
-                                 timeout=120).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        stopped = False
-    try:
-        if stopped:
-            subprocess.run(["claude", "rm", short], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        return stopped, []
-    line = end_worktree(child) if stopped else kept_after_failed_stop(child)
-    return stopped, [line] if line else []
+    return is_plain_name(short) and not short.startswith("-") and run_claude("stop", short)
+
+
+def why_not_removed(child, stopped, held):
+    """Why `claude rm` must not run for a background chat, or None. held is the worktrees of the chats that could
+    not be stopped. A worktree that holds work is checked before rm, so rm never takes that work."""
+    recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
+    has_shape = isinstance(recorded["worktree"], str) and worktree_shape(recorded["worktree"]) == recorded
+    if not stopped:
+        return NOT_STOPPED
+    if has_shape and recorded["worktree"] in held:
+        return "a background chat that could not be stopped still uses its worktree"
+    if has_shape and holds_own_work(recorded):
+        return "its worktree holds work that is not committed or not pushed"
+    return None
 
 
 def end_cascade(record):
-    """End every background chat the record lists, then the chat's own worktree. Returns the ids of the chats whose
-    stop worked, and the lines for sam."""
-    ended = [(child.get("id"), *end_child(child)) for child in children_of(record)]
-    lines = [line for _, _, child_lines in ended for line in child_lines]
-    own = end_worktree(record) if not any(child.get("worktree") == record.get("worktree")
-                                          for child in children_of(record)) else None
-    return {child for child, stopped, _ in ended if stopped}, [*lines, *([own] if own else [])]
+    """Stop every background chat the record lists. Then `claude rm` each one that may go, and then end each
+    worktree once, the chat's own too, unless a chat that could not be stopped or could not be removed still has
+    it. Returns each background chat with why it was kept or None, and the lines for sam."""
+    children = children_of(record)
+    stopped = [stop_child(child) for child in children]
+    held = {child.get("worktree") for child, done in zip(children, stopped) if not done}
+    reasons = [why_not_removed(child, done, held) for child, done in zip(children, stopped)]
+    reasons = [reason if reason is not None or run_claude("rm", child.get("short")) else "claude rm failed"
+               for child, reason in zip(children, reasons)]
+    skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == "claude rm failed"}
+    entries = [*children, record]
+    worktrees = [path for path in dict.fromkeys(entry.get("worktree") for entry in entries)
+                 if isinstance(path, str) and path not in skipped]
+    failed_stop = [kept_after_failed_stop(child) for child, done in zip(children, stopped) if not done]
+    ended = [end_worktree(next(entry for entry in entries if entry.get("worktree") == path)) for path in worktrees]
+    return list(zip(children, reasons)), [line for line in (*failed_stop, *ended) if line]
 
 
-def drop_cascade_keys(session, files_gone):
-    """Take what the cascade needed off a deleted record, once the cascade ran. When the delete took every file,
-    the outputs background chats recorded after /clear go off the record too."""
+def drop_cascade_keys(session, files_gone, kept_children):
+    """Take what the cascade needed off a deleted record, once the cascade ran. The background chats hub kept stay
+    listed. When the delete took every file, the outputs background chats recorded after /clear go off the record
+    too."""
     dropped = (*CASCADE_KEYS, *(("recorded",) if files_gone else ()))
     with files.locked(), files.locked(LOCK):
         record = read(session)
         if isinstance(record, dict) and record.get("id") == session and record.get("state") == DELETED:
-            files.write_json(record_path(session), {key: value for key, value in record.items()
-                                                    if key not in dropped})
+            kept = {key: value for key, value in record.items() if key not in dropped}
+            files.write_json(record_path(session), dict(kept, children=kept_children) if kept_children else kept)
 
 
 def end_of_launch(session, claude_dir, process):
     """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted. For
     a running or deleted one, every background chat it lists is stopped and removed and the worktrees end
-    (end_cascade). Then each of them and the chat itself go through the checked delete. Returns the state the
-    record had and the lines for sam."""
+    (end_cascade). Then each of them and the chat itself go through the checked delete. A background chat hub kept
+    stays listed on the record, with one line for sam. Returns the state the record had and the lines for sam."""
     record = read(session)
     state = record.get("state") if isinstance(record, dict) and record.get("id") == session else None
     lines = []
@@ -731,10 +755,12 @@ def end_of_launch(session, claude_dir, process):
             if (read(session) or {}).get("state") == STARTING:
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
-        stopped, lines = end_cascade(record)
-        for child in children_of(record):
-            delete(session, claude_dir, None, child=child.get("id"), stopped=child.get("id") in stopped)
-        drop_cascade_keys(session, delete(session, claude_dir, process))
+        ended, lines = end_cascade(record)
+        reasons = [reason if delete(session, claude_dir, None, child=child.get("id"), stopped=reason != NOT_STOPPED)
+                   else reason or "hub could not delete all of its files" for child, reason in ended]
+        kept = [(child, reason) for (child, _), reason in zip(ended, reasons) if reason]
+        drop_cascade_keys(session, delete(session, claude_dir, process), [child for child, _ in kept])
+        lines = [*lines, *(CHILD_KEPT.format(short=child.get("short"), reason=reason) for child, reason in kept)]
     return state, lines
 
 

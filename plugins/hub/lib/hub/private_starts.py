@@ -1,9 +1,10 @@
 """The background chats a private chat starts are private too.
 
 In a private chat, or in a background chat it started, a Bash command that runs `claude --bg` or
-`claude --background` gets two changes before it runs. `env -u` unsets the chat's own two variables, so the new
-chat does not take them from the shell. One `--settings` gives them back with the root's id, so the new chat's
-SessionStart can arm it under the root (private_chats.arm). The user's own last `--settings` is merged into that
+`claude --background` gets two changes before it runs. `env -u` unsets the chat's own two variables and hub's start
+mark, so the new chat does not take them from the shell. One `--settings` gives all three back with the root's id,
+so the new chat's SessionStart can arm it under the root (private_chats.arm). Only a start with the start mark arms,
+so a chat that a daemon started with the two variables it took from a start hub did not rewrite stays normal. The user's own last `--settings` is merged into that
 one: its values stay, and ours win. A settings file is read and never written. The rest of the command stays as
 typed. A command that only mentions claude in a quoted string is left alone.
 
@@ -16,7 +17,7 @@ import shlex
 from . import private_chats
 
 BACKGROUND_FLAGS = ("--bg", "--background")
-PREFIX = f"env -u {private_chats.VARIABLE} -u {private_chats.SKIP_HISTORY} "
+PREFIX = f"env -u {private_chats.VARIABLE} -u {private_chats.SKIP_HISTORY} -u {private_chats.START_MARK} "
 SEPARATORS = ";&|()\n"
 # Words that run the next word as the command, so `nohup claude --bg` starts a background chat too. env, with its
 # assignments and its -i and -u NAME, is one more.
@@ -124,9 +125,10 @@ def read_settings(value, cwd):
 
 
 def merged_settings(settings, root):
-    """The user's settings with the root's two marks in their env. Ours win, the rest stays."""
+    """The user's settings with the root's three marks in their env. Ours win, the rest stays."""
     environment = settings.get("env") if isinstance(settings.get("env"), dict) else {}
-    return dict(settings, env=dict(environment, **{private_chats.VARIABLE: root, private_chats.SKIP_HISTORY: "1"}))
+    marks = {private_chats.VARIABLE: root, private_chats.SKIP_HISTORY: "1", private_chats.START_MARK: root}
+    return dict(settings, env=dict(environment, **marks))
 
 
 def edits_for(command, words, place, root, cwd):
