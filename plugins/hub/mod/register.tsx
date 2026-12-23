@@ -1588,11 +1588,12 @@ async function run($: EngineInterface, e: CommandRunInput, typed: string): Promi
   return { text }
 }
 
-// `board task` writes a chat's task list, so it is a change. Every other board view is a read.
-// Options can come before it, as in `board --json task add x`, so any word "task" counts.
+// `board task` writes a chat's task list and `board page` the pages row, so each is a change. Every other board
+// view is a read. Options can come before `task`, as in `board --json task add x`, so any word "task" counts.
+// `board page` runs only when page is the first word after board.
 function changes(asked: string[]) {
   const verb = asked[0] ?? 'show'
-  return !READ_VERBS.has(verb) || (verb === 'board' && asked.includes('task'))
+  return !READ_VERBS.has(verb) || (verb === 'board' && (asked.includes('task') || asked[1] === 'page'))
 }
 
 function fromUser(from: PromptOrigin | undefined) {

@@ -27,7 +27,13 @@ import subprocess
 import sys
 
 from . import alarms, apply, build, changes, doctor, files, history, links, resolve, screen, settings, slots, textview, tree as tree_module
-from . import profile, setup, tuner, uninstall
+from . import private_chats, profile, setup, tuner, uninstall
+
+# The commands the mod counts as reads (READ_VERBS in mod/register.tsx). A private chat runs them, and a test keeps
+# the two lists the same.
+READ_VERBS = frozenset({"show", "screen", "doctor", "offers", "board", "tasks", "alarms", "-h", "--help"})
+PRIVATE_CHAT_REFUSAL = os.path.join(files.PARTS_DIR, "core", "text", "private_chat_refusal.md")
+PRIVATE_CHAT_REFUSAL_FALLBACK = "Not stored, because this chat is private."
 
 
 def add_scope(command):
@@ -159,14 +165,32 @@ def changed(args, line, notes, flag_id):
         print(textview.UNDO_LINE)
 
 
-def run_part_command(part, spec, words):
-    """Run a part's own command when the part is on. Checking that reads the flags and sets nothing up."""
+def is_read(name, words):
+    """Whether the mod counts the command as a read. `board task` writes a chat's task list and `board page` the
+    pages row, so each is a change."""
+    return name in READ_VERBS and not (name == "board" and ("task" in words or words[:1] == ["page"]))
+
+
+def private_chat_refusal():
+    try:
+        with open(PRIVATE_CHAT_REFUSAL, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return PRIVATE_CHAT_REFUSAL_FALLBACK
+
+
+def run_part_command(name, part, spec, words):
+    """Run a part's own command when the part is on. Checking that reads the flags and sets nothing up.
+    In a private chat only reads and commands of parts that run there go on, so nothing is stored."""
     if uninstall.is_out():
         raise uninstall.Uninstalled(uninstall.OUT)
     flags = resolve.in_memory(os.getcwd())["claude_code"]["flags"]
     if not flags[part.id]["runs"]:
         raise changes.ChangeError(f"{part.id} is off, so its command does not run. Switch it on by saying "
                                   f"\"turn on {part.id}\".")
+    if part.data.get("in_private_chat") != tree_module.IN_PRIVATE_CHAT and not is_read(name, words) \
+            and private_chats.in_calling_chat():
+        raise changes.ChangeError(private_chat_refusal())
     script = os.path.join(files.PARTS_DIR, part.id, spec["script"])
     program = [sys.executable, "-I", script] if script.endswith(".py") else [script]
     return subprocess.run([*program, *words]).returncode
@@ -381,7 +405,7 @@ def main(argv=None):
             return alarm_command(args)
         else:
             part, spec = extra[args.command]
-            return run_part_command(part, spec, args.words)
+            return run_part_command(args.command, part, spec, args.words)
     except tree_module.TreeError as error:
         for problem in error.problems:
             print(problem, file=sys.stderr)

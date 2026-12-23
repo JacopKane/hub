@@ -31,6 +31,10 @@ is dropped, and every other part still answers, see fails_alone. A gate that fai
 call runs unless another part refuses it. After any other error the hook gives no answer, so every call runs
 and a broken hub never stops work. A chat start on which any step fails, on a Python older than hub needs,
 tells the user so (old_python.py).
+
+In a chat marked private (private_chats.py) only the parts marked to run there answer, and hub keeps nothing of
+the chat: no signal, no stored answer, no schedule and no words in errors.log. Each start of it gets a notice that
+says so, see run_private.
 """
 import contextlib
 import copy
@@ -40,13 +44,12 @@ import json
 import os
 import sys
 import time
-import traceback
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import chat_notices, files, prompts, resolve, signals, uninstall  # noqa: E402
+from hub import chat_notices, files, private_chats, prompts, resolve, signals, uninstall  # noqa: E402
 
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
@@ -60,8 +63,11 @@ KEPT_AS_WRITTEN_TEXT = os.path.join(files.PARTS_DIR, "core", "text", "kept_as_wr
 # The reason when that text cannot be read, so the call is still refused.
 KEPT_AS_WRITTEN_FALLBACK = ("hub refused this call because its part {part} changed the input, "
                             "which auto mode may not judge.")
+# What a private chat is told at each start, with its id, its Claude folder and hub's state folder filled in.
+PRIVATE_CHAT_NOTICE = os.path.join(files.PARTS_DIR, "core", "text", "private_chat_notice.md")
 
 failed = False  # whether a step of this hook logged an error
+in_private_chat = False  # whether this hook runs for a chat marked private, so its errors keep none of its words
 
 
 class Flags:
@@ -168,9 +174,11 @@ def load_handler(part):
     return module
 
 
-def running_parts(section, event, tool_name):
+def running_parts(section, event, tool_name, private=False):
+    """The parts that run for this event and tool. In a private chat only the parts marked to run there do."""
     return [entry["part"] for entry in section["handlers"].get(event, [])
-            if not entry["tools"] or tool_name in entry["tools"]]
+            if (not entry["tools"] or tool_name in entry["tools"])
+            and (not private or entry.get("in_private_chat") == "runs")]
 
 
 def call_key(event, hook_input):
@@ -232,10 +240,10 @@ def own_copy(hook_input):
         return hook_input
 
 
-def handle_all(event, hook_input, parts, flags):
+def handle_all(event, hook_input, parts, flags, private=False):
     """Run each part in order. Returns the joined answer and the parts that failed. What a part said before it
     failed still counts, such as a refusal, but not its change to the input. Each part gets its own copy of the
-    input, so only rewrite() reaches the parts after it."""
+    input, so only rewrite() reaches the parts after it. A private chat's signals are not logged."""
     answer = Answer()
     failed_parts = []
     current_input = hook_input
@@ -262,23 +270,24 @@ def handle_all(event, hook_input, parts, flags):
         with fails_alone(part, failed_parts):
             callback(answer)
     with fails_alone("signals"):
-        for flag_id, name in answer.signals:
+        for flag_id, name in [] if private else answer.signals:
             signals.log(flag_id, event, name)
     return answer.as_dict(), failed_parts
 
 
-def session_start(tool, session=None):
+def session_start(tool, session=None, private=False):
     """The dispatcher's own SessionStart work in Claude Code.
 
     A session that starts now watches ~/.claude/agents, so the doctor's note
     that hub made that folder goes, unless this same session start made it.
-    When apply changed a skill link since the last session start, the answer
-    asks Claude Code to load the skills again.
+    A private chat leaves the note alone. When apply changed a skill link
+    since the last session start, the answer asks Claude Code to load the
+    skills again.
     """
     if tool != "claude_code":
         return {}
     from hub import links  # apply loads links anyway; this only keeps dispatch itself light
-    note = files.read_state(links.AGENTS_FOLDER_MADE)
+    note = None if private else files.read_state(links.AGENTS_FOLDER_MADE)
     if note is not None and (not session or note.get("session") != session):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(files.state_path(links.AGENTS_FOLDER_MADE))
@@ -338,17 +347,46 @@ def with_schedule(event, hook_input):
         return hook_input
 
 
+def with_private_notice(result, session):
+    """The answer with the private chat notice, for the user and for the model, after what the parts said."""
+    with open(PRIVATE_CHAT_NOTICE, encoding="utf-8") as handle:
+        text = handle.read().strip()
+    record = private_chats.read(session) or {}
+    filled = {"{id}": session, "{claude_dir}": str(record.get("claude_dir") or ""), "{state_dir}": files.state_dir()}
+    for placeholder, value in filled.items():
+        text = text.replace(placeholder, value)
+    result = dict(result or {})
+    result["notice"] = "\n".join(part for part in (result.get("notice"), text) if part)
+    result["context"] = "\n\n".join(part for part in (result.get("context"), text) if part)
+    return result
+
+
+def run_private(event, hook_input, tool):
+    """The answer in a chat marked private. Only the parts marked to run there answer. hub notes no schedule, takes
+    no kept notice and adds no update line, and each start of the chat gets the private chat notice."""
+    result = answer_for(event, hook_input, tool, private=True)
+    if event == "SessionStart" and not hook_input.get("agent_id"):
+        with fails_alone("private notice"):
+            result = with_private_notice(result, hook_input.get("session_id"))
+    return result
+
+
 def run(event, hook_input, tool="claude_code"):
     """The neutral answer for one event, or None when no handler runs or hub was uninstalled.
 
     Kept notices go out as context at a start or a prompt. At a reply end the
     marked ones go out as the reason the end is blocked, so a busy chat goes
     on to them in one more turn. A reply end that such a block caused
-    (stop_hook_active) hands nothing over, so it never loops.
+    (stop_hook_active) hands nothing over, so it never loops. A chat marked
+    private gets run_private instead.
     """
+    global in_private_chat
     if uninstall.is_out():
         return None
     session = hook_input.get("session_id")
+    in_private_chat = tool == "claude_code" and private_chats.is_private(session)
+    if in_private_chat:
+        return run_private(event, hook_input, tool)
     notices = marked = ""
     if tool == "claude_code" and not hook_input.get("agent_id"):
         hook_input = with_schedule(event, hook_input)
@@ -369,19 +407,21 @@ def run(event, hook_input, tool="claude_code"):
         raise
 
 
-def answer_for(event, hook_input, tool):
+def answer_for(event, hook_input, tool, private=False):
+    """The parts' answer. A private chat's id is not passed on to apply, and its call answers are not stored."""
     session = hook_input.get("session_id")
-    data = resolve.current(hook_input.get("cwd"), session)
+    data = resolve.current(hook_input.get("cwd"), None if private else session)
     # A subagent that compacts runs SessionStart too, and must not use up the main chat's skill reload.
-    extra = session_start(tool, session) if event == "SessionStart" and not hook_input.get("agent_id") else {}
+    starts = event == "SessionStart" and not hook_input.get("agent_id")
+    extra = session_start(tool, session, private) if starts else {}
     section = data["tools"][tool]
-    parts = running_parts(section, event, hook_input.get("tool_name"))
+    parts = running_parts(section, event, hook_input.get("tool_name"), private)
     if not parts:
         return extra or None
     flags = Flags(section, data.get("texts", {}), tool, resolve.load_profile())
-    key = call_key(event, hook_input)
+    key = None if private else call_key(event, hook_input)
     if key is None:
-        result, _failed_parts = handle_all(event, hook_input, parts, flags)
+        result, _failed_parts = handle_all(event, hook_input, parts, flags, private)
         return dict(result, **extra)
     stored_path = files.state_path(os.path.join(CALLS, key + ".json"))
     with files.locked(os.path.join(CALLS, key + ".lock"), wait=CALL_LOCK_WAIT):
@@ -442,8 +482,8 @@ def log_error(step=""):
     failed = True
     try:
         cut_errors(files.state_path("errors.log"))
-        files.append_text(files.state_path("errors.log"),
-                          f"{resolve.now()} {f'dispatch {step}'.strip()}\n{traceback.format_exc()}\n")
+        entry = private_chats.error_entry(f"{resolve.now()} {f'dispatch {step}'.strip()}", in_private_chat)
+        files.append_text(files.state_path("errors.log"), entry)
     except OSError:
         pass
 

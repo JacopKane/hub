@@ -37,8 +37,10 @@ ZONE_TEXTS = {
     ("core", "zone_no_local.md"): ZONE_FILL | {"instead_reach"},
     ("core", "share_dry_run.md"): {"folder", "reach", "undo", "private_words", "private_paths", "secrets"},
 }
-# Other core texts, which their own scenarios pin, such as the relay input guard's refusal.
-OTHER_CORE_TEXTS = ["kept_as_written_refusal.md"]
+# Other core texts, which their own scenarios pin, such as the relay input guard's refusal and a private chat's texts.
+OTHER_CORE_TEXTS = ["kept_as_written_refusal.md", "private_chat_notice.md", "private_chat_refusal.md",
+                    "private_chat_cleared.md", "private_chat_kept.md", "private_chat_npm.md",
+                    "private_chat_uninstall.md"]
 # Each setup text and the values setup passes to it.
 SETUP_TEXTS = {
     "turn_off_question.md": {"menu"},

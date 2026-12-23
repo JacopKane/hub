@@ -34,7 +34,6 @@ import os
 import re
 import subprocess
 import time
-import traceback
 
 from hub import claims, files, links
 
@@ -1074,9 +1073,11 @@ def handle(event, hook_input, flags, answer):
         if NAMES_A_STEP.search(QUOTING.sub("", command)):
             result, kind = "refuse", "too much"
     except Exception:  # the guard never stops work by its own error; the error goes to the log
-        from hub import clock  # only the log line needs it
+        from hub import clock, private_chats  # only the log line needs them
         try:
-            files.append_text(files.state_path("errors.log"), f"{clock.stamp()} {PART}\n{traceback.format_exc()}\n")
+            private = private_chats.is_private(hook_input.get("session_id"))
+            entry = private_chats.error_entry(f"{clock.stamp()} {PART}", private)
+            files.append_text(files.state_path("errors.log"), entry)
         except OSError:
             pass
         result, kind, paths = "unreadable", None, []

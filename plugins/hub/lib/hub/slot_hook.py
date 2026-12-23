@@ -20,7 +20,7 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import apply, files, resolve, slots, uninstall  # noqa: E402
+from hub import apply, files, private_chats, resolve, slots, uninstall  # noqa: E402
 
 
 def main(argv):
@@ -37,7 +37,7 @@ def main(argv):
             return 0
         if uninstall.is_out():
             return 0
-        apply.ensure_fresh(session)
+        apply.ensure_fresh(None if private_chats.is_private(session) else session)  # so a private chat's id is not kept
         text = files.read_text(slots.slot_path("claude_code", int(argv[0]))) or ""
     except Exception:  # a broken hub never stops a session
         import traceback

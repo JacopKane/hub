@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import launch  # noqa: E402  it puts hub's lib on the path too
 from handler import WORDS_PASS  # noqa: E402
-from hub import files  # noqa: E402
+from hub import files, private_chats  # noqa: E402
 
 FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 LOG_LENGTH = 200  # the newest changes the list keeps
@@ -99,8 +99,9 @@ def current_log():
 
 
 def log_entry(change, app=None, words=None):
+    """One line of the list's log. A private chat's words are left out, since hub keeps nothing of that chat."""
     named = {"name": app["name"], "bundle_id": app["bundle_id"]} if app else {}
-    said = {"words": words} if words else {}
+    said = {"words": words} if words and not private_chats.in_calling_chat() else {}
     return {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "change": change, **named, **said}
 
 

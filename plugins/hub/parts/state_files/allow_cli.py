@@ -4,7 +4,8 @@
 
 The path is a full .md path, or one that starts with ~. The words must name
 it, in full or in its ~ form. The list change goes to hub's history with the
-words as its reason, so the history shows who asked for which file.
+words as its reason, so the history shows who asked for which file. From a
+private chat the reason stays empty, since hub keeps nothing of that chat.
 
 From a chat, the guard's hook lets this command run only in the coordinator
 chat, or in an interactive main chat while no coordinator chat runs, and only when the
@@ -19,7 +20,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files  # noqa: E402
+from hub import files, private_chats  # noqa: E402
 
 PART = "state_files"
 ALLOWED = f"{PART}.allowed"
@@ -93,8 +94,10 @@ def main(words):
     if not names(quoted, full):
         print(f"the words do not name {full} in full, so the list stays as it is", file=sys.stderr)
         return 2
+    # hub keeps nothing of a private chat, so its words stay out of hub's history. The path still goes in.
+    reason = "" if private_chats.in_calling_chat() else " ".join(quoted.split())
     with files.locked("allow-file.lock"):  # so a second allow-file reads the list only after this one wrote it
-        return allow(full, " ".join(quoted.split()))
+        return allow(full, reason)
 
 
 def allow(full, reason):

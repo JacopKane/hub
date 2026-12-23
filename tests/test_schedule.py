@@ -1032,6 +1032,9 @@ def test_a_reopened_chat_the_user_typed_in_stays_open_after_its_job(home, chats)
         [new] = set(fires(home)) - before
         wait_for(lambda: os.path.exists(launches))
         docs = chats.start(DOCS_SESSION, title="DOCS", live=True)
+        saved = chats.input(DOCS_SESSION, "Stop")["transcript_path"]  # DOCS's saved file, which --resume needs
+        os.makedirs(os.path.dirname(saved), exist_ok=True)
+        open(saved, "a").close()
         chats.set_listing([*base, chats.row("DOCS", pid=docs.pid, session=DOCS_SESSION, kind="background")])
         wait_for(lambda: fire(home, new)["state"] == "live")
         [send] = take(home, hub.session)["sends"]

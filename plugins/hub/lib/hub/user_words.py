@@ -49,20 +49,25 @@ def speaks_for_user(hook_input, flags):
     """Whether this is the coordinator chat, or an interactive main chat while no coordinator chat runs.
 
     An agent never is. Nobody types in a background chat or a claude -p run, so neither counts. The chat
-    listing must show the chat as interactive. A chat it leaves out, or a listing that fails, does not count."""
+    listing must show the chat as interactive, or the chat must be private while the listing works. Any other chat
+    the listing leaves out, and every chat while the listing fails, does not count."""
     if hook_input.get("agent_id"):
         return False
     has_coordinator = flags.runs("coordinator")
     if has_coordinator and coordinator().is_coordinator(hook_input, flags):
         return True
-    from hub import sessions  # only a change to the guard needs it, not every call this hook checks
-    rows = [row for row in sessions.listing(max_age=0) or [] if isinstance(row, dict)]
+    from hub import private_chats, sessions  # only a change to the guard needs them, not every call this hook checks
+    listed = sessions.listing(max_age=0)
+    rows = [row for row in listed or [] if isinstance(row, dict)]
     if has_coordinator and any(sessions.same_name(row.get("name"), coordinator().coordinator_name(flags))
                                and sessions.live_chat(row) for row in rows):
         return False  # a coordinator in the background counts too, which mail's own check leaves out
     session = hook_input.get("session_id")
     if sessions.is_print_run((sessions.record(session) or {}).get("args")):
         return False
+    # The listing leaves a private chat out. The launcher never starts a claude -p run, so it counts as interactive.
+    if listed is not None and private_chats.is_private(session):
+        return True
     return any(row.get("sessionId") == session and row.get("kind") == "interactive" for row in rows)
 
 

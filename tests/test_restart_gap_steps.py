@@ -29,9 +29,8 @@ import pytest
 
 from chats import SESSIONS
 from conftest import PLUGIN
-from dialogs import prompt
 from steps import and_, given, then, when
-from test_restart import run_log, set_busy, wait_for
+from test_restart import prompt_input, run_log, set_busy, wait_for
 from test_restart_extras import (allow, notifications, processes_mentioning, run_folder, script,  # noqa: F401
                                  world)  # (world is a fixture)
 
@@ -151,8 +150,13 @@ def alive(pid):
         return not state.strip().startswith("Z")
 
 
+def go_on(world, chat):
+    """The chat's next prompt, naming its saved file as Claude Code does for a running chat."""
+    return world.home.send("claude_code", "UserPromptSubmit", prompt_input(world.home, chat, prompt="Go on.")).context
+
+
 def reminder_lines(world, chat):
-    context = prompt(world.home, "Go on.", session=SESSIONS[chat]).context
+    context = go_on(world, chat)
     return [line for line in context.splitlines() if line.startswith("Gap step")]
 
 
@@ -288,7 +292,7 @@ def test_a_malformed_armed_step_never_runs_and_breaks_neither_the_prompts_nor_th
         spoil_step(world, "bad-needs", needs="WEB")
         spoil_step(world, "bad-limit", limit_seconds="5")
     with then("HUB's next prompt still gets the other parts' output, and the reminder for backup only"):
-        context = prompt(world.home, "Go on.", session=SESSIONS["HUB"]).context
+        context = go_on(world, "HUB")
         assert "This chat is the coordinator, HUB." in context, context
         reminders = [line for line in context.splitlines() if line.startswith("Gap step")]
         assert reminders == ["Gap step backup waits for this chat to stop. Run hub-restart for it at a safe point."], \

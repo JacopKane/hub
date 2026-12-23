@@ -3,6 +3,7 @@
   "id": "computer_control",
   "family": "tools",
   "kind": "skill",
+  "in_private_chat": "runs",
   "default": "on",
   "runs_in": [
     "claude_code"

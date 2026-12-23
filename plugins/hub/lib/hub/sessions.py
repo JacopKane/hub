@@ -28,7 +28,7 @@ import subprocess
 import time
 import unicodedata
 
-from . import files
+from . import files, private_chats
 
 FOLDER = "sessions"
 LISTING = os.path.join(FOLDER, "listing.json")
@@ -205,6 +205,13 @@ def without_app_probes(rows):
     return [row for row in rows if not (isinstance(row, dict) and is_app_probe(row.get("cwd")))]
 
 
+def without_private_chats(rows):
+    """The listing rows without the chats that are private now. hub shows, mails, keeps and closes none of them."""
+    private = private_chats.running_ids() if isinstance(rows, list) else set()
+    return [row for row in rows if not (isinstance(row, dict) and row.get("sessionId") in private)] if private \
+        else rows
+
+
 # records
 
 def record_path(session):
@@ -331,7 +338,8 @@ def run_listing():
 
 
 def listing(max_age=LISTING_SECONDS):
-    """The rows of `claude agents --json`, or None when the call failed.
+    """The rows of `claude agents --json`, or None when the call failed. A private chat has no row here, and
+    run_listing still shows it.
 
     A cached listing answers while it is younger than max_age seconds, so
     max_age=0 always asks again, as a restart does before each stop. A
@@ -344,11 +352,12 @@ def listing(max_age=LISTING_SECONDS):
         cached = None
     if isinstance(cached, dict) and isinstance(cached.get("time"), (int, float)) \
             and 0 <= time.time() - cached["time"] < max_age:
-        return cached.get("rows")
+        return without_private_chats(cached.get("rows"))
     rows, problem = run_listing()
     if problem:
         doctor_line(f"sessions: the chat listing (claude agents --json) failed, {problem}, so hub went on "
                     f"without it.")
+    rows = without_private_chats(rows)
     files.write_json(path, {"time": time.time(), "rows": rows})
     return rows
 

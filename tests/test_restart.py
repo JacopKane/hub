@@ -387,11 +387,18 @@ def test_restart_asks_first_and_resumes_each_chat_in_its_own_terminal(world):
         assert not os.path.exists(os.path.join(world.home.state, "sessions", "restarting"))
 
 
+def prompt_input(home, name, path=None, **fields):
+    """The prompt hook's input for the chat. It names the file the fake chat saves at its start, as Claude Code
+    names the chat's saved file, since the fixture's path never exists and restart holds a chat with no file."""
+    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
+    prompt.update(dict({"session_id": SESSIONS[name], "cwd": home.work}, **fields))
+    prompt["transcript_path"] = path or os.path.join(home.env["HUB_FAKE_CHATS"], "saved", SESSIONS[name] + ".jsonl")
+    return prompt
+
+
 def move_shell(world, name, folder):
     """The chat's shell moves into the folder: its next prompt's hook input names that folder as its cwd."""
-    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
-    prompt.update(session_id=SESSIONS[name], cwd=folder)
-    world.home.send("claude_code", "UserPromptSubmit", prompt)
+    world.home.send("claude_code", "UserPromptSubmit", prompt_input(world.home, name, cwd=folder))
 
 
 def write_transcript(world, name, project, *folders):
@@ -1793,8 +1800,7 @@ def test_a_job_started_for_a_new_prompt_is_not_covered_by_an_earlier_ready(world
             world.start(name, "tmux")
             world.answer(name, "ready", "--jobs-may-stop")
     with and_("WEB then gets a new prompt, which may have started another shell"):
-        prompt = load_fixture("claude_code", "UserPromptSubmit.json")
-        prompt.update(session_id=SESSIONS["WEB"], cwd=world.home.work, prompt="Start the export now.")
+        prompt = prompt_input(world.home, "WEB", prompt="Start the export now.")
         world.home.send("claude_code", "UserPromptSubmit", prompt)
         web_pid = world.record("WEB")["pid"]
     with when("the restart runs"):
@@ -1810,8 +1816,7 @@ def test_a_shutdown_leaves_a_chat_open_when_the_user_types_in_it_before_the_stop
     held = "HELD, not stopped: the user typed in it again, so it is still in use"
 
     def typed(name):
-        prompt = load_fixture("claude_code", "UserPromptSubmit.json")
-        prompt.update(session_id=SESSIONS[name], cwd=world.home.work, prompt="Also fix the second page, please.")
+        prompt = prompt_input(world.home, name, prompt="Also fix the second page, please.")
         world.home.send("claude_code", "UserPromptSubmit", prompt)
 
     with given("the user typed in DOCS, then WEB and DOCS said they are ready for a shutdown, and WEB is busy"):
@@ -2151,9 +2156,7 @@ def refuse(home, name, command, reason="[Destructive or Unwanted Actions] The co
 
 
 def user_types(home, name, words="Also fix the second page, please."):
-    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
-    prompt.update(session_id=SESSIONS[name], cwd=home.work, prompt=words)
-    return home.send("claude_code", "UserPromptSubmit", prompt)
+    return home.send("claude_code", "UserPromptSubmit", prompt_input(home, name, prompt=words))
 
 
 def read_plan(world, *words):
@@ -2363,11 +2366,8 @@ def set_timer(world, name):
 
 def message_comes(home, name, path=None):
     """Another chat's message reaches the chat. Its prompt hook gives hub the chat's log path."""
-    prompt = load_fixture("claude_code", "UserPromptSubmit.json")
-    prompt.update(session_id=SESSIONS[name], cwd=home.work,
-                  prompt='<cross-session-message from="HUB">Please look at the build.</cross-session-message>')
-    if path:
-        prompt["transcript_path"] = path
+    prompt = prompt_input(home, name, path,
+                          prompt='<cross-session-message from="HUB">Please look at the build.</cross-session-message>')
     return home.send("claude_code", "UserPromptSubmit", prompt)
 
 
@@ -2592,6 +2592,91 @@ def test_a_chat_in_any_unclear_state_is_asked_and_a_broken_task_or_schedule_file
         plan = read_plan(world)
     with then("NEWS is asked too, since hub can not tell whether it has an open task"):
         assert plan["NEWS"]["why"].startswith(ASKED) and "task list could not be read" in plan["NEWS"]["why"], plan
+        assert world.home.errors() == ""
+
+
+PATH_UNKNOWN = "hub does not know where this chat's saved file is"
+
+
+def test_a_chat_whose_saved_file_is_gone_or_unknown_is_held_ready_or_not_in_a_restart_and_a_shutdown(world):
+    with given("DOCS, NEWS and CI are idle with nothing to lose, API and WEB answered ready, the files that save "
+               "DOCS and API are taken away, and CI and WEB have no saved-file path"):
+        for name in ("DOCS", "NEWS", "CI", "API", "WEB"):
+            world.start(name, "tmux")
+        for name in ("API", "WEB"):
+            world.answer(name, "ready")
+        for name in ("DOCS", "API"):
+            os.remove(world.record(name)["transcript_path"])
+        for name in ("CI", "WEB"):
+            change_record(world, name, lambda data: data.pop("transcript_path", None))
+        lost = ("this chat's saved file is not there, so a resume could not bring it back, and hub leaves the chat "
+                "running")
+        unknown = PATH_UNKNOWN + ", so it leaves the chat running"
+        held = {"DOCS": lost, "API": lost, "CI": unknown, "WEB": unknown}
+        pids = {name: world.record(name)["pid"] for name in held}
+    with when("the restart is planned"):
+        plan = read_plan(world)
+    with then("DOCS is left with its reason and not asked, the ready API and WEB are left with theirs, and NEWS "
+              "would restart without a question"):
+        assert plan["DOCS"]["action"] == "leave" and "saved file is not there" in plan["DOCS"]["why"], plan["DOCS"]
+        assert not plan["DOCS"]["why"].startswith(ASKED), plan["DOCS"]
+        for name in ("API", "WEB"):
+            assert plan[name]["action"] == "leave" and held[name] in plan[name]["why"], plan[name]
+        assert plan["NEWS"].get("unasked") is True, plan["NEWS"]
+    with when("asking first is switched off, and the restart runs"):
+        world.home.step("off", "restart.ask_first")
+        _started, _report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("DOCS, API, CI and WEB run on untouched, each named with its reason, and NEWS came back"):
+        for name, reason in held.items():
+            assert reason in results[name], results
+            assert world.record(name)["pid"] == pids[name] and touched(world, name) == [], results
+        assert results["NEWS"] == "back", results
+    with when("a shutdown is planned with asking first still off"):
+        plan = {row["name"]: row for row in json.loads(world.restart("plan", "--shutdown", "--json").stdout)}
+    with then("DOCS is left again"):
+        assert plan["DOCS"]["action"] == "leave" and "saved file is not there" in plan["DOCS"]["why"], plan["DOCS"]
+    with when("the shutdown runs"):
+        _started, _report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("DOCS, API, CI and WEB still run untouched, each named with its reason, and only NEWS is stopped"):
+        for name, reason in held.items():
+            assert reason in results[name], results
+            assert world.record(name)["pid"] == pids[name] and touched(world, name) == [], results
+            assert world.tab_open(name), name
+        assert results["NEWS"].startswith("stopped, not resumed"), results
+        assert world.home.errors() == ""
+
+
+def test_the_calling_chat_is_held_too_when_its_saved_file_is_gone_or_unknown_in_a_restart_and_in_a_shutdown(world):
+    with given("HUB and NEWS are idle with nothing to lose, and then the file that saves HUB is taken away"):
+        for name in ("HUB", "NEWS"):
+            world.start(name, "tmux")
+        os.remove(world.record("HUB")["transcript_path"])
+        pid = world.record("HUB")["pid"]
+    with when("HUB plans a restart and a shutdown"):
+        restart_plan = read_plan(world, "--caller", SESSIONS["HUB"])
+        shutdown_plan = read_plan(world, "--shutdown", "--caller", SESSIONS["HUB"])
+    with then("both leave HUB, with its reason"):
+        for plan in (restart_plan, shutdown_plan):
+            assert plan["HUB"]["action"] == "leave" and "saved file is not there" in plan["HUB"]["why"], plan["HUB"]
+    with when("HUB runs the restart"):
+        _started, _report, results = world.run_to_end("--no-upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.1")
+    with then("HUB runs on untouched, named with its reason, and NEWS came back"):
+        assert "saved file is not there" in results["HUB"], results
+        assert world.record("HUB")["pid"] == pid and touched(world, "HUB") == [], results
+        assert results["NEWS"] == "back", results
+    with when("HUB's record then names no saved-file path at all, and HUB plans a restart and a shutdown"):
+        change_record(world, "HUB", lambda data: data.pop("transcript_path", None))
+        restart_plan = read_plan(world, "--caller", SESSIONS["HUB"])
+        shutdown_plan = read_plan(world, "--shutdown", "--caller", SESSIONS["HUB"])
+    with then("both leave HUB, since hub does not know where its saved file is"):
+        for plan in (restart_plan, shutdown_plan):
+            assert plan["HUB"]["action"] == "leave" and PATH_UNKNOWN in plan["HUB"]["why"], plan["HUB"]
+    with when("HUB runs the shutdown"):
+        _started, _report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1", verb="shutdown")
+    with then("HUB runs on untouched, named with its reason, and NEWS is stopped"):
+        assert PATH_UNKNOWN in results["HUB"], results
+        assert world.record("HUB")["pid"] == pid and touched(world, "HUB") == [], results
+        assert results["NEWS"].startswith("stopped, not resumed"), results
         assert world.home.errors() == ""
 
 

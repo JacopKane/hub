@@ -560,13 +560,19 @@ for (const origin of NOT_TYPED) {
 const BOARD = 'hub · laptop · !1 ●1\nchats · 2 chats, 1 needs you, 1 busy\nnext: /hub board tasks · /hub board show <chat>\n'
 
 for (const origin of [TYPED, { kind: 'peer' } as PromptOrigin, { kind: 'plugin', name: 'other' } as PromptOrigin]) {
-  test(`/hub board from ${origin.kind} prints the board, and a task change in it counts as a change`, async ($, on) => {
+  test(`/hub board from ${origin.kind} prints the board, and a task or page change in it counts as a change`, async ($, on) => {
     const calls = await start($, on, args => (args[0] === 'board' ? ok(BOARD) : json(DAY9)))
 
     for (const args of ['board', 'board tasks', 'board show API', 'board --all']) {
       expect((await $.command.run({ command: 'hub', args, origin })).text).toBe(BOARD.trimEnd())
     }
-    for (const args of ['board task add "fix login"', 'board --json task done x', 'board show x task now y']) {
+    for (const args of [
+      'board task add "fix login"',
+      'board --json task done x',
+      'board show x task now y',
+      'board page add https://claude.ai/artifact/00000000 "Water plan"',
+      'board page no-room',
+    ]) {
       const result = await $.command.run({ command: 'hub', args, origin })
       if (origin.kind === 'composer') {
         expect(result.text).toBe(BOARD.trimEnd())
@@ -578,7 +584,7 @@ for (const origin of [TYPED, { kind: 'peer' } as PromptOrigin, { kind: 'plugin',
     }
     const boardCalls = stepArgs(calls).filter(args => args.startsWith('board'))
     expect(boardCalls.slice(0, 4)).toEqual(['board', 'board tasks', 'board show API', 'board --all'])
-    expect(boardCalls.length).toBe(origin.kind === 'composer' ? 7 : 4)
+    expect(boardCalls.length).toBe(origin.kind === 'composer' ? 9 : 4)
   })
 }
 
