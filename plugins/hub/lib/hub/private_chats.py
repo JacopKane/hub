@@ -504,7 +504,7 @@ def delete(session, claude_dir, process, child=None, stopped=False):
 
 VARIABLE = "CLAUDE_HUB_PRIVATE_CHAT"  # the launcher puts the chat's id in claude's environment
 SKIP_HISTORY = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"  # Claude Code's switch: no transcript and no prompt history
-START_MARK = "CLAUDE_HUB_PRIVATE_START"  # the root's id, only in the --settings of a start hub rewrote
+START_MARK = "CLAUDE_HUB_PRIVATE_START"  # a one-time token, only in the --settings of a start hub rewrote
 
 
 def reported_temp_root(session, notes_dir):
@@ -564,31 +564,53 @@ def child_entry(session, job_dir, cwd):
             **worktree_of(cwd, sessions.chat_process()[0])}
 
 
+def start_tokens_of(record):
+    tokens = record.get("start_tokens") if isinstance(record, dict) else None
+    return [token for token in tokens if isinstance(token, str)] if isinstance(tokens, list) else []
+
+
+def new_start_token(root):
+    """A one-time token for one start hub rewrote. It goes on the root's record while the root keeps its background
+    chats private, so the chat that start makes can arm once (arm_child)."""
+    import secrets
+
+    token = secrets.token_hex(16)
+    with files.locked(), files.locked(LOCK):
+        record = read(root)
+        if keeps_children_private(record, root):
+            files.write_json(record_path(root), dict(record, start_tokens=[*start_tokens_of(record), token]))
+    return token
+
+
 def arm_child(hook_input, environment):
     """Add a background chat to the running record of the root in its variable, at its first SessionStart. Only a
-    background job has CLAUDE_JOB_DIR, and only a start hub rewrote has the root's id in START_MARK. So a chat that
-    only inherits the variables, from a private chat's shell or from a daemon such a shell started, stays a normal
-    chat, and so does one whose root no longer keeps its background chats private. Returns whether it added the
-    chat."""
+    background job has CLAUDE_JOB_DIR, and only a start hub rewrote has a token in START_MARK that is still on the
+    root's record. The first chat that shows it takes it off. So a chat that only inherits the variables or a used
+    token, from a private chat's shell or from a daemon such a shell started, stays a normal chat, and so does one
+    whose root no longer keeps its background chats private. Returns whether it added the chat."""
     session, root, job_dir = hook_input.get("session_id"), environment.get(VARIABLE), environment.get("CLAUDE_JOB_DIR")
-    if not is_safe_id(root) or environment.get(START_MARK) != root or not isinstance(job_dir, str) \
-            or not job_dir.strip():
+    token = environment.get(START_MARK)
+    if not is_safe_id(root) or not isinstance(token, str) or not isinstance(job_dir, str) or not job_dir.strip():
         return False
     cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
     with files.locked(), files.locked(LOCK):
         record = read(root)
         if not keeps_children_private(record, root):
             return False
-        if not lists_child(record, session):
-            files.write_json(record_path(root), dict(record, children=[*children_of(record),
-                                                                       child_entry(session, job_dir, cwd)]))
+        if lists_child(record, session):
+            return True
+        if token not in start_tokens_of(record):
+            return False
+        files.write_json(record_path(root), dict(
+            record, children=[*children_of(record), child_entry(session, job_dir, cwd)],
+            start_tokens=[unused for unused in start_tokens_of(record) if unused != token]))
         return True
 
 
 # The worktree a chat ran in, and its background chats, at the launcher's end
 
 # The launcher's pid and start stay on a record /clear deleted, so its background chats stay private until it ends.
-CASCADE_KEYS = ("children", "worktree", "branch", "repo", "launcher_pid", "launcher_start")
+CASCADE_KEYS = ("children", "start_tokens", "worktree", "branch", "repo", "launcher_pid", "launcher_start")
 WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it holds work that is not committed or "
                  "not pushed. The private chat's text was not saved. The files in that folder are your own code and "
                  "stay.")

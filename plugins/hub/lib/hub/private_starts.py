@@ -124,21 +124,22 @@ def read_settings(value, cwd):
     return settings if isinstance(settings, dict) else None
 
 
-def merged_settings(settings, root):
-    """The user's settings with the root's three marks in their env. Ours win, the rest stays."""
+def merged_settings(settings, root, token):
+    """The user's settings with the root's id, the history switch and this start's one-time token in their env.
+    Ours win, the rest stays."""
     environment = settings.get("env") if isinstance(settings.get("env"), dict) else {}
-    marks = {private_chats.VARIABLE: root, private_chats.SKIP_HISTORY: "1", private_chats.START_MARK: root}
+    marks = {private_chats.VARIABLE: root, private_chats.SKIP_HISTORY: "1", private_chats.START_MARK: token}
     return dict(settings, env=dict(environment, **marks))
 
 
-def edits_for(command, words, place, root, cwd):
+def edits_for(command, words, place, root, cwd, new_token):
     """The (start, end, text) edits that make one background start private. The user's last --settings is merged
     into ours and every --settings is taken out. When that last one cannot be read, such as a path with a shell
     variable in it, the user's stay as typed and ours follows them."""
     claude, arguments = words[place], words[place + 1:]
     found = settings_words(arguments)
     last = read_settings(found[-1][2], cwd) if found else {}
-    ours = " --settings " + shlex.quote(json.dumps(merged_settings(last or {}, root)))
+    ours = " --settings " + shlex.quote(json.dumps(merged_settings(last or {}, root, new_token(root))))
 
     def taken_out(first, final):  # the words with the blanks before them
         return len(command[:arguments[first][1]].rstrip(" \t")), arguments[final][2], ""
@@ -150,10 +151,11 @@ def edits_for(command, words, place, root, cwd):
     return [(claude[1], claude[1], PREFIX), (claude[2], claude[2], ours), *removed]
 
 
-def rewritten(command, root, cwd=None):
-    """The command with each background start made private, or None when it starts none."""
+def rewritten(command, root, cwd=None, new_token=private_chats.new_start_token):
+    """The command with each background start made private, or None when it starts none. Each start gets its own
+    token from new_token(root)."""
     edits = [edit for words in segments(command) for place in [background_start(words)] if place is not None
-             for edit in edits_for(command, words, place, root, cwd)]
+             for edit in edits_for(command, words, place, root, cwd, new_token)]
     if not edits:
         return None
     for start, end, text in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):

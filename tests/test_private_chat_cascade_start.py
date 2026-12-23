@@ -150,7 +150,8 @@ def private_start(command, root, typed_words):
     assert rest == typed_words, (rest, typed_words)
     environment = json.loads(values[0])["env"]
     assert environment[VARIABLE] == root and environment[SKIP_HISTORY] == "1", environment
-    assert environment[START_MARK] == root, environment
+    token = environment[START_MARK]
+    assert isinstance(token, str) and len(token) >= 32 and token != root, environment
     return environment
 
 
@@ -191,8 +192,13 @@ def child_entry(home, root, child):
     return next((entry for entry in child_entries(home, root) if entry.get("id") == child), None)
 
 
-def private_settings_for(root):
-    return shlex.quote(json.dumps({"env": {VARIABLE: root, SKIP_HISTORY: "1", START_MARK: root}}))
+def private_settings_for(chat):
+    """The --settings value of one start hub rewrote in the chat's shell, quoted for the shell. Its start mark is a
+    one-time token, so each call gets a new one."""
+    typed = {"command": "claude --bg 'stand in'"}
+    command = the_one_rewrite(chat.tool("Bash", typed)["answers"], typed)
+    values, _ = settings_values(unset_prefix(command)[1])
+    return shlex.quote(values[0])
 
 
 def test_claude_bg_in_a_private_chat_gets_the_unset_prefix_and_the_root_id_in_settings_for_bg_background_and_a_full_path_while_a_normal_chat_and_a_quoted_mention_stay_as_typed(
@@ -297,7 +303,7 @@ def test_a_background_child_arms_under_a_running_private_root_while_a_foreground
     with given("hub and the fake claude with background chats on, and GARDEN started private"):
         with_background_chats(home)
         garden = launch()
-        marks = private_settings_for(garden.session)
+        marks = private_settings_for(garden)
     with when("a background chat starts with GARDEN's marks in its settings"):
         done = in_shell_of(home.env, home.work, f"claude --bg --settings {marks} 'water the plum'")
         assert done.returncode == 0, done.stderr
@@ -385,8 +391,40 @@ def test_a_background_chat_that_carries_both_private_variables_but_not_hubs_star
         assert not os.path.exists(record_path(home, stray))
         assert stored(home, stray)
     with when("a background chat starts with GARDEN's marks, start mark included, as hub's rewrite gives them"):
-        done = in_shell_of(home.env, home.work, f"claude --bg --settings {private_settings_for(garden.session)} x")
+        done = in_shell_of(home.env, home.work, f"claude --bg --settings {private_settings_for(garden)} x")
         assert done.returncode == 0, done.stderr
         child = started_chats(home)[-1]
     with then("it arms under GARDEN"):
         assert child_entry(home, garden.session, child["started"]) is not None, child_entries(home, garden.session)
+
+
+def test_a_start_mark_hub_already_used_arms_no_second_chat_while_a_new_start_through_hubs_rewrite_still_arms(
+        home, launch):
+    # A start hub could not rewrite, such as sh -c or a script, may launch the background daemon from GARDEN's
+    # child, so the daemon holds the child's start mark. A normal chat's later background job could then show it.
+    with given("hub and the fake claude with background chats on, GARDEN started private, and one start hub rewrote"):
+        with_background_chats(home)
+        garden = launch()
+        marks = private_settings_for(garden)
+    with when("the first background chat starts with that start's marks"):
+        done = in_shell_of(home.env, home.work, f"claude --bg --settings {marks} 'water the plum'")
+        assert done.returncode == 0, done.stderr
+        first = started_chats(home)[-1]
+    with then("it arms under GARDEN"):
+        assert child_entry(home, garden.session, first["started"]) is not None, child_entries(home, garden.session)
+    with when("a second background chat starts with the same marks while GARDEN still runs"):
+        done = in_shell_of(home.env, home.work, f"claude --bg --settings {marks} 'sweep the porch'")
+        assert done.returncode == 0, done.stderr
+        second = started_chats(home)[-1]
+    with then("it is a normal chat: stored, recorded nowhere, and GARDEN still runs"):
+        assert stored(home, second["started"])
+        assert child_entry(home, garden.session, second["started"]) is None, child_entries(home, garden.session)
+        assert not os.path.exists(record_path(home, second["started"]))
+        assert record_state(home, garden.session) == "running"
+    with when("a third background chat starts through a new rewrite of hub"):
+        done = in_shell_of(home.env, home.work, f"claude --bg --settings {private_settings_for(garden)} 'oil the shed'")
+        assert done.returncode == 0, done.stderr
+        third = started_chats(home)[-1]
+    with then("it arms under GARDEN"):
+        assert child_entry(home, garden.session, third["started"]) is not None, child_entries(home, garden.session)
+    garden.end()
