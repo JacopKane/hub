@@ -63,6 +63,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "tasks": false,
     "problems": true,
     "unread": true,
+    "pages": true,
     "first_digit": 1,
     "keep_minutes": 5,
     "offer_keep_minutes": 1440,
@@ -74,7 +75,8 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
     "tasks": null,
     "failed": 0,
     "unread": 0,
-    "coordinator": false
+    "coordinator": false,
+    "pages": []
   },
   "schedule": {
     "coordinator": false
@@ -713,7 +715,31 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           ],
           "waits_for": [],
           "new": false,
-          "children": []
+          "children": [
+            {
+              "id": "chat_board.pages",
+              "name": "pages",
+              "depth": 1,
+              "does": "Keeps the claude.ai pages (artifacts) your chats publish for two days, so the status band can list them under the prompt.",
+              "value": "on",
+              "effective": "on",
+              "runs": true,
+              "by": "default",
+              "scope": "shipped",
+              "relevant": true,
+              "hidden_because": null,
+              "cost": "none",
+              "next_session": false,
+              "stage": null,
+              "kind": "behavior",
+              "type": "switch",
+              "values": [
+                "off",
+                "on"
+              ],
+              "waits_for": []
+            }
+          ]
         },
         {
           "id": "chat_names",
@@ -1309,7 +1335,7 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
           "id": "status_band",
           "name": "status_band",
           "depth": 0,
-          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away.",
+          "does": "Rows above the prompt, and one row under it. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away. The row under the prompt lists the pages your chats published in the last two days, newest first.",
           "value": "on",
           "effective": "on",
           "runs": true,
@@ -1377,6 +1403,29 @@ export const PICKER_DAY9: HubPickerScreen = /* json */ {
               "name": "chats",
               "depth": 1,
               "does": "Shows your other chats with their state, and the question of a chat that needs you.",
+              "value": "on",
+              "effective": "on",
+              "runs": true,
+              "by": "default",
+              "scope": "shipped",
+              "relevant": true,
+              "hidden_because": null,
+              "cost": "",
+              "next_session": false,
+              "stage": null,
+              "kind": "behavior",
+              "type": "switch",
+              "values": [
+                "off",
+                "on"
+              ],
+              "waits_for": []
+            },
+            {
+              "id": "status_band.pages",
+              "name": "pages",
+              "depth": 1,
+              "does": "Shows a row under the prompt with the claude.ai pages your chats published in the last two days, newest first.",
               "value": "on",
               "effective": "on",
               "runs": true,

@@ -743,7 +743,8 @@ function drawnText(node: unknown): string {
   if (element.type === 'Button') {
     return `[ ${String(element.props.label)} ]`
   }
-  return element.children.map(drawnText).join(element.props.flexDirection === 'column' ? '\n' : '')
+  // A Text with no props of its own carries none on the drawn tree.
+  return element.children.map(drawnText).join(element.props?.flexDirection === 'column' ? '\n' : '')
 }
 
 // The two rows: "top" holds the label, the chats, the rule, ✗N and features, "event" the newest event.
@@ -3767,4 +3768,357 @@ test('an alarm tick waiting on the idle check opens no dialog once another dialo
   release()
   await clock.settle()
   expect(asked.map(one => one.question)).toEqual([WEB.text])
+})
+
+// The pages row. The address is split so that no scan reads it as a real link.
+const PAGE_HOST = 'https://claude.' + 'ai'
+const SEED_ORDER = { url: `${PAGE_HOST}/artifact/000000000`, title: 'Seed order, week two', chat: 'SHED', age: 6 }
+const SENSOR_JOB = { url: `${PAGE_HOST}/artifact/0000000000`, title: 'Garden sensor job', chat: 'SHED', age: 8 }
+const WATER_PLAN = { url: `${PAGE_HOST}/artifact/00000000`, title: 'Water plan', chat: 'GARDEN', age: 10 }
+const ROOF_NOTES = {
+  url: 'https://www.claude.' + 'ai/code/artifact/00000000-0000-0000-0000-000000000000',
+  title: 'Shed roof notes',
+  chat: 'LOBBY',
+  age: 20,
+}
+const COMPOST_MIX = { url: `${PAGE_HOST}/artifact/00000`, title: 'Compost mix', chat: 'GARDEN', age: 30 }
+const FIVE_PAGES = [SEED_ORDER, SENSOR_JOB, WATER_PLAN, ROOF_NOTES, COMPOST_MIX]
+// A Text carries no key on the drawn tree, so the row's parts are found by what they show.
+const MORE_PAGES = /^  \+\d+$/
+
+// The pages row's parts in order, a link by its title.
+async function rowParts(ui: { find: (query: object) => Promise<FoundElement | undefined> }) {
+  const row = await ui.find({ type: 'Box', key: 'pages' })
+  return (row?.children ?? []).map(part => {
+    const element = part as FoundElement
+    return element.type === 'Link' ? `link ${drawnText(element)}` : drawnText(element)
+  })
+}
+
+function withPages(pages: HubScreen['board']['pages'], flags: Partial<HubScreen['band']> = {}): HubScreen {
+  return { ...DAY9, band: { ...DAY9.band, pages: true, ...flags }, board: { ...DAY9.board, pages } }
+}
+
+function statusLine(props: { text: string | null; maxRows: unknown; columns: unknown }) {
+  return {
+    plugin: 'hub',
+    component: 'StatusLine',
+    surface: 'terminal',
+    props: { isManaged: false, isWorking: false, ...props },
+  } as never
+}
+
+// Claude Code draws the status line command's output as one dim Text.
+function engineStatusLine(on: On) {
+  on('ui.render', { component: 'StatusLine' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{e.props.text ?? ''}</Text>
+  })
+}
+
+function pageSteps(calls: string[][]) {
+  return calls.map(call => call.slice(3)).filter(args => args[0] === 'board' && args[1] === 'page')
+}
+
+// Each Artifact call answers as the tool does for that action.
+function artifactTool(on: On) {
+  on('tool.call', { tool: 'Artifact' }, (_, e) => {
+    const input = e as unknown as { action?: string; url?: string; title?: string; type_url?: string }
+    const action = input.action ?? 'publish'
+    if (action === 'publish') {
+      const url = input.url ?? SEED_ORDER.url
+      return { result: { url, path: 'page.html', title: input.title } } as never
+    }
+    if (action === 'delete') {
+      return { result: { artifact_delete: { url: input.url, deleted: true } } } as never
+    }
+    return { result: { url: input.url ?? '' } } as never
+  })
+}
+
+// The claude-artifacts MCP tools answer with text that names the page.
+const MCP_TOOLS = ['publish_version', 'publish_files', 'edit_version', 'delete_artifact']
+// A page's slug is a UUID, while its address carries a shorter id of its own.
+const WATER_PLAN_SLUG = '00000000-0000-0000-0000-000000000001'
+const COMPOST_MIX_SLUG = '00000000-0000-0000-0000-000000000002'
+
+function mcpTools(on: On, text: (tool: string, input: { slug?: string }) => string) {
+  for (const name of MCP_TOOLS) {
+    on('tool.call', { tool: `mcp__claude-artifacts__${name}` }, (_, e) =>
+      ({ result: {}, text: text(name, e as unknown as { slug?: string }) }) as never)
+  }
+}
+
+// Starts a session whose step answers with `answer`, and returns the argument lists it got with the test's clock.
+async function startPages($: Engine, on: On, answer: (args: string[]) => Answer) {
+  const calls: string[][] = []
+  const timer = mock.clock(on, { now: DAY9_NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', (_, e) => {
+    calls.push([...e.argv])
+    return { value: answer(e.argv.slice(3)) }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await timer.settle()
+  return { calls, timer }
+}
+
+// A new page's slug is only in the answer, and a delete answers without the address.
+function mcpAnswer(name: string) {
+  if (name === 'delete_artifact') {
+    return 'deleted'
+  }
+  return name === 'publish_files'
+    ? `{"slug": "${COMPOST_MIX_SLUG}", "url": "${COMPOST_MIX.url}"}`
+    : `published version 3 at ${WATER_PLAN.url} for you`
+}
+
+test('a page the chat publishes, edits or deletes reaches the board with its slug, a delete by slug drops that page, and other page calls change nothing', async ($, on) => {
+  artifactTool(on)
+  mcpTools(on, mcpAnswer)
+  const { calls, timer } = await startPages($, on, () => json(DAY9))
+  const call = (input: object) => $.tool.call(input as never)
+
+  await call({ tool: 'Artifact', file_path: 'seed.html', title: 'Seed order, week two' })
+  await call({ tool: 'Artifact', action: 'publish', url: SENSOR_JOB.url })
+  await call({ tool: 'Artifact', action: 'publish', type_url: `${PAGE_HOST}/artifact/0`, title: 'Garden sensor job' })
+  await call({ tool: 'Artifact', action: 'publish', asset: true, url: SENSOR_JOB.url, file_path: 'photo.png' })
+  for (const action of ['list', 'read', 'open', 'pin', 'unpin', 'quickstart']) {
+    await call({ tool: 'Artifact', action, url: SENSOR_JOB.url })
+  }
+  await call({ tool: 'Artifact', action: 'delete', url: SENSOR_JOB.url, path: '0123456789abcdef0123456789abcdef' })
+  await call({ tool: 'Artifact', action: 'delete', url: SENSOR_JOB.url })
+  await call({ tool: 'mcp__claude-artifacts__publish_version', slug: WATER_PLAN_SLUG, title: 'Water plan', content: '' })
+  await call({ tool: 'mcp__claude-artifacts__publish_files', files: [] })
+  await call({ tool: 'mcp__claude-artifacts__edit_version', slug: WATER_PLAN_SLUG, base_version: 'v2', edits: [] })
+  await call({ tool: 'mcp__claude-artifacts__delete_artifact', slug: WATER_PLAN_SLUG })
+  await call({ tool: 'mcp__claude-artifacts__delete_artifact', slug: 'water plan' })
+  await call({ tool: 'mcp__claude-artifacts__delete_artifact', slug: COMPOST_MIX.url })
+  await timer.settle()
+
+  expect(pageSteps(calls)).toEqual([
+    ['board', 'page', 'add', SEED_ORDER.url, 'Seed order, week two'],
+    ['board', 'page', 'add', SENSOR_JOB.url],
+    ['board', 'page', 'add', SEED_ORDER.url, 'Garden sensor job'],
+    ['board', 'page', 'drop', SENSOR_JOB.url],
+    ['board', 'page', 'add', WATER_PLAN.url, '--slug', WATER_PLAN_SLUG, 'Water plan'],
+    ['board', 'page', 'add', COMPOST_MIX.url, '--slug', COMPOST_MIX_SLUG],
+    ['board', 'page', 'add', WATER_PLAN.url, '--slug', WATER_PLAN_SLUG],
+    ['board', 'page', 'drop', '--slug', WATER_PLAN_SLUG],
+    ['board', 'page', 'drop', COMPOST_MIX.url],
+  ])
+})
+
+test('a refused or failed page call adds nothing, and a step that fails or hangs leaves the result as the tool gave it', async ($, on) => {
+  let refuse = true
+  on('tool.call', { tool: 'Artifact' }, () =>
+    (refuse
+      ? { deny: 'The user said no.' }
+      : { isError: true, result: 'Publish failed: the page is too large.', text: 'Publish failed: the page is too large.' }) as never)
+  mcpTools(on, () => `published at ${COMPOST_MIX.url}`)
+  const answers: Answer[] = []
+  const timer = mock.clock(on, { now: DAY9_NOW })
+  const calls: string[][] = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', async (_, e) => {
+    calls.push([...e.argv])
+    const args = e.argv.slice(3)
+    if (args[0] !== 'board') {
+      return { value: json(DAY9) }
+    }
+    if (args[2] === 'drop') {
+      // A step that hangs until the test ends.
+      await timer.sleep(600000)
+    }
+    const answer = { exitCode: 1, stdout: '', stderr: 'chat_board.pages is off' }
+    answers.push(answer)
+    return { value: answer }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await timer.settle()
+
+  const denied = await $.tool.call({ tool: 'Artifact', file_path: 'seed.html' } as never)
+  refuse = false
+  const failed = await $.tool.call({ tool: 'Artifact', file_path: 'seed.html' } as never)
+  await timer.settle()
+  expect(denied.deny).toBe('The user said no.')
+  expect(failed.isError).toBe(true)
+  expect(pageSteps(calls)).toEqual([])
+
+  const published = await $.tool.call({ tool: 'mcp__claude-artifacts__publish_version', slug: '00000', title: 'Compost mix' } as never)
+  await timer.settle()
+  expect(published.text).toBe(`published at ${COMPOST_MIX.url}`)
+  expect(answers).toHaveLength(1)
+
+  const deleted = await $.tool.call({ tool: 'mcp__claude-artifacts__delete_artifact', slug: '00000' } as never)
+  await timer.settle()
+  expect(deleted.text).toBe(`published at ${COMPOST_MIX.url}`)
+  expect(pageSteps(calls).map(args => args[2])).toEqual(['add', 'drop'])
+  await timer.advance(600000)
+})
+
+test('five pages at 80 columns under a two-line status line show the titles that fit and +N, and the owner lines stay whole', async ($, on) => {
+  engineStatusLine(on)
+  await start($, on, () => json(withPages(FIVE_PAGES)))
+
+  const narrow = await $.ui.mount(statusLine({ text: 'main · 3 files\nGARDEN idle', maxRows: 5, columns: 80 }))
+  expect((await narrow.findAll({ type: 'Text' }))[0]?.text).toBe('main · 3 files\nGARDEN idle')
+  // The row is one line under the owner's lines, and never wraps.
+  const outer = (await narrow.findAll({ type: 'Box' }))[0]
+  expect(outer?.props.flexDirection).toBe('column')
+  // A child of the drawn tree keeps its key in its props; only a found element has it on top.
+  expect((outer?.children[1] as FoundElement | undefined)?.props.key).toBe('pages')
+  const row = await narrow.find({ type: 'Box', key: 'pages' })
+  expect([row?.props.height, row?.props.overflow, row?.props.flexDirection]).toEqual([1, 'hidden', 'row'])
+  expect(await rowParts(narrow)).toEqual(['pages', '  ', `link ${SEED_ORDER.title}`, '  +4'])
+  // A terminal without links draws each title with its address after it, so the row counts both.
+  const links = await narrow.findAll({ type: 'Link' })
+  expect(links.map(link => [drawnText(link), link.props.href])).toEqual([[SEED_ORDER.title, SEED_ORDER.url]])
+  expect((await narrow.find({ type: 'Text', text: MORE_PAGES }))?.text).toBe('  +4')
+  expect((await narrow.find({ type: 'Text', text: MORE_PAGES }))?.props.dimColor).toBe(true)
+  expect((await narrow.find({ type: 'Text', text: /^pages$/ }))?.props.dimColor).toBe(true)
+  await narrow.unmount()
+
+  const wider = await $.ui.mount(statusLine({ text: 'main · 3 files\nGARDEN idle', maxRows: 5, columns: 160 }))
+  expect((await wider.findAll({ type: 'Link' })).map(drawnText)).toEqual([SEED_ORDER.title, SENSOR_JOB.title])
+  expect((await wider.find({ type: 'Text', text: MORE_PAGES }))?.text).toBe('  +3')
+  await wider.unmount()
+
+  const wide = await $.ui.mount(statusLine({ text: null, maxRows: 1, columns: 400 }))
+  expect((await wide.findAll({ type: 'Link' })).map(drawnText)).toEqual(FIVE_PAGES.map(page => page.title))
+  expect(await wide.find({ type: 'Text', text: MORE_PAGES })).toBeUndefined()
+  await wide.unmount()
+})
+
+// A real page address has 49 characters: its id after /artifact/ has 22.
+const realAddress = (id: string) => `${PAGE_HOST}/artifact/${id.padEnd(22, '0')}`
+const REAL_PAGES = FIVE_PAGES.map((page, place) => ({
+  ...page,
+  url: realAddress(['seedOrder', 'sensorJob', 'waterPlan', 'roofNotes', 'compostMix'][place] ?? ''),
+}))
+// What tmux is asked, after `tmux display-message -p`, for the features of the terminal it draws on.
+const TMUX_FEATURES = '#{client_termfeatures}'
+// tmux sets TMUX to its socket, its server and its session; any value that is not empty means tmux.
+const IN_TMUX = { TMUX: 'default,1000,0', TERM_PROGRAM: 'tmux' }
+const LINK_ROW = {
+  80: ['pages', '  ', ...REAL_PAGES.slice(0, 4).flatMap(page => [`link ${page.title}`, '  ']).slice(0, -1), '  +1'],
+  200: ['pages', ...REAL_PAGES.flatMap(page => ['  ', `link ${page.title}`])],
+}
+const ADDRESS_ROW = {
+  80: ['pages', '  +5'],
+  200: ['pages', '  ', `link ${SEED_ORDER.title}`, '  ', `link ${SENSOR_JOB.title}`, '  +3'],
+}
+// Each terminal, what tmux answers there (null when it fails), and the row it gets at 80 and 200 columns.
+const TERMINALS: [string, Record<string, string>, string | null | undefined, typeof LINK_ROW][] = [
+  ['iTerm2', { TERM_PROGRAM: 'iTerm.app' }, undefined, LINK_ROW],
+  ['WezTerm', { TERM_PROGRAM: 'WezTerm' }, undefined, LINK_ROW],
+  ['VS Code', { TERM_PROGRAM: 'vscode' }, undefined, LINK_ROW],
+  ['kitty', { TERM: 'xterm-kitty' }, undefined, LINK_ROW],
+  ['tmux with its hyperlinks feature', IN_TMUX, '256,RGB,hyperlinks,title\n', LINK_ROW],
+  ['tmux without its hyperlinks feature', IN_TMUX, '256,RGB,title\n', ADDRESS_ROW],
+  ['tmux that does not answer', IN_TMUX, null, ADDRESS_ROW],
+  ['Terminal.app', { TERM_PROGRAM: 'Apple_Terminal' }, undefined, ADDRESS_ROW],
+  ['a terminal hub does not know', {}, undefined, ADDRESS_ROW],
+]
+
+for (const [terminal, variables, features, rows] of TERMINALS) {
+  test(`in ${terminal}, real pages at 80 and 200 columns cost ${rows === LINK_ROW ? 'their titles' : 'their titles and addresses'}, and the row stays one line`, async ($, on) => {
+    engineStatusLine(on)
+    mock.env(on, variables)
+    const { calls } = await startPages($, on, args => {
+      if (args[0] !== TMUX_FEATURES) {
+        return json(withPages(REAL_PAGES))
+      }
+      return features === null || features === undefined ? { exitCode: 1, stdout: '', stderr: 'no server running' } : ok(features)
+    })
+
+    for (const columns of [80, 200] as const) {
+      const ui = await $.ui.mount(statusLine({ text: 'main · 3 files', maxRows: 5, columns }))
+      expect(await rowParts(ui)).toEqual(rows[columns])
+      const row = await ui.find({ type: 'Box', key: 'pages' })
+      expect([row?.props.height, row?.props.overflow]).toEqual([1, 'hidden'])
+      await ui.unmount()
+    }
+    // tmux is asked once in a session, and only inside tmux.
+    const asked = calls.filter(call => call[0] === 'tmux')
+    expect(asked).toEqual(features === undefined ? [] : [['tmux', 'display-message', '-p', TMUX_FEATURES]])
+  })
+}
+
+test('with no status command and no row to spare, there is no pages row and hub notes it', async ($, on) => {
+  engineStatusLine(on)
+  const { calls, timer } = await startPages($, on, args => (args[0] === 'board' ? ok('') : json(withPages(FIVE_PAGES))))
+
+  const ui = await $.ui.mount(statusLine({ text: null, maxRows: 0, columns: 120 }))
+  await timer.settle()
+  expect(await ui.find({ type: 'Box', key: 'pages' })).toBeUndefined()
+  expect(await ui.findAll({ type: 'Link' })).toEqual([])
+  await ui.unmount()
+  expect(pageSteps(calls)).toEqual([['board', 'page', 'no-room']])
+})
+
+test('where a hook withholds Link, the row is "+5" at 20 columns, and wide it still shows the titles as text', async ($, on) => {
+  engineStatusLine(on)
+  on('ui.resolve', { component: 'StatusLine' }, async (_, e, next) => {
+    const { Link: _dropped, ...table } = (await next(e)) as unknown as Record<string, unknown>
+    return table as never
+  })
+  await start($, on, () => json(withPages(FIVE_PAGES)))
+
+  const narrow = await $.ui.mount(statusLine({ text: 'main', maxRows: 5, columns: 20 }))
+  expect(await rowParts(narrow)).toEqual(['pages', '  +5'])
+  await narrow.unmount()
+  const wide = await $.ui.mount(statusLine({ text: 'main', maxRows: 5, columns: 400 }))
+  // Link draws a fragment then, which holds the title.
+  expect(await rowParts(wide)).toEqual(['pages', ...FIVE_PAGES.flatMap(page => ['  ', page.title])])
+  await wide.unmount()
+})
+
+test('with no room under the status line the pages row stays away, and hub notes it at most once in 10 minutes', async ($, on) => {
+  engineStatusLine(on)
+  const { calls, timer } = await startPages($, on, args => (args[0] === 'board' ? ok('') : json(withPages(FIVE_PAGES))))
+
+  const full = await $.ui.mount(statusLine({ text: 'main · 3 files\nGARDEN idle', maxRows: 2, columns: 120 }))
+  await timer.settle()
+  expect(await full.findAll({ type: 'Link' })).toEqual([])
+  expect((await full.findAll({ type: 'Text' }))[0]?.text).toBe('main · 3 files\nGARDEN idle')
+  await full.unmount()
+  const again = await $.ui.mount(statusLine({ text: 'main · 3 files\nGARDEN idle', maxRows: 2, columns: 120 }))
+  await timer.settle()
+  await again.unmount()
+  expect(pageSteps(calls)).toEqual([['board', 'page', 'no-room']])
+
+  await timer.advance(10 * MINUTE)
+  const later = await $.ui.mount(statusLine({ text: 'main · 3 files\nGARDEN idle', maxRows: 2, columns: 120 }))
+  await timer.settle()
+  await later.unmount()
+  expect(pageSteps(calls)).toEqual([['board', 'page', 'no-room'], ['board', 'page', 'no-room']])
+})
+
+test('with the pages row off, no pages, or sizes that are not numbers, the status line is only the engine\'s', async ($, on) => {
+  engineStatusLine(on)
+  let screen = withPages(null, { pages: false })
+  const { calls, timer } = await startPages($, on, () => json(screen))
+  const onlyEngine = async (props: { text: string | null; maxRows: unknown; columns: unknown }) => {
+    const ui = await $.ui.mount(statusLine(props))
+    const found = { links: await ui.findAll({ type: 'Link' }), texts: (await ui.findAll({ type: 'Text' })).map(text => text.text) }
+    await ui.unmount()
+    return found
+  }
+
+  expect(await onlyEngine({ text: 'main', maxRows: 5, columns: 120 })).toEqual({ links: [], texts: ['main'] })
+  screen = withPages([])
+  await $.turn.complete(TURN)
+  await timer.settle()
+  expect(await onlyEngine({ text: 'main', maxRows: 5, columns: 120 })).toEqual({ links: [], texts: ['main'] })
+  screen = withPages(FIVE_PAGES)
+  await $.turn.complete(TURN)
+  await timer.settle()
+  expect(await onlyEngine({ text: 'main', maxRows: '5', columns: 120 })).toEqual({ links: [], texts: ['main'] })
+  expect(await onlyEngine({ text: 'main', maxRows: 5, columns: undefined })).toEqual({ links: [], texts: ['main'] })
+  expect((await onlyEngine({ text: 'main', maxRows: 5, columns: 120 })).links).toHaveLength(1)
+  expect(pageSteps(calls)).toEqual([])
 })

@@ -14,6 +14,7 @@ import type {
   HubBand,
   HubBandFlags,
   HubBandTasks,
+  HubBoardPage,
   HubChatsZone,
   HubCommand,
   HubCommandClash,
@@ -602,6 +603,80 @@ function waitingCells(waiting: string, withChats: boolean) {
   return cellWidth(waiting) + (withChats ? GAP.length : 0)
 }
 
+// A claude.ai page address, as `board page` takes it. The step checks it again in full.
+const PAGE_ADDRESS = /https:\/\/(?:www\.)?claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/
+// The same address, as the whole of a value.
+const PAGE_ADDRESS_ONLY = new RegExp(`^${PAGE_ADDRESS.source}$`)
+// A page slug, as the claude-artifacts tools name a page, and the first one their answer names.
+const PAGE_SLUG = /^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/
+const SLUG_IN_ANSWER = /"slug"\s*:\s*"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"/
+const PAGE_MCP = 'mcp__claude-artifacts__'
+const PAGE_TOOLS = ['Artifact', ...['publish_version', 'publish_files', 'edit_version', 'delete_artifact'].map(name => PAGE_MCP + name)]
+const PAGE_STEP_TIMEOUT = 10000
+// hub notes a pages row with no room at most this often.
+const NO_ROOM_EVERY = 10 * 60 * 1000
+const PAGES_LABEL = 'pages'
+
+type PageInput = { tool: string; action?: string; asset?: boolean; path?: string; url?: string; title?: string; slug?: string }
+type PageResult = { url?: unknown; title?: unknown; artifact_delete?: { url?: unknown } }
+
+const asText = (value: unknown) => (typeof value === 'string' ? value : '')
+
+const pageStep = (verb: 'add' | 'drop', url: string, title = '') =>
+  url === '' ? null : ['board', 'page', verb, url, ...(title === '' ? [] : [title])]
+
+// The Artifact tool: a page publish adds, a page delete drops, and every other action changes nothing.
+function artifactStep(input: PageInput, result: PageResult) {
+  const action = input.action ?? 'publish'
+  if (action === 'publish' && input.asset !== true) {
+    return pageStep('add', asText(result.url), asText(result.title) || asText(input.title))
+  }
+  if (action === 'delete' && input.path === undefined) {
+    return pageStep('drop', asText(result.artifact_delete?.url) || asText(input.url))
+  }
+  return null
+}
+
+// The claude-artifacts tools: the page is the first address in what the tool answered, and its slug is the one the
+// call named, else the first in the answer. A delete that names no address drops the page by the address or the
+// slug the call gave.
+function mcpPageStep(input: PageInput, text: string) {
+  const named = text.match(PAGE_ADDRESS)?.[0] ?? ''
+  const given = asText(input.slug)
+  const slug = PAGE_SLUG.test(given) ? given : text.match(SLUG_IN_ANSWER)?.[1] ?? ''
+  if (input.tool === `${PAGE_MCP}delete_artifact`) {
+    if (named !== '') {
+      return pageStep('drop', named)
+    }
+    if (PAGE_ADDRESS_ONLY.test(given)) {
+      return pageStep('drop', given)
+    }
+    return PAGE_SLUG.test(given) ? ['board', 'page', 'drop', '--slug', given] : null
+  }
+  if (named === '' || slug === '') {
+    return pageStep('add', named, asText(input.title))
+  }
+  const title = asText(input.title)
+  return ['board', 'page', 'add', named, '--slug', slug, ...(title === '' ? [] : [title])]
+}
+
+// A terminal that draws links shows a page as its title. Any other terminal draws the title with its address after
+// it, so there a page counts both.
+const pageCells = (page: HubBoardPage, links: boolean) =>
+  links ? cellWidth(page.title) : cellWidth(page.title) + 1 + cellWidth(page.url)
+
+// The newest pages that fit after the label, then "+N" for the rest.
+function pagesThatFit(pages: HubBoardPage[], columns: number, links: boolean) {
+  const width = (count: number) => {
+    const more = count < pages.length ? GAP.length + cellWidth(`+${pages.length - count}`) : 0
+    return pages
+      .slice(0, count)
+      .reduce((total, page) => total + GAP.length + pageCells(page, links), cellWidth(PAGES_LABEL)) + more
+  }
+  const count = [...pages.keys()].map(index => pages.length - index).find(tried => width(tried) <= columns) ?? 0
+  return { shown: pages.slice(0, count), more: count < pages.length ? `+${pages.length - count}` : null }
+}
+
 // The first names, as many as fit, then "+N" for the rest. Every chat that asks keeps its name
 // (the step sends those first), so +N only ever hides chats that do not ask. Null when not even
 // those names fit.
@@ -999,6 +1074,45 @@ const SWAP_COMMANDS = ['resume', 'clear', 'branch', 'btw', 'teleport']
 // The commands that give the tab a new conversation.
 const NEW_CONVERSATION_COMMANDS = ['clear', 'branch']
 let swapsOpen = 0
+// When this session last noted that the pages row had no room, from the clock.
+let noRoomNoted = -Infinity
+// tmux's answer on whether the terminal under it draws links, asked once in a session.
+let tmuxLinks: Promise<boolean> | null = null
+
+// The terminals known to draw links. Any other, or one hub is unsure of, counts as one that does not.
+const LINK_PROGRAMS = ['iTerm.app', 'WezTerm', 'vscode']
+const LINK_TERMS = ['xterm-kitty']
+const TMUX_FEATURES = '#{client_termfeatures}'
+const TMUX_TIMEOUT = 2000
+
+// One variable, read so that a refused or missing one counts as unset.
+async function envValue(read: () => unknown) {
+  try {
+    return asText(await read())
+  } catch {
+    return ''
+  }
+}
+
+// tmux draws links only when it knows the terminal under it does, which its feature list says.
+async function askTmux($: EngineInterface) {
+  try {
+    const ran = await $.process.run(['tmux', 'display-message', '-p', TMUX_FEATURES], { timeoutMs: TMUX_TIMEOUT })
+    return ran.exitCode === 0 && ran.stdout.trim().split(',').includes('hyperlinks')
+  } catch {
+    return false
+  }
+}
+
+async function terminalDrawsLinks($: EngineInterface) {
+  if ((await envValue(() => $.env.get('TMUX'))) !== '') {
+    tmuxLinks = tmuxLinks ?? askTmux($)
+    return tmuxLinks
+  }
+  const program = await envValue(() => $.env.get('TERM_PROGRAM'))
+  const term = await envValue(() => $.env.get('TERM'))
+  return LINK_PROGRAMS.includes(program) || LINK_TERMS.includes(term)
+}
 
 // Asks the step what waits, when the last screen read says the relay runs here.
 async function askRelay($: EngineInterface) {
@@ -1497,6 +1611,7 @@ const answer: Hook<'command.run'> = async ($, e, next) => {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     typedChat = e.isInteractive
+    tmuxLinks = null
     const got = await registerCommand($)
     await update($, command, () => got)
     $.clock.after(0, () => {
@@ -1571,6 +1686,79 @@ export const register: Register = on => {
       questionsOpen -= 1
       await noteDialogs($)
     }
+  })
+
+  // A page the chat publishes, edits or deletes goes to the board after the tool answered. The step runs later, so
+  // it never changes or holds up the result, and its refusal (a part off, a bad address) is dropped.
+  on('tool.call', { tool: PAGE_TOOLS }, async ($, e, next) => {
+    const done = await next(e)
+    if (done.deny !== undefined || done.isError === true) {
+      return done
+    }
+    const input = e as unknown as PageInput
+    const args =
+      input.tool === 'Artifact'
+        ? artifactStep(input, (done.result ?? {}) as PageResult)
+        : mcpPageStep(input, asText(done.text))
+    if (args !== null) {
+      $.clock.after(0, () => {
+        void runStep($, args, undefined, PAGE_STEP_TIMEOUT)
+          .then(ran => (ran.exitCode === 0 ? refresh($) : undefined))
+          .catch(() => undefined)
+      })
+    }
+    return done
+  })
+
+  // The pages row under the status line. With no row to spare it stays away, and hub notes that for the doctor.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const { text, maxRows, columns } = e.props
+    const screen = (await read($, band)).screen
+    const pages = screen?.band.pages === true ? screen.board?.pages ?? null : null
+    if (typeof maxRows !== 'number' || typeof columns !== 'number' || pages === null || pages.length === 0) {
+      return next(e)
+    }
+    const ownerRows = text ? text.split('\n').length : 0
+    if (ownerRows + 1 > maxRows) {
+      const time = await $.clock.now()
+      if (time - noRoomNoted >= NO_ROOM_EVERY) {
+        noRoomNoted = time
+        $.clock.after(0, () => {
+          void runStep($, ['board', 'page', 'no-room'], undefined, PAGE_STEP_TIMEOUT).catch(() => undefined)
+        })
+      }
+      return next(e)
+    }
+    const { Box, Text, Link } = $.ui.resolve(e)
+    const links = Link !== undefined && (await terminalDrawsLinks($))
+    const { shown, more } = pagesThatFit(pages, columns, links)
+    // The title is Link's text, so a hook that withholds Link still leaves the title drawn.
+    const titles = shown.flatMap((page, place) => [
+      <Text key={`page:gap:${place}`}>{GAP}</Text>,
+      Link === undefined ? (
+        <Text key={`page:${place}`}>{`${page.title} ${page.url}`}</Text>
+      ) : (
+        <Link key={`page:${place}`} href={page.url}>
+          {page.title}
+        </Link>
+      ),
+    ])
+    return (
+      <Box flexDirection="column" width={columns}>
+        {await next(e)}
+        <Box key="pages" flexDirection="row" width={columns} height={1} overflow="hidden">
+          <Text key="pages:label" dimColor>
+            {PAGES_LABEL}
+          </Text>
+          {titles}
+          {more !== null && (
+            <Text key="pages:more" dimColor>
+              {`${GAP}${more}`}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
   })
 
   // Open from Enter until the command ends, for /resume with a pick or with Esc.

@@ -23,6 +23,8 @@ export type HubBandFlags = {
   problems: boolean
   // Whether status_band.unread runs, so the top row shows the viewer's unread notes as ✉N.
   unread: boolean
+  // Whether status_band.pages runs, so one row under the prompt lists the pages the chats published.
+  pages: boolean
   first_digit: number
   // How many minutes a change, undo or update line stays, and how many an offer stays.
   keep_minutes: number
@@ -88,6 +90,9 @@ export type HubAlarms = {
   check_coordinator: boolean
 }
 
+// age is seconds since the page was published or last edited.
+export type HubBoardPage = { url: string; title: string; chat: string; age: number }
+
 export type HubScreen = {
   tool: string
   header: { machine: string; use: string; parts_on: number; parts_total: number; start_text: number }
@@ -96,7 +101,16 @@ export type HubScreen = {
   // Since when away_guard counts the user away, in seconds. Null when away_guard does not run or the user is here.
   away: number | null
   // unread is the viewer's count of unread notes from hub mail: its own, and the user's in the coordinator chat.
-  board: { chats: HubChatsZone | null; tasks: HubBandTasks | null; failed: number; unread: number; coordinator: boolean }
+  // pages lists the claude.ai pages the chats published in the last two days, newest first. Null when
+  // status_band.pages or chat_board.pages does not run. Each url already matches the page address check in the step.
+  board: {
+    chats: HubChatsZone | null
+    tasks: HubBandTasks | null
+    failed: number
+    unread: number
+    coordinator: boolean
+    pages: HubBoardPage[] | null
+  }
   hidden: number
   command_clash: HubCommandClash | null
   // True only in the coordinator chat while coordinator.schedule runs, so the mod takes the schedule's due jobs.

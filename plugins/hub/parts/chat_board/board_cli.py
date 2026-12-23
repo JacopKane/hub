@@ -15,6 +15,9 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task defer <name> --until "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" [--chat <name>]
     board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
     board task list [--json] [--session <id> | --chat <name>]
+    board page add <claude.ai page address> [--slug <slug>] [<title>]
+    board page drop <claude.ai page address> | --slug <slug>
+    board page no-room
 
 A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. Nothing ends a row on its
@@ -32,11 +35,20 @@ clears that kind and leaves the other. An approval needs exactly one yes option.
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
 chat by its id instead, and --chat by its name on the board.
+
+hub's mod runs `board page` as a child of the chat that published, changed or
+deleted a claude.ai page. add keeps the page for two days with its title and
+its chat, and its slug when --slug gives one. With no title or slug it keeps
+the ones it had, and a page with no title shows its id. drop removes it, by
+its address or by its slug, and no-room notes that the row under the prompt
+had no room.
 """
 import argparse
+import contextlib
 import copy
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -62,6 +74,13 @@ BAD_SESSION = ("This session id has no letter, digit, - or _ in it. "
                "Name the chat with --session <id>, using an id from board --json.")
 LEDGER_BUSY = "The task list did not change, because another step was still writing it. Run board task again."
 TASKS_OFF = "The task list is off. The user can turn it on by saying \"turn on chat_board.tasks\"."
+PAGES_OFF = "The board keeps no pages, so nothing changed. The user can turn it on by saying \"turn on chat_board.pages\"."
+NOT_A_PAGE = "board page did not change, because this is not a claude.ai page address."
+NOT_A_SLUG = "board page did not change, because this is not a page slug."
+PAGE_USAGE = ("usage: board page add <claude.ai page address> [--slug <slug>] [<title>], "
+              "board page drop <address>, board page drop --slug <slug> or board page no-room")
+# A page slug, as the claude-artifacts tools name a page.
+PAGE_SLUG = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing changed. /hub board lists the chats."
 HEADER_LONG = ('hub did not add the waiting row "{name}", because its --header is longer than '
                f"{needs_you.HEADER_CHARS} characters. Use a shorter header or leave it out.")
@@ -464,6 +483,72 @@ def task_command(args):
     return 0
 
 
+def prune_pages(at):
+    """Remove the page files older than two days, so the store does not grow."""
+    for page, record in board.read_folder(board.PAGES):
+        stamp = record.get("at")
+        if not board.is_number(stamp) or at - stamp > board.PAGE_DAYS * 86400:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(files.state_path(os.path.join(board.PAGES, page + ".json")))
+
+
+def drop_by_slug(slug):
+    """Remove every page whose record holds this slug."""
+    for page, record in board.read_folder(board.PAGES):
+        if record.get("slug") == slug:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(files.state_path(os.path.join(board.PAGES, page + ".json")))
+
+
+def page_command(args):
+    verb = args[0] if args else None
+    by_slug = verb == "drop" and args[1:2] == ["--slug"]
+    slug_given = verb == "add" and args[2:3] == ["--slug"]
+    if verb not in ("add", "drop", "no-room") or (verb == "no-room" and len(args) != 1) or \
+            (verb == "drop" and len(args) != (3 if by_slug else 2)) or (verb == "add" and len(args) < 2) or \
+            (slug_given and len(args) < 4):
+        print(PAGE_USAGE, file=sys.stderr)
+        return 2
+    if not runs(f"{PART}.pages"):
+        print(PAGES_OFF, file=sys.stderr)
+        return 1
+    at = board.now()
+    if verb == "no-room":
+        board.write(files.state_path(board.NO_ROOM), {"at": at})
+        return 0
+    slug = args[2] if by_slug else args[3] if slug_given else None
+    if slug is not None and not PAGE_SLUG.fullmatch(slug):
+        print(NOT_A_SLUG, file=sys.stderr)  # never the slug itself, which may hold anything
+        return 1
+    if by_slug:
+        drop_by_slug(slug)
+        return 0
+    page = board.page_address(args[1])
+    if page is None:
+        print(NOT_A_PAGE, file=sys.stderr)  # never the address itself, which may hold anything
+        return 1
+    path = board.page_path(page)
+    if verb == "drop":
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        return 0
+    kept = board.read(path)
+    kept = kept if isinstance(kept, dict) else {}
+    title = board.clean(" ".join(args[4:] if slug_given else args[2:]), cell_limit=board.NAME_CELLS)
+    if not title:
+        title = board.clean(kept.get("title"), cell_limit=board.NAME_CELLS)
+    if slug is None and isinstance(kept.get("slug"), str) and PAGE_SLUG.fullmatch(kept["slug"]):
+        slug = kept["slug"]
+    own = board.own_session()
+    chat = board.clean(board.chat_name(own), cell_limit=board.NAME_CELLS) if own else UNKNOWN_CHAT
+    record = {"url": args[1], "title": title, "chat": chat, "at": at}
+    if slug is not None:
+        record["slug"] = slug
+    board.write(path, record)
+    prune_pages(at)
+    return 0
+
+
 def task_parser():
     parser = argparse.ArgumentParser(prog="/hub board task")
     parser.add_argument("verb", choices=VERBS)
@@ -489,6 +574,8 @@ def task_parser():
 def main(argv):
     if argv[:1] == ["task"]:
         return task_command(task_parser().parse_intermixed_args(argv[1:]))
+    if argv[:1] == ["page"]:
+        return page_command(argv[1:])
     parser = argparse.ArgumentParser(prog="/hub board")
     parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show", "roadmap"])
     parser.add_argument("rest", nargs="*")

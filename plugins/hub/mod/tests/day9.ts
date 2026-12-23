@@ -70,6 +70,7 @@ export const DAY9: HubScreen = /* json */ {
     "tasks": true,
     "problems": true,
     "unread": true,
+    "pages": true,
     "first_digit": 1,
     "keep_minutes": 5,
     "offer_keep_minutes": 1440,
@@ -81,7 +82,8 @@ export const DAY9: HubScreen = /* json */ {
     "tasks": null,
     "failed": 0,
     "unread": 0,
-    "coordinator": false
+    "coordinator": false,
+    "pages": []
   },
   "schedule": {
     "coordinator": false
@@ -730,7 +732,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "status_band",
           "name": "status_band",
           "depth": 0,
-          "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away.",
+          "does": "Rows above the prompt, and one row under it. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away. The row under the prompt lists the pages your chats published in the last two days, newest first.",
           "value": "on",
           "effective": "on",
           "runs": true,

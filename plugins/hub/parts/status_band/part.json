@@ -5,7 +5,7 @@
   "kind": "mod",
   "default": "on",
   "runs_in": ["claude_code"],
-  "does": "Rows above the prompt. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away.",
+  "does": "Rows above the prompt, and one row under it. The top row shows your other chats and the features button. Below it come a question from another chat or the newest change or offer with its buttons, then every chat's rows, with the rows that wait on you first. Later rows never show here. Done rows stay for a day. These rows fold away after a few minutes, unless you are away. The row under the prompt lists the pages your chats published in the last two days, newest first.",
   "children": [
     {"id": "collapse_minutes", "kind": "option", "type": "number", "default": 3, "range": [0, 1440],
      "does": "How many minutes the rows below the top row stay before they fold away. They stay while you are away, and anything new brings them back. 0 keeps them on screen."},
@@ -23,6 +23,8 @@
      "does": "Shows your other chats with their state, and the question of a chat that needs you."},
     {"id": "tasks", "default": "on", "needs": ["chat_board"],
      "does": "Shows the tasks each chat keeps on the chat board, one row per task, with its chat, its state and the next step."},
+    {"id": "pages", "default": "on", "needs": ["chat_board"],
+     "does": "Shows a row under the prompt with the claude.ai pages your chats published in the last two days, newest first."},
     {"id": "problems", "default": "on", "does": "Shows ✗ and the number of failed checks from hub's last setup check."},
     {"id": "unread", "default": "on", "needs": ["mail"],
      "does": "Shows ✉ and the number of unread notes for this chat. The coordinator chat also counts your notes, and so does every chat while no coordinator chat runs."},

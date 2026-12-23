@@ -11,7 +11,7 @@ python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py <words>
 ```
 
 - To see the parts and their flags, use `show`. Use it first when you are not sure which flag the user means.
-- To turn a part or a flag on or off, use `on <flag>` or `off <flag>`, such as `off pr.instructions.texts_first` for "turn off texts first".
+- To turn a part or a flag on or off, use `on <flag>` or `off <flag>`, such as `off pr.instructions.texts_first` for "turn off texts first" or `off status_band.pages` for "turn off the pages row".
 - When the user turns something off because it misbehaves, add the bug in a few words: `off <flag> --because-of-bug '<what went wrong>'`, with any single quote in it written as '\''. After an update hub reminds the user once that it is still off. If the bug is not clear, do not ask, and use a plain `off`.
 - To give a flag a value, use `set <flag> <value>`.
 - For "keep X" or "keep X as it is", use `pin <flag>`. hub then stops offering to change it.
