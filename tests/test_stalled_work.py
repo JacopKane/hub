@@ -202,6 +202,28 @@ def test_a_row_a_done_round_carried_along_counts_its_time_from_that_round_and_no
         assert home.errors() == ""
 
 
+def test_a_skipped_row_stays_out_of_its_chat_for_a_day_also_when_another_row_of_that_chat_falls_due(home, chats):
+    with given("GARDEN's round at 0 has its working row due and carries a queued row along"):
+        lobby, garden = started(home, chats, "GARDEN")
+        at_minute(home, -4 * HOUR, garden, "now", DIG)
+        at_minute(home, -1 * HOUR, garden, "add", WATER)
+        delivered(home, check(home, 0))
+    with when("GARDEN does nothing, the row goes to LOBBY, and the user presses Skip on the alarm after it"):
+        checks_between(home, 30, 240)
+        [alarm] = alarms_naming(home, "GARDEN", DIG)
+        press(home, alarm, "Skip")
+    with then("the queued row falls due on its own and goes out without the skipped row"):
+        [round_] = sends_between(home, 270, 270, "GARDEN")
+        assert WATER in round_["text"] and DIG not in round_["text"]
+    with when("GARDEN ends the queued row, so its round is done"):
+        at_minute(home, 280, garden, "done", WATER)
+    with then("the skipped row stays quiet until a day after the Skip, and then comes back"):
+        assert sends_between(home, 300, 240 + 23 * HOUR, "GARDEN", every=2 * HOUR) == []
+        [again] = sends_between(home, 240 + 24 * HOUR, 240 + 24 * HOUR, "GARDEN")
+        assert DIG in again["text"]
+        assert home.errors() == ""
+
+
 def test_rows_of_a_closed_chat_go_to_the_coordinator_once_and_a_chat_down_for_its_restart_keeps_its_round(home,
                                                                                                            chats):
     with given("GARDEN's round went out at 0, SHED's row and PORCH's row fall due at 60"):

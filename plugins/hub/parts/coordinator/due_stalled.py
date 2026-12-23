@@ -3,7 +3,8 @@ own chat in one round, with every open row of that chat that can fall due.
 
 found groups the rows by chat and leaves out a chat whose round is still open, so a chat gets one round at a time.
 An item's key is its chat and the rows that were due, so a round of the same rows that was done or skipped comes back
-only after again_hours. The item keeps each due row's state and times from when the round went out, and done compares
+only after again_hours. A skipped row stays out of the chat's rounds for again_hours, also from a round that another
+row starts. The item keeps each due row's state and times from when the round went out, and done compares
 the rows with them, never with the time alone. A due row has a result when it moved (it ended, moved to later, or went
 from queued to working), got a watched wait (it waits on another open row, or got a new wait outside the board in the
 round) or became a question (it is, or waits on, a row that waits on the user). Checked alone is no result. A row the
@@ -102,11 +103,24 @@ def found(now):
     busy = {record["chat"] for record in records if record["state"] in due_work.OPEN}
     ledgers = {session: ledger for session, ledger in board.task_ledgers().items() if session not in busy}
     hours = handler.stand_still_hours(current_flags())
-    rows = {session: found_rows for session, found_rows
-            in handler.due_tasks(ledgers, now, hours, carried_rows(records)).items()
-            if any(is_due for *_, is_due in found_rows)}
+    skipped = skipped_rows(records, now)
+    rows = {session: kept for session, kept
+            in ((session, [row for row in found_rows if row[1]["text"] not in skipped.get(session, set())])
+                for session, found_rows in handler.due_tasks(ledgers, now, hours, carried_rows(records)).items())
+            if any(is_due for *_, is_due in kept)}
     closed = closed_chats(rows, now)
     return [item(session, found_rows, now, session in closed, hours) for session, found_rows in rows.items()]
+
+
+def skipped_rows(records, now):
+    """{session: the rows that were due in its rounds skipped less than again_hours ago}. They stay out of the chat's
+    rounds until then, also when another row of the chat falls due and so the round's key changes."""
+    again = due_work.kind_named(KIND).again_hours * 3600
+    young = [record for record in records
+             if record["state"] == due_work.SKIPPED and now - record.get("ended_at", now) < again]
+    return {session: {due["text"] for record in young if record["chat"] == session
+                      for due in record["values"].get("due", [])}
+            for session in {record["chat"] for record in young}}
 
 
 def waits_on_question(task, ledgers):
