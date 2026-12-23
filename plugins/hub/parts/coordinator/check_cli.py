@@ -1,8 +1,9 @@
 """The periodic check in the coordinator chat, run as `check --session <its chat> --json`.
 
-hub's mod runs it every five minutes while the coordinator chat is idle, and it uses no model. It prints
-{"coordinator": bool, "prompt": str or null}, and the mod submits the prompt in that chat. In a chat that is not the
-coordinator, or with the switch off, coordinator is false and the mod stops asking.
+hub's mod runs it every five minutes in the coordinator chat, idle or busy, and it uses no model. It prints
+{"coordinator": bool, "prompt": str or null, "sends": list}, and the mod submits the prompt in that chat. In a chat
+that is not the coordinator, or with upkeep off, coordinator is false and the mod stops asking. The sweep below runs
+only while task_sweep.periodic is on too.
 
 It wakes the chat only for something new. While the user is here, that is a stalled task or a question that has
 waited every_hours, at most once per every_hours. That clock runs from the last sweep only, so a return does not
@@ -13,9 +14,22 @@ come first.
 
 A row that woke the chat comes back after every_hours, then after twice and four times as long. When the user comes
 back, that starts over. A wake while the user is here leaves a mark, and the next coordinator prompt takes it
-(handler.task_sweep). While a mark is open no other wake comes, and a mark older than the period counts as lost. The
-check wakes the chat at most ten times a day. With away_guard off, hub can not tell whether the user is here, so only
-the wake for a new question that holds up work runs.
+(handler.task_sweep). An open mark holds back other wakes, except a mark left while busy when the user is away (see
+below). A mark older than the period counts as lost. The check wakes the chat at most ten times a day. With
+away_guard off, hub can not tell whether the user is here, so only the wake for a new question that holds up work
+runs.
+
+The mod adds --busy while the coordinator chat is not idle. Then the check prints no prompt and counts no wake. A
+sweep that falls due still leaves its mark, which the chat's next prompt takes, and a new question that holds up
+work waits for an idle check. The ten-a-day cap applies only to wakes, so it does not hold back a mark. A mark left
+while busy wakes the chat at the first idle check under the cap while the user is here, unless a prompt took it.
+While the user is away, it does not hold back the wake for a new question that holds up work, and that wake's prompt
+takes the mark, so the left sweep runs with it. Skip on its alarm drops it.
+
+The check also hands out due work (hub.due_work). It looks before the lock and decides under it. Just before the save,
+it leaves each line for a chat as a chat notice. The mod sends each message in "sends" and reports it with
+`check sent <id> <attempt> delivered|refused`. When a due item is late, the check raises an alarm after the lock, and
+the alarm's buttons run `check decide <id> run|skip`.
 
 The state is in coordinator_periodic.json, under coordinator_periodic.lock. decide holds the rules and is pure.
 """
@@ -29,7 +43,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, files, mail, needs_you, resolve, sessions  # noqa: E402
+from hub import alarms, board, chat_notices, clock, due_work, files, mail, needs_you, resolve, sessions  # noqa: E402
 
 EVERY_HOURS = 4  # the default of task_sweep.periodic.every_hours
 EVERY_HOURS_RANGE = (1, 24)
@@ -37,6 +51,9 @@ URGENT_SECONDS = 180  # how long a new question that holds up work waits, so its
 KEEP_SECONDS = 7 * 86400  # how long a wake is remembered
 DAY_SECONDS = 86400
 NOT_COORDINATOR = {"coordinator": False, "prompt": None}
+ALARM_SOURCE = "due"
+ALARM_PREFIX = "due:"
+ALARM_LEVEL = "warning"
 
 
 def loaded(name, path):
@@ -77,21 +94,37 @@ def open_mark(state, now, period):
     return due if isinstance(due, dict) and is_time(due.get("at")) and now - due["at"] < period else None
 
 
-def decide(state, now, here, came_back, questions, stale, period):
+def lost_mark(state, mark):
+    """The last mark that grew older than the period before a prompt took it, or None. due_sweep reads it, so a lost
+    mark does not count as taken."""
+    due = state.get("due")
+    if mark is None and isinstance(due, dict) and is_time(due.get("at")):
+        return due
+    return state["lost"] if isinstance(state.get("lost"), dict) else None
+
+
+def decide(state, now, here, came_back, questions, stale, period, busy=False):
     """The new state, and whether to wake the coordinator.
 
     questions holds one dict per waiting row, with key (for the wake record), row (the row's key in the handler),
     holds (it holds up work), told (handler.row_told) and since (when it began to wait). stale holds the keys of the
-    stalled tasks. here says whether the user is at the desk, came_back is when they last came back, and period is
-    every_hours in seconds."""
+    stalled tasks. here says whether the user is at the desk, came_back is when they last came back, period is
+    every_hours in seconds, and busy says the coordinator chat is not idle, so no wake comes. A sweep left due while
+    busy is not woken yet, so the first idle check under the cap, while the user is here, wakes the chat for it."""
     current = {question["key"] for question in questions} | set(stale)
     woken = kept_woken(state, now, came_back, current)
     wakes = [at for at in state.get("wakes", []) if is_time(at) and now - at < KEEP_SECONDS] \
         if isinstance(state.get("wakes"), list) else []
     last_sweep = state["last_sweep"] if is_time(state.get("last_sweep")) else 0
     mark = open_mark(state, now, period)
-    kept = {"wakes": wakes, "woken": woken, "last_sweep": last_sweep, **({"due": mark} if mark else {})}
-    if mark or len([at for at in wakes if now - at < DAY_SECONDS]) >= handler.PERIODIC_WAKES_A_DAY:
+    lost = lost_mark(state, mark)
+    kept = {"wakes": wakes, "woken": woken, "last_sweep": last_sweep, **({"due": mark} if mark else {}),
+            **({"lost": lost} if lost else {}), **({"items": state["items"]} if "items" in state else {})}
+    capped = len([at for at in wakes if now - at < DAY_SECONDS]) >= handler.PERIODIC_WAKES_A_DAY
+    left = mark is not None and mark.get("woken") is False  # left while busy, so no prompt went out for it yet
+    if left and here and not busy and not capped:  # wakes once idle
+        return dict(kept, due=dict(mark, woken=True), wakes=wakes + [now]), True
+    if (mark and not (left and not here)) or (capped and not busy):  # one that waits for the user holds back nothing
         return kept, False
 
     def eligible(key):
@@ -104,12 +137,14 @@ def decide(state, now, here, came_back, questions, stale, period):
     asked = [question for question in questions
              if ask_time and now - question["since"] >= period and eligible(question["key"])]
     stalled = [key for key in stale if sweep_time and eligible(key)]
-    keys = list(dict.fromkeys([question["key"] for question in urgent + asked] + stalled))
+    keys = list(dict.fromkeys([question["key"] for question in ([] if busy else urgent) + asked] + stalled))
     if not keys:
         return kept, False
     woken_now = {key: {"at": now, "count": woken.get(key, {"count": 0})["count"] + 1} for key in keys}
-    sweep = {"due": {"at": now, "rows": [question["row"] for question in asked], "stale": bool(stalled)},
-             "last_sweep": now} if here and (asked or stalled) else {}
+    sweep = {"due": {"at": now, "rows": [question["row"] for question in asked], "stale": bool(stalled),
+                     "woken": not busy}, "last_sweep": now} if here and (asked or stalled) else {}
+    if busy:
+        return dict(kept, woken=dict(woken, **woken_now), **sweep), False
     return dict(kept, woken=dict(woken, **woken_now), wakes=wakes + [now], **sweep), True
 
 
@@ -126,7 +161,7 @@ def current_flags():
 
 def is_coordinator(session, flags):
     record = sessions.record(session) or {}
-    return mail.runs(flags, handler.PERIODIC) and sessions.same_name(record.get("title"), mail.coordinator_name(flags))
+    return mail.runs(flags, handler.UPKEEP) and sessions.same_name(record.get("title"), mail.coordinator_name(flags))
 
 
 def period_seconds(flags):
@@ -166,26 +201,119 @@ def stale_now(at, flags):
             for _, session, task, _ in handler.due_tasks(at, handler.sweep_hours(flags))]
 
 
-def check(session):
+def log_error(step, error):
+    files.append_text(files.state_path("errors.log"), f"{resolve.now()} due work {step}: {error!r}\n")
+
+
+def alarm_id(item_key):
+    return f"{ALARM_PREFIX}{item_key}"
+
+
+def chat_of(session):
+    return {"name": (sessions.record(session) or {}).get("title") or session, "session": session}
+
+
+def late_text(item, chat):
+    """The alarm's line, with the kind's plain name and what its result lacks, each from the kind's own text."""
+    kind = due_work.kind_named(item["kind"])
+    return handler.part_text("due_alarm.md", kind=due_work.text_at(kind.title), chat=chat["name"],
+                             since=clock.hour_minute(item["late_at"]), result=due_work.text_at(kind.result,
+                                                                                               name=item["name"]))
+
+
+def raise_late(late, coordinator):
+    """One alarm for each due item that became late, with Try again and Skip."""
+    for item in late:
+        try:
+            chat = chat_of(coordinator if item["chat"] == due_work.COORDINATOR else item["chat"])
+            alarms.raise_alarm(alarm_id(item["id"]), ALARM_SOURCE, "late", ALARM_LEVEL, late_text(item, chat),
+                               chat=chat, actions=("retry", "skip"), subject=item["id"])
+        except (alarms.Refused, TimeoutError, OSError, KeyError, ValueError) as error:
+            log_error("alarm", error)
+
+
+def clear_alarms(item_keys):
+    for item_key in item_keys:
+        try:
+            alarms.clear_alarm(alarm_id(item_key))
+        except (TimeoutError, OSError) as error:
+            log_error("alarm", error)
+
+
+def check(session, busy=False):
     flags = current_flags()
     if not is_coordinator(session, flags):
         return NOT_COORDINATOR
     at = board.now()
+    sweeps = mail.runs(flags, handler.PERIODIC)
     here, came_back = presence(flags)
+    questions, stale = (questions_now(at), stale_now(at, flags)) if sweeps else ([], [])
+    path = files.state_path(handler.PERIODIC_STATE)
+    looked = due_work.look(flags, read_dict(path), at)
+    with files.locked(handler.PERIODIC_LOCK):
+        saved = read_dict(path)
+        state, woke = decide(saved, at, here, came_back, questions, stale, period_seconds(flags), busy) \
+            if sweeps else (saved, False)
+        decided = due_work.decide(looked, state, at, busy, session, woke=woke,
+                                  most_wakes=handler.PERIODIC_WAKES_A_DAY)
+        for chat, text in decided.lines:  # before the save, so a lost save repeats a line and never drops it
+            chat_notices.leave(chat, text)
+        board.write(path, decided.state)
+    raise_late(decided.alarms, session)
+    clear_alarms(decided.cleared)
+    return {"coordinator": True, "prompt": wake_prompt(woke or decided.swept) if woke or decided.wake else None,
+            "sends": decided.sends}
+
+
+def wake_prompt(swept):
+    """The sweep's prompt when the wake is for a sweep, and the upkeep prompt when it is for a line of due work."""
+    return handler.part_text("periodic_sweep.md" if swept else "upkeep_wake.md")
+
+
+def changed_items(change):
+    """Apply change(state) -> (state, reason) under the lock. Saves only when the change counts."""
     path = files.state_path(handler.PERIODIC_STATE)
     with files.locked(handler.PERIODIC_LOCK):
-        state, wake = decide(read_dict(path), at, here, came_back, questions_now(at), stale_now(at, flags),
-                             period_seconds(flags))
-        board.write(path, state)
-    return {"coordinator": True, "prompt": handler.part_text("periodic_sweep.md") if wake else None}
+        state, reason = change(read_dict(path))
+        if reason is None:
+            board.write(path, state)
+    return reason
+
+
+def sent_step(argv):
+    parser = argparse.ArgumentParser(prog="check sent")
+    parser.add_argument("item")
+    parser.add_argument("attempt", type=int)
+    parser.add_argument("outcome", choices=(due_work.DELIVERED, "refused"))
+    args = parser.parse_args(argv)
+    reason = changed_items(lambda state: due_work.sent(state, args.item, args.attempt, args.outcome))
+    if reason:
+        print(f"hub's check did not save the report on {args.item} ({reason}).", file=sys.stderr)
+    return 0
+
+
+def decide_step(argv):
+    parser = argparse.ArgumentParser(prog="check decide")
+    parser.add_argument("item")
+    parser.add_argument("choice", choices=(due_work.RUN, due_work.SKIP))
+    args = parser.parse_args(argv)
+    reason = changed_items(lambda state: due_work.pressed(state, args.item, args.choice, board.now()))
+    clear_alarms([args.item])
+    if reason:
+        print(f"hub's check did not save the press on {args.item} ({reason}).", file=sys.stderr)
+    return 0
 
 
 def main(argv):
+    verbs = {"sent": sent_step, "decide": decide_step}
+    if argv[:1] and argv[0] in verbs:
+        return verbs[argv[0]](argv[1:])
     parser = argparse.ArgumentParser(prog="check")
     parser.add_argument("--session", required=True)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--busy", action="store_true")
     args = parser.parse_args(argv)
-    found = check(args.session)
+    found = check(args.session, args.busy)
     if args.json:
         print(json.dumps(found))
     elif found["prompt"]:

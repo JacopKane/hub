@@ -1,0 +1,308 @@
+"""Due work is the jobs hub owes a chat. A script finds them, and the periodic check hands them out without a model.
+
+Each kind of due work is one row in KINDS. It names the switch that turns it on, a module with found(now) and
+done(record, now), a route, a text, late_hours, again_hours, a title and a result. found returns the items due now,
+each a dict with key, chat (a session id, or COORDINATOR), since, values, an optional route of its own and an
+optional name for its alarm (the key when it has none). done says whether the job an item asked for was done.
+
+The check calls look before its lock, since found and done may read other files, and decide under it. decide is
+pure. It takes what look found and the saved state, and returns the new state and what to hand out.
+
+Every kind's job must be safe to do twice. A save that fails after a hand-out hands the item out again, and a line
+for a chat is written just before the save, so a lost save repeats it and never drops it.
+"""
+import dataclasses
+import hashlib
+import importlib.util
+import os
+
+from . import alarms, files, mail, resolve
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+COORDINATOR = "coordinator"  # the chat an item names when it is for the coordinator chat, whichever session that is
+DAY_SECONDS = 86400
+
+MESSAGE = "message"  # the mod sends the text to the chat and reports it with `check sent`
+NEXT_TURN = "next_turn"  # the text waits for the chat's next prompt
+MARK = "mark"  # nothing is sent, since the item is a mark the next coordinator prompt takes (the task sweep)
+ROUTES = (MESSAGE, NEXT_TURN, MARK)
+
+SENDING, REFUSED, OUT, LATE, AGAIN, DONE, SKIPPED = "sending", "refused", "out", "late", "again", "done", "skipped"
+OPEN = (SENDING, REFUSED, OUT, LATE, AGAIN)
+ENDED = (DONE, SKIPPED)
+STATES = OPEN + ENDED
+DELIVERED = "delivered"
+RUN, SKIP = "run", "skip"
+STATE = "coordinator_periodic.json"  # the periodic check's state, where the items are kept (handler.PERIODIC_STATE)
+
+
+@dataclasses.dataclass(frozen=True)
+class Kind:
+    """One kind of due work. functions, text, title and result are paths under the plugin. An item not done
+    late_hours after it went out raises one alarm, and a done or skipped item that found still returns goes out
+    again after again_hours. title is the kind's plain name and result what its alarm says is missing, filled with
+    the item's name."""
+    name: str
+    part: str
+    functions: str
+    route: str
+    text: str
+    late_hours: float
+    again_hours: float
+    title: str
+    result: str = "parts/coordinator/text/due_no_result.md"
+
+
+@dataclasses.dataclass(frozen=True)
+class Looked:
+    """What look found for one kind. found holds its items by id, or None when found failed, so its records stay as
+    they are. done holds the ids of its open records that done says are done."""
+    kind: Kind
+    found: dict
+    done: frozenset
+
+
+@dataclasses.dataclass(frozen=True)
+class Decided:
+    """What decide returns. sends are messages for the mod, lines are (session, text) for chat notices, wake says
+    whether to wake the coordinator and swept whether a sweep mark went out, alarms are the items that became late
+    and cleared the ids whose alarm ends."""
+    state: dict
+    sends: list
+    lines: list
+    wake: bool
+    swept: bool
+    alarms: list
+    cleared: list
+
+
+SWEEP_AGAIN_HOURS = 24  # the longest period (check_cli.EVERY_HOURS_RANGE), so a skipped mark stays ended until lost
+
+KINDS = [
+    Kind("sweep", "coordinator.task_sweep.periodic", "parts/coordinator/due_sweep.py", MARK,
+         "parts/coordinator/text/periodic_sweep.md", 2, SWEEP_AGAIN_HOURS, "parts/coordinator/text/due_sweep_title.md",
+         "parts/coordinator/text/due_sweep_result.md"),
+]
+
+
+def item_id(kind_name, key):
+    """A short id for an item, safe as an alarm subject."""
+    return hashlib.sha1(f"{kind_name}\0{key}".encode()).hexdigest()[:12]
+
+
+def kind_named(name):
+    """The kind with this name, or None."""
+    return next((kind for kind in KINDS if kind.name == name), None)
+
+
+def text_at(path, **values):
+    """The text in a file under the plugin, on one line, with the step command and the values filled in."""
+    with open(os.path.join(PLUGIN, path), encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip()).format(**values)
+
+
+def is_time(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_record(record):
+    return isinstance(record, dict) and record.get("state") in STATES and isinstance(record.get("kind"), str) \
+        and isinstance(record.get("attempt"), int) and is_time(record.get("out_at"))
+
+
+def records_in(state):
+    items = state.get("items") if isinstance(state, dict) else None
+    return {key: dict(record) for key, record in items.items() if is_record(record)} if isinstance(items, dict) else {}
+
+
+# looking: the impure edge, run before the lock
+
+def loaded(kind):
+    spec = importlib.util.spec_from_file_location(f"hub_due_work_{kind.name}", os.path.join(PLUGIN, kind.functions))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rendered(kind, item):
+    """The item with its text filled in, so a record keeps the text for a resend. A bad item raises."""
+    if not (isinstance(item, dict) and isinstance(item.get("key"), str) and isinstance(item.get("chat"), str)
+            and is_time(item.get("since")) and isinstance(item.get("values", {}), dict)
+            and isinstance(item.get("name", ""), str)
+            and item.get("route", kind.route) in ROUTES):
+        raise ValueError(f"an item of {kind.name} has the wrong shape")
+    return dict(item, text=text_at(kind.text, **item.get("values", {})))
+
+
+def looked_kind(kind, records, now):
+    functions = loaded(kind)
+    found = {item_id(kind.name, item["key"]): item for item in map(lambda each: rendered(kind, each),
+                                                                    functions.found(now))}
+    done = frozenset(key for key, record in records.items()
+                     if record["kind"] == kind.name and record["state"] in OPEN and functions.done(record, now))
+    return Looked(kind, found, done)
+
+
+def log_failure(kind, error):
+    files.append_text(files.state_path("errors.log"), f"{resolve.now()} due work {kind.name}: {error!r}\n")
+
+
+def look(flags, state, now):
+    """What each running kind finds now. A kind whose found or done raises logs one line and is skipped."""
+    records = records_in(state)
+
+    def safely(kind):
+        try:
+            return looked_kind(kind, records, now)
+        except Exception as error:  # a kind's own code must not stop the check or the other kinds
+            log_failure(kind, error)
+            return Looked(kind, None, frozenset())
+    return [safely(kind) for kind in KINDS if mail.runs(flags, kind.part)]
+
+
+# deciding: the pure core, run under the lock
+
+def new_record(kind, item, now):
+    return {"kind": kind.name, "key": item["key"], "name": item.get("name", item["key"]), "chat": item["chat"],
+            "route": item.get("route", kind.route), "text": item["text"], "values": item.get("values", {}),
+            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now}
+
+
+def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
+    """Returns (record, sends, lines, due mark or None, wants a wake) for the record once handed out. A fresh mark is
+    the coordinator's own due sweep, so handing it out only starts its clock."""
+    attempt = record["attempt"] + 1
+    out_at = record["out_at"] if keep_out_at else (record["since"] if fresh and record["route"] == MARK else now)
+    handed = dict(record, attempt=attempt, out_at=out_at, state=OUT)
+    if record["route"] == MARK:
+        values = record.get("values", {})
+        due = None if fresh else {"at": now, "rows": values.get("rows", []), "stale": bool(values.get("stale"))}
+        return handed, [], [], due, due is not None
+    if record["chat"] in (COORDINATOR, coordinator):
+        return handed, [], [(coordinator, record["text"])], None, True
+    if record["route"] == MESSAGE:
+        send = {"id": item_key, "attempt": attempt, "session": record["chat"], "text": record["text"]}
+        return dict(handed, state=SENDING), [send], [], None, False
+    return handed, [], [(record["chat"], record["text"])], None, False
+
+
+def next_step(kind, item_key, record, item, done, now):
+    """What one record does this run, before any hand-out, as (step, record, keep_out_at). step is "keep", "drop" (with
+    no record), "clear" for a record whose alarm ends, "late", or "out" for a hand-out. keep_out_at is True only for a
+    message sent again, whose clock goes on from its first send."""
+    status = record["state"]
+    if status in OPEN and item_key in done:
+        return "clear" if status == LATE else "keep", dict(record, state=DONE, ended_at=now), False
+    if status == LATE:
+        expired = now - record.get("late_at", now) >= alarms.LIFETIME_HOURS * 3600  # an unpressed alarm is a Skip
+        return ("clear", dict(record, state=SKIPPED, ended_at=now), False) if expired else ("keep", record, False)
+    if status in (SENDING, REFUSED, OUT) and now - record["out_at"] >= kind.late_hours * 3600:
+        return "late", dict(record, state=LATE, late_at=now), False
+    if status in ENDED:
+        if item is None:
+            return "drop", None, False
+        again = now - record.get("ended_at", now) >= kind.again_hours * 3600
+        if again:
+            return "out", dict(new_record(kind, item, now), attempt=record["attempt"]), False
+        return "keep", record, False
+    if status == AGAIN:
+        return "out", record, False
+    if status in (SENDING, REFUSED):
+        return "out", record, True
+    return "keep", record, False
+
+
+def joined_mark(current, mark, woken):
+    """The due mark once a mark goes out again. A mark that is still due, which no prompt took yet, stays, with the
+    rows of both and stale when either is stale. Otherwise the new mark is due. woken says whether a prompt went out
+    for it, so a mark that goes out while the chat is busy or the day's wakes are used up wakes it at an idle check."""
+    if not (isinstance(current, dict) and is_time(current.get("at"))):
+        return dict(mark, woken=woken)
+    rows = current.get("rows") if isinstance(current.get("rows"), list) else []
+    return dict(current, rows=rows + [row for row in mark["rows"] if row not in rows],
+                stale=bool(current.get("stale")) or mark["stale"], woken=woken)
+
+
+def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10):
+    """The new state and what to hand out. kinds_items is look's list, state the periodic check's saved state, busy
+    says the coordinator chat is not idle, coordinator is its session, woke says the sweep already woke it this run,
+    and most_wakes is the cap on wakes a day."""
+    state = state if isinstance(state, dict) else {}
+    records = records_in(state)
+    looked = {entry.kind.name: entry for entry in kinds_items if entry.found is not None}
+    steps = {key: ((looked[record["kind"]].kind, next_step(looked[record["kind"]].kind, key, record,
+                                                           looked[record["kind"]].found.get(key),
+                                                           looked[record["kind"]].done, now))
+                   if record["kind"] in looked else (None, ("keep", record, False)))
+             for key, record in records.items()}
+    fresh = [(entry.kind, key, new_record(entry.kind, item, now))
+             for entry in looked.values() for key, item in entry.found.items() if key not in records]
+    handed = {key: hand_out(step[1], key, coordinator, now, False, keep_out_at=step[2])
+              for key, (_, step) in steps.items() if step[0] == "out"}
+    handed.update({key: hand_out(record, key, coordinator, now, True) for _, key, record in fresh})
+    kept = {key: step[1] for key, (_, step) in steps.items() if step[0] in ("keep", "clear", "late")}
+    kept.update({key: result[0] for key, result in handed.items()})
+    marks = [result[3] for result in handed.values() if result[3]]
+    wakes = [at for at in state.get("wakes", []) if is_time(at)] if isinstance(state.get("wakes"), list) else []
+    wants_wake = any(result[4] for result in handed.values())
+    wake = wants_wake and not busy and not woke and len([at for at in wakes if now - at < DAY_SECONDS]) < most_wakes
+    # a mark that goes out again replaces the lost one, or joins the mark still due. When that is a newer mark, the
+    # record that lost the old one then reads as done, and the newer mark keeps its own record. It counts as the last
+    # sweep, so the check does not sweep again at once
+    kept_state = {key: value for key, value in state.items() if not (marks and key == "lost")}
+    due = {"due": joined_mark(state.get("due"), marks[-1], woken=wake or woke), "last_sweep": now} if marks else {}
+    new_state = dict(kept_state, items=kept, **due, **({"wakes": wakes + [now]} if wake else {}))
+    return Decided(
+        state=new_state,
+        sends=[send for result in handed.values() for send in result[1]],
+        lines=[line for result in handed.values() for line in result[2]],
+        wake=wake,
+        swept=bool(marks),
+        alarms=[{"id": key, "kind": kind.name, "name": step[1].get("name", step[1]["key"]), "chat": step[1]["chat"],
+                 "out_at": step[1]["out_at"], "late_at": step[1]["late_at"], "text": step[1]["text"]}
+                for key, (kind, step) in steps.items() if step[0] == "late"],
+        cleared=[key for key, (_, step) in steps.items() if step[0] == "clear"],
+    )
+
+
+def late_gone(item_key):
+    """Whether the item behind a due alarm is gone: the periodic check's state holds no late item with this key.
+    Reads without the check's lock, and a missing or broken state file counts as not gone."""
+    from . import board
+
+    state = board.read(files.state_path(STATE))
+    if not isinstance(state, dict):
+        return False
+    return records_in(state).get(item_key, {}).get("state") != LATE
+
+
+# the mod's report and the alarm's buttons, pure, run under the lock
+
+def sent(state, item_key, attempt, outcome):
+    """Returns (new state, None) once the mod reports a message delivered or refused, or (the state as it was, the
+    reason) when the report does not count. Only the latest attempt of a message still being sent counts."""
+    records = records_in(state)
+    record = records.get(item_key)
+    if record is None:
+        return state, "no such item"
+    if record["attempt"] != attempt:
+        return state, "an older attempt"
+    if record["state"] != SENDING:
+        return state, "not being sent"
+    changed = dict(record, state=OUT if outcome == DELIVERED else REFUSED)
+    return dict(state, items=dict(records, **{item_key: changed})), None
+
+
+def pressed(state, item_key, choice, now):
+    """Returns (new state, None) once the user presses Try again (run) or Skip (skip) on a late item's alarm, or (the
+    state as it was, the reason) when the press does not count. Skip on a mark that is still due drops the mark, so
+    no prompt and no idle wake takes a skipped sweep."""
+    records = records_in(state)
+    record = records.get(item_key)
+    if record is None or record["state"] != LATE:
+        return state, "not late"
+    changed = dict(record, state=AGAIN) if choice == RUN else dict(record, state=SKIPPED, ended_at=now)
+    due = state.get("due") if isinstance(state.get("due"), dict) else {}
+    dropped = choice == SKIP and record.get("route") == MARK and due.get("at") == record["since"]
+    kept = {key: value for key, value in state.items() if not (dropped and key == "due")}
+    return dict(kept, items=dict(records, **{item_key: changed})), None

@@ -1,6 +1,6 @@
 {
   "name": "hub",
-  "version": "0.20.209",
+  "version": "0.20.210",
   "description": "Autonomous AI, for the brave. You talk to one chat. It passes your orders to your other Claude Code chats, follows each job to its end and brings back only what needs you. Every part except the small core has its own switch.",
   "author": {"name": "JacopKane"},
   "license": "MIT",

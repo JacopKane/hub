@@ -2695,6 +2695,12 @@ const INSTA_SEND: ScheduleSend = { fire: 'daily-read-1a2b-202612080904', attempt
 const WEB_SEND: ScheduleSend = { fire: 'weekly-report-3c4d-202612080904', attempt: 2, session: 'web-session', text: 'Write the weekly report.' }
 const GONE_SEND: ScheduleSend = { fire: 'monday-note-5e6f-202612080904', attempt: 1, session: 'gone-session', text: 'Send the Monday note.' }
 
+// Due work as `check --json` hands it out, with the id and attempt for `check sent`.
+type DueSend = { id: string; attempt: number; session: string; text: string }
+const GARDEN_DUE: DueSend = { id: '3f2a9c1b7d4e', attempt: 1, session: 'insta-session', text: 'Read the garden sensors.' }
+const WEB_DUE: DueSend = { id: '8b1e4d7a2c9f', attempt: 2, session: 'web-session', text: 'Check the shop page.' }
+const GONE_DUE: DueSend = { id: '5c7f0a3e6b2d', attempt: 1, session: 'gone-session', text: 'Send the Monday note.' }
+
 const PROPOSED = {
   id: 'daily-read-1a2b',
   text: 'Add the job Daily read for INSTA, on the cron line 4 10 * * *, next at Tue 8 Dec 10:04?',
@@ -2709,13 +2715,20 @@ function scheduleFake() {
     coordinator: true,
     sends: [] as ScheduleSend[],
     proposed: null as typeof PROPOSED | null,
-    // The periodic check: the screen's mark, and what `check` prints.
+    // The periodic check. `periodic` is the screen's mark, which follows the upkeep switch, and `check` is what the
+    // check prints. `due` is the due work the next check hands out, once.
     periodic: false,
     check: { coordinator: true, prompt: null as string | null },
+    due: [] as DueSend[],
   }
   const answer = (args: string[]): Answer => {
+    if (args[0] === 'check' && args[1] === 'sent') {
+      return ok('')
+    }
     if (args[0] === 'check') {
-      return ok(`${JSON.stringify(fake.check)}\n`)
+      const sends = fake.due
+      fake.due = []
+      return ok(`${JSON.stringify({ ...fake.check, sends })}\n`)
     }
     if (args[0] !== 'schedule') {
       return json({ ...DAY9, schedule: { coordinator: fake.mark }, periodic: { coordinator: fake.periodic } })
@@ -3012,7 +3025,9 @@ function checkCalls(calls: string[][]) {
   return stepArgs(calls).filter(args => args.startsWith('check '))
 }
 
-test('the periodic check runs every five minutes only while the coordinator is idle with an empty prompt box, and one prompt waits at a time', async ($, on) => {
+const CHECK_BUSY = `${CHECK} --busy`
+
+test('the periodic check runs every five minutes, with --busy while the coordinator is not idle, and one prompt waits at a time', async ($, on) => {
   const { fake, answer } = scheduleFake()
   chatsThatReceive(on)
   const submitted = promptsThatWait(on)
@@ -3028,35 +3043,35 @@ test('the periodic check runs every five minutes only while the coordinator is i
   expect(checkCalls(calls)).toEqual([])
   expect(scheduleCalls(calls)).toEqual([])
 
-  // A draft in the prompt box holds the check back, and so does a main turn.
+  // A draft in the prompt box makes the check busy, and so does a main turn. A busy check submits no prompt.
   await clock.advance(SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY])
   box.draft = ''
   await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY])
   expect(submitted).toEqual([])
 
   await $.turn.complete(TURN)
   await clock.settle()
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK])
   expect(submitted.map(one => [one.text, one.asUser])).toEqual([[PERIODIC_PROMPT, undefined]])
 
-  // While that prompt waits to enter, no check runs and nothing more is submitted.
+  // While that prompt waits to enter, the check runs busy and nothing more is submitted.
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY])
   expect(submitted).toHaveLength(1)
 
   submitted[0].enter()
   await clock.settle()
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK, CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK])
   expect(submitted).toHaveLength(2)
 
   // A check that says this is no coordinator stops the timer, since the schedule's mark is off too.
@@ -3066,8 +3081,81 @@ test('the periodic check runs every five minutes only while the coordinator is i
   await clock.settle()
   await clock.advance(20 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK, CHECK, CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK, CHECK])
   expect(submitted).toHaveLength(2)
+})
+
+test('a coordinator in a main turn that never ends still sends its due work, one message at a time, and reports each one', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const received = chatsThatReceive(on)
+  const submitted = promptsThatWait(on)
+  fake.mark = false
+  fake.periodic = true
+  fake.check.prompt = PERIODIC_PROMPT
+  const { calls, clock } = await startRelay($, on, answer)
+
+  await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
+  fake.due = [GARDEN_DUE, WEB_DUE, GONE_DUE]
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(received.map(one => one.text)).toEqual([GARDEN_DUE.text])
+  expect(received[0].to).toContain(GARDEN_DUE.session)
+  expect(checkCalls(calls)).toEqual([
+    CHECK_BUSY,
+    `check sent ${GARDEN_DUE.id} 1 delivered`,
+    `check sent ${WEB_DUE.id} 2 refused`,
+    `check sent ${GONE_DUE.id} 1 refused`,
+  ])
+  // The check printed a prompt, but a busy chat gets none.
+  expect(submitted).toEqual([])
+
+  // Five minutes on, still in the turn, the check runs again and sends only what it hands out this time.
+  fake.due = [{ ...WEB_DUE, attempt: 3 }]
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls).slice(4)).toEqual([CHECK_BUSY, `check sent ${WEB_DUE.id} 3 refused`])
+  expect(received).toHaveLength(1)
+  expect(submitted).toEqual([])
+
+  // Once the turn ends, the next check is idle and submits its prompt.
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls).slice(6)).toEqual([CHECK])
+  expect(submitted.map(one => one.text)).toEqual([PERIODIC_PROMPT])
+})
+
+test('with upkeep off the mod runs no check, even while the schedule runs, and the check starts when upkeep comes on', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  const received = chatsThatReceive(on)
+  fake.mark = true
+  fake.periodic = false
+  fake.due = [GARDEN_DUE]
+  const { calls, clock } = await startRelay($, on, answer)
+
+  await clock.advance(20 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(scheduleCalls(calls)).toHaveLength(20)
+  expect(checkCalls(calls)).toEqual([])
+  expect(received).toEqual([])
+
+  fake.periodic = true
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(10 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK, `check sent ${GARDEN_DUE.id} 1 delivered`])
+  expect(received.map(one => one.text)).toEqual([GARDEN_DUE.text])
+
+  fake.periodic = false
+  fake.due = [{ ...GARDEN_DUE, attempt: 2 }]
+  await $.turn.complete(TURN)
+  await clock.settle()
+  await clock.advance(20 * SCHEDULE_TICK)
+  await clock.settle()
+  expect(checkCalls(calls)).toEqual([CHECK, `check sent ${GARDEN_DUE.id} 1 delivered`])
+  expect(received).toHaveLength(1)
 })
 
 test('a periodic prompt is not submitted when the user starts typing while the check runs', async ($, on) => {

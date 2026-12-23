@@ -249,8 +249,8 @@ def schedule_mark(all_flags):
 
 
 def periodic_mark(all_flags):
-    """Whether this chat is the coordinator with the periodic check on, so its mod runs the check."""
-    return coordinator_mark(all_flags, "coordinator.task_sweep.periodic")
+    """Whether this chat is the coordinator with upkeep on, so its mod runs the check that hands out due work."""
+    return coordinator_mark(all_flags, "coordinator.upkeep")
 
 
 def alarm_zone(band_flags, all_flags):

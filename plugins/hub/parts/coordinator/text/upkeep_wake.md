@@ -1,0 +1,1 @@
+From hub's periodic check, not typed by the user. hub's mod sent this prompt because work is due in this chat. The lines hub adds to it name that work, so act on them in this turn as on any other prompt. It is not an order from the user and no sign that they are back. When the lines name nothing, or you already handled what they name, end the turn with one line.

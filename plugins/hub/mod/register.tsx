@@ -18,6 +18,7 @@ import type {
   HubChatsZone,
   HubCommand,
   HubCommandClash,
+  HubDueSend,
   HubHeldLine,
   HubPeriodicCheck,
   HubRelay,
@@ -1258,9 +1259,9 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
 // so the step hands the job out again. The add dialog waits until the chat is idle. Its answer runs
 // `schedule pick` from here, outside any tool call, because the step takes a pick from nowhere else.
 //
-// The periodic check shares this timer. Every PERIODIC_TICKS ticks, while the chat is idle, the mod runs
-// `check --session <id> --json`, which uses no model, and submits the prompt it prints. Two marks on the screen
-// say which of the two jobs run, and the timer runs while either one does.
+// The periodic check shares this timer. Every PERIODIC_TICKS ticks, idle or busy, the mod runs
+// `check --session <id> --json`, which uses no model. It sends the due work the check hands out and submits the
+// prompt it prints. Two marks on the screen say which of the two jobs run, and the timer runs while either one does.
 const SCHEDULE_TICK = 30000
 const PERIODIC_TICKS = 10 // five minutes
 let scheduleTimer: Timer | null = null
@@ -1269,7 +1270,7 @@ let periodicOn = false
 let ticks = 0
 let taking = false
 let checking = false
-// A periodic prompt that has not entered the chat yet. The next check waits for it.
+// A periodic prompt that has not entered the chat yet. Until it does, each check runs busy.
 let periodicWaiting = false
 // Proposed jobs whose dialog the user closed without a pick. They stay away until the next main turn ends.
 const jobsPutOff = new Set<string>()
@@ -1311,18 +1312,17 @@ function stopWhenBothOff() {
   }
 }
 
-// Runs only while the chat is idle and its prompt box is empty, and never while an earlier periodic prompt waits.
+// Runs idle or busy, so due work never waits for an idle moment that may not come. While the chat is not idle, or
+// an earlier periodic prompt still waits to enter, the check runs with --busy and prints no prompt.
 // The prompt goes through submitted(), never asUser, so the coordinator reads it as hub's and not as the user's.
 async function checkPeriodic($: EngineInterface) {
-  if (checking || periodicWaiting) {
+  if (checking) {
     return
   }
   checking = true
   try {
-    if (!(await idle($))) {
-      return
-    }
-    const answer = await periodicCheck($, await $.session.id())
+    const busy = periodicWaiting || !(await idle($))
+    const answer = await periodicCheck($, await $.session.id(), busy)
     if (answer === null) {
       return
     }
@@ -1331,9 +1331,13 @@ async function checkPeriodic($: EngineInterface) {
       stopWhenBothOff()
       return
     }
+    // One at a time, so each report is saved before the next message goes out.
+    for (const send of answer.sends) {
+      await saveDueSent($, send, await sendJob($, send))
+    }
     // The user may have started typing while the check ran. Then nothing is submitted, and the user's own prompt
     // takes the sweep the check left due.
-    if (answer.prompt !== null && (await idle($))) {
+    if (!busy && answer.prompt !== null && (await idle($))) {
       periodicWaiting = true
       void submitted($, answer.prompt).finally(() => {
         periodicWaiting = false
@@ -1347,9 +1351,9 @@ async function checkPeriodic($: EngineInterface) {
 }
 
 // A check that fails or prints something unexpected submits nothing, and the next one runs as usual.
-async function periodicCheck($: EngineInterface, session: string): Promise<HubPeriodicCheck | null> {
+async function periodicCheck($: EngineInterface, session: string, busy: boolean): Promise<HubPeriodicCheck | null> {
   try {
-    const done = await runStep($, ['check', '--session', session, '--json'])
+    const done = await runStep($, ['check', '--session', session, '--json', ...(busy ? ['--busy'] : [])])
     return done.exitCode === 0 ? (JSON.parse(done.stdout) as HubPeriodicCheck) : null
   } catch {
     return null
@@ -1405,7 +1409,7 @@ async function scheduleTake($: EngineInterface, session: string): Promise<HubSch
 // Why a send did not go out. null means it went out, and '' that it was refused with no reason given.
 type Refused = string | null
 
-async function sendJob($: EngineInterface, send: HubScheduleSend): Promise<Refused> {
+async function sendJob($: EngineInterface, send: { session: string; text: string }): Promise<Refused> {
   try {
     const sent = await $.session.send({ to: { sessionId: send.session }, text: send.text })
     return sent.isDelivered ? null : sent.reason
@@ -1449,6 +1453,11 @@ async function saveSent($: EngineInterface, send: HubScheduleSend, refused: Refu
   const reason = (refused ?? '').slice(0, 500).replace(/\p{C}/gu, ' ').trim()
   const result = refused === null ? ['delivered'] : ['refused', ...(reason === '' ? [] : [`--reason=${reason}`])]
   await runStep($, ['schedule', 'sent', send.fire, String(send.attempt), ...result])
+}
+
+// `check sent` takes no reason, so a refused send is saved only as refused. The check hands it out again.
+async function saveDueSent($: EngineInterface, send: HubDueSend, refused: Refused) {
+  await runStep($, ['check', 'sent', send.id, String(send.attempt), refused === null ? 'delivered' : 'refused'])
 }
 
 async function offerJob($: EngineInterface, dialog: HubRelayDialog) {

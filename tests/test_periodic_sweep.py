@@ -314,6 +314,11 @@ def test_off_means_off(home, chats):
         clock_at(home, 0)
     with when("the user switches the periodic check off"):
         home.step("off", "coordinator.task_sweep.periodic")
+    with then("the check still runs for upkeep, but it prints no prompt and leaves no sweep due"):
+        assert check(home) == {"coordinator": True, "prompt": None, "sends": []}
+        assert "due" not in periodic_state(home)
+    with when("the user switches upkeep off too"):
+        home.step("off", "coordinator.upkeep")
     with then("the check says this is no coordinator to check, and prints no prompt"):
         assert check(home) == {"coordinator": False, "prompt": None}
     with and_("the task sweep on a typed prompt works as before"):
