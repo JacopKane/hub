@@ -9,7 +9,6 @@ answered_early=chat "{chat}" said "{words}" before its turn
 unsure_who=not sure who answered, ask the user
 recorded_yes=chat "{chat}" recorded the yes, check it
 links_lost=its waits were lost, check them
-chat_ended=chat ended
 step_dropped=an earlier step was dropped, check it
 yes_missing=an earlier yes is missing, check it
 step_gone=an earlier step is gone, check waits

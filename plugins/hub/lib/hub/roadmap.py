@@ -257,6 +257,14 @@ def view_steps(ledgers, ended):
     return {key: (task, [near for near in links_left(task) if near in rows]) for key, task in rows.items()}
 
 
+def asked_questions(ledgers, at):
+    """{(session, name): row} of every question that counts now, from every ledger, ended chats' included, as the
+    band counts them."""
+    every = view_steps(ledgers, frozenset())
+    return dict(needs_you.counted([(key, task) for key, (task, _) in every.items() if task["state"] == "needs_you"],
+                                  at))
+
+
 def all_before(steps):
     """{step: every step it waits for, directly or through another}. A walk, so that a ring could never hang it."""
     def before(key):
@@ -508,7 +516,7 @@ def needs_you_sentence(view, key, task, waiting):
     yes. waiting holds the steps whose whole wait is this question, which show only here. A question that needs a
     look says why in place of what the user sees once it is answered."""
     said = words()
-    text = safe_text(task.get("question") or "") or safe_text(key[1])
+    text = safe_text(task.get("question") or "", board.LONG_CHARS) or safe_text(key[1])
     text = text if text[-1:] in ".?!" else text + "."
     asked = next((task[name] for name in ("asked", "time") if needs_you.is_time(task.get(name))), view["at"])
     when = said["asked_today"] if same_day(asked, view["at"]) else said["asked_on"].format(date=day_text(asked))
@@ -527,25 +535,27 @@ def describe_line(view, steps):
     hub = view["hub"]
     found = [f"{view['names'][session]}: {safe_text(text)}" for (session, text), (task, _) in steps.items()
              if task["state"] != "needs_you" and not sees_of(task)
-             and not board.sessions.same_name(board.chat_name(session), hub)]
+             and not board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))]
     return words()["asked_to_describe"].format(hub=hub, steps=", ".join(found)) if found else ""
 
 
 def drawing(ledgers, at, every=False):
-    """The roadmap as plain lines, or "" when no row is open. ledgers come from board.task_ledgers(). Needs you
-    lists each question that counts now. No date yet has one sentence for every other open row, in the order of
-    groups_of. every is the --all flag, and the view shows every step either way."""
+    """The roadmap as plain lines, or "" when no question counts and no live chat has an open row. ledgers come
+    from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. No date yet
+    has one sentence for every other open row of a live chat, in the order of groups_of. every is the --all flag,
+    and the view shows every step either way."""
     ended = ended_chats(ledgers)
     steps = view_steps(ledgers, ended)
-    if not steps:
+    questions = asked_questions(ledgers, at)
+    if not steps and not questions:
         return ""
-    sessions = {session for session, _ in steps} | {near[0] for task, _ in steps.values() for near in links_left(task)}
+    sessions = {session for session, _ in [*steps, *questions]} | \
+        {near[0] for task, _ in steps.values() for near in links_left(task)}
     view = {"ledgers": ledgers, "at": at, "ended": ended, "hub": safe_text(coordinator_name()),
-            "rows": {key: task for key, (task, _) in steps.items()},
+            "rows": {**questions, **{key: task for key, (task, _) in steps.items()}},
             "names": {session: safe_text(board.chat_name(session)) for session in sessions}}
     single = {key: single_link(task) for key, (task, _) in steps.items()}
-    asked_now = sorted((key for key, (task, _) in steps.items() if is_asked_now(task, at)),
-                       key=lambda key: (needs_you.waiting_since(steps[key][0], at), key))
+    asked_now = sorted(questions, key=lambda key: (needs_you.waiting_since(questions[key], at), key))
     only_there = {key for key, near in single.items() if near in asked_now and not outside_of(steps[key][0])}
     taken_over = {near for key, near in single.items() if near in steps and steps[near][0]["state"] == "needs_you"
                   and near not in asked_now}
@@ -553,8 +563,8 @@ def drawing(ledgers, at, every=False):
     order = [key for group in groups_of(steps, all_before(steps), alerts) for key in group]
     lines = [step_sentence(view, key, steps[key][0]) for key in order
              if key not in asked_now and key not in only_there and key not in taken_over]
-    needs = [needs_you_sentence(view, key, steps[key][0], [steps[waiter][0] for waiter in sorted(only_there)
-                                                           if single[waiter] == key]) for key in asked_now]
+    needs = [needs_you_sentence(view, key, questions[key], [steps[waiter][0] for waiter in sorted(only_there)
+                                                            if single[waiter] == key]) for key in asked_now]
     blocks = [[words()["needs_you_head"], *[f"- {line}" for line in needs or [words()["nothing_needs_you"]]]],
               [words()["no_date"], *[f"- {line}" for line in lines if line]] if any(lines) else [],
               [describe_line(view, steps)]]

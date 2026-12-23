@@ -40,14 +40,16 @@ def at(home, moment):
     home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
 
 
-def start(home, chats, *names, moment=DEC_23):
+def start(home, chats, *names, moment=DEC_23, lobby="LOBBY"):
+    """The coordinator chat runs as LOBBY's session, under the name lobby."""
     home.env["TZ"] = "UTC"
     home.install()
     home.step("on", "coordinator")
-    home.step("set", "coordinator.name", "LOBBY")
+    home.step("set", "coordinator.name", lobby)
     home.step("on", "chat_board")
     at(home, moment)
-    return [chats.start(name, title=name, live=True, commands=True) for name in ("LOBBY", *names)]
+    return [chats.start(name, title=lobby if name == "LOBBY" else name, live=True, commands=True)
+            for name in ("LOBBY", *names)]
 
 
 def task(home, chat, *args, check=True):
@@ -516,3 +518,58 @@ def test_an_approval_shows_the_one_word_that_clears_it(home, chats):
                                                    "the seed order")), shown
         plain(shown, "tray pay", "seed pick", "tray pick", "pay seeds", "fill tray", "sow seeds", "label tray",
               "buy seeds")
+
+
+def test_a_question_of_a_chat_that_ended_still_needs_you_with_the_step_that_waits_on_it(home, chats):
+    with given("SHED asks which trays to use, and GARDEN's sowing waits only for that answer"):
+        lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
+        ask(home, shed, "tray pick", "clay trays", "paper trays", question="Which seed trays should we use?",
+            extra=("--sees", "the tray list"))
+        task(home, garden, "add", "sow seeds", "--after", "YOU: tray pick", "--sees", "the sown beds")
+    with when("SHED's chat ends and sam asks for all steps"):
+        chats.send("SHED", "SessionEnd", reason="exit")
+        shed.end()
+        shown = all_steps(home)
+    with then("the question still needs sam, as the band says, with what the sowing brings"):
+        entry = question(shown, "Which seed trays should we use?")
+        assert "Asked today. When you answer, you see the sown beds." in entry, shown
+        assert "tray pick" in band(home)
+    with and_("the sowing shows only there"):
+        assert not any("the sown beds" in line for line in section(shown, NO_DATE)), shown
+        plain(shown, "tray pick", "sow seeds")
+    with when("GARDEN's chat ends too, so only chats that ended have open rows"):
+        chats.send("GARDEN", "SessionEnd", reason="exit")
+        garden.end()
+        shown = all_steps(home)
+    with then("the question still needs sam, with its own text for what sam sees"):
+        entry = question(shown, "Which seed trays should we use?")
+        assert "Asked today. When you answer, you see the tray list." in entry, shown
+        assert len(questions(shown)) == 1 and not section(shown, NO_DATE), shown
+
+
+def test_a_long_question_shows_whole(home, chats):
+    long_question = ("Which of the three seed trays should we use for the spring beds, given that the clay ones keep "
+                     "water longer, the paper ones break down in the soil, and the old plastic ones are free to use right now?")
+    with given("SHED asks a question of about 200 characters"):
+        assert len(long_question) > 190
+        lobby, shed = start(home, chats, "SHED")
+        ask(home, shed, "tray pick", "clay trays", "paper trays", question=long_question,
+            extra=("--sees", "the tray list"))
+    with when("sam asks for all steps"):
+        shown = all_steps(home)
+    with then("the question shows whole, then when it was asked"):
+        assert "Asked today. When you answer, you see the tray list." in question(shown, long_question), shown
+
+
+def test_the_coordinators_own_step_stays_out_of_its_line_even_with_a_long_name(home, chats):
+    long_name = "LOBBY OF THE GREEN GARDEN AND THE OLD SEED SHED"
+    with given("the coordinator has a name over 40 characters, and it and SHED each have a step with no text"):
+        assert len(long_name) > 40
+        lobby, shed = start(home, chats, "SHED", lobby=long_name)
+        task(home, lobby, "add", "tidy notes")
+        task(home, shed, "add", "seed tray")
+    with when("sam asks for all steps"):
+        shown = all_steps(home)
+    with then("the coordinator's own line names SHED's step and not its own"):
+        line = next(line for line in shown.splitlines() if "ask their chats to describe them" in line)
+        assert "seed tray" in line and "tidy notes" not in line, shown

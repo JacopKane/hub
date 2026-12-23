@@ -21,7 +21,7 @@ HOUR = 3600
 DAY = 86400
 TYPED = "the user's typed message"
 WIDE = "看板を店の入口に置いて、写真を撮って、案内を書く"
-NO_ROADMAP = "No step waits, so there is no roadmap."
+NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 
 
 @pytest.fixture

@@ -31,7 +31,7 @@ VALUES = {
 WORDS = {
     "you": [], "waits_for": ["wait"], "also_waits_for": ["wait"],
     "said": ["words"], "said_early": ["words"], "said_by_user": ["words"], "answered": ["chat", "words"],
-    "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [], "chat_ended": [],
+    "answered_early": ["chat", "words"], "unsure_who": [], "recorded_yes": ["chat"], "links_lost": [],
     "step_dropped": [], "yes_missing": [], "step_gone": [],
     "news_your_turn": ["step"], "news_can_start": ["step"], "news_running": ["step"], "news_done": ["step"],
     "news_dropped": ["step"], "news_waits": ["step", "wait"], "more_changes": ["count"], "see_map": [],
