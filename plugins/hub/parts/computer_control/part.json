@@ -86,7 +86,7 @@
           "type": "switch",
           "default": "off",
           "off_because": "hub blocks nothing in your Mac apps until you ask it to.",
-          "does": "Refuses key steps that can run a menu shortcut or reach the whole Mac, such as keys in the foreground or command with one character other than copy, paste and the like. On macOS older than 15 it refuses every key step."
+          "does": "Refuses key steps that can run a menu shortcut or reach the whole Mac, such as keys sent in the foreground, or command plus one key other than copy, paste and the like. On macOS older than 15 it refuses every key step."
         },
         {
           "id": "web_links",
