@@ -428,6 +428,20 @@ def remove_empty_output_folders(claude_dir, parts):
             return
 
 
+def why_child_kept(record, root, child, claude_dir, stopped):
+    """Why the delete of a background chat's own files must not start, or None when it may. The chat must be
+    stopped, have an id of its own, be listed on the root's running or deleted record, and be open in no process."""
+    if not stopped:
+        return "it could not be stopped"
+    if not is_safe_id(child) or child == root or not any(entry.get("id") == child for entry in children_of(record)):
+        return "its parent chat's record does not list it"
+    if record.get("id") != root or record.get("state") not in (RUNNING, DELETED):
+        return "its parent chat's record is neither running nor deleted"
+    if not isinstance(claude_dir, str) or record.get("claude_dir") != claude_dir:
+        return "its parent chat's record names another Claude folder"
+    return why_open_elsewhere({}, child, claude_dir, None)
+
+
 def remove_and_look_again(record, session):
     """Remove every per-id path and recorded file, then look at each again. Returns None when all are gone, or why
     something stays."""
@@ -463,20 +477,27 @@ def mark_deleted(session, record):
     return None
 
 
-def delete(session, claude_dir, process):
+def delete(session, claude_dir, process, child=None, stopped=False):
     """Delete what a private chat left under its id, and mark its running record deleted. This is the only
     function that deletes. claude_dir is the realpath of the Claude folder the caller holds, and process the
-    (pid, start) of the chat it holds. Every check that fails deletes nothing more, keeps the record and writes
-    one doctor line with the id and the reason, never the chat's text. Returns whether everything is gone."""
+    (pid, start) of the chat it holds. With child, the id of a background chat the root's launcher ended, only that
+    chat's own paths go, under the root's stored roots, and stopped says whether its stop worked. Every check that
+    fails deletes nothing more, keeps the record and writes one doctor line with the id and the reason, never the
+    chat's text. Returns whether everything is gone."""
     from . import sessions
 
     with files.locked(), files.locked(LOCK):
         record = read(session)
-        reason = why_kept(record, session, claude_dir, process) or remove_and_look_again(record, session)
-        if reason is None and record.get("state") == RUNNING:
-            reason = mark_deleted(session, record)
+        if child is not None:
+            reason = why_child_kept(record, session, child, claude_dir, stopped) or remove_and_look_again(
+                {"claude_dir": record["claude_dir"], "temp_dir": record.get("temp_dir")}, child)
+        else:
+            reason = why_kept(record, session, claude_dir, process) or remove_and_look_again(record, session)
+            if reason is None and record.get("state") == RUNNING:
+                reason = mark_deleted(session, record)
+    named = session if child is None else child
     if reason is not None:
-        sessions.doctor_line(f"hub kept the files of private chat {session if is_safe_id(session) else '(no safe id)'}"
+        sessions.doctor_line(f"hub kept the files of private chat {named if is_safe_id(named) else '(no safe id)'}"
                              f", because {reason}.")
     return reason is None
 
@@ -656,12 +677,12 @@ def kept_after_failed_stop(child):
 
 def end_child(child):
     """`claude stop <short>`, and after a stop that worked `claude rm <short>` and the end of its worktree. Plain
-    words, no force flag. Returns the lines for sam."""
+    words, no force flag. Returns whether the stop worked, and the lines for sam."""
     import subprocess
 
     short = child.get("short")
     if not is_plain_name(short) or short.startswith("-"):
-        return []
+        return False, []
     try:
         stopped = subprocess.run(["claude", "stop", short], stdin=subprocess.DEVNULL, capture_output=True,
                                  timeout=120).returncode == 0
@@ -671,17 +692,19 @@ def end_child(child):
         if stopped:
             subprocess.run(["claude", "rm", short], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return stopped, []
     line = end_worktree(child) if stopped else kept_after_failed_stop(child)
-    return [line] if line else []
+    return stopped, [line] if line else []
 
 
 def end_cascade(record):
-    """End every background chat the record lists, then the chat's own worktree. Returns the lines for sam."""
-    lines = [line for child in children_of(record) for line in end_child(child)]
+    """End every background chat the record lists, then the chat's own worktree. Returns the ids of the chats whose
+    stop worked, and the lines for sam."""
+    ended = [(child.get("id"), *end_child(child)) for child in children_of(record)]
+    lines = [line for _, _, child_lines in ended for line in child_lines]
     own = end_worktree(record) if not any(child.get("worktree") == record.get("worktree")
                                           for child in children_of(record)) else None
-    return [*lines, *([own] if own else [])]
+    return {child for child, stopped, _ in ended if stopped}, [*lines, *([own] if own else [])]
 
 
 def drop_cascade_keys(session, files_gone):
@@ -698,8 +721,8 @@ def drop_cascade_keys(session, files_gone):
 def end_of_launch(session, claude_dir, process):
     """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted. For
     a running or deleted one, every background chat it lists is stopped and removed and the worktrees end
-    (end_cascade), and then the chat goes through the checked delete. Returns the state the record had and the
-    lines for sam."""
+    (end_cascade). Then each of them and the chat itself go through the checked delete. Returns the state the
+    record had and the lines for sam."""
     record = read(session)
     state = record.get("state") if isinstance(record, dict) and record.get("id") == session else None
     lines = []
@@ -708,7 +731,9 @@ def end_of_launch(session, claude_dir, process):
             if (read(session) or {}).get("state") == STARTING:
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
-        lines = end_cascade(record)
+        stopped, lines = end_cascade(record)
+        for child in children_of(record):
+            delete(session, claude_dir, None, child=child.get("id"), stopped=child.get("id") in stopped)
         drop_cascade_keys(session, delete(session, claude_dir, process))
     return state, lines
 

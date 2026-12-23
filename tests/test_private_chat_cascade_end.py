@@ -18,7 +18,8 @@ import sys
 
 from steps import and_, given, then, when
 from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
-                               plant, project_name, record_path, record_state, with_fake_claude)
+                               look_alikes, pass_files, per_id_paths, plant, project_name, record_path, record_state,
+                               with_fake_claude)
 
 KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed. "
         "The private chat's text was not saved. The files in that folder are your own code and stay.")
@@ -157,6 +158,18 @@ def forget_background_chat(home, short):
     kept = [entry for entry in background_log(home) if entry.get("short") != short]
     with open(path, "w") as handle:
         handle.write("".join(json.dumps(entry) + "\n" for entry in kept))
+
+
+def plant_child_files(home, child):
+    """What Claude Code leaves under a background chat's id, and beside each path one with a look-alike name or
+    SHED's id that must stay. Returns (the chat's own paths, the paths that must stay)."""
+    session = child["started"]
+    own = [*per_id_paths(home, session), *pass_files(home, session)]
+    others = [os.path.join(os.path.dirname(path), os.path.basename(path).replace(session, other))
+              for path in own for other in look_alikes(session)]
+    for path in own + others:
+        plant(path)
+    return own, others
 
 
 def large_output_from_child(home, child, name):
@@ -548,3 +561,32 @@ def test_after_clear_an_earlier_background_chat_stays_private_one_from_the_clear
         assert "children" not in root_record(home, garden), root_record(home, garden)
     with and_("no doctor line says hub kept the files of any chat"):
         assert kept_files_lines(home) == []
+
+
+def test_the_end_deletes_each_stopped_background_chats_own_files_keeps_look_alike_names_and_keeps_the_files_of_one_whose_stop_failed_with_a_doctor_line(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat, its nested chat and one more"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "'water the plum tree'")
+        nested = background_from_child(home, child, "'count the seed packets'")
+        forgotten = background_from_garden(home, garden, "'trim the hedge'")
+    with and_("each one left its own files under its id, beside look-alike names and SHED's files"):
+        child_files, child_others = plant_child_files(home, child)
+        nested_files, nested_others = plant_child_files(home, nested)
+        forgotten_files, forgotten_others = plant_child_files(home, forgotten)
+    with and_("Claude Code no longer knows the last one, so its stop fails"):
+        forget_background_chat(home, forgotten["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the files under the ids of the two stopped chats are gone"):
+        assert [path for path in child_files + nested_files if os.path.lexists(path)] == []
+    with and_("every look-alike name and SHED's files stay"):
+        others = child_others + nested_others + forgotten_others
+        assert [path for path in others if not os.path.exists(path)] == []
+    with and_("the chat whose stop failed keeps its files, and the doctor names it and why"):
+        assert [path for path in forgotten_files if not os.path.exists(path)] == []
+        assert [line.strip().partition(" ")[2] for line in kept_files_lines(home)] == [
+            f"hub kept the files of private chat {forgotten['started']}, because it could not be stopped."], \
+            kept_files_lines(home)
+    with and_("GARDEN was deleted after them"):
+        assert_root_deleted(home, garden, planted)
