@@ -3,6 +3,7 @@
   "id": "knowledge_only",
   "family": "questions",
   "kind": "hook",
+  "in_private_chat": "runs",
   "default": "on",
   "runs_in": ["claude_code"],
   "handlers": {"UserPromptSubmit": {"tools": []}},

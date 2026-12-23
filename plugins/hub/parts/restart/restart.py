@@ -60,8 +60,10 @@ over (turn_over). Each stopped chat comes back in
 its own pane or tab, or in the background, under its own name and flags.
 A chat that comes back under another name gets /rename, but only at an
 idle prompt, since Return in a dialog would pick its default. Every other chat is held untouched, and the report names it with its
-reason. A chat with a dialog open, or with text that changes in its box, is
-held at once instead of waited on. While restart.upgrade is on, as it is by
+reason. A chat whose saved file is missing is always held, the calling chat
+too, since --resume could not bring it back (not_saved). A chat with a
+dialog open, or with text that changes in its box, is held at once instead
+of waited on. While restart.upgrade is on, as it is by
 default, a restart upgrades Claude Code once, between the last stop and
 the first resume, and --no-upgrade skips that for one run. With --only or
 --skip, some chats stay up on the old version, so the run upgrades only
@@ -260,6 +262,8 @@ JOBS_RUN = "background work is running and the chat did not say it may stop"
 NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
+NOT_SAVED = "this chat's saved file is not there, so a resume could not bring it back, and hub leaves the chat running"
+NO_SAVED_PATH = "hub does not know where this chat's saved file is, so it leaves the chat running"
 TAB_GONE = "nothing was typed because its tab is gone"
 UNREAD_TAB = "nothing was typed because the programs in its tab could not be read"
 TAB_MOVED = "nothing was typed because its tab changed since the plan, or it could not be found again"
@@ -1093,6 +1097,8 @@ def why_ask(entry, since=None, look=True):
     log_path = data.get("transcript_path")
     if not isinstance(log_path, str) or not log_path:
         return "hub does not know where its log is"
+    if not os.path.lexists(log_path):  # plan leaves such a chat; this catches a file that went after the plan
+        return NOT_SAVED
     try:
         outside = used_outside_tool(log_path)
     except OSError:
@@ -1100,6 +1106,14 @@ def why_ask(entry, since=None, look=True):
     if outside:
         return "it used an outside tool (MCP), whose state a restart could lose"
     return None
+
+
+def not_saved(data):
+    """Whether the chat's record names a saved file that is not there. --resume brings a chat back from that file.
+    A new chat has none until its first prompt, and a chat just after /clear has none either. Such a chat is held
+    too, although stopping it would lose nothing."""
+    path = (data or {}).get("transcript_path")
+    return isinstance(path, str) and bool(path) and not os.path.lexists(path)
 
 
 def plan(options, values, rows):
@@ -1165,6 +1179,10 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", "not selected"
         elif kind == "background" and not entry["pid"]:
             entry["action"], entry["why"] = "leave", "it has already ended"
+        elif not_saved(data):  # restart or shutdown, asked or not, calling chat included
+            entry["action"], entry["why"] = "leave", NOT_SAVED
+        elif data and not asking and not (isinstance(data.get("transcript_path"), str) and data["transcript_path"]):
+            entry["action"], entry["why"] = "leave", NO_SAVED_PATH
         elif answered and answered["answer"] == "hold":
             entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
         elif refused:

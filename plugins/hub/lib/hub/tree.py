@@ -34,7 +34,9 @@ NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "ne
                "relevant_if", "signals", "cost", "text", "text_from_option", "privacy", "range",
                "stage", "off_because", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "handlers", "requires",
-                             "keeps_on_uninstall", "commands", "when_switched", "servers"}
+                             "keeps_on_uninstall", "commands", "when_switched", "servers", "in_private_chat"}
+# The one value of a part's in_private_chat. Its handlers still run in a chat marked private (private_chats.py).
+IN_PRIVATE_CHAT = "runs"
 # The file beside the parts folder where the plugin names its MCP servers. Claude Code starts each one in every chat.
 MCP_FILE = ".mcp.json"
 WHEN_SWITCHED_FIELDS = {"script", "on", "off"}
@@ -155,6 +157,8 @@ def _check_node(node, problems, part_dir):
             problems.append(f"{where}: {node.id}: kind must be one of {sorted(PART_KINDS)}")
         if node.family not in FAMILIES:
             problems.append(f"{where}: {node.id}: family must be one of {FAMILIES}")
+        if data.get("in_private_chat", IN_PRIVATE_CHAT) != IN_PRIVATE_CHAT:
+            problems.append(f"{where}: {node.id}: in_private_chat must be {IN_PRIVATE_CHAT!r}")
         for event, spec in node.handlers.items():
             if event not in EVENTS:
                 problems.append(f"{where}: {node.id}: unknown event {event!r}")

@@ -16,7 +16,7 @@ import os
 import re
 import stat
 
-from . import files, links, sessions
+from . import files, links, private_chats, sessions
 
 TAIL_BYTES = 256 * 1024
 HEAD_BYTES = 64 * 1024
@@ -224,7 +224,8 @@ def listed(folder):
 
 
 def named_chat(projects, folder, entry):
-    """The chat in projects/<folder>/<entry> as a row, or None when it is no named conversation file."""
+    """The chat in projects/<folder>/<entry> as a row, or None when it is no named conversation file or is private
+    now."""
     session, extension = os.path.splitext(entry)
     if extension != ".jsonl" or not session or sessions.SAFE_ID.search(session):
         return None
@@ -236,7 +237,7 @@ def named_chat(projects, folder, entry):
         name = title_of(tail_records(path, [TITLE]), session)
     except OSError:
         return None
-    if not name:
+    if not name or private_chats.is_private(session):  # a running private chat is no closed chat
         return None
     return {"session": session, "name": name, "folder": folder, "path": path,
             "active": status.st_mtime, "size": status.st_size}

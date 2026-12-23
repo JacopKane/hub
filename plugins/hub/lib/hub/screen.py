@@ -36,7 +36,7 @@ import socket
 import time
 
 from . import alarms, apply, board as board_module, changes as changes_module, chat_colors, doctor, files, history, mail
-from . import phone_names, resolve, self_update, sessions, slots, tree as tree_module, tuner
+from . import phone_names, private_chats, resolve, self_update, sessions, slots, tree as tree_module, tuner
 
 STRIP_CHANGES = 5
 STRIP_UPDATES = 3  # more than this many flags an update switched or added share one line
@@ -347,8 +347,12 @@ def picker_row(node, flags, offered):
 
 
 def model(cwd=None, tool="claude_code", everything=False):
+    """The screen model. For a private chat it has no phone name and no chat color, and nothing is kept for either,
+    whichever door asks: the band, /hub, show or setup."""
     data = resolve.current(cwd or os.getcwd())
     flags = data["tools"][tool]["flags"]
+    names_chat = flags.get(PHONE_NAMES, {}).get("runs") or flags.get(CHAT_COLORS, {}).get("runs")
+    private = bool(names_chat) and private_chats.in_calling_chat()
     tree = tree_module.load(files.PARTS_DIR)
     profile = resolve.load_profile()
     parts = [part for part in tree.parts if part.family != "core"]
@@ -396,8 +400,8 @@ def model(cwd=None, tool="claude_code", everything=False):
         "periodic": periodic_mark(flags),
         "alarms": alarm_zone(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
-        "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") else None,
-        "chat_color": chat_colors.own() if flags.get(CHAT_COLORS, {}).get("runs") else None,
+        "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") and not private else None,
+        "chat_color": chat_colors.own() if flags.get(CHAT_COLORS, {}).get("runs") and not private else None,
         "families": families,
         "hidden": sum(1 for record in flags.values() if not record["relevant"]),
         "everything": everything,

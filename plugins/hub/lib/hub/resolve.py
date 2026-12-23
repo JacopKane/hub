@@ -212,6 +212,8 @@ def resolve(tree, layer_list, profile, offers=()):
                 entry = {"part": part.id, "tools": spec.get("tools", [])}
                 if spec.get("coordinator_chat") is True:  # apply reads it for the markers
                     entry["coordinator_chat"] = True
+                if part.data.get("in_private_chat") == tree_module.IN_PRIVATE_CHAT:  # dispatch runs only these there
+                    entry["in_private_chat"] = tree_module.IN_PRIVATE_CHAT
                 handlers.setdefault(event, []).append(entry)
         result[tool] = {"flags": records, "handlers": handlers}
     return result

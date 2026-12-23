@@ -57,6 +57,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     update-hangs            when present, `claude update` waits until it is gone
     listing-fails           when present, `claude agents --json` exits 1 and prints no rows
     session_start.json      the SessionStart hook input the test copied from the fixtures
+    saved/<session>.jsonl   the chat's saved file, made empty at its start, which its SessionStart hook names
 
 An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 -n NAME ...`) runs in its own terminal, the way Claude Code does: it runs
@@ -202,7 +203,12 @@ def parse(words):
 def session_start(session, name, source):
     with open(os.path.join(FOLDER, "session_start.json")) as handle:
         data = json.load(handle)
-    data.update(session_id=session, session_title=name, source=source, cwd=os.getcwd())
+    # Each chat has a saved file, as a chat that has talked does, so --resume can bring it back. A test that needs
+    # a chat with no saved file removes it.
+    saved = os.path.join(FOLDER, "saved", session + ".jsonl")
+    os.makedirs(os.path.dirname(saved), exist_ok=True)
+    open(saved, "a").close()
+    data.update(session_id=session, session_title=name, source=source, cwd=os.getcwd(), transcript_path=saved)
     path = os.path.join(FOLDER, f"start-{session}-{os.getpid()}.json")
     with open(path, "w") as handle:
         json.dump(data, handle)

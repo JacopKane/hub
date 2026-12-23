@@ -34,7 +34,7 @@ import socket
 import time
 import unicodedata
 
-from . import alarms, clock, closed_chats, files, mail, needs_you, schedule, sessions
+from . import alarms, clock, closed_chats, files, mail, needs_you, private_chats, schedule, sessions
 
 FOLDER = "board"
 CHATS = os.path.join(FOLDER, "chats")
@@ -323,7 +323,8 @@ def listing_rows():
 
 
 def keep_listing(rows):
-    write(files.state_path(LISTING), {"time": time.time(), "rows": sessions.without_app_probes(rows)})
+    rows = sessions.without_private_chats(sessions.without_app_probes(rows))
+    write(files.state_path(LISTING), {"time": time.time(), "rows": rows})
 
 
 # tasks
@@ -1058,12 +1059,19 @@ def own_session():
     """
     records = [record for _, record in read_folder(sessions.FOLDER)
                if isinstance(record.get("session"), str) and is_pid(record.get("pid"))]
+    private = private_chats.read_all()
     pid = os.getppid()
     for _ in range(32):
+        info = sessions.process_info(pid) if private else None
+        # A private chat has no session record, so its own record is checked first. A command in its shell then
+        # never resolves to the chat that started it.
+        private_id = private_chats.id_naming_process(private, pid, info["start"]) if info else None
+        if private_id:
+            return private_id
         for record in records:
             if record["pid"] == pid and sessions.alive(pid, record.get("start")):
                 return record["session"]
-        info = sessions.process_info(pid)
+        info = info or sessions.process_info(pid)
         if not info or info["ppid"] <= 1:
             return None
         pid = info["ppid"]

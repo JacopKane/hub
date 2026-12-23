@@ -16,7 +16,7 @@ import hashlib
 import json
 import os
 
-from . import closed_chats, links, sessions
+from . import closed_chats, links, private_chats, sessions
 
 FILE_CHARACTERS = 64 * 1024
 NAME_CHARACTERS = 200
@@ -49,15 +49,17 @@ def read_file(path):
 
 
 def open_chats():
-    """{session id: pid} of every running chat that is not in the background. Raises OSError when hub cannot look."""
+    """{session id: pid} of every running chat that is not in the background and not private, so another chat's
+    color claim keeps no private chat's id. Raises OSError when hub cannot look."""
     folder = os.path.join(links.claude_dir(), "sessions")
+    private = private_chats.running_ids()
     found = {}
     for name in sorted(os.listdir(folder)) if is_there(folder) else []:
         stem, extension = os.path.splitext(name)
         if extension != ".json" or not stem.isdecimal() or not sessions.pid_runs(int(stem)):
             continue
         chat = read_file(os.path.join(folder, name))
-        if chat.get("kind") == "interactive" and is_text(chat.get("sessionId")):
+        if chat.get("kind") == "interactive" and is_text(chat.get("sessionId")) and chat["sessionId"] not in private:
             found[chat["sessionId"]] = int(stem)
     return found
 

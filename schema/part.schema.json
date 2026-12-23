@@ -204,6 +204,12 @@
       "type": "object",
       "description": "Programs, systems and lowest tool versions the part needs."
     },
+    "in_private_chat": {
+      "enum": [
+        "runs"
+      ],
+      "description": "Its handlers still run in a chat marked private. hub runs only these parts there, so it keeps nothing of that chat."
+    },
     "keeps_on_uninstall": {
       "type": "array",
       "items": {

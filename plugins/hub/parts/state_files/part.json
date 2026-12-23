@@ -3,6 +3,7 @@
   "id": "state_files",
   "family": "gates",
   "kind": "hook",
+  "in_private_chat": "runs",
   "default": "on",
   "privacy": "guard",
   "runs_in": ["claude_code"],
