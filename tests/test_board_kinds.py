@@ -85,6 +85,29 @@ def ask(home, chat, name, *extra, check=True):
                    "--option", "go on", "the work goes on", "--option", "stop", "nothing changes", *extra, check=check)
 
 
+def round_for(home, name):
+    """The message of stalled work that one check hands to that chat, or None (rounds_for)."""
+    return rounds_for(home, name)[0]
+
+
+def rounds_for(home, *names):
+    """The message of stalled work that one check, as the mod runs it in a busy LOBBY at the clock in HUB_NOW, hands
+    to each named chat, or None, in the order named. Every message it hands out is reported delivered, as the mod
+    does."""
+    before = home.env.pop("HUB_TEST_NOW", None)
+    home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(home.env["HUB_NOW"])))
+    try:
+        found = json.loads(home.step_from_mod("check", "--session", SESSIONS["LOBBY"], "--json", "--busy").stdout)
+        for send in found.get("sends", []):
+            home.step_from_mod("check", "sent", send["id"], str(send["attempt"]), "delivered")
+    finally:
+        home.env.pop("HUB_TEST_NOW")
+        if before is not None:
+            home.env["HUB_TEST_NOW"] = before
+    texts = {send["session"]: send["text"] for send in found.get("sends", [])}
+    return [texts.get(SESSIONS.get(name, name)) for name in names]
+
+
 def test_rows_of_every_kind_stay_open_30_days_and_only_done_drop_and_an_answer_end_them(home, chats):
     with given("the coordinator and the chat board are on, LOBBY is the coordinator, and DOCS runs"):
         coordinator_on(home)
@@ -392,13 +415,16 @@ def test_the_coordinator_names_stale_work_never_later_rows_and_lists_each_waitin
     with then("the sixth row alone shows for the list, and six open rows bring no dialog line"):
         assert '"budget cap" from WEB' in sixth and '"deck order" from WEB' not in sixth
         assert "New rows wait on the user" in sixth and "Open a question dialog now" not in sixth
-    with when("two days later the user types"):
+    with when("two days later the check runs"):
         at(home, T + 2 * DAY)
-        stale = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
-    with then("the sweep names the stale working row, and never the later row or a waiting row as stale work"):
-        assert 'WEB "ship the export" (2d)' in stale
-        assert "tidy the notes" not in stale and 'WEB "deck order" (' not in stale
+        stale = round_for(home, "WEB")
+    with then("WEB's own round names the stale working row, and never the later row or a waiting row as stale work"):
+        assert '"ship the export" (2d)' in stale
+        assert "tidy the notes" not in stale and '"deck order" (' not in stale
         assert "closes in" not in stale
+    with and_("the user's prompt in LOBBY names none of them as stale work"):
+        in_lobby = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+        assert "ship the export" not in in_lobby and "tidy the notes" not in in_lobby
     with when("a ledger breaks, WEB asks a seventh row, and the user types again"):
         with open(os.path.join(home.state, "board", "tasks", "half.json"), "w", encoding="utf-8") as handle:
             handle.write('{"tasks": [{"text": "cut')
@@ -472,11 +498,21 @@ def test_a_question_that_holds_up_work_is_named_so_it_goes_to_a_dialog_at_once_a
 
 
 def test_the_user_sets_when_unchanged_rows_are_named_and_a_bad_value_keeps_the_default(home, chats):
-    unchanged, swept = "coordinator.task_sweep.unchanged_hours", "On the chat board, these tasks are not done"
+    unchanged, outside_hours = "coordinator.task_sweep.unchanged_hours", "coordinator.task_sweep.outside_hours"
 
-    def typed(hours):
-        at(home, T + hours * HOUR)
-        return chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+    def round_after(start, hours):
+        at(home, start + hours * HOUR)
+        return round_for(home, "WEB")
+
+    def ended(row):
+        """WEB ends the row, and the next check settles its round, so the next row gets a round of its own."""
+        in_chat(home, web, "board", "task", "done", row)
+        assert round_for(home, "WEB") is None
+
+    def set_in_file(flag, value):
+        data = home.settings()
+        data["flags"][flag] = {"by": "user", "value": value}
+        home.write_json(home.user_file, data)
     with given("LOBBY is the coordinator, and WEB works on one row"):
         coordinator_on(home)
         nudge = read(os.path.join(home.plugin, "parts", "coordinator", "text", "start_nudge.md")).strip()
@@ -485,45 +521,59 @@ def test_the_user_sets_when_unchanged_rows_are_named_and_a_bad_value_keeps_the_d
         chats.start("LOBBY", title="LOBBY")
         web = chats.start("WEB", title="WEB", live=True, commands=True)
         in_chat(home, web, "board", "task", "now", "ship the export")
-    with when("the user types 3 hours later, with the time at its default"):
-        early = typed(3)
-    with then("the row is not named"):
-        assert swept not in early
+    with when("the check runs 3 hours later, with the time at its default of 4 hours"):
+        early = round_after(T, 3)
+    with then("WEB gets no round for the row"):
+        assert early is None
     with when("the user sets the time to 2 hours"):
         home.step("set", unchanged, "2")
-        lowered = typed(3)
-    with then("the sweep names the row, and its line gives the time the user set and no other"):
-        assert f'{swept} and have not changed for 2h or more: WEB "ship the export" (3h).' in lowered
-        assert "a day or more" not in lowered and "24h" not in lowered
-    with when("the user raises the time to 48 hours, and types after 30"):
+        lowered = round_after(T, 3)
+    with then("WEB's round names the row with how long it stood still"):
+        assert '"ship the export" (3h)' in lowered
+    with when("WEB ends it and works on a new row, and the user raises the time to 48 hours"):
+        ended("ship the export")
+        start = T + 4 * HOUR
+        at(home, start)
+        in_chat(home, web, "board", "task", "now", "ship the import")
         home.step("set", unchanged, "48")
-        raised = typed(30)
-    with then("the row is not named"):
-        assert swept not in raised
-    for bad in ("soon", 0, -2, True, None, [5]):
-        with when(f"the settings file holds {bad!r} for the time"):
-            data = home.settings()
-            data["flags"][unchanged] = {"by": "user", "value": bad}
-            home.write_json(home.user_file, data)
-            quiet, day = typed(3), typed(24)
-        with then("the line comes at its default, 24 hours, and the other lines stay"):
-            assert swept not in quiet, bad
-            assert 'have not changed for 24h or more: WEB "ship the export" (1d).' in day, bad
-            assert nudge in quiet and nudge in day, bad
+    with then("the row gets no round after 30 hours, and one after 49"):
+        assert round_after(start, 30) is None
+        assert '"ship the import" (2d)' in round_after(start, 49)
+        ended("ship the import")
+    for number, bad in enumerate(("soon", 0, -2, True, None, [5])):
+        with when(f"the settings file holds {bad!r} for the time, and WEB works on a new row"):
+            set_in_file(unchanged, bad)
+            start, row = T + (3 + number) * DAY, f"ship part {number}"
+            at(home, start)
+            in_chat(home, web, "board", "task", "now", row)
+            quiet, due = round_after(start, 3), round_after(start, 5)
+        with then("the round comes at the default, 4 hours, and the other lines of a prompt stay"):
+            assert quiet is None, bad
+            assert f'"{row}" (5h)' in due, bad
+            prompt = chats.send("LOBBY", "UserPromptSubmit", prompt="status").context
+            assert nudge in prompt and row not in prompt, bad
             assert home.errors() == "", bad
+            ended(row)
     with when("the unchanged time is 2 hours, and WEB adds a row that waits for something outside the board"):
         home.step("set", unchanged, "2")
-        at(home, T)
+        start = T + 10 * DAY
+        at(home, start)
         in_chat(home, web, "board", "task", "add", "print the sign", "--waits-for", "the printer")
-        outside = typed(3)
-    with then("the sweep names that row at the time the user set too"):
-        assert 'WEB "print the sign" (3h, waits for the printer)' in outside
-    with when("the settings file holds an endless time"):
-        data = home.settings()
-        data["flags"][unchanged] = {"by": "user", "value": float("inf")}
-        home.write_json(home.user_file, data)
-        month, later = typed(719), typed(721)
-    with then("the row is still named after 720 hours, the most a user can set"):
-        assert swept not in month
-        assert "have not changed for 720h or more" in later and '"ship the export"' in later
+    with then("the row follows the time for outside waits, 8 hours by default, and not the one the user set"):
+        assert round_after(start, 3) is None
+    with when("the user sets the time for outside waits to 2 hours"):
+        home.step("set", outside_hours, "2")
+        outside = round_after(start, 3)
+    with then("WEB's round names the row with its wait, at the time the user set"):
+        assert '"print the sign" (3h, waits for the printer)' in outside
+        ended("print the sign")
+    with when("the settings file holds an endless time, and WEB works on a new row"):
+        set_in_file(unchanged, float("inf"))
+        start = T + 11 * DAY
+        at(home, start)
+        in_chat(home, web, "board", "task", "now", "ship the sign")
+        month, later = round_after(start, 719), round_after(start, 721)
+    with then("the row still gets its round after 720 hours, the most a user can set"):
+        assert month is None
+        assert '"ship the sign" (' in later
         assert home.errors() == ""
