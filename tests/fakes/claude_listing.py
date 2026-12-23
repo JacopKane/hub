@@ -132,8 +132,8 @@ def stop_background(short):
 
 
 def print_run(arguments):
-    """A `claude -p` run in the caller's shell: a new id, the shell's env plus the "env" of the last --settings, the
-    files of a new chat, SessionStart with the source "startup", one reply line and SessionEnd with the reason
+    """A `claude -p` run in the caller's shell: a new id, the shell's env plus the "env" of the last --settings (the
+    shell's own env alone is logged as "process_env"), the files of a new chat, SessionStart with the source "startup", one reply line and SessionEnd with the reason
     "other"."""
     session = str(uuid.uuid4())
     env = dict(os.environ, **settings_env(arguments))
@@ -147,8 +147,8 @@ def print_run(arguments):
     answers = run_hooks("SessionStart", session, cwd, env, source="startup")
     print(f"printed · {session}")
     answers += run_hooks("SessionEnd", session, cwd, env, reason="other")
-    background_log({"printed": session, "args": arguments, "env": env, "cwd": cwd, "files": files,
-                    "answers": answers})
+    background_log({"printed": session, "args": arguments, "env": env, "process_env": dict(os.environ), "cwd": cwd,
+                    "files": files, "answers": answers})
 
 
 def remove_background(short):

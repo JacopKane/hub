@@ -12,6 +12,7 @@ with the launcher. Every name and site is made up.
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -697,6 +698,9 @@ def test_a_claude_p_run_from_gardens_shell_is_private_gets_no_stop_or_rm_and_its
     with then("that run carried GARDEN's marks, is listed under GARDEN and is not stored"):
         assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
         assert run["printed"] in listed_under(home, garden), root_record(home, garden)
+    with and_("its own process env, without the --settings env, still had the history switch on, and no root id"):
+        assert run["process_env"].get(SKIP_HISTORY) == "1", run["process_env"]
+        assert VARIABLE not in run["process_env"], run["process_env"]
         assert not stored(home, run["printed"])
     with and_("its files are still there after its own end"):
         assert all(os.path.exists(path) for path in run["files"]), run["files"]
@@ -710,6 +714,331 @@ def test_a_claude_p_run_from_gardens_shell_is_private_gets_no_stop_or_rm_and_its
         assert_root_deleted(home, garden, planted)
         assert "children" not in root_record(home, garden), root_record(home, garden)
         assert kept_files_lines(home) == []
+
+
+def test_a_claude_p_run_from_a_background_chats_shell_is_listed_as_a_run_not_as_that_background_chat_which_gets_one_stop_and_one_rm(
+        home, launch):
+    with given("GARDEN, started with private-chat, and a background chat its shell started"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "'sort the seed tray'")
+        assert child["env"].get("CLAUDE_JOB_DIR"), child["env"]
+    with when("the background chat's own shell runs claude -p"):
+        command = pre_tool_use_command(home, child, "claude -p 'count the seed packets'")
+        done = subprocess.run(["sh", "-c", command], cwd=child["cwd"], env=child["env"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=90)
+        found = re.search(r"printed · ([\w-]+)", done.stdout)
+        assert found, (done.stdout, done.stderr)
+        run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+    with then("the run had no job folder of its own in its process env and is listed under GARDEN as a -p run"):
+        assert "CLAUDE_JOB_DIR" not in run["process_env"], run["process_env"]
+        entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+        assert entries.get(run["printed"], {}).get("kind") == "foreground", root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the background chat got one claude stop and one claude rm, and the run got none"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+        assert len(stop_and_remove_calls(home)) == 2, stop_and_remove_calls(home)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+STAND_IN_TIMEOUT = '''#!/bin/sh
+# A stand-in for timeout, which a Mac does not have. It skips the options and the time limit and runs the rest.
+while :; do
+  case "$1" in
+    -k|-s|--kill-after|--signal) shift 2;;
+    -*) shift;;
+    *) break;;
+  esac
+done
+shift
+exec "$@"
+'''
+
+
+def rewritten_command(answer):
+    """The one updatedInput command the hooks gave for a Bash call, or None."""
+    found = [entry["answer"]["hookSpecificOutput"]["updatedInput"]["command"] for entry in answer["answers"]
+             if isinstance(entry["answer"], dict)
+             and "updatedInput" in (entry["answer"].get("hookSpecificOutput") or {})]
+    return found[0] if len(found) == 1 else None
+
+
+def test_a_claude_p_run_or_a_background_chat_started_under_timeout_or_time_from_gardens_shell_is_private_with_the_wrapper_kept_in_front(
+        home, launch):
+    with given("a timeout on PATH, and GARDEN, started with private-chat"):
+        folder = os.path.join(home.root, "stand-ins")
+        write_file(os.path.join(folder, "timeout"), STAND_IN_TIMEOUT)
+        os.chmod(os.path.join(folder, "timeout"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+        garden, planted = start_garden(home, launch)
+    runs = []
+    for wrapper, prompt in [("timeout 60", "water the roses"), ("timeout -k 5 60", "feed the hens"),
+                            ("time", "count the seed packets")]:
+        with when(f"GARDEN's shell runs {wrapper} claude -p"):
+            answer = garden.tool("Bash", {"command": f"{wrapper} claude -p '{prompt}'"}, run=True)
+        with then("hub rewrote it with the wrapper still in front of the env prefix and claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{wrapper} env -u "), (command, answer["answers"])
+        with and_("the run carried GARDEN's marks, kept the history switch in its process env and is listed under "
+                  "GARDEN as a -p run"):
+            found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+            assert found, answer
+            run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+            assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+            assert run["process_env"].get(SKIP_HISTORY) == "1", run["process_env"]
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            assert entries.get(run["printed"], {}).get("kind") == "foreground", root_record(home, garden)
+            runs = [*runs, run]
+    with when("GARDEN's shell starts a background chat under timeout --kill-after=5 30"):
+        answer = garden.tool("Bash", {"command": "timeout --kill-after=5 30 claude --bg 'sort the seed tray'"},
+                             run=True)
+        child = started_entry(home, answer["response"]["stdout"])
+    with then("that chat carried GARDEN's marks too and is listed under GARDEN"):
+        assert child["env"].get(VARIABLE) == garden.session and child["env"].get(SKIP_HISTORY) == "1", child["env"]
+        assert child["short"] in json.dumps(root_record(home, garden).get("children", [])), root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the background chat got one claude stop and one claude rm, the runs got none, and their files are "
+              "gone"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+        assert len(stop_and_remove_calls(home)) == 2, stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+STAND_IN_CAFFEINATE = '''#!/bin/sh
+# A stand-in for caffeinate that keeps nothing awake. It skips the options, with the values of -w and -t, and runs
+# the rest.
+while :; do
+  case "$1" in
+    -w|-t) shift 2;;
+    -*) shift;;
+    *) break;;
+  esac
+done
+exec "$@"
+'''
+
+
+def test_a_claude_p_run_started_under_nice_from_gardens_shell_is_private_and_its_files_go_with_garden(home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    with when("GARDEN's shell runs nice -n 5 claude -p"):
+        answer = garden.tool("Bash", {"command": "nice -n 5 claude -p 'water the roses'"}, run=True)
+    with then("hub rewrote it with nice still in front of the env prefix and claude"):
+        command = rewritten_command(answer)
+        assert command and command.startswith("nice -n 5 env -u "), (command, answer["answers"])
+    with and_("the run carried GARDEN's marks and is listed under GARDEN as a -p run"):
+        found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+        assert found, answer
+        run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+        assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+        assert run["process_env"].get(SKIP_HISTORY) == "1", run["process_env"]
+        entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+        assert entries.get(run["printed"], {}).get("kind") == "foreground", root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the run's files are gone, and GARDEN was deleted"):
+        assert not [path for path in run["files"] if os.path.exists(path)], run
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chat_started_under_caffeinate_from_gardens_shell_is_private_and_goes_with_garden(home, launch):
+    with given("a caffeinate on PATH that only runs the rest, and GARDEN, started with private-chat"):
+        folder = os.path.join(home.root, "stand-ins")
+        write_file(os.path.join(folder, "caffeinate"), STAND_IN_CAFFEINATE)
+        os.chmod(os.path.join(folder, "caffeinate"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+        garden, planted = start_garden(home, launch)
+    with when("GARDEN's shell starts a background chat under caffeinate -i"):
+        answer = garden.tool("Bash", {"command": "caffeinate -i claude --bg 'sort the seed tray'"}, run=True)
+    with then("hub rewrote it with caffeinate still in front of the env prefix and claude"):
+        command = rewritten_command(answer)
+        assert command and command.startswith("caffeinate -i env -u "), (command, answer["answers"])
+    with and_("that chat carried GARDEN's marks and is listed under GARDEN"):
+        child = started_entry(home, answer["response"]["stdout"])
+        assert child["env"].get(VARIABLE) == garden.session and child["env"].get(SKIP_HISTORY) == "1", child["env"]
+        assert child["short"] in json.dumps(root_record(home, garden).get("children", [])), root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the background chat got one claude stop and one claude rm, and GARDEN was deleted"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_or_a_background_chat_on_the_line_after_a_backslash_that_follows_and_and_a_setting_or_timeout_is_private_as_the_shell_joins_the_lines(
+        home, launch):
+    with given("a timeout on PATH, and GARDEN, started with private-chat"):
+        folder = os.path.join(home.root, "stand-ins")
+        write_file(os.path.join(folder, "timeout"), STAND_IN_TIMEOUT)
+        os.chmod(os.path.join(folder, "timeout"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+        garden, planted = start_garden(home, launch)
+    runs = []
+    for before, prompt in [(f"cd {shlex.quote(home.root)} && \\\n  ", "water the roses"),
+                           ("SEED=1 \\\n  ", "feed the hens")]:
+        with when(f"GARDEN's shell runs claude -p after {before.split()[-2]} and a backslash at the end of the line"):
+            answer = garden.tool("Bash", {"command": f"{before}claude -p '{prompt}'"}, run=True)
+        with then("hub rewrote it with the backslash and the line break kept and the env prefix in front of claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{before}env -u "), (command, answer["answers"])
+        with and_("the run carried GARDEN's marks, kept the history switch in its process env and is listed under "
+                  "GARDEN as a -p run"):
+            found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+            assert found, answer
+            run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+            assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+            assert run["process_env"].get(SKIP_HISTORY) == "1", run["process_env"]
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            assert entries.get(run["printed"], {}).get("kind") == "foreground", root_record(home, garden)
+            runs = [*runs, run]
+    with when("GARDEN's shell starts a background chat under timeout 600 with claude on the next line"):
+        answer = garden.tool("Bash", {"command": "timeout 600 \\\n  claude --bg 'sort the seed tray'"}, run=True)
+        command = rewritten_command(answer)
+    with then("hub rewrote it with timeout and the line break still in front of the env prefix and claude"):
+        assert command and command.startswith("timeout 600 \\\n  env -u "), (command, answer["answers"])
+    with and_("that chat carried GARDEN's marks and is listed under GARDEN"):
+        child = started_entry(home, answer["response"]["stdout"])
+        assert child["env"].get(VARIABLE) == garden.session and child["env"].get(SKIP_HISTORY) == "1", child["env"]
+        assert child["short"] in json.dumps(root_record(home, garden).get("children", [])), root_record(home, garden)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the background chat got one claude stop and one claude rm, the runs got none, and their files are "
+              "gone"):
+        assert calls_for(home, child["short"]) == [["stop", child["short"]], ["rm", child["short"]]], \
+            stop_and_remove_calls(home)
+        assert len(stop_and_remove_calls(home)) == 2, stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_on_the_line_after_a_quoted_an_unquoted_or_a_tab_stripped_heredoc_with_a_lone_quote_is_private_while_a_claude_bg_line_inside_a_heredoc_stays_as_typed_with_no_token_in_the_file(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    prompt = os.path.join(home.root, "prompt.md")
+    runs = []
+    for heredoc, text in [(f"cat > {prompt} <<'EOF'\nCheck the seed order. Don't touch the tests.\nEOF\n",
+                           "Check the seed order. Don't touch the tests.\n"),
+                          (f"cat > {prompt} <<EOF\nCheck the frost plan. Don't water at night.\nEOF\n",
+                           "Check the frost plan. Don't water at night.\n"),
+                          (f"cat > {prompt} <<-EOF\n\tSort the seed tray. Don't mix the rows.\n\tEOF\n",
+                           "Sort the seed tray. Don't mix the rows.\n")]:
+        with when(f"GARDEN's shell writes a prompt with {heredoc.split()[3]} and runs claude -p on the line after "
+                  "the delimiter"):
+            answer = garden.tool("Bash", {"command": f'{heredoc}claude -p "$(cat {prompt})"'}, run=True)
+        with then("hub rewrote it with the heredoc kept as typed and the env prefix in front of claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{heredoc}env -u "), (command, answer["answers"])
+        with and_("the file holds the heredoc's text, and the run carried GARDEN's marks and is listed under GARDEN "
+                  "as a -p run"):
+            with open(prompt) as handle:
+                assert handle.read() == text
+            found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+            assert found, answer
+            run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+            assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            assert entries.get(run["printed"], {}).get("kind") == "foreground", root_record(home, garden)
+            runs = [*runs, run]
+    notes = os.path.join(home.root, "notes.md")
+    heredoc = f"cat > {notes} <<'EOF'\nclaude --bg 'sort the seed tray'\nEOF\n"
+    with when("GARDEN's shell writes a claude --bg line into a file with a heredoc, then runs claude -p"):
+        answer = garden.tool("Bash", {"command": f"{heredoc}claude -p 'water the roses'"}, run=True)
+    with then("hub left the heredoc exactly as typed and rewrote only the claude -p after it"):
+        command = rewritten_command(answer)
+        assert command and command.startswith(f"{heredoc}env -u "), (command, answer["answers"])
+    with and_("the file holds the line as typed, with no env prefix and no hub token"):
+        with open(notes) as handle:
+            written = handle.read()
+        assert written == "claude --bg 'sort the seed tray'\n", written
+        assert "CLAUDE_HUB_PRIVATE_START" not in written and "env -u" not in written, written
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the runs got no claude stop or rm, their files are gone, and GARDEN was deleted"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_in_a_command_substitution_or_backticks_inside_an_unquoted_heredoc_is_private_while_the_same_text_in_a_quoted_heredoc_and_a_plain_claude_bg_line_stay_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    summary = os.path.join(home.root, "summary.md")
+    text = ("# Summary\nDon't skip a row.\n$(claude -p 'sum up the seed order')\n"
+            "Frost: `claude -p 'count the frost checks'`\n")
+    runs = []
+    for kind, heredoc in (("<<EOF", f"cat > {summary} <<EOF\n{text}EOF"),
+                          ("<<-EOF", f"cat > {summary} <<-EOF\n{text}\tEOF"),
+                          ("<<EOF inside x=$(...)", f"x=$(cat <<EOF\n{text}EOF\n)\nprintf '%s\\n' \"$x\" > {summary}")):
+        with when(f"GARDEN's shell runs claude -p in $(...) and in backticks inside the text of a {kind} heredoc, "
+                  "after a lone quote"):
+            answer = garden.tool("Bash", {"command": heredoc}, run=True)
+        with then("hub put the env prefix in front of both claude words and changed nothing else"):
+            command = rewritten_command(answer)
+            assert command and command.count("env -u ") == 2, (command, answer["answers"])
+            assert "\n$(env -u " in command and "Frost: `env -u " in command, command
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == heredoc, command
+        with and_("the file holds two -p runs, each with GARDEN's marks and listed under GARDEN as a -p run"):
+            with open(summary) as handle:
+                written = handle.read()
+            printed = re.findall(r"printed · ([\w-]+)", written)
+            assert len(printed) == 2 and written.startswith("# Summary\nDon't skip a row.\n"), written
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            for session in printed:
+                run = next(entry for entry in background_log(home) if entry.get("printed") == session)
+                assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+                assert entries.get(session, {}).get("kind") == "foreground", root_record(home, garden)
+                runs = [*runs, run]
+    for delimiter in ("'EOF'", '"EOF"', "\\EOF", "E'O'F"):
+        with when(f"GARDEN's shell types the same text in a heredoc with the delimiter {delimiter}"):
+            answer = garden.tool("Bash", {"command": f"cat > {summary} <<{delimiter}\n{text}EOF"})
+        with then("hub left the command as typed, since the shell runs nothing in that text"):
+            assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN's shell types a plain claude --bg line inside an unquoted heredoc"):
+        answer = garden.tool("Bash", {"command": f"cat > {summary} <<EOF\nclaude --bg 'sort the seed tray'\nEOF"})
+    with then("hub left it as typed, since the shell does not run that line"):
+        assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the runs got no claude stop or rm, their files are gone, and GARDEN was deleted"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_after_env_with_an_attached_or_long_unset_or_ignore_environment_and_one_whose_settings_hold_a_backslash_and_line_break_inside_double_quotes_are_private(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    for before in ("env -uSEED ", "env --unset=SEED ", "env --ignore-environment "):
+        with when(f"GARDEN's shell types {before.strip()} claude -p"):
+            answer = garden.tool("Bash", {"command": f"{before}claude -p 'water the roses'"})
+        with then("hub rewrote it with the env option kept and the env prefix in front of claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{before}env -u "), (command, answer["answers"])
+    with when("GARDEN's shell runs claude -p with inline --settings that a backslash and line break split inside "
+              "double quotes"):
+        typed = 'claude -p \'water the roses\' --settings "{\\"env\\": \\\n {\\"GARDEN_ZONE\\": \\"north\\"}}"'
+        answer = garden.tool("Bash", {"command": typed}, run=True)
+    with then("hub read the settings as the shell joins them, so one --settings holds both theirs and ours"):
+        command = rewritten_command(answer)
+        assert command and command.count("--settings") == 1, (command, answer["answers"])
+        found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+        assert found, answer
+        run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+        assert run["env"].get("GARDEN_ZONE") == "north" and run["env"].get(VARIABLE) == garden.session, run["env"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
 
 
 def test_with_chat_board_and_context_budget_off_a_claude_p_run_and_a_claude_print_run_from_gardens_shell_are_still_private_and_their_files_go_with_garden(

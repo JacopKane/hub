@@ -19,17 +19,119 @@ from . import private_chats, sessions
 
 BACKGROUND_FLAGS = ("--bg", "--background")
 PREFIX = f"env -u {private_chats.VARIABLE} -u {private_chats.SKIP_HISTORY} -u {private_chats.START_MARK} "
+# A -p run is the shell's own child, so it keeps the history switch in its process env too. It then saves no
+# transcript even if the env of --settings does not reach it. It drops CLAUDE_JOB_DIR, so a run from a background
+# chat's shell is listed as a -p run and not as that background chat.
+PRINT_PREFIX = (f"env -u {private_chats.VARIABLE} -u {private_chats.START_MARK} -u CLAUDE_JOB_DIR "
+                f"{private_chats.SKIP_HISTORY}=1 ")
 SEPARATORS = ";&|()\n"
-# Words that run the next word as the command, so `nohup claude --bg` starts a background chat too. env, with its
-# assignments and its -i and -u NAME, is one more.
-RUNNERS = ("command", "exec", "nohup")
+# Words that run the next word as the command, so `nohup claude --bg` and `timeout 60 claude -p` start a chat too.
+# Their options and the plain words they take, such as the 60, come from the task list's wrapper table. env, with
+# its assignments and its -i and -u NAME in their short and long forms, is one more.
+RUNNERS = ("caffeinate", "command", "exec", "nice", "nohup", "timeout", "time")
+
+
+def heredoc_word(command, place):
+    """The delimiter word of a heredoc whose << or <<- ends at place, with its quotes taken away, and whether a
+    quote or backslash was in it. None when no word follows."""
+    place = len(command) - len(command[place:].lstrip(" \t"))
+    word, quoted = "", False
+    while place < len(command) and command[place] not in " \t<>" + SEPARATORS:
+        char = command[place]
+        if char in "'\"":
+            close = command.find(char, place + 1)
+            close = len(command) if close < 0 else close
+            word, place, quoted = word + command[place + 1:close], close + 1, True
+        elif char == "\\" and place + 1 < len(command):
+            word, place, quoted = word + command[place + 1], place + 2, True
+        else:
+            word, place = word + char, place + 1
+    return (word, quoted) if word else None
+
+
+def past_heredoc(command, place, delimiter, strip_tabs):
+    """Where the delimiter line starts and where the line after it starts, for a heredoc text that starts at
+    place, or None when no line equals the delimiter. <<- takes away the tabs at the start of each line first."""
+    while place < len(command):
+        newline = command.find("\n", place)
+        end = len(command) if newline < 0 else newline
+        line = command[place:end]
+        if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+            return place, end + 1
+        place = end + 1
+    return None
+
+
+def past_heredocs(command, place, heredocs):
+    """Where the commands go on after the texts of the heredocs read on the line that ends just before place, and
+    the (start, end) of each text whose delimiter was not quoted, since the shell still runs the $(...) and
+    backticks in that text. When one has no delimiter line, as with the << in $((1 << 2)), the lines are read as
+    commands, as before."""
+    end, texts = place, []
+    for delimiter, strip_tabs, quoted in heredocs:
+        found = past_heredoc(command, end, delimiter, strip_tabs)
+        if found is None:
+            return place, []
+        texts, end = texts if quoted else [*texts, (end, found[0])], found[1]
+    return min(end, len(command)), texts
+
+
+def substitution_end(command, place, end):
+    """Where the ) that closes a $( starts, for a $( that ends at place, or end when none does before it."""
+    depth = 1
+    while place < end:
+        char = command[place]
+        if char == "\\":
+            place += 2
+            continue
+        if char in "'\"":  # a quote inside $(...) opens a string again
+            place += 1
+            while place < end and command[place] != char:
+                place += 2 if char == '"' and command[place] == "\\" else 1
+            place += 1
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0:
+            return place
+        place += 1
+    return end
+
+
+def substitutions(command, place, end):
+    """The (start, end) of the inside of each $(...) and backtick span in a heredoc text from place to end. A quote
+    in the text opens no string, and a backslash keeps the next character as text."""
+    spans = []
+    while place < end:
+        if command[place] == "\\":
+            place += 2
+        elif command.startswith("$(", place):
+            close = substitution_end(command, place + 2, end)
+            spans, place = [*spans, (place + 2, close)], close + 1
+        elif command[place] == "`":
+            close = place + 1
+            while close < end and command[close] != "`":
+                close += 2 if command[close] == "\\" else 1
+            spans, place = [*spans, (place + 1, min(close, end))], close + 1
+        else:
+            place += 1
+    return spans
+
+
+def substitution_segments(command, start, end):
+    """The simple commands of each $(...) and backtick span in an unquoted heredoc's text, read as segments reads
+    any command, with their places in the whole command."""
+    return [[(value, first + inner, last + inner) for value, first, last in words]
+            for inner, close in substitutions(command, start, end)
+            for words in segments(command[inner:close])]
 
 
 def segments(command):
     """The simple commands of a shell command line, each a list of (value, start, end): a word with its quotes
     taken away, and where it sits in the line. Words inside a quoted string stay one word, so a quoted mention
-    never reads as a command. A # at the start of a word starts a comment."""
-    found, words, place = [], [], 0
+    never reads as a command. A # at the start of a word starts a comment. The text of a heredoc is skipped, so a
+    plain line in it starts no command, and a quote in it opens no string. When its delimiter is not quoted, the
+    $(...) and backtick spans in that text are still read as commands, as the shell runs them."""
+    found, words, place, heredocs = [], [], 0, []
     value, start = None, None
 
     def end_word(end):
@@ -40,12 +142,21 @@ def segments(command):
 
     while place < len(command):
         char = command[place]
+        if char == "\\" and command[place + 1:place + 2] == "\n":  # the shell drops a backslash and line break
+            place += 2
+            continue
         if char in " \t":
             end_word(place)
         elif char in SEPARATORS:
             end_word(place)
             if words:
                 found, words = [*found, words], []
+            if char == "\n" and heredocs:
+                place, texts = past_heredocs(command, place + 1, heredocs)
+                found = [*found, *(text_words for text_start, text_end in texts
+                                   for text_words in substitution_segments(command, text_start, text_end))]
+                heredocs = []
+                continue
         elif char == "#" and value is None:
             newline = command.find("\n", place)
             place = len(command) if newline < 0 else newline
@@ -53,6 +164,16 @@ def segments(command):
         else:
             if value is None:
                 value, start = "", place
+            if command.startswith("<<<", place):  # a here-string, not a heredoc
+                value, place = value + "<<<", place + 3
+                continue
+            if command.startswith("<<", place):
+                after = place + 3 if command.startswith("<<-", place) else place + 2
+                delimiter = heredoc_word(command, after)
+                heredocs = (heredocs if delimiter is None
+                            else [*heredocs, (delimiter[0], after == place + 3, delimiter[1])])
+                value, place = value + command[place:after], after
+                continue
             if char == "'":
                 close = command.find("'", place + 1)
                 close = len(command) if close < 0 else close
@@ -61,7 +182,10 @@ def segments(command):
             if char == '"':
                 place += 1
                 while place < len(command) and command[place] != '"':
-                    if command[place] == "\\" and place + 1 < len(command) and command[place + 1] in '\\"$`\n':
+                    if command[place:place + 2] == "\\\n":
+                        place += 2
+                        continue
+                    if command[place] == "\\" and place + 1 < len(command) and command[place + 1] in '\\"$`':
                         place += 1
                     value, place = value + command[place], place + 1
                 place += 1
@@ -81,14 +205,25 @@ def is_assignment(word):
 
 
 def background_start(words):
-    """The place of the claude word in a simple command that starts a background chat or a -p run, or None."""
+    """The place of the claude word in a simple command that starts a background chat or a -p run, or None. None
+    too when a runner's word may expand into several, so the word after it is not sure to be claude."""
     place, after_env = 0, False
     while place < len(words):
         word = words[place][0]
         if after_env and word in ("-u", "--unset"):
             place += 2  # env -u NAME
-        elif is_assignment(word) or word in RUNNERS or after_env and word in ("-i", "-"):
+        elif (is_assignment(word) or after_env and word in ("-i", "-", "--ignore-environment")
+              or after_env and (word.startswith("--unset=") or word.startswith("-u") and len(word) > 2)):
             place += 1
+        elif os.path.basename(word) in RUNNERS:
+            from . import tasks  # only here, so a hook with no runner in its command does not load the task list
+
+            try:
+                place = tasks.past_options([value for value, _, _ in words], place + 1,
+                                           *tasks.WRAPPERS[os.path.basename(word)])
+            except ValueError:
+                return None
+            after_env = False
         elif os.path.basename(word) == "env":
             place, after_env = place + 1, True
         else:
@@ -139,6 +274,7 @@ def edits_for(command, words, place, root, cwd, new_token):
     into ours and every --settings is taken out. When that last one cannot be read, such as a path with a shell
     variable in it, the user's stay as typed and ours follows them."""
     claude, arguments = words[place], words[place + 1:]
+    prefix = PREFIX if any(word[0] in BACKGROUND_FLAGS for word in arguments) else PRINT_PREFIX
     found = settings_words(arguments)
     last = read_settings(found[-1][2], cwd) if found else {}
     ours = " --settings " + shlex.quote(json.dumps(merged_settings(last or {}, root, new_token(root))))
@@ -148,9 +284,9 @@ def edits_for(command, words, place, root, cwd, new_token):
 
     if last is None:  # ours goes after theirs, so ours still wins where the last --settings counts
         after = arguments[found[-1][1]][2]
-        return [(claude[1], claude[1], PREFIX), (after, after, ours)]
+        return [(claude[1], claude[1], prefix), (after, after, ours)]
     removed = [taken_out(first, final) for first, final, _ in found]
-    return [(claude[1], claude[1], PREFIX), (claude[2], claude[2], ours), *removed]
+    return [(claude[1], claude[1], prefix), (claude[2], claude[2], ours), *removed]
 
 
 def rewritten(command, root, cwd=None, new_token=private_chats.new_start_token):
