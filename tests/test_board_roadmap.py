@@ -704,6 +704,24 @@ def test_an_error_in_the_roadmap_never_frees_a_step_or_loses_a_question_or_an_an
         assert failed.stderr == "hub could not draw the roadmap (RuntimeError). Every row is still in /hub board tasks.\n"
 
 
+def test_the_roadmap_still_draws_with_the_default_coordinator_name_when_resolving_the_flags_fails(home, chats):
+    with given("SHOP has a step with nothing for the user, and the coordinator is named LOBBY"):
+        lobby, shop = start(home, chats, "SHOP")
+        task(home, shop, "add", "shelf")
+        assert "For LOBBY only, not for the user." in roadmap(home)
+    with when("resolving the flags fails while the roadmap is drawn"):
+        source = os.path.join(home.plugin, "lib", "hub", "resolve.py")
+        with open(source, encoding="utf-8") as handle:
+            whole = handle.read()
+        with open(source, "w", encoding="utf-8") as handle:
+            handle.write(whole.replace('    """The resolved data for a working folder.\n',
+                                       '    raise OSError\n    """The resolved data for a working folder.\n'))
+        drawn = home.step("board", "roadmap", check=False)
+    with then("it still draws, and the line for the coordinator uses the default name"):
+        assert (drawn.returncode, drawn.stderr) == (0, "")
+        assert "For HUB only, not for the user." in drawn.stdout and "SHOP: shelf" in drawn.stdout
+
+
 def example(home, chats):
     """The rows of one small job. Returns its chats: a question with a step behind it, a running step with one behind
     it, and a step whose wait was dropped."""

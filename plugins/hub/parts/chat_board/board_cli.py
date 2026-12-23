@@ -6,7 +6,7 @@ chats write their rows with `board task`. None of it is a terminal command.
     board [--all] [--json] [--plain]
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
-    board roadmap [--all]
+    board roadmap   (always every step; --all is still accepted and changes nothing)
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... [--waits-for <text> or none]   (add, later and ask)
         [--sees <what the user gets> or none]   (now, add, later and ask)
@@ -610,7 +610,7 @@ def main(argv):
     if args.view == "roadmap":
         try:
             from hub import roadmap
-            drawn = roadmap.drawing(board.task_ledgers(), board.now(), every=args.all)
+            drawn = roadmap.drawing(board.task_ledgers(), board.now())
         except Exception as error:  # noqa: BLE001  the caller gets one line and exit code 1
             print(DRAW_FAILED.format(error=type(error).__name__), file=sys.stderr)
             return 1

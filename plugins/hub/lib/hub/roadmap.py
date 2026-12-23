@@ -341,10 +341,14 @@ def ended_chats(ledgers):
 
 
 def coordinator_name():
-    """The coordinator's name, found the way board.speaks_for_user finds it."""
+    """The coordinator's name, found the way board.speaks_for_user finds it, or the default name when the flags can
+    not be resolved, so the view never fails just for a name in its text."""
     from . import resolve  # only the view and the yes check pay for resolving the flags
-    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
-    return mail.value(flags, board.COORDINATOR_FLAG) or closed_chats.COORDINATOR_NAME
+    try:
+        flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    except Exception:  # noqa: BLE001  the name only fills the text, and the default is a safe stand-in
+        return closed_chats.COORDINATOR_NAME
+    return mail.coordinator_name(flags)
 
 
 def day_text(moment):
@@ -541,11 +545,10 @@ def describe_line(view, steps):
     return words()["asked_to_describe"].format(hub=hub, steps=", ".join(found)) if found else ""
 
 
-def drawing(ledgers, at, every=False):
+def drawing(ledgers, at):
     """The roadmap as plain lines, or "" when no question counts and no live chat has an open row. ledgers come
     from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. No date yet
-    has one sentence for every other open row of a live chat, in the order of groups_of. every is the --all flag,
-    and the view shows every step either way."""
+    has one sentence for every other open row of a live chat, in the order of groups_of."""
     ended = ended_chats(ledgers)
     steps = view_steps(ledgers, ended)
     questions = asked_questions(ledgers, at)
