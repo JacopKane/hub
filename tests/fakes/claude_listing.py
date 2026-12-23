@@ -25,7 +25,8 @@ there. It writes jobs/<short>/state.json with no worktreePath, runs every Sessio
 with the source "startup" and prints "backgrounded · <short>". `stop` runs SessionEnd with the reason "other" for
 that chat, after $HUB_FAKE_STOP_DELAY seconds when set, and `rm` deletes jobs/<short> and keeps the worktree. Each call adds one JSON line to the same path
 plus ".bg.jsonl": {"started", "short", "args", "env", "cwd", "answers"}, {"stopped", "args", "answers"} or
-{"removed", "args"}.
+{"removed", "args"}. A `-p` or `--print` run without --session-id runs as a foreground chat in the caller's shell
+(print_run) and adds {"printed", "args", "env", "cwd", "files", "answers"}.
 """
 import json
 import os
@@ -130,6 +131,26 @@ def stop_background(short):
         sys.exit(1)
 
 
+def print_run(arguments):
+    """A `claude -p` run in the caller's shell: a new id, the shell's env plus the "env" of the last --settings, the
+    files of a new chat, SessionStart with the source "startup", one reply line and SessionEnd with the reason
+    "other"."""
+    session = str(uuid.uuid4())
+    env = dict(os.environ, **settings_env(arguments))
+    cwd = os.path.realpath(os.getcwd())
+    files = [os.path.join(claude_folder(), "session-env", session, "sessionstart-hook-0.sh"),
+             os.path.join(claude_folder(), "debug", session + ".txt")]
+    for path in files:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write("print run\n")
+    answers = run_hooks("SessionStart", session, cwd, env, source="startup")
+    print(f"printed · {session}")
+    answers += run_hooks("SessionEnd", session, cwd, env, reason="other")
+    background_log({"printed": session, "args": arguments, "env": env, "cwd": cwd, "files": files,
+                    "answers": answers})
+
+
 def remove_background(short):
     background_log({"removed": short, "args": sys.argv[1:]})
     shutil.rmtree(os.path.join(claude_folder(), "jobs", short), ignore_errors=True)
@@ -142,6 +163,9 @@ if os.environ.get("HUB_FAKE_BG") == "1":
         sys.exit(0)
     if {"--bg", "--background"} & set(arguments) and "--resume" not in arguments:
         start_background(arguments)
+        sys.exit(0)
+    if {"-p", "--print"} & set(arguments) and "--session-id" not in arguments:
+        print_run(arguments)
         sys.exit(0)
 
 if sys.argv[1:] == ["agents", "--json"]:

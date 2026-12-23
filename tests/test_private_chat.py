@@ -1069,7 +1069,8 @@ def test_uninstall_names_each_private_chat_not_deleted_yet_with_its_recorded_fil
         assert shed.session not in printed, printed
 
 
-def test_clear_in_a_private_chat_deletes_garden_shows_the_clear_line_and_keeps_the_new_chat(home, chats, launch):
+def test_clear_in_a_private_chat_deletes_garden_makes_the_new_chat_private_and_the_launchers_end_deletes_its_files_too(
+        home, chats, launch):
     with given("hub and the fake claude in sam's HOME"):
         with_fake_claude(home)
     with when("sam starts GARDEN with private-chat, and its day leaves files beside SHED's"):
@@ -1080,18 +1081,24 @@ def test_clear_in_a_private_chat_deletes_garden_shows_the_clear_line_and_keeps_t
     with and_("sam runs /clear in it"):
         cleared = garden.send(clear=True)
         new = cleared["id"]
-    with then("sam sees the clear line, and GARDEN's record is marked deleted"):
-        messages = [entry["answer"].get("systemMessage", "") for entry in cleared["answers"]]
-        assert any(core_text("private_chat_cleared.md") in message for message in messages), messages
+    with then("GARDEN's record is marked deleted, and the new chat is listed under it, with no record of its own"):
         assert record_state(home, garden.session) == "deleted"
         assert not os.path.exists(record_path(home, new))
+        with open(record_path(home, garden.session)) as handle:
+            assert new in [child.get("id") for child in json.load(handle).get("children", [])]
+    with and_("sam sees the private chat notice and not the clear line, and hub stores nothing of the new chat"):
+        messages = [entry["answer"].get("systemMessage", "") for entry in cleared["answers"]]
+        assert any("This chat is private." in message for message in messages), messages
+        assert not any(core_text("private_chat_cleared.md") in message for message in messages), messages
+        assert not os.path.exists(os.path.join(home.state, "sessions", new + ".json"))
+    with and_("the new chat's files are there before the end"):
+        assert [path for path in snapshot(home) if new in os.path.basename(path)]
     with when("the new chat ends, and the launcher looks again"):
         assert garden.end() == 0
-    with then("every per-id path of GARDEN is gone, and the new chat's files and everything else stay"):
+    with then("every per-id path of GARDEN and of the new chat is gone, and everything else stays"):
         after = snapshot(home)
-        new_paths = [path for path in after if new in os.path.basename(path)]
-        assert new_paths and all(os.path.exists(path) for path in new_paths)
-        assert_only_removed(before, without(after, new_paths), per_id_paths(home, garden.session))
+        assert not [path for path in after if new in os.path.basename(path)]
+        assert_only_removed(before, after, per_id_paths(home, garden.session))
     with and_("the start of a normal chat with no variable shows no clear line"):
         assert core_text("private_chat_cleared.md") not in json.dumps(
             hook_in_shell(home, chats, chats.start(SHED, title="SHED", live=True, commands=True), SHED,

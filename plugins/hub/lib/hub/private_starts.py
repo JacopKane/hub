@@ -1,11 +1,12 @@
 """The background chats a private chat starts are private too.
 
 In a private chat, or in a background chat it started, a Bash command that runs `claude --bg` or
-`claude --background` gets two changes before it runs. `env -u` unsets the chat's own two variables and hub's start
-mark, so the new chat does not take them from the shell. One `--settings` gives all three back with the root's id,
-so the new chat's SessionStart can arm it under the root (private_chats.arm). Only a start with the start mark arms,
-so a chat that a daemon started with the two variables it took from a start hub did not rewrite stays normal. The user's own last `--settings` is merged into that
-one: its values stay, and ours win. A settings file is read and never written. The rest of the command stays as
+`claude --background`, or a foreground `claude -p` or `claude --print`, gets two changes before it runs. `env -u`
+unsets the chat's own two variables and hub's start mark, so the new chat does not take them from the shell. One
+`--settings` gives all three back with the root's id, so the new chat's SessionStart can arm it under the root
+(private_chats.arm). Only a start with the start mark arms, so a chat that a daemon started with the two variables
+it took from a start hub did not rewrite stays normal. The user's own last `--settings` is merged into that one:
+its values stay, and ours win. A settings file is read and never written. The rest of the command stays as
 typed. A command that only mentions claude in a quoted string is left alone.
 
 Everything here is pure and takes plain values, except reading a settings file.
@@ -14,7 +15,7 @@ import json
 import os
 import shlex
 
-from . import private_chats
+from . import private_chats, sessions
 
 BACKGROUND_FLAGS = ("--bg", "--background")
 PREFIX = f"env -u {private_chats.VARIABLE} -u {private_chats.SKIP_HISTORY} -u {private_chats.START_MARK} "
@@ -80,7 +81,7 @@ def is_assignment(word):
 
 
 def background_start(words):
-    """The place of the claude word in a simple command that starts a background chat, or None."""
+    """The place of the claude word in a simple command that starts a background chat or a -p run, or None."""
     place, after_env = 0, False
     while place < len(words):
         word = words[place][0]
@@ -94,7 +95,8 @@ def background_start(words):
             break
     if place >= len(words) or os.path.basename(words[place][0]) != "claude":
         return None
-    return place if any(word[0] in BACKGROUND_FLAGS for word in words[place + 1:]) else None
+    starts = any(word[0] in BACKGROUND_FLAGS or sessions.PRINT_FLAG.fullmatch(word[0]) for word in words[place + 1:])
+    return place if starts else None
 
 
 def settings_words(words):

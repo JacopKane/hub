@@ -50,8 +50,9 @@
 # the dispatcher only while relay/waiting has a record or can not be read.
 # In a private chat, where CLAUDE_HUB_PRIVATE_CHAT is set, a PostToolUse call
 # that may name a file the chat's end deletes starts it, and so does a
-# PreToolUse call with claude and --bg or --background in it, since the
-# dispatcher gives that background chat the private chat's marks.
+# PreToolUse call with claude and --bg, --background, -p or --print in it
+# (-p also joined with other short flags, such as -cp), since the dispatcher
+# gives that background chat or -p run the private chat's marks.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -217,7 +218,7 @@ private_start() {  # in a private chat, starts the dispatcher for a call that ma
   [ -n "$piped" ] || input=$(cat)
   piped=1
   case $input in
-    *claude*) case $input in *--bg*|*--background*) dispatch ;; esac ;;
+    *claude*) case $input in *--bg*|*--background*|*-p*|*-c*p*) dispatch ;; esac ;;
   esac
 }
 

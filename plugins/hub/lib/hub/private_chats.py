@@ -5,8 +5,10 @@ holds {id, state, claude_dir, temp_dir, pid, start, recorded}, which are the cha
 of the Claude folder it writes to and of Claude Code's temp folder, the pid and start time of its process, as
 sessions.process_info gives them, and the large outputs and plan file the chat made, which record_outputs adds.
 Its "children" list holds each background chat the private chat started, also further down, as {id, short, cwd}
-(arm_child), and those chats are private too while the record runs. After /clear deleted the record, they stay
-private while its launcher runs, and so does a background chat the chat /clear made starts (keeps_children_private).
+(arm_child), and those chats are private too while the record runs. A foreground `claude -p` run is listed there as
+{id, kind "foreground", cwd} and the chat /clear made as {id, kind "cleared", cwd} (arm_cleared). After /clear
+deleted the record, they stay private while its launcher runs, and so does a background chat the chat /clear made
+starts (keeps_children_private).
 Only the record decides. A chat with no record, or with a record in any other state, and not listed by a record
 that keeps its background chats private, is a normal chat and hub stores it as always.
 
@@ -535,6 +537,8 @@ def arm(hook_input, environment):
     from . import sessions
 
     session = hook_input.get("session_id")
+    if hook_input.get("source") == "clear" and not hook_input.get("agent_id") and record_path(session) is not None:
+        return arm_cleared(hook_input, environment)
     if hook_input.get("source") != "startup" or hook_input.get("agent_id") or record_path(session) is None:
         return False
     if environment.get(VARIABLE) != session:
@@ -564,6 +568,33 @@ def child_entry(session, job_dir, cwd):
             **worktree_of(cwd, sessions.chat_process()[0])}
 
 
+# Chats a root lists that are not background jobs: a foreground `claude -p` run and the chat /clear made. They have
+# no short id, so they get no `claude stop` and no `claude rm`, and only their own files go at the end.
+FOREGROUND, CLEARED = "foreground", "cleared"
+
+
+def is_background(child):
+    return child.get("kind") not in (FOREGROUND, CLEARED)
+
+
+def arm_cleared(hook_input, environment):
+    """List the chat /clear made in a private chat on the root's deleted record, at its SessionStart, when the chat
+    is the launcher's own child (is_cleared_chat). It is private then while the launcher runs, and the launcher's
+    end deletes its files. Returns whether it is listed."""
+    session, root = hook_input.get("session_id"), environment.get(VARIABLE)
+    if not is_cleared_chat(session, environment):
+        return False
+    cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
+    with files.locked(), files.locked(LOCK):
+        record = read(root)
+        if not keeps_children_private(record, root):
+            return False
+        if not lists_child(record, session):
+            files.write_json(record_path(root), dict(
+                record, children=[*children_of(record), {"id": session, "kind": CLEARED, "cwd": cwd}]))
+        return True
+
+
 def start_tokens_of(record):
     tokens = record.get("start_tokens") if isinstance(record, dict) else None
     return [token for token in tokens if isinstance(token, str)] if isinstance(tokens, list) else []
@@ -583,15 +614,17 @@ def new_start_token(root):
 
 
 def arm_child(hook_input, environment):
-    """Add a background chat to the running record of the root in its variable, at its first SessionStart. Only a
-    background job has CLAUDE_JOB_DIR, and only a start hub rewrote has a token in START_MARK that is still on the
-    root's record. The first chat that shows it takes it off. So a chat that only inherits the variables or a used
-    token, from a private chat's shell or from a daemon such a shell started, stays a normal chat, and so does one
-    whose root no longer keeps its background chats private. Returns whether it added the chat."""
+    """Add a background chat or a foreground -p run to the running record of the root in its variable, at its
+    first SessionStart. Only a background job has CLAUDE_JOB_DIR, so a chat without it is listed as a -p run. Only a
+    start hub rewrote has a token in START_MARK that is still on the root's record. The first chat that shows it
+    takes it off. So a chat that only inherits the variables or a used token, from a private chat's shell or from a
+    daemon such a shell started, stays a normal chat, and so does one whose root no longer keeps its background
+    chats private. Returns whether it added the chat."""
     session, root, job_dir = hook_input.get("session_id"), environment.get(VARIABLE), environment.get("CLAUDE_JOB_DIR")
     token = environment.get(START_MARK)
-    if not is_safe_id(root) or not isinstance(token, str) or not isinstance(job_dir, str) or not job_dir.strip():
+    if not is_safe_id(root) or not isinstance(token, str):
         return False
+    is_job = isinstance(job_dir, str) and bool(job_dir.strip())
     cwd = hook_input.get("cwd") if isinstance(hook_input.get("cwd"), str) else os.getcwd()
     with files.locked(), files.locked(LOCK):
         record = read(root)
@@ -601,8 +634,9 @@ def arm_child(hook_input, environment):
             return True
         if token not in start_tokens_of(record):
             return False
+        entry = child_entry(session, job_dir, cwd) if is_job else {"id": session, "kind": FOREGROUND, "cwd": cwd}
         files.write_json(record_path(root), dict(
-            record, children=[*children_of(record), child_entry(session, job_dir, cwd)],
+            record, children=[*children_of(record), entry],
             start_tokens=[unused for unused in start_tokens_of(record) if unused != token]))
         return True
 
@@ -714,7 +748,10 @@ def run_claude(*words):
 
 
 def stop_child(child):
-    """`claude stop <short>`. Returns whether the stop worked."""
+    """`claude stop <short>`. Returns whether the stop worked. A -p run or the chat /clear made is no background job,
+    so it gets no stop, and the delete's check that no process has it open stays."""
+    if not is_background(child):
+        return True
     short = child.get("short")
     return is_plain_name(short) and not short.startswith("-") and run_claude("stop", short)
 
@@ -741,8 +778,8 @@ def end_cascade(record):
     stopped = [stop_child(child) for child in children]
     held = {child.get("worktree") for child, done in zip(children, stopped) if not done}
     reasons = [why_not_removed(child, done, held) for child, done in zip(children, stopped)]
-    reasons = [reason if reason is not None or run_claude("rm", child.get("short")) else "claude rm failed"
-               for child, reason in zip(children, reasons)]
+    reasons = [reason if reason is not None or not is_background(child) or run_claude("rm", child.get("short"))
+               else "claude rm failed" for child, reason in zip(children, reasons)]
     skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == "claude rm failed"}
     entries = [*children, record]
     worktrees = [path for path in dict.fromkeys(entry.get("worktree") for entry in entries)
@@ -782,7 +819,8 @@ def end_of_launch(session, claude_dir, process):
                    else reason or "hub could not delete all of its files" for child, reason in ended]
         kept = [(child, reason) for (child, _), reason in zip(ended, reasons) if reason]
         drop_cascade_keys(session, delete(session, claude_dir, process), [child for child, _ in kept])
-        lines = [*lines, *(CHILD_KEPT.format(short=child.get("short"), reason=reason) for child, reason in kept)]
+        lines = [*lines, *(CHILD_KEPT.format(short=child.get("short"), reason=reason) for child, reason in kept
+                           if is_background(child))]  # the delete's doctor line names the others
     return state, lines
 
 

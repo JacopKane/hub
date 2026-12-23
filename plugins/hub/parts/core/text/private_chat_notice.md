@@ -1,9 +1,9 @@
-This chat is private. hub keeps nothing of it, not its title, tasks, mail, ledger lines, color or phone name. Claude Code saves no transcript and adds none of your prompts to its prompt history, `history.jsonl`, so the chat cannot be resumed. A `claude -p` run from this chat's shell is not saved either.
+This chat is private. hub keeps nothing of it, not its title, tasks, mail, ledger lines, color or phone name. Claude Code saves no transcript and adds none of your prompts to its prompt history, `history.jsonl`, so the chat cannot be resumed. A `claude -p` run from this chat's shell is private too. hub deletes its files when this chat ends.
 
 When this chat ends, hub deletes every Claude Code file with this chat's id, without asking. That includes a mod you build here, the large tool outputs Claude Code saved for this chat, and a plan file this chat made in `plans/`.
 
 Some things are not private or not deleted:
-- `/clear` ends this chat, and hub deletes its files. The new chat is not private in hub, so hub keeps it. Claude Code still saves no transcript of it. A plan's "clear context" option carries the plan into that new chat.
+- `/clear` ends this chat, and hub deletes its files. The new chat is private too while the private-chat launcher runs. hub deletes its files when the launcher ends. A plan's "clear context" option carries the plan into that new chat.
 - `/branch` starts a chat that is not private in hub, and hub does not delete it.
 - Background chats you start from this chat's shell with `claude --bg` are private too. When this chat ends, hub stops them and deletes their files. `/background` is not refused, but the chat it starts may not be private.
 - The scratchpad folder stays, because its name does not hold the chat's id.

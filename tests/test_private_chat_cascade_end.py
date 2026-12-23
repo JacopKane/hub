@@ -507,6 +507,68 @@ def test_with_the_launcher_gone_a_stop_that_takes_longer_than_the_session_end_ho
         assert not {"children", "launcher_pid", "worktree"} & set(root_record(home, garden)), root_record(home, garden)
 
 
+def test_a_claude_p_run_from_gardens_shell_is_private_gets_no_stop_or_rm_and_its_files_go_with_garden_while_shed_keeps_its_own(
+        home, launch):
+    with given("GARDEN, started with private-chat, and SHED's files beside it"):
+        garden, planted = start_garden(home, launch)
+        shed = plant_print_files(home, "shed-0000-0000-0000-000000000000")
+    with when("GARDEN's shell runs a foreground claude -p"):
+        answer = garden.tool("Bash", {"command": "claude -p 'water the roses'"}, run=True)
+        found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+        assert found, answer
+        run = next(entry for entry in background_log(home) if entry.get("printed") == found.group(1))
+    with then("that run carried GARDEN's marks, is listed under GARDEN and is not stored"):
+        assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+        assert run["printed"] in listed_under(home, garden), root_record(home, garden)
+        assert not stored(home, run["printed"])
+    with and_("its files are still there after its own end"):
+        assert all(os.path.exists(path) for path in run["files"]), run["files"]
+    with when("the launcher ends"):
+        assert garden.end() == 0
+    with then("the run got no claude stop and no claude rm, and its files are gone"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert not [path for path in run["files"] if os.path.exists(path)], run["files"]
+    with and_("SHED's files stay, GARDEN was deleted, and no doctor line says hub kept the files of a chat"):
+        assert all(os.path.exists(path) for path in shed), shed
+        assert_root_deleted(home, garden, planted)
+        assert "children" not in root_record(home, garden), root_record(home, garden)
+        assert kept_files_lines(home) == []
+
+
+def test_with_chat_board_and_context_budget_off_a_claude_p_run_and_a_claude_print_run_from_gardens_shell_are_still_private_and_their_files_go_with_garden(
+        home, launch):
+    with given("GARDEN, started with private-chat, after sam turned chat_board and context_budget off"):
+        garden, planted = start_garden(home, launch)
+        home.step("off", "chat_board")
+        home.step("off", "context_budget")
+    with when("GARDEN's shell runs claude -p and claude --print"):
+        runs = []
+        for flag, prompt in (("-p", "'water plan'"), ("--print", "'frost check'")):
+            answer = garden.tool("Bash", {"command": f"claude {flag} {prompt}"}, run=True)
+            found = re.search(r"printed · ([\w-]+)", answer["response"]["stdout"])
+            assert found, answer
+            runs.append(next(entry for entry in background_log(home) if entry.get("printed") == found.group(1)))
+    with then("each run carried GARDEN's marks and is listed under GARDEN"):
+        for run in runs:
+            assert run["env"].get(VARIABLE) == garden.session, run["env"]
+            assert run["printed"] in listed_under(home, garden), root_record(home, garden)
+    with when("the launcher ends"):
+        assert garden.end() == 0
+    with then("the files of both runs are gone, and GARDEN was deleted"):
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
+def plant_print_files(home, session):
+    """The files a claude -p run of a normal chat would leave."""
+    folder = claude_folder(home)
+    paths = [os.path.join(folder, "session-env", session, "sessionstart-hook-0.sh"),
+             os.path.join(folder, "debug", session + ".txt")]
+    for path in paths:
+        plant(path)
+    return paths
+
+
 def end_garden_without_its_launcher(garden):
     """Kill only the launcher with SIGKILL, so GARDEN's claude still runs, then let GARDEN end with its SessionEnd
     and wait until its process is gone."""
