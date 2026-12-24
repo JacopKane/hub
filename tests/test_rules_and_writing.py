@@ -309,12 +309,12 @@ def test_a_fresh_install_reads_the_whole_story_before_any_draft_the_user_sends_a
     with and_("it reads the whole mail thread, the chat history and the other related data first"):
         assert "the full thread in both directions" in story and "other mail with that person" in story
         assert all(source in story for source in ("past chats", "the ledger", "memory", "related files"))
-        assert "who the person is to the user" in story and "what was sent, asked, agreed and paid" in story
-    with and_("each fact it could not check is marked unverified, and a fact no source holds goes to the user first"):
-        assert "Mark each fact you could not check as unverified" in story
+        assert "Find out who the person is to the user" in story and "what was sent, asked, agreed and paid" in story
+    with and_("a fact no source holds goes to the user first"):
         assert "When no source answers a fact, ask the user before you draft" in story
-    with and_("the draft, and any question about it, comes with one line on what was read"):
-        assert "any question about it, with one line on what you read and where things stand" in story
+    with and_("the draft, and any question about it, comes with one line on what was read, where things stand and which facts were not checked"):
+        assert "any question about it, with one line on what you read, where things stand and which facts you could not check." in story
+        assert "unverified" not in story
     with and_("every agent that drafts such a text gets the rule in its brief"):
         assert "Put this rule in the brief of every agent that drafts such a text" in story
     with when("the user turns that one rule off and the next chat starts"):

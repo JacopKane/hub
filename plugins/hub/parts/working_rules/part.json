@@ -156,6 +156,14 @@
           "text": "text/read_first_read_again_on_change.md",
           "cost": "start text",
           "does": "Reads a source again after it changes."
+        },
+        {
+          "id": "whole_story",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/read_first_whole_story.md",
+          "cost": "start text",
+          "does": "Reads the whole thread, past chats and related files before drafting text the user will send."
         }
       ]
     },
