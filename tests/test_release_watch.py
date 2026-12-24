@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from chats import FAKES, SESSIONS, Chats
 from dialogs import prompt as prompt_in
 from steps import and_, given, then, when
@@ -23,6 +25,16 @@ from test_restart_extras import world  # noqa: F401 (world is a fixture)
 CASK = "claude-code@latest"
 KEY = "CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE"
 SHELL_SETTINGS = ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", KEY)
+# GARDEN and SHED need session ids here, but other tests start them by name. So a test that runs them adds the ids
+# to the shared table, and pytest takes them out after.
+OWN_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000b2", "SHED": "00000000-0000-4000-8000-0000000000b3"}
+REFUSED = "If the restart is refused, tell the user in one line and do not try it another way."
+
+
+@pytest.fixture
+def garden_and_shed(monkeypatch):
+    for name, session in OWN_SESSIONS.items():
+        monkeypatch.setitem(SESSIONS, name, session)
 
 
 # the install on disk
@@ -147,48 +159,70 @@ def watched_home(home):
     install_cask(home, "2.1.345")
 
 
-def test_a_newer_claude_code_on_disk_reaches_hub_and_the_desktop_once_while_older_chats_run(home):
+@pytest.mark.parametrize("mail_on", [True, False], ids=["mail on", "mail off"])
+def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_the_chats_and_tell_the_user_in_one_line(
+        home, garden_and_shed, mail_on):
     chats = Chats(home)
     try:
-        with given("restart is on, Claude Code 2.1.345 comes from the cask, and HUB, WEB and DOCS run"):
+        with given("restart is on, LOBBY is the coordinator, Claude Code 2.1.345 comes from the cask, and LOBBY, "
+                   "GARDEN and SHED run"):
             watched_home(home)
-            running = {name: chats.start(name, title=name, live=True) for name in ("HUB", "WEB", "DOCS")}
+            home.step("on", "coordinator")
+            home.step("set", "coordinator.name", "LOBBY")
+            if not mail_on:
+                home.step("off", "mail")
+            running = {name: chats.start(name, title=name, live=True) for name in ("LOBBY", "GARDEN", "SHED")}
             chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
-        with when("WEB takes a prompt"):
-            first = prompt(chats, "WEB")
+        with when("GARDEN takes a prompt"):
+            first = prompt(chats, "GARDEN")
         with then("the first sight only records the version, with no note and no notification"):
             assert release_state(home)["seen"] == "2.1.345"
             assert not release_state(home).get("announced")
             assert notes(home) == [] and notifications(home) == []
             assert "Claude Code" not in first.context
 
-        with when("brew puts 2.1.346 on disk, and ten prompts from WEB and DOCS arrive at once"):
+        with when("brew puts 2.1.346 on disk, and ten prompts from GARDEN and SHED arrive at once"):
             install_cask(home, "2.1.346")
-            finished = prompts_at_once(home, chats, ["WEB", "DOCS"] * 5)
+            finished = prompts_at_once(home, chats, ["GARDEN", "SHED"] * 5)
         with then("every prompt went through, and the dispatcher logged no error"):
             assert all(process.returncode == 0 for process in finished), [p.stderr.read() for p in finished]
             assert home.errors() == ""
-        with and_("exactly one note for the user names the version and the three older chats"):
-            [note] = notes(home)
-            assert (note["from"], note["to"], note["script"]) == ("release watch", "user", True)
-            assert note["title"] == restart_text(home, "release_note_title.md", version="2.1.346")
-            assert note["body"] == restart_text(home, "release_note_body_many.md", version="2.1.346", count=3)
-        with and_("HUB alone holds one notice of it, and WEB and DOCS hold none"):
-            hub_notices = kept_notices(home, SESSIONS["HUB"])
-            assert len(hub_notices) == 1 and note["id"] in hub_notices[0]["text"], hub_notices
-            assert kept_notices(home, SESSIONS["WEB"]) == kept_notices(home, SESSIONS["DOCS"]) == []
-        with and_("one desktop notification went out, and the version is saved as seen and announced"):
+        body = restart_text(home, "release_note_body_coordinator_many.md", version="2.1.346", count=3)
+        if mail_on:
+            with and_("one note for the user says hub restarts the three older chats, already read by the watch"):
+                [note] = notes(home)
+                assert (note["from"], note["to"], note["script"]) == ("release watch", "user", True)
+                assert note["title"] == restart_text(home, "release_note_title.md", version="2.1.346")
+                assert note["body"] == body
+                assert note["read_at"] is not None and note["read_by"] == "release watch", note
+        else:
+            with and_("with mail off there is no note"):
+                assert notes(home) == []
+        with and_("LOBBY alone holds one notice, which hands it the restart, and GARDEN and SHED hold none"):
+            line = restart_text(home, "release_notice_coordinator_many.md", version="2.1.346", count=3)
+            [notice] = kept_notices(home, SESSIONS["LOBBY"])
+            assert notice["text"] == line
+            assert "restart skill" in line and "`--not-ordered`" in line and REFUSED in line
+            assert kept_notices(home, SESSIONS["GARDEN"]) == kept_notices(home, SESSIONS["SHED"]) == []
+        with and_("the notice also goes out when LOBBY's reply ends while mail's at_stop runs, and not otherwise"):
+            assert notice.get("mark") == ("at_stop" if mail_on else None), notice
+        with and_("no note or notice asks the user to say restart all chats"):
+            assert not [text for text in [notice["text"], *(note["body"] for note in notes(home))]
+                        if 'Say "restart all chats"' in text]
+        with and_("one desktop notification with the coordinator body went out, and the version is saved as "
+                  "seen and announced"):
             if platform.system() == "Darwin":
-                assert len(notifications(home)) == 1, notifications(home)
+                [shown] = notifications(home)
+                assert body in " ".join(shown["args"]), shown
             assert (release_state(home)["seen"], release_state(home)["announced"]) == ("2.1.346", "2.1.346")
 
-        with when("HUB takes its next prompt, and then another"):
-            turn = prompt(chats, "HUB")
-            again = prompt(chats, "HUB")
-        with then("the first carries the notice once, and the second carries nothing new"):
-            assert turn.context.count(hub_notices[0]["text"]) == 1, turn.context
-            assert note["id"] not in again.context
-            assert len(notes(home)) == 1
+        with when("LOBBY takes its next prompt, and then another"):
+            turn = prompt(chats, "LOBBY")
+            again = prompt(chats, "LOBBY")
+        with then("the first carries the line once, and the second carries nothing new"):
+            assert turn.context.count(line) == 1, turn.context
+            assert line not in again.context
+            assert len(notes(home)) == (1 if mail_on else 0)
     finally:
         chats.close()
 

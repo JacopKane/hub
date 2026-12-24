@@ -17,6 +17,7 @@ exited by hand but whose own tab is gone is resumed in the background.
 
 These drive the real restart against the terminal fakes from test_restart.py.
 """
+import json
 import os
 import sys
 import time
@@ -29,8 +30,15 @@ from test_restart import World, end_turn, end_turn_and_wake, run_log, set_busy, 
 from test_restart_resume import a_row, make_run
 
 
+# GARDEN and SHED need session ids here, but other tests start them by name. So each test adds the ids to the
+# shared table, and pytest takes them out after.
+OWN_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000b2", "SHED": "00000000-0000-4000-8000-0000000000b3"}
+
+
 @pytest.fixture
-def world(home, tmp_path):
+def world(home, tmp_path, monkeypatch):
+    for name, session in OWN_SESSIONS.items():
+        monkeypatch.setitem(SESSIONS, name, session)
     made = World(home, tmp_path)
     yield made
     made.close()
@@ -45,8 +53,27 @@ def assert_notified(world, words):
         assert shown == []
 
 
-def interrupts(world, started):
-    return [line for line in world.events(started) if line["event"] == "interrupted" and line["name"] == "HUB"]
+def interrupts(world, started, name="HUB"):
+    return [line for line in world.events(started) if line["event"] == "interrupted" and line["name"] == name]
+
+
+def kept_notices(world, name):
+    path = os.path.join(world.home.state, "chat_notices", SESSIONS[name] + ".jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def held_line(world, name, why, report):
+    path = os.path.join(world.home.plugin, "parts", "restart", "text", "held_notice.md")
+    with open(path, encoding="utf-8") as handle:
+        return " ".join(handle.read().split()).format(name=name, verb="restarted", why=why, report=report)
+
+
+def held_why(result):
+    assert result.startswith("HELD, not restarted: "), result
+    return result.split(": ", 1)[1]
 
 
 # rung 1: with force off, a caller rewoken inside the settle hold is held, and the user is told
@@ -229,6 +256,132 @@ def test_a_caller_still_busy_a_moment_after_esc_is_waited_on_then_restarted_and_
         assert_notified(world, "its turn was interrupted to restart it")
         if sys.platform == "darwin":
             assert len([call for call in world.osascript_calls() if "display notification" in call]) == 1
+
+
+# a round the coordinator starts by itself (--not-ordered): it never ends the user's turn
+
+def test_a_round_the_coordinator_was_not_ordered_to_run_waits_for_the_users_turn_to_end_before_it_restarts_it(
+        world):
+    with given("LOBBY, GARDEN and SHED run in tmux, and GARDEN is busy and has answered ready"):
+        for name in ("LOBBY", "GARDEN", "SHED"):
+            world.start(name, "tmux")
+        set_busy(world, "GARDEN")
+        world.answer("GARDEN", "ready")
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("LOBBY starts its own round, and the user types to LOBBY while the round waits on GARDEN"):
+        begun = world.begin("--caller", SESSIONS["LOBBY"], "--not-ordered", "--wait", "0.3",
+                            "--force-after", "0", "--hard-interrupt-after", "0.02")
+        wait_for(lambda: "GARDEN: waiting, busy" in run_log(begun), "the run to wait on GARDEN")
+        set_busy(world, "LOBBY")
+        world.status("GARDEN", "idle")
+    with and_("the user's turn in LOBBY streams well past the hard-interrupt point, then ends"):
+        wait_for(lambda: "LOBBY: not now, busy" in run_log(begun), "the run to look at busy LOBBY")
+        time.sleep(3)  # 0.02 minutes is 1.2 s
+        end_turn(world, "LOBBY")
+        started, report, results = world.finish(begun)
+    with then("GARDEN and SHED are back on the new run"):
+        assert results["GARDEN"] == results["SHED"] == "back", results
+    with and_("no Esc ended the user's turn, and LOBBY stopped at its end and came back"):
+        assert not interrupts(world, started, "LOBBY")
+        assert results["LOBBY"] == "restarted last (the calling chat): back"
+        assert touched(world, "LOBBY") == ["stop", "resume"]
+        assert wait_for(lambda: world.record("LOBBY"), "LOBBY's new record")["pid"] != lobby_pid
+    with and_("LOBBY holds no held notice"):
+        assert kept_notices(world, "LOBBY") == []
+
+
+def test_a_coordinator_that_streams_through_its_own_unordered_round_is_held_and_told_why_in_one_line(world):
+    with given("LOBBY streams its turn without pause in tmux"):
+        world.start("LOBBY", "tmux")
+        set_busy(world, "LOBBY")
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("LOBBY starts its own round and streams through the whole wait"):
+        begun = world.begin("--caller", SESSIONS["LOBBY"], "--not-ordered", "--wait", "0.1",
+                            "--force-after", "0", "--hard-interrupt-after", "0.02")
+        started, report, results = world.finish(begun)
+    with then("no Esc was pressed, LOBBY is held with its reason in the report, and nothing reached it"):
+        assert not interrupts(world, started, "LOBBY")
+        why = held_why(results["LOBBY"])
+        assert why in report
+        assert touched(world, "LOBBY") == [] and world.record("LOBBY")["pid"] == lobby_pid
+    with and_("LOBBY holds one notice that says why and where the report is, also sent when its reply ends"):
+        [notice] = kept_notices(world, "LOBBY")
+        assert (notice["text"], notice.get("mark")) == (held_line(world, "LOBBY", why, begun[1]), "at_stop")
+
+
+def test_a_coordinator_held_because_an_earlier_step_of_its_unordered_round_failed_is_told_why_in_one_line(world):
+    with given("LOBBY and GARDEN are idle in tmux, and GARDEN's resume will fail"):
+        world.start("LOBBY", "tmux")
+        world.start("GARDEN", "tmux")
+        world.status("GARDEN", "", ".resume-fails")
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("LOBBY starts its own round"):
+        begun = world.begin("--caller", SESSIONS["LOBBY"], "--not-ordered", "--wait", "0.1",
+                            "--force-after", "0", "--hard-interrupt-after", "0.02")
+        started, report, results = world.finish(begun)
+    with then("GARDEN is NOT BACK, and LOBBY stays up to deal with it"):
+        assert results["GARDEN"].startswith("NOT BACK"), results
+        why = held_why(results["LOBBY"])
+        assert why.startswith("an earlier step failed (GARDEN)"), why
+        assert world.record("LOBBY")["pid"] == lobby_pid
+    with and_("LOBBY holds one notice with that reason and the report, also sent when its reply ends"):
+        [notice] = kept_notices(world, "LOBBY")
+        assert (notice["text"], notice.get("mark")) == (held_line(world, "LOBBY", why, begun[1]), "at_stop")
+
+
+def test_a_coordinator_its_unordered_round_leaves_out_is_told_why_unless_it_left_itself_out_or_skipped_a_switch(
+        world):
+    with given("LOBBY and GARDEN are idle in tmux, and then the file that saves LOBBY is taken away"):
+        world.start("LOBBY", "tmux")
+        world.start("GARDEN", "tmux")
+        os.remove(world.record("LOBBY")["transcript_path"])
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("LOBBY starts its own round"):
+        begun = world.begin("--caller", SESSIONS["LOBBY"], "--not-ordered", "--wait", "0.1")
+    with then("the notice reaches LOBBY only once the report it points at is written"):
+        wait_for(lambda: kept_notices(world, "LOBBY"), "LOBBY's held notice", seconds=60)
+        assert os.path.exists(begun[1]), "the notice names a report that is not written yet"
+        started, report, results = world.finish(begun)
+    with and_("GARDEN is back, and the round leaves LOBBY running with its reason"):
+        assert results["GARDEN"] == "back", results
+        assert "saved file is not there" in results["LOBBY"], results
+        assert world.record("LOBBY")["pid"] == lobby_pid and touched(world, "LOBBY") == []
+    with and_("LOBBY holds one notice with that reason and the report, also sent when its reply ends"):
+        [notice] = kept_notices(world, "LOBBY")
+        assert (notice["text"], notice.get("mark")) == (
+            held_line(world, "LOBBY", results["LOBBY"], begun[1]), "at_stop")
+    with when("LOBBY starts a round that leaves itself out, one that skips it by name, and then a model switch "
+              "that no --only names it in"):
+        _started, _report, left_out = world.run_to_end("--caller", SESSIONS["LOBBY"], "--not-ordered",
+                                                       "--leave-caller", "--wait", "0.1")
+        _started, _report, skipped = world.run_to_end("--caller", SESSIONS["LOBBY"], "--not-ordered",
+                                                      "--skip", "LOBBY", "--wait", "0.1")
+        _started, _report, switched = world.run_to_end("--caller", SESSIONS["LOBBY"], "--not-ordered",
+                                                       "--model", "fable", "--wait", "0.1")
+    with then("all three rounds leave LOBBY by its own choice, and none adds a notice"):
+        assert left_out["LOBBY"] == "the calling chat, not selected", left_out
+        assert skipped["LOBBY"] == "not selected", skipped
+        assert "left out of a model switch" in switched["LOBBY"], switched
+        assert left_out["GARDEN"] == skipped["GARDEN"] == switched["GARDEN"] == "back", (left_out, skipped, switched)
+        assert [notice["text"] for notice in kept_notices(world, "LOBBY")] == [notice["text"]]
+        assert world.record("LOBBY")["pid"] == lobby_pid
+
+
+def test_an_ordered_round_still_presses_esc_on_a_streaming_coordinator_and_leaves_no_held_notice(world):
+    with given("LOBBY streams its turn without pause in tmux"):
+        world.start("LOBBY", "tmux")
+        set_busy(world, "LOBBY")
+        lobby_pid = world.record("LOBBY")["pid"]
+    with when("the user orders the round, so it runs without --not-ordered, and LOBBY streams past the "
+              "hard-interrupt point"):
+        started, report, results = world.run_to_end("--caller", SESSIONS["LOBBY"], "--wait", "0.3",
+                                                    "--force-after", "0", "--hard-interrupt-after", "0.02")
+    with then("Esc ended its turn as today, then it exited and came back"):
+        assert interrupts(world, started, "LOBBY")
+        assert results["LOBBY"] == "restarted last (the calling chat): back"
+        assert wait_for(lambda: world.record("LOBBY"), "LOBBY's new record")["pid"] != lobby_pid
+    with and_("LOBBY holds no held notice"):
+        assert kept_notices(world, "LOBBY") == []
 
 
 def show_a_dialog_in_the_footer(world):
