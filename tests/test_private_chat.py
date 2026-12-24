@@ -38,6 +38,12 @@ VARIABLE = "CLAUDE_HUB_PRIVATE_CHAT"
 PROMPT = "plan the plum tree move for garden.example.com"
 SECRETS = [b"plum", b"garden.example.com", GARDEN.encode()]
 NOT_STORED = "Not stored, because this chat is private"
+# The notice's crash lines: the sweep at the next chat start deletes the chat, and keeps one with background chats
+# or a worktree, or that /clear made, for the doctor to name.
+CRASH_LINE = ("the next chat that starts deletes this chat's files and the large tool outputs of the chats started "
+              "from its shell.")
+KEPT_LINE = ("If this chat came from `/clear` or still had background chats or a worktree, hub keeps its files, and "
+             "hub's doctor names it.")
 PLUM_PAGE = "https://claude.ai/artifact/00000000"
 PLUM_SLUG = "00000000-0000-4000-8000-0000000a1e01"
 SHED_PAGE = "https://claude.ai/artifact/000000000"
@@ -195,13 +201,15 @@ def test_a_private_day_beside_a_normal_chat_keeps_nothing_of_the_private_one(hom
         record = record_path(home, GARDEN)
         rows = [chats.row("SHED", pid=os.getpid(), session=SHED), chats.row("GARDEN", pid=garden.pid, session=GARDEN)]
         chats.set_listing(rows)
-    with then("GARDEN's start notice names the delete, what stays and the paths to delete by hand, for sam and the model"):
+    with then("GARDEN's start notice names the delete, what stays and that the next chat start deletes it after a "
+              "crash, for sam and the model"):
         with open(os.path.join(home.root, f"start-{GARDEN}.json.answer.json")) as handle:
             answer = json.load(handle)
         for shown in (answer.get("systemMessage", ""), answer.get("hookSpecificOutput", {}).get("additionalContext", "")):
             for word in ("/clear", "/branch", "/background", "/fork", "Remote Control", "history.jsonl",
-                         GARDEN + ".jsonl"):
+                         CRASH_LINE):
                 assert word in shown, (word, shown)
+            assert "by hand" not in shown and GARDEN not in shown, shown
             background_line = next(line for line in shown.splitlines() if "/background" in line)
             assert "is not private" in background_line and "may" not in background_line.split(), background_line
     with when("GARDEN gets the prompt, runs an agent, saves tool output and writes a plan file"):
@@ -786,11 +794,13 @@ def test_the_launcher_starts_claude_under_a_fixed_id_with_no_prompt_history_and_
         assert record_state(home, garden.session) == "running"
         with open(record_path(home, garden.session)) as handle:
             assert json.load(handle)["pid"] == garden.pid
-    with and_("the notice for sam and for the model gives the hand-delete paths with GARDEN's id"):
+    with and_("the notice for sam and for the model says the next chat start deletes GARDEN after a crash, and "
+              "gives no path to delete by hand"):
         answer = start_answer(garden)
         shown = [answer.get("systemMessage", ""), answer.get("hookSpecificOutput", {}).get("additionalContext", "")]
         for text in shown:
-            assert garden.session + ".jsonl" in text, text
+            assert CRASH_LINE in text and KEPT_LINE in text, text
+            assert "by hand" not in text and garden.session not in text, text
     with and_("it has one general line that hooks from other apps still see a private chat"):
         for text in shown:
             assert any("hook" in line and "other app" in line for line in text.lower().splitlines()), text

@@ -11,10 +11,4 @@ Some things are not private or not deleted:
 - Remote Control does not connect at start. If you connect it with /remote-control, or your organization's managed settings do, Anthropic's servers keep a copy that hub cannot delete.
 - Hooks from other apps still see this chat. Copies outside hub stay too, such as backups, sync tools, pasted text in `paste-cache/` and other tools' files.
 
-If this chat and the private-chat launcher both stop without warning, for example after a power cut, the files stay. Delete these by hand:
-- `{claude_dir}/projects/*/{id}.jsonl` and the folder `{claude_dir}/projects/*/{id}/`
-- `{claude_dir}/file-history/{id}/`, `{claude_dir}/session-env/{id}/`, `{claude_dir}/uploads/{id}/`, `{claude_dir}/dev-mods/{id}/` and `{claude_dir}/debug/{id}.txt`
-- `{claude_dir}/telemetry/1p_failed_events.{id}.*.json`
-- the folder `{id}/` in each folder of Claude Code's temp folder, which is `claude-<your user id>` in your system's temp folder unless you set another
-- `{state_dir}/key-remove/{id}.json` and `{state_dir}/computer-words/{id}.json`
-- each file listed under "recorded" in hub's record `{state_dir}/private_chats/{id}.json`, then its folder and the folder above, if they are empty
+If this chat and the private-chat launcher both stop without warning, for example after a power cut, the next chat that starts deletes this chat's files and the large tool outputs of the chats started from its shell. If this chat came from `/clear` or still had background chats or a worktree, hub keeps its files, and hub's doctor names it.

@@ -260,7 +260,7 @@ In a terminal chat you named, hub also has Claude Code send that name to claude.
 
 While Remote Control is connected, Claude Code also sends the chat's prompt bar color to claude.ai, and that includes a color hub picked. The [commands docs](https://code.claude.com/docs/en/commands) say so under `/color`. "turn off chat colors" stops hub from picking colors.
 
-A private chat keeps less, but not nothing. Its scratchpad folder stays, and so do copies outside hub, such as backups and sync tools. Hooks from other apps still see it. If you connect Remote Control, Anthropic's servers keep a copy. If the chat and its launcher both stop at once, for example after a power cut, its files stay. Its start notice lists them, so you can delete them by hand.
+A private chat keeps less, but not nothing. Its scratchpad folder stays, and so do copies outside hub, such as backups and sync tools. Hooks from other apps still see it. If you connect Remote Control, Anthropic's servers keep a copy. If the chat and its launcher both stop at once, for example after a power cut, the next chat that starts deletes its files. A chat that came from `/clear`, or that still had background chats or a worktree, keeps its files, and hub's doctor names it.
 
 ## License
 
