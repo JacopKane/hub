@@ -63,9 +63,9 @@ def read(folder, name):
         return handle.read()
 
 
-def fill(folder, name, **values):
+def fill(folder, file_name, **values):
     """As hub fills a text: one line, single spaces, the step command and the values put in."""
-    return " ".join(read(folder, name).split()).replace("{{step}}", STEP).format(**values)
+    return " ".join(read(folder, file_name).split()).replace("{{step}}", STEP).format(**values)
 
 
 def sentences(line):

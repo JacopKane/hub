@@ -487,10 +487,11 @@ def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_w
         assert [line["ok"] for line in scene.reloads("DOCS")] == [False]
         assert scene.outcome("DOCS")[:2] == ("1.5.0", "FAILED")
         assert scene.typed_into("DOCS") == []
-    with and_("DOCS gets the by-hand line once"):
-        assert one_line_of(scene.by_hand("DOCS"), CASE.FAILED, "1.5.0"), scene.by_hand("DOCS")
-    with when("the check runs twice more"):
+    with when("the check runs again, the first one to read that outcome"):
         scene.check(10)
+    with then("DOCS gets the by-hand line once"):
+        assert one_line_of(scene.by_hand("DOCS"), CASE.FAILED, "1.5.0"), scene.by_hand("DOCS")
+    with when("the check runs once more"):
         scene.check(15)
     with then("no second reload starts for 1.5.0, and no second line comes"):
         assert len(scene.reloads("DOCS")) == 1
