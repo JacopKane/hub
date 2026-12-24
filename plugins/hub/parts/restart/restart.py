@@ -276,6 +276,12 @@ NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not
 CHAT_OPEN = "somebody has it open, and a stop would lose text typed there but not sent"
 MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one, and a stop would lose text " \
              "typed there but not sent"
+WINDOW_UNREAD = ("a window that can show any background chat is open, and hub can not read all of it, so a stop "
+                 "could lose text typed there")
+WINDOW_UNNAMED = "a window shows a background chat with text typed there, and hub can not tell which chat"
+WINDOW_TEXT = "a window shows it with text typed there, and a stop would lose that text"
+PROCESSES_UNREAD = ("hub could not list the running processes, so it can not tell whether a window shows it, and "
+                    "holds every background chat")
 # Reasons that end a wait at once, because waiting longer can not make them go.
 FOLDER_GONE = "its folder {} is gone, so it could not come back"
 FINAL = ("its process changed", "its tab changed", "its folder ", NOT_SHELL)
