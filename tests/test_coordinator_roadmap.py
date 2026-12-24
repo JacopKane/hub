@@ -43,6 +43,12 @@ def skill(home):
         return handle.read()
 
 
+def skill_words(home):
+    """The skill, with this test's home folder written as HOME. Its commands name the plugin by its full path, and that
+    path lies under pytest's temp folder, which may have "roadmap" in its name."""
+    return skill(home).replace(home.root, "HOME")
+
+
 def typed_with_an_error(chats, words):
     return chats.home.send("claude_code", "UserPromptSubmit", chats.input("LOBBY", "UserPromptSubmit", prompt=words),
                            errors_expected=True).context
@@ -192,7 +198,7 @@ def test_the_switch_takes_every_roadmap_line_and_the_skills_section_away(home, c
         off = typed(chats, "status")
     with then("the prompt has no roadmap line, nothing is kept as told, and the skill leaves the section out"):
         assert FREED not in off and not os.path.exists(told_file(home))
-        assert SECTION not in skill(home) and "roadmap" not in skill(home)
+        assert SECTION not in skill(home) and "roadmap" not in skill_words(home)
     with when("it is on again"):
         home.step("on", "coordinator.roadmap")
         back = typed(chats, "status")
