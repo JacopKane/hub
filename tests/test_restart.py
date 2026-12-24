@@ -3392,3 +3392,43 @@ def test_a_close_refused_after_the_shutdown_was_planned_holds_the_chat_even_with
             assert "refused" in results[name] and "close" in results[name], results
             assert world.record(name)["pid"] == pid and touched(world, name) == [], name
         assert world.home.errors() == ""
+
+
+def test_a_restart_writes_what_it_did_to_the_record_of_each_chat_it_selected(world, tmp_path):
+    removed = tmp_path / "removed-project"
+    removed.mkdir()
+    chats = ("WEB", "DOCS", "API", "MAIL", "CI", "PAY")
+    with given("WEB has half a sentence in its box, DOCS took the place of its shell, API's folder is removed, MAIL "
+               "is idle, CI is left out and PAY has no record, and each of them said ready"):
+        world.status("WEB", "half a thought", ".typed")
+        world.start("DOCS", "tmux", launcher="exec")
+        world.start("API", "tmux", cwd=str(removed))
+        for name in ("WEB", "MAIL", "CI", "PAY"):
+            world.start(name, "tmux")
+        for name in chats:
+            world.answer(name, "ready")
+        removed.rmdir()
+        os.unlink(record_path(world, "PAY"))
+        assert not any("restart" in record_of(world, name) for name in chats if name != "PAY")
+    with when("a restart runs for every chat but CI"):
+        started, _report, results = world.run_to_end("--skip", "CI", "--no-upgrade", "--wait", "0.1")
+        outcomes = {name: record_of(world, name).get("restart") for name in chats if name != "PAY"}
+        ended = time.time()
+    with then("WEB is held until its next prompt, since a stop would type behind its text again"):
+        web = outcomes["WEB"]
+        assert (web["outcome"], web["until_prompt"]) == ("HELD", True) and web["why"].startswith(
+            "text is typed in its input box"), outcomes
+    with and_("DOCS and API need a restart by hand, as no later run could get past their reason"):
+        assert {name: {key: value for key, value in outcomes[name].items() if key != "at"}
+                for name in ("DOCS", "API")} == {
+            "DOCS": {"outcome": "BY_HAND", "why": "it was not started from a shell, so /exit would close its tab",
+                     "until_prompt": False},
+            "API": {"outcome": "BY_HAND", "why": f"its folder {removed} is gone, so it could not come back",
+                    "until_prompt": False}}, outcomes
+    with and_("MAIL came back, and its new record says it restarted"):
+        assert results["MAIL"] == "back", results
+        assert (outcomes["MAIL"]["outcome"], outcomes["MAIL"]["until_prompt"]) == ("RESTARTED", False), outcomes
+        assert all(started <= outcomes[name]["at"] <= ended for name in ("WEB", "DOCS", "API", "MAIL")), outcomes
+    with and_("CI, which the run left out, gets no outcome, and PAY gets no record"):
+        assert outcomes["CI"] is None and not os.path.exists(record_path(world, "PAY")), outcomes
+        assert world.home.errors() == ""

@@ -272,17 +272,28 @@ CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab mu
 HARD_MARGIN = SETTLE * 2  # how long the caller's wait runs past the hard-interrupt point: Esc, the lag after it, a stop
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
-TYPED = "text is typed in its input box"
-TYPING = "text is being typed in its input box"
-KEPT = "its input box still holds the text that was there at the last try"
+
+class ByHand(str):
+    """A reason no later run can get past, so the chat needs a restart by hand."""
+
+
+class UntilPrompt(str):
+    """A reason that may leave text or a command in the chat's input box, so no run tries again before its next
+    prompt."""
+
+
+TYPED = UntilPrompt("text is typed in its input box")
+TYPING = UntilPrompt("text is being typed in its input box")
+KEPT = UntilPrompt("its input box still holds the text that was there at the last try")
 NO_LISTING = "the chat listing (claude agents --json) failed, so it could not be checked"
 DIALOG_OPEN = "a question dialog is open"
 DIALOG_SCREEN = "a dialog is open"
 JOBS_RUN = "background work is running and the chat did not say it may stop"
 NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
-NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
-NOT_SAVED = "this chat's saved file is not there, so a resume could not bring it back, and hub leaves the chat running"
+NOT_SHELL = ByHand("it was not started from a shell, so /exit would close its tab")
+NOT_SAVED = UntilPrompt("this chat's saved file is not there, so a resume could not bring it back, and hub leaves the "
+                        "chat running")
 NO_SAVED_PATH = "hub does not know where this chat's saved file is, so it leaves the chat running"
 # Why plan() leaves the calling chat when the caller chose that itself, so a round it was not ordered to run
 # leaves it no held notice. A --skip that names the calling chat gives it NOT_SELECTED, as it gives any chat.
@@ -1307,10 +1318,10 @@ def plan(options, values, rows):
         elif kind == "interactive" and entry["location"] is None:
             entry["action"], entry["why"] = "leave", NOT_TYPABLE
         elif not shutdown and not os.path.isdir(entry["cwd"]):
-            entry["action"], entry["why"] = "leave", FOLDER_GONE.format(entry["cwd"])
+            entry["action"], entry["why"] = "leave", ByHand(FOLDER_GONE.format(entry["cwd"]))
         elif not shutdown and (problem := flags_problem(entry["flags"] if kind == "interactive" else [],
                                                         entry.get("flags_dropped", []))):
-            entry["action"], entry["why"] = "leave", problem
+            entry["action"], entry["why"] = "leave", ByHand(problem)
         else:
             entry["action"] = "stop" if shutdown else "restart"
             if asking and reason is None:
@@ -1938,7 +1949,7 @@ class Run:
             if reason:
                 return CHANGED + reason
         if not self.shutdown and not self.reload and row.get("cwd") and not os.path.isdir(row["cwd"]):
-            return FOLDER_GONE.format(row["cwd"])
+            return ByHand(FOLDER_GONE.format(row["cwd"]))
         status = now.get("status")
         if status == "waiting":
             return DIALOG_OPEN
@@ -2226,8 +2237,8 @@ class Run:
         location = row["location"]
         if not terminal.type_into(location, command, enter=False):
             self.forget(row)
-            return (f"its tab did not answer when {command} was typed; {command} may be in its input box, "
-                    "check it by hand")
+            return UntilPrompt(f"its tab did not answer when {command} was typed; {command} may be in its input box, "
+                               "check it by hand")
         box = self.box(row, command)
         try:
             again = self.why_not_safe(row) if box == command else None
@@ -2243,16 +2254,19 @@ class Run:
         why = again or f"its input box shows {box!r}"
         if screen_state(terminal.screen(location)) in ("dialog", "exit-dialog") or not box:
             # Backspaces would go into a dialog, and an empty box shows nothing to take back.
-            return f"it changed just before the stop ({why}); {command} may still be in its input box, check it by hand"
+            return UntilPrompt(f"it changed just before the stop ({why}); {command} may still be in its input box, "
+                               "check it by hand")
         left = self.take_back(row, command, box)
         if left and left == (row.get("box_text") or [None])[0]:
             row["kept_text"] = left
             return TYPED if command == RELOAD else \
-                f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back"
+                UntilPrompt(f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back")
         if left:
-            return f"it changed just before the stop ({why}); its input box still holds {left!r}, check it by hand"
+            return UntilPrompt(f"it changed just before the stop ({why}); its input box still holds {left!r}, "
+                               "check it by hand")
         if not self.box_drawn(row):  # a screen that can not be read shows no text either
-            return f"it changed just before the stop ({why}); {command} may still be in its input box, check it by hand"
+            return UntilPrompt(f"it changed just before the stop ({why}); {command} may still be in its input box, "
+                               "check it by hand")
         return f"it changed just before the stop ({why}); {command} was taken back"
 
     def take_back(self, row, command, box):
@@ -2590,8 +2604,10 @@ class Run:
         if runs(row["pid"]):
             if unknown:
                 return f"a dialog opened after /exit ({unknown}); nothing was pressed and it was left running"
-            in_box = "; /exit may still be in its input box, check it by hand" if row.get("exit_in_box") else ""
-            return f"it did not exit within {EXIT_WAIT:.0f} s of the stop, so it was left running{in_box}"
+            if row.get("exit_in_box"):
+                return UntilPrompt(f"it did not exit within {EXIT_WAIT:.0f} s of the stop, so it was left running; "
+                                   "/exit may still be in its input box, check it by hand")
+            return f"it did not exit within {EXIT_WAIT:.0f} s of the stop, so it was left running"
         return None
 
     def prompt(self, row, note):
@@ -2914,6 +2930,7 @@ class Run:
             if runs(row["pid"]):
                 self.problems.append(row["name"])  # it got /exit and still runs, so the caller stays up
             else:
+                row["held"] = None  # it exited in the end, so its outcome is not HELD
                 self.results[self.key(row)] = "exited late, " + self.resume(row, note)
 
     def name_unreported_stops(self):
@@ -2980,12 +2997,14 @@ class Run:
         for row in rows:
             if row["action"] not in TO_DO:
                 self.results[self.key(row)] = row["why"]
+                row["held"], row["ended"] = row["why"], time.time()
         note = ""
         self.progress("running", "starting")
         try:
             for row in [row for row in todo if not row["caller"]]:
                 self.progress("running", f"stopping {row['name']}")
                 why = self.stop_chat(row)
+                row["held"], row["ended"] = (None if row.get("by_hand") else why), time.time()
                 if row.get("by_hand"):
                     continue
                 if why:
@@ -3383,6 +3402,28 @@ def release_lock(descriptor):
         os.close(descriptor)
 
 
+def outcome_of(row):
+    """What a run did to a chat it selected, for the chat's record. The outcome is RESTARTED, HELD, or BY_HAND for a
+    reason no later run can get past. None for the calling chat, a chat the run left out and one it never reached."""
+    if row["caller"] or row["why"] == NOT_SELECTED or "ended" not in row:
+        return None
+    why = row["held"] or ""
+    outcome = "BY_HAND" if isinstance(why, ByHand) else "HELD" if why else "RESTARTED"
+    return {"outcome": outcome, "why": why, "at": row["ended"], "until_prompt": isinstance(why, UntilPrompt)}
+
+
+def record_outcomes(rows):
+    """Write each outcome to the chat's record, so the due check knows what the last run did. A chat with no record
+    gets none, since sessions.update writes only a record that exists."""
+    for row in rows:
+        if (outcome := outcome_of(row)) is None:
+            continue
+        try:
+            sessions.update(row["session"], restart=outcome)
+        except OSError as error:
+            log(f"{row['name']}: the outcome was not written, {error!r}")
+
+
 def run(options, values, rows):
     folder = files.state_path(FOLDER)
     os.makedirs(folder, exist_ok=True)
@@ -3419,6 +3460,8 @@ def run(options, values, rows):
     finally:
         for session in callers:
             clear_pending(session)
+        if not shutdown:
+            record_outcomes(rows)
         clear_answers(picked)
         release_lock(lock)
         log("done")
@@ -3492,7 +3535,7 @@ def reload_run(options):
             outcome, why = reload.reload_chat(row, due)
             log(f"{row['name']}: {outcome}" + (f", {why}" if why else ""))
             result = {"version": version, "outcome": outcome, "why": why, "at": time.time(),
-                      "until_prompt": why in (TYPED, TYPING) or why.endswith("check it by hand")}
+                      "until_prompt": isinstance(why, UntilPrompt)}
             reload.results[reload.key(row)] = result
             if row["record"] is not None:
                 sessions.update(row["session"], reload=result)
