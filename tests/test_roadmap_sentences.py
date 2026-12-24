@@ -7,6 +7,8 @@ processes with invented names, LOBBY is the coordinator, sam is the user, and at
 """
 import json
 import os
+import re
+import shlex
 import time
 
 import pytest
@@ -22,6 +24,13 @@ EVENING = DEC_23 + 11 * HOUR  # 20:00 UTC on 23 Dec 2026
 NEEDS_YOU = "Needs you"
 NO_DATE = "No date yet"
 HEADS = (NEEDS_YOU, NO_DATE)
+DATE_HEAD = re.compile(r"(Today, |Tomorrow, )?(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [1-9]\d? [A-Z][a-z]{2}( \d{4})?"
+                       r"(, which has passed)?")
+BAD_DUE = '--due takes a date such as "2026-12-28", or none, so the row has no new date.'
+NO_SEES = "has no --sees yet"
+SEES_HINT_START = '"{name}" has no --sees yet, so the map can not say what the user gets from it. Give it one now: '
+SEES_HINT_END = ("--sees '<what the user gets, a noun phrase such as the new seed tray>'. "
+                 "Add --due YYYY-MM-DD too when the user can expect it on a known day.")
 FOR_LOBBY = "For LOBBY only, not for the user."
 SIGNS = ("↓", "→", "●", "○", "▶", "✓", "`")
 OLD_WORDS = ("When this step is done", "more steps", "your turn", "check the line under it", "is looking at it",
@@ -52,12 +61,30 @@ def start(home, chats, *names, moment=DEC_23, lobby="LOBBY"):
             for name in ("LOBBY", *names)]
 
 
+def task_command(home, *args):
+    """`board task` with the clock and the zone of home.env, which start() sets to UTC."""
+    return ["env", f"TZ={home.env.get('TZ', 'UTC')}", f"HUB_NOW={home.env['HUB_NOW']}", "python3",
+            os.path.join(home.plugin, "lib", "hub_switch.py"), "board", "task", *args]
+
+
 def task(home, chat, *args, check=True):
     """`board task` as the chat's own child. Returns what it printed, or (code, errors) without check."""
-    code, out, err = chat.run(["env", "TZ=UTC", f"HUB_NOW={home.env['HUB_NOW']}", "python3",
-                               os.path.join(home.plugin, "lib", "hub_switch.py"), "board", "task", *args])
+    code, out, err = chat.run(task_command(home, *args))
     assert not check or code == 0, out + err
     return out if check else (code, err)
+
+
+def reply(home, chat, *args):
+    """`board task` as the chat's own child, as (code, everything it printed)."""
+    code, out, err = chat.run(task_command(home, *args))
+    return code, out + err
+
+
+def printed_command(said):
+    """The `board task` arguments of the command a --sees hint printed, without its --sees."""
+    command = said.split("Give it one now: ", 1)[1].split(" --sees '<", 1)[0]
+    words = shlex.split(command)
+    return words[words.index("task") + 1:]
 
 
 def ask(home, chat, name, *labels, question=None, extra=()):
@@ -100,6 +127,20 @@ def all_steps(home):
     return home.step("board", "roadmap", "--all").stdout.rstrip("\n")
 
 
+def the_map(home):
+    """What `board roadmap` prints when the user says "show the map"."""
+    return home.step("board", "roadmap").stdout.rstrip("\n")
+
+
+def is_head(bare):
+    return bare in HEADS or bool(DATE_HEAD.fullmatch(bare))
+
+
+def heads(shown):
+    """The headings of the view, in order."""
+    return [line.strip() for line in for_user(shown) if is_head(line.strip())]
+
+
 def for_user(shown):
     """The view without the coordinator's own line under it."""
     return [line for line in shown.splitlines() if FOR_LOBBY not in line]
@@ -115,7 +156,7 @@ def section(shown, head):
     found, inside = [], False
     for line in for_user(shown):
         bare = line.strip().strip("*#:").strip()
-        if bare in HEADS:
+        if is_head(bare):
             inside = bare == head
         elif inside and line.strip():
             found.append(line)
@@ -599,3 +640,274 @@ def test_the_coordinators_own_step_stays_out_of_its_line_even_with_a_long_name(h
     with then("the coordinator's own line names SHED's step and not its own"):
         line = next(line for line in shown.splitlines() if "ask their chats to describe them" in line)
         assert "seed tray" in line and "tidy notes" not in line, shown
+
+
+FRI_25 = DEC_23 + 2 * DAY
+
+
+def test_dated_steps_come_first_earliest_first_and_a_bad_date_changes_nothing_else(home, chats):
+    with given("GARDEN and SHED have steps due on four days, and one step names a day only in its name"):
+        lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
+        task(home, garden, "now", "water plan", "--sees", "the new water plan", "--due", "2026-12-23")
+        task(home, shed, "add", "seed tray", "--sees", "the new seed tray", "--due", "2026-12-24")
+        task(home, shed, "add", "plant seeds", "--after", "SHED: seed tray", "--sees", "the planting dates",
+             "--due", "2026-12-28")
+        task(home, garden, "add", "shed roof", "--waits-for", "the roofer", "--sees", "the new roof",
+             "--due", "2026-12-28")
+        task(home, garden, "add", "lime plan", "--sees", "the lime amounts", "--due", "2027-01-04")
+        task(home, garden, "add", "weed paths (25 Dec)", "--sees", "the clear paths")
+    with when("sam says show the map"):
+        shown = the_map(home)
+    with then("the steps stand under their dates, earliest first, and the undated step comes last"):
+        assert heads(shown) == [NEEDS_YOU, "Today, Wed 23 Dec", "Tomorrow, Thu 24 Dec", "Mon 28 Dec",
+                                "Mon 4 Jan 2027", NO_DATE], shown
+        assert section(shown, NEEDS_YOU) == ["- Nothing needs you right now."], shown
+        assert section(shown, "Today, Wed 23 Dec") == [
+            "- Next, you see the new water plan. GARDEN is working on it now."], shown
+        assert section(shown, "Tomorrow, Thu 24 Dec") == ["- Next, you see the new seed tray. SHED can start it now."]
+        assert sorted(section(shown, "Mon 28 Dec")) == sorted([
+            "- After you see the new seed tray, you see the planting dates.",
+            "- Waits for: the roofer. Then you see the new roof."]), shown
+        assert section(shown, "Mon 4 Jan 2027") == ["- Next, you see the lime amounts. GARDEN can start it now."]
+        assert section(shown, NO_DATE) == ["- Next, you see the clear paths. GARDEN can start it now."], shown
+    with when("the clock moves to Fri 25 Dec and nothing ends"):
+        at(home, FRI_25)
+        shown = the_map(home)
+    with then("the two days gone read as passed, and stay first"):
+        assert heads(shown) == [NEEDS_YOU, "Wed 23 Dec, which has passed", "Thu 24 Dec, which has passed",
+                                "Mon 28 Dec", "Mon 4 Jan 2027", NO_DATE], shown
+    with when("GARDEN clears the lime plan's date and dates the weed paths for 26 Dec"):
+        task(home, garden, "add", "lime plan", "--due", "none")
+        task(home, garden, "add", "weed paths (25 Dec)", "--due", "2026-12-26")
+        shown = the_map(home)
+    with then("the lime plan moves to No date yet and the weed paths to Tomorrow"):
+        assert "- Next, you see the lime amounts. GARDEN can start it now." in section(shown, NO_DATE), shown
+        assert section(shown, "Tomorrow, Sat 26 Dec") == [
+            "- Next, you see the clear paths. GARDEN can start it now."], shown
+    with when("GARDEN gives the shed roof a date it can not read, and a new --sees"):
+        code, said = reply(home, garden, "add", "shed roof", "--due", "next week", "--sees", "the new shed roof")
+    with then("the rest of the call applies and the row keeps its date"):
+        assert code == 0 and BAD_DUE in said, said
+        assert row(home, "GARDEN", "shed roof")["sees"] == "the new shed roof"
+        assert row(home, "GARDEN", "shed roof")["due"] == "2026-12-28"
+    with when("GARDEN dates the lime plan with a short month and day"):
+        task(home, garden, "add", "lime plan", "--due", "2027-1-4")
+        shown = the_map(home)
+    with then("the row stores the day in full, and the step stands under Mon 4 Jan 2027 again"):
+        assert row(home, "GARDEN", "lime plan")["due"] == "2027-01-04"
+        assert section(shown, "Mon 4 Jan 2027") == ["- Next, you see the lime amounts. GARDEN can start it now."]
+    with when("GARDEN adds a new row with a date it can not read"):
+        code, said = reply(home, garden, "add", "compost bin", "--due", "soon", "--sees", "the compost bin")
+    with then("the row is added with no date and stands under No date yet"):
+        assert code == 0 and BAD_DUE in said, said
+        assert "due" not in row(home, "GARDEN", "compost bin")
+        assert "- Next, you see the compost bin. GARDEN can start it now." in section(the_map(home), NO_DATE)
+
+
+def test_a_date_stays_with_its_row_through_asks_answers_reopens_and_old_ledgers(home, chats):
+    with given("SHED has a dated seed order, and a dated question on pot size with no --sees"):
+        lobby, shed = start(home, chats, "SHED")
+        task(home, shed, "add", "seed order", "--sees", "the seed order", "--due", "2026-12-26")
+        ask(home, shed, "pot size", "big pots", "small pots", extra=("--due", "2026-12-26"))
+    with when("SHED asks about the seed order with no --due, then adds it again with no --due"):
+        ask(home, shed, "seed order", "order now", "wait for the sale")
+        task(home, shed, "add", "seed order")
+    with then("the row keeps its date"):
+        assert row(home, "SHED", "seed order")["due"] == "2026-12-26"
+    with when("sam answers, and LOBBY reopens the question"):
+        typed(chats, "seed order: order now")
+        answered = dict(row(home, "SHED", "seed order"))
+        task(home, lobby, "reopen", "seed order", "--chat", "SHED")
+    with then("the date is on the answered row and on the reopened one, which waits again"):
+        assert answered["state"] == "answered" and answered["due"] == "2026-12-26", answered
+        assert row(home, "SHED", "seed order")["state"] == "needs_you"
+        assert row(home, "SHED", "seed order")["due"] == "2026-12-26"
+    with when("sam answers both questions, and SHED asks each once more with no --due and no --sees"):
+        typed(chats, "seed order: order now")
+        typed(chats, "pot size: big pots")
+        ask(home, shed, "seed order", "order now", "wait for the sale")
+        ask(home, shed, "pot size", "big pots", "small pots")
+    with then("each new question takes the date of the answered row of its name, and seed order its --sees too"):
+        assert row(home, "SHED", "seed order")["due"] == "2026-12-26"
+        assert row(home, "SHED", "seed order")["sees"] == "the seed order"
+        assert row(home, "SHED", "pot size")["due"] == "2026-12-26"
+    with when("SHED moves the seed order to 27 Dec and makes it wait for the seed list"):
+        task(home, shed, "add", "seed order", "--due", "2026-12-27", "--waits-for", "the seed list")
+        shown = the_map(home)
+    with then("the held question stands under Sun 27 Dec, and pot size stays under Needs you with no date"):
+        assert row(home, "SHED", "seed order")["due"] == "2026-12-27"
+        assert not any("seed order" in entry for entry in questions(shown)), shown
+        assert any("the seed list" in line for line in section(shown, "Sun 27 Dec")), shown
+        assert "26 Dec" not in question(shown, "May pot size go on?"), shown
+    for label, change in (("with due gone", lambda entry: {key: value for key, value in entry.items() if key != "due"}),
+                          ("with due 27 Dec", lambda entry: dict(entry, due="27 Dec")),
+                          ("with due as a number", lambda entry: dict(entry, due=20261227))):
+        with when(f"an older hub rewrites SHED's ledger {label}"):
+            rewrite(home, "SHED", lambda entry: change(entry) if entry["text"] == "seed order" else entry)
+            listed_code, listed, listed_errors = shed.run(task_command(home, "list", "--json"))
+            drawn = home.step("board", "roadmap", check=False)
+        with then("the held line stands under No date yet, and list and roadmap both still work"):
+            assert listed_code == 0 and drawn.returncode == 0, listed_errors + drawn.stderr
+            assert any("the seed list" in line for line in section(drawn.stdout, NO_DATE)), drawn.stdout
+            rows = [entry for entry in json.loads(listed)["tasks"] if entry["text"] == "seed order"]
+            assert rows and all("due" not in entry for entry in rows), rows
+
+
+def test_repeated_undescribed_lines_fold_into_one_counted_line(home, chats):
+    with given("SHED and GARDEN have several steps with no --sees, some waiting, and one dated"):
+        lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
+        for name in ("tidy shelf", "sort pots", "wash trays", "stack bags"):
+            task(home, shed, "add", name)
+        task(home, garden, "add", "rake leaves")
+        task(home, garden, "add", "turn heap")
+        task(home, garden, "add", "weed paths", "--sees", "the clear paths")
+        task(home, shed, "add", "paint door", "--waits-for", "the paint")
+        task(home, shed, "add", "oil hinge", "--waits-for", "the paint")
+        task(home, shed, "add", "fix latch", "--waits-for", "the hinge")
+        task(home, shed, "add", "label pots", "--due", "2026-12-28")
+    with when("sam says show the map"):
+        shown = the_map(home)
+    with then("No date yet holds one counted line for each set of copies"):
+        assert sorted(section(shown, NO_DATE)) == sorted([
+            "- Next, SHED goes on with 4 steps it has not described yet. SHED can start them now.",
+            "- Next, GARDEN goes on with 2 steps it has not described yet. GARDEN can start them now.",
+            "- Next, you see the clear paths. GARDEN can start it now.",
+            "- Waits for: the paint. Then SHED goes on with 2 steps it has not described yet. No date yet.",
+            "- Waits for: the hinge. Then SHED goes on with a step it has not described yet. No date yet."]), shown
+    with and_("the dated step folds only under its own date, and LOBBY's line still names all ten steps"):
+        assert section(shown, "Mon 28 Dec") == [
+            "- Next, SHED goes on with a step it has not described yet. SHED can start it now."], shown
+        assert heads(shown).index("Mon 28 Dec") < heads(shown).index(NO_DATE), shown
+        line = lobby_line(shown)
+        assert all(f"{chat}: {name}" in line for chat, name in (
+            ("SHED", "tidy shelf"), ("SHED", "sort pots"), ("SHED", "wash trays"), ("SHED", "stack bags"),
+            ("GARDEN", "rake leaves"), ("GARDEN", "turn heap"), ("SHED", "paint door"), ("SHED", "oil hinge"),
+            ("SHED", "fix latch"), ("SHED", "label pots"))), line
+    with when("SHED describes the tidy shelf"):
+        task(home, shed, "add", "tidy shelf", "--sees", "the tidy shelf")
+        shown = the_map(home)
+    with then("SHED's counted line counts 3, and the tidy shelf has its own line"):
+        assert "- Next, SHED goes on with 3 steps it has not described yet. SHED can start them now." in \
+            section(shown, NO_DATE), shown
+        assert "- Next, you see the tidy shelf. SHED can start it now." in section(shown, NO_DATE), shown
+
+
+def test_put_aside_steps_fold_on_the_map_and_show_in_full_on_show_all_steps(home, chats):
+    put_aside_many = '- 4 steps are put aside for now. Say "show all steps" to see them.'
+    put_aside_one = '- 1 step is put aside for now. Say "show all steps" to see it.'
+    with given("SHED and GARDEN put steps aside, one of them dated, and GARDEN has one step to do"):
+        lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
+        task(home, shed, "later", "paint gate")
+        task(home, shed, "later", "clean gutter")
+        task(home, shed, "later", "oil hinge", "--sees", "the quiet hinge")
+        task(home, garden, "later", "sharpen hoe")
+        task(home, garden, "later", "fix fence", "--sees", "the fixed fence", "--due", "2026-12-28")
+        task(home, garden, "add", "weed paths", "--sees", "the clear paths")
+    with when("sam says show the map"):
+        shown = the_map(home)
+    with then("No date yet counts the undated put-aside steps in one line, and the dated one shows under its date"):
+        assert section(shown, NO_DATE) == ["- Next, you see the clear paths. GARDEN can start it now.",
+                                           put_aside_many], shown
+        assert section(shown, "Mon 28 Dec") == ["- Later, you see the fixed fence. GARDEN put it aside for now."]
+        line = lobby_line(shown)
+        assert all(name in line for name in ("SHED: paint gate", "SHED: clean gutter", "GARDEN: sharpen hoe")), line
+    with when("sam says show all steps"):
+        shown = all_steps(home)
+    with then("each put-aside step shows in the order of groups_of, with no count line"):
+        assert section(shown, NO_DATE) == [
+            "- Later, GARDEN goes on with a step it has not described yet. GARDEN put it aside for now.",
+            "- Next, you see the clear paths. GARDEN can start it now.",
+            "- Later, SHED goes on with 2 steps it has not described yet. SHED put them aside for now.",
+            "- Later, you see the quiet hinge. SHED put it aside for now."], shown
+    with when("SHED ends its three put-aside steps, and sam says show the map"):
+        for name in ("paint gate", "clean gutter", "oil hinge"):
+            task(home, shed, "done", name)
+        shown = the_map(home)
+    with then("the count line counts one step, and LOBBY's own line, last, still names it"):
+        assert section(shown, NO_DATE)[-1] == put_aside_one, shown
+        assert "GARDEN: sharpen hoe" in shown.splitlines()[-1] and FOR_LOBBY in shown.splitlines()[-1], shown
+    with when("GARDEN ends the weed paths, so only a put-aside step is left undated"):
+        task(home, garden, "done", "weed paths")
+        shown = the_map(home)
+    with then("No date yet still shows, with only the count line"):
+        assert NO_DATE in heads(shown), shown
+        assert section(shown, NO_DATE) == [put_aside_one], shown
+
+
+def test_a_new_row_with_no_sees_gets_a_hint_with_a_command_that_keeps_its_state(home, chats):
+    with given("SHED"):
+        lobby, shed = start(home, chats, "SHED")
+    with when("SHED adds a row with no --sees"):
+        code, said = reply(home, shed, "add", "seed tray")
+    with then("the row is added, and the reply gives the exact command to describe it"):
+        assert code == 0 and row(home, "SHED", "seed tray")["state"] == "queued", said
+        assert SEES_HINT_START.format(name="seed tray") in said, said
+        assert f"board task add 'seed tray' {SEES_HINT_END}" in said, said
+    with when("SHED describes it, adds another row with a --sees, and adds the described row again with none"):
+        replies = [reply(home, shed, "add", "seed tray", "--sees", "the new seed tray")[1],
+                   reply(home, shed, "add", "seed bag", "--sees", "the seed bag")[1],
+                   reply(home, shed, "add", "seed tray")[1]]
+    with then("no reply holds the hint"):
+        assert not any(NO_SEES in said for said in replies), replies
+    with when("LOBBY asks a question for SHED with no --sees, then runs the printed command with one"):
+        code, said = reply(home, lobby, "ask", "tray size", "--chat", "SHED", "--question", "Which tray size?",
+                           "--option", "big trays", "it goes on")
+        task(home, lobby, *printed_command(said), "--sees", "the right tray size")
+    with then("the command names SHED, and the question still waits and has the text"):
+        assert code == 0 and "board task add 'tray size' --chat SHED --sees" in said, said
+        assert row(home, "SHED", "tray size")["state"] == "needs_you"
+        assert row(home, "SHED", "tray size")["sees"] == "the right tray size"
+    with when("SHED puts a row aside with no --sees, then runs the printed command with one"):
+        code, said = reply(home, shed, "later", "paint gate")
+        task(home, shed, *printed_command(said), "--sees", "the painted gate")
+    with then("the command uses later, and the row is still put aside"):
+        assert "board task later 'paint gate' --sees" in said and "board task add 'paint gate'" not in said, said
+        assert row(home, "SHED", "paint gate")["state"] == "later"
+        assert row(home, "SHED", "paint gate")["sees"] == "the painted gate"
+    with when("SHED starts a described row, then a waiting row with no --sees, then runs the printed command"):
+        task(home, shed, "now", "dig bed", "--sees", "the dug bed")
+        code, said = reply(home, shed, "now", "water plan", "--waits-for", "the hose")
+        task(home, shed, *printed_command(said), "--sees", "the new water plan")
+    with then("the command uses add, not now, so the working row and the waiting row keep their states"):
+        assert "board task add 'water plan' --sees" in said and "board task now 'water plan'" not in said, said
+        assert row(home, "SHED", "dig bed")["state"] == "working"
+        water = row(home, "SHED", "water plan")
+        assert water["state"] == "queued" and water["sees"] == "the new water plan", water
+        assert water["after"]["outside"]["text"] == "the hose", water
+    with when("SHED ends a row it never had"):
+        code, said = reply(home, shed, "done", "no such row")
+    with then("the reply holds no hint"):
+        assert NO_SEES not in said, said
+    with when("LOBBY adds its own bookkeeping row with no --sees"):
+        code, said = reply(home, lobby, "add", "live check")
+    with then("the row is added, and the coordinator gets no hint for its own row"):
+        assert code == 0 and row(home, "LOBBY", "live check")["state"] == "queued", said
+        assert NO_SEES not in said, said
+
+
+def test_today_and_tomorrow_follow_the_users_own_calendar(home, chats):
+    with given("the steps run in Los Angeles at 23:30 on Wed 23 Dec, which is 07:30 UTC on Thu 24 Dec"):
+        lobby, garden = start(home, chats, "GARDEN", moment=DEC_23 + 22 * HOUR + HOUR // 2)
+        home.env["TZ"] = "America/Los_Angeles"
+        task(home, garden, "add", "water plan", "--sees", "the new water plan", "--due", "2026-12-23")
+        task(home, garden, "add", "seed tray", "--sees", "the new seed tray", "--due", "2026-12-24")
+    with when("sam says show the map"):
+        shown = the_map(home)
+    with then("the heads follow the local day"):
+        assert [head for head in heads(shown) if head not in HEADS] == ["Today, Wed 23 Dec", "Tomorrow, Thu 24 Dec"]
+        assert "which has passed" not in shown, shown
+    with when("the clock moves one hour, to 00:30 on Thu 24 Dec there"):
+        at(home, DEC_23 + 23 * HOUR + HOUR // 2)
+        shown = the_map(home)
+    with then("Wed 23 Dec has passed and Thu 24 Dec is today"):
+        assert [head for head in heads(shown) if head not in HEADS] == [
+            "Wed 23 Dec, which has passed", "Today, Thu 24 Dec"], shown
+    with when("the steps run in Auckland at 00:30 on Thu 31 Dec, which is 11:30 UTC on Wed 30 Dec"):
+        home.env["TZ"] = "Pacific/Auckland"
+        at(home, DEC_23 + 7 * DAY + 2 * HOUR + HOUR // 2)
+        task(home, garden, "add", "water plan", "--due", "2026-12-31")
+        task(home, garden, "add", "lime plan", "--sees", "the lime amounts", "--due", "2027-01-01")
+        shown = the_map(home)
+    with then("the next day reads Tomorrow, with the new year"):
+        assert [head for head in heads(shown) if head not in HEADS] == [
+            "Thu 24 Dec, which has passed", "Today, Thu 31 Dec", "Tomorrow, Fri 1 Jan 2027"], shown
