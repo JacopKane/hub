@@ -23,11 +23,13 @@ VALUES = {"name": "WEB", "report": REPORT, "path": "restart/20261206-061500/popu
           "code": 2, "time": "06:32", "ids": "redact, prune", "seconds": 300, "id": "redact",
           "why": "exit 1", "groups": "4120, 4188", "verb": "restarted"}
 # Lines that end with a path or a command, so a period never sticks to what the user copies.
-ENDS_WITH_VALUE = ("not_back_tab.md", "popups_saved.md", "gap_tab.md", "gap_not_back.md")
+ENDS_WITH_VALUE = ("not_back_tab.md", "popups_saved.md", "gap_tab.md", "gap_not_back.md", "held_notice.md")
 EXTRAS = {
     "not_back_alert.md": "WEB is NOT BACK. See the restart report.",
     "not_back_tab.md": f"WEB is NOT BACK. See {REPORT}",
     "held_alert.md": "WEB is HELD, not restarted. See the restart report.",
+    "held_notice.md": ("WEB is HELD, not restarted, because exit 1. Tell the user in one line. The report is at "
+                       f"{REPORT}"),
     "hard_interrupt_alert.md": "WEB would not go quiet, so its turn was interrupted to restart it.",
     "popups_saved.md": "Pop-ups and side notes seen before the stops are saved in restart/20261206-061500/popups.txt",
     "leftovers_heading.md": ("Processes that ended chats left running. Judge each one, and stop only what no task "
@@ -51,7 +53,8 @@ GAP = {
 }
 FIELDS = {
     "not_back_alert.md": ["name"], "not_back_tab.md": ["name", "report"], "popups_saved.md": ["path"],
-    "held_alert.md": ["name", "verb"], "hard_interrupt_alert.md": ["name"],
+    "held_alert.md": ["name", "verb"], "held_notice.md": ["name", "verb", "why", "report"],
+    "hard_interrupt_alert.md": ["name"],
     "leftovers_heading.md": [], "leftovers_skipped.md": ["command", "command"],
     "leftovers_failed.md": ["code", "command"], "progress_kept.md": ["path"], "gap_tab.md": ["name", "time"],
     "gap_plan.md": ["name", "ids", "seconds"], "gap_skipped.md": ["ids", "name"], "gap_ok.md": ["id"],
@@ -89,6 +92,9 @@ def test_a_restart_that_loses_the_calling_chat_tells_the_user_and_the_report_lis
     with and_("the alert and the tab both say NOT BACK, and the tab names the report"):
         assert lines["not_back_alert.md"].startswith("{name} is NOT BACK.")
         assert lines["not_back_tab.md"].strip() == "{name} is NOT BACK. See {report}"
+    with and_("the notice a held caller keeps names why, asks for one line to the user, and ends with the report"):
+        assert lines["held_notice.md"].startswith("{name} is HELD, not {verb}, because {why}.")
+        assert lines["held_notice.md"].strip().endswith("Tell the user in one line. The report is at {report}")
     with and_("a skipped leftover list names the exact allow rule it waits for"):
         assert "no allow rule for {command}." in lines["leftovers_skipped.md"]
         assert "holds exactly `Bash({command})`." in lines["leftovers_skipped.md"]

@@ -28,6 +28,25 @@ NOTICES = {
                                'Tell the user once in your next reply, and say that "restart all chats" moves them '
                                "to the new version."),
 }
+# While a coordinator runs, the restart is a step it takes itself, so these name the restart skill and its run
+# option instead of the words the user would say.
+REFUSED = "If the restart is refused, tell the user in one line and do not try it another way."
+COORDINATOR_STEPS = (" Moving {} is a step you take yourself, so do not ask the user. At your next safe point, "
+                     "restart all chats with the restart skill, and pass `--not-ordered` to its run. Each other chat "
+                     "that could lose something is asked for ready or hold first, and is stopped only after its "
+                     "ready. With `--not-ordered` the run never ends a turn of yours, and it stops you only after a "
+                     "finished turn. If it holds you instead, a notice tells you why. Then tell the user in one line "
+                     "which chats moved and which were held. " + REFUSED)
+COORDINATOR = {
+    "release_note_body_coordinator_one.md": ("One running chat still uses an older Claude Code. hub restarts it on "
+                                             "2.1.346 at a safe point."),
+    "release_note_body_coordinator_many.md": ("3 running chats still use an older Claude Code. hub restarts them on "
+                                              "2.1.346 at a safe point."),
+    "release_notice_coordinator_one.md": ("Claude Code 2.1.346 is installed, but one running chat still uses an older "
+                                          "version." + COORDINATOR_STEPS.format("it")),
+    "release_notice_coordinator_many.md": ("Claude Code 2.1.346 is installed, but 3 running chats still use an older "
+                                           "version." + COORDINATOR_STEPS.format("them")),
+}
 DOCTOR = {
     "release_doctor.md": ("Claude Code 2.1.346 is on disk, from the cask install claude-code@latest. The release "
                           "watch last saw 2.1.345."),
@@ -43,7 +62,9 @@ FIELDS = {
     "release_note_body_many.md": ["count", "version"], "release_notice_one.md": ["version"],
     "release_notice_many.md": ["version", "count"], "release_doctor.md": ["version", "shape", "name", "seen"],
     "release_doctor_first.md": ["version", "shape", "name"], "release_doctor_no_key.md": [],
-    "release_doctor_off.md": ["why"],
+    "release_doctor_off.md": ["why"], "release_note_body_coordinator_one.md": ["version"],
+    "release_note_body_coordinator_many.md": ["count", "version"], "release_notice_coordinator_one.md": ["version"],
+    "release_notice_coordinator_many.md": ["version", "count"],
 }
 # The title is a notification heading, so it alone ends without a period.
 NO_PERIOD = ("release_note_title.md",)
@@ -92,6 +113,27 @@ def test_a_new_release_tells_the_user_once_and_counts_one_chat_or_many_in_plain_
     with then("each reads cleanly, and they read as the agreed lines"):
         assert all(reads_cleanly(name, line) for name, line in filled.items())
         assert filled == NOTICES
+
+
+def test_with_a_coordinator_the_release_hands_it_the_restart_and_asks_the_user_for_nothing():
+    with given("the note body and the line for a coordinator, for one older chat and for more"):
+        lines = {name: read(name) for name in COORDINATOR}
+    with then("each is one line that fills in only what the logic knows"):
+        for name, line in lines.items():
+            assert line.endswith("\n") and "\n" not in line[:-1], name
+            assert VALUE.findall(line) == FIELDS[name], name
+    with and_("none hands the user the words that restart the chats"):
+        for name, line in lines.items():
+            assert "restart all chats\"" not in line and "Say " not in line, name
+    with and_("the line names the restart skill, the run option and what to do when the restart is refused"):
+        for name in ("release_notice_coordinator_one.md", "release_notice_coordinator_many.md"):
+            assert "the restart skill" in lines[name] and "`--not-ordered`" in lines[name], name
+            assert lines[name].strip().endswith(REFUSED), name
+    with when("each is filled in"):
+        filled = {name: fill(name) for name in COORDINATOR}
+    with then("each reads cleanly, and they read as the agreed lines"):
+        assert all(reads_cleanly(name, line) for name, line in filled.items())
+        assert filled == COORDINATOR
 
 
 def test_the_doctor_says_which_install_the_watch_reads_or_why_it_stays_off():
