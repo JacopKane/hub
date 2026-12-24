@@ -322,6 +322,8 @@ CHANGED = "it was to stop without a question, but "  # held at once, as it was n
 REFUSED_CALL = "a tool call that auto mode refused waits for the user"
 COORDINATOR = "it is a coordinator chat, where the user may be at work"
 HOLD_COUNTS = 12 * 3600  # a chat that answered hold this recently is asked again, never stopped without a question
+TIME_OF_DAY = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")  # what a chat writes after hold --until, such as 18:00
+JOB_KINDS = ("job", "agent")  # the task list's shells, monitors and agents
 SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN, "exit-dialog": DIALOG_SCREEN,
                   "draft": "it has an unsent feedback draft", "jobs": "background work runs on its screen"}
 OUTSIDE_TOOL = re.compile(rb'"name":\s*"mcp__')  # a tool call's name in a chat's log, as Claude Code writes it
@@ -466,7 +468,26 @@ def answers(kind="restart"):
     """{session: answer} of the answers given in this round for this kind of run. An older one belongs to a
     round that never ran."""
     return {session: data for session, data in restart_answers.stored().items()
-            if fresh(data.get("time")) and counts_for(data, kind)}
+            if still_counts(data) and counts_for(data, kind)}
+
+
+def still_counts(data):
+    """A hold with --until counts until its time. Every other answer counts for ANSWER_SECONDS."""
+    until = restart_answers.number(data.get("until"))
+    if data.get("answer") == "hold" and until is not None:
+        return time.time() < until
+    return fresh(data.get("time"))
+
+
+def next_time_of_day(text, now):
+    """The next moment after now, in seconds, at a local time of day such as 18:00, or None when text is not one."""
+    match = TIME_OF_DAY.fullmatch(text.strip())
+    if not match:
+        return None
+    day = time.localtime(now)
+    moment = (day.tm_year, day.tm_mon, day.tm_mday, int(match[1]), int(match[2]), 0, 0, 0, -1)
+    today = time.mktime(moment)
+    return int(today if today > now else time.mktime(moment[:2] + (moment[2] + 1,) + moment[3:]))
 
 
 def fresh(answered_at):
@@ -1035,14 +1056,27 @@ def relay_waits(session):
 def open_task_sessions():
     """The sessions with an open task, none while the task list is off. A task file that can not be read raises
     OSError or ValueError, as it may hide an open task."""
+    return idle_chats.busy_sessions(listed_tasks())
+
+
+def running_jobs(session):
+    """The ids of the shells, monitors and agents the chat runs now, from the task list. None while it is off."""
+    return sorted(task["id"] for task in listed_tasks()
+                  if task.get("kind") in JOB_KINDS and task.get("state") == "running" and isinstance(task.get("id"), str)
+                  and isinstance(task.get("owner"), dict) and task["owner"].get("session") == session)
+
+
+def listed_tasks():
+    """Every task on the task list, none while it is off. A task file that can not be read raises OSError or
+    ValueError."""
     flags = resolve.current()["tools"]["claude_code"]["flags"]
     if not (flags.get("task_list") or {}).get("runs"):
-        return set()
+        return []
     folder = tasks.Store(files.state_path("task_list")).tasks_dir
     try:
         names = sorted(os.listdir(folder))
     except FileNotFoundError:
-        return set()
+        return []
     found = []
     for name in (name for name in names if name.endswith(".json")):
         try:
@@ -1053,7 +1087,7 @@ def open_task_sessions():
         if not isinstance(task, dict):
             raise ValueError(f"the task file {name} holds no task")
         found.append(task)
-    return idle_chats.busy_sessions(found)
+    return found
 
 
 def has_timer(session):
@@ -1114,8 +1148,11 @@ def why_ask(entry, since=None, look=True):
         return "it runs an older hub, which does not mark a refused ready"
     if isinstance(data.get("ready_refused"), dict) and data["ready_refused"]:
         return "a ready of it was refused"
-    held_at = restart_answers.number(data.get("held_at"))
-    if held_at is not None and time.time() - held_at < HOLD_COUNTS:
+    held_at, held_until = (restart_answers.number(data.get(field)) for field in ("held_at", "held_until"))
+    if held_until is not None:  # a hold with --until counts until its time, not for 12 hours
+        if time.time() < held_until:
+            return f"it answered hold until {time.strftime('%H:%M', time.localtime(held_until))}"
+    elif held_at is not None and time.time() - held_at < HOLD_COUNTS:
         return "it answered hold in the last 12 hours"
     if since is not None:
         if (restart_answers.number(data.get("user_prompted")) or 0) > since:
@@ -1229,6 +1266,7 @@ def plan(options, values, rows):
         refused = not entry["caller"] and restart_answers.refused_at(data, run_kind, answered) is not None
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
+        entry["answered_jobs"] = answered.get("jobs") if answered else None
         entry["planned_at"] = planned_at
         asking = ask_first and not entry["caller"] and not answered
         # Why the chat is asked: "" when it is not looked for, as idle_without_answer does not let the chat go without
@@ -1843,6 +1881,16 @@ class Run:
         if prompted and prompted > row["answered_at"]:
             row["jobs_may_stop"] = False
             log(f"{row['name']}: it got a new prompt after its ready, so a job that runs now may not stop")
+            return
+        if not isinstance(row.get("answered_jobs"), list):
+            return  # a ready from an older hub, or one given while the task list could not be read, names no jobs
+        try:
+            newer = [job for job in running_jobs(row["session"]) if job not in row["answered_jobs"]]
+        except Exception:  # noqa: BLE001 - a task list that can not be read names no newer job
+            return
+        if newer:
+            row["jobs_may_stop"] = False
+            log(f"{row['name']}: it started {', '.join(newer)} after its ready, so a job that runs now may not stop")
 
     def user_came_back(self, row):
         """Whether the user typed in a chat after its ready, or after the plan when it gave none. A shutdown would
@@ -3554,13 +3602,27 @@ def answer(options):
     if path is None:
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
         return 1
+    now = time.time()
+    wanted = getattr(options, "until", None)  # only hold takes --until
+    until = None if wanted is None else next_time_of_day(wanted, now)
+    if wanted is not None and until is None:
+        print(f"hub reads --until as a time of day, such as 18:00, and {wanted} is not one. Nothing was stored.",
+              file=sys.stderr)
+        return 1
+    try:
+        jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
+    except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
+        jobs = None
     if options.verb == "ready":
-        data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "time": time.time()}
+        data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "jobs": jobs,
+                "time": now}
     else:
-        data = {"answer": "hold", "why": " ".join(options.why).strip(), "time": time.time()}
+        data = {"answer": "hold", "why": " ".join(options.why).strip(), "jobs": jobs, "time": now} | \
+            ({"until": until} if until is not None else {})
     files.write_json(path, data)
     if options.verb == "hold":
-        sessions.update(session, held_at=data["time"])  # the next rounds ask it too, for HOLD_COUNTS seconds
+        # The next rounds ask it too, until its --until time, or for HOLD_COUNTS seconds without one
+        sessions.update(session, held_at=data["time"], held_until=until)
     refusals = (sessions.record(session) or {}).get("ready_refused")
     if options.verb == "ready" and isinstance(refusals, dict) and options.kind in refusals:
         # This ready went through, so the refusal before it no longer stands, also once a run used the ready up.
@@ -3602,6 +3664,7 @@ def parser():
     ready.add_argument("--session")
     hold = verbs.add_parser("hold")
     hold.add_argument("why", nargs="+")
+    hold.add_argument("--until")
     hold.add_argument("--session")
     reload = verbs.add_parser("reload")
     reload.add_argument("--only")

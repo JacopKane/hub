@@ -2005,6 +2005,87 @@ def test_a_job_started_for_a_new_prompt_is_not_covered_by_an_earlier_ready(world
         assert results["DOCS"] == "back"
 
 
+def test_a_ready_is_taken_back_for_a_job_the_chat_started_after_it_even_with_no_new_prompt(world):
+    with given("the task list is on, and WEB and DOCS each have a shell running and answered that it may stop"):
+        world.home.step("on", "task_list")
+        for name in ("WEB", "DOCS"):
+            world.status(name, "1 shell", ".footer")
+            world.start(name, "tmux")
+            open_task(world, name, f"shell-{name.lower()}")
+            world.answer(name, "ready", "--jobs-may-stop")
+    with and_("WEB then starts a second shell in the same turn, so no prompt came after its ready"):
+        open_task(world, "WEB", "shell-web-2")
+        web_pid = world.record("WEB")["pid"]
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("WEB is held because of its shell, since its ready did not cover the new one, and it still runs"):
+        assert results["WEB"].startswith("HELD") and "background work is running" in results["WEB"], results
+        assert world.record("WEB")["pid"] == web_pid and touched(world, "WEB") == []
+    with and_("DOCS, which started nothing after its ready, is restarted"):
+        assert results["DOCS"] == "back", results
+
+
+def clock_in(seconds):
+    """The local time of day that many seconds from now, as a chat writes it after --until, and that minute's start."""
+    moment = time.time() + seconds
+    return time.strftime("%H:%M", time.localtime(moment)), int(moment // 60 * 60)
+
+
+def answer_path(world, name):
+    return os.path.join(world.home.state, "restart", "answers", SESSIONS[name] + ".json")
+
+
+def change_answer(world, name, change):
+    with open(answer_path(world, name)) as handle:
+        data = json.load(handle)
+    with open(answer_path(world, name), "w") as handle:
+        json.dump(change(data), handle)
+
+
+def test_a_hold_until_a_time_counts_until_then_and_each_answer_keeps_the_jobs_the_chat_runs(world):
+    with given("the task list is on, WEB runs a shell and DOCS an agent, each on the task list"):
+        world.home.step("on", "task_list")
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+        open_task(world, "WEB", "shell-web")
+        open_task(world, "DOCS", "agent-docs", kind="agent")
+        until, until_at = clock_in(2 * 3600)
+    with when("WEB answers hold with the time it will be safe, as in --until 18:00"):
+        world.answer("WEB", "hold", "--until", until, "the export still runs")
+    with then("the answer keeps that time and the id of WEB's shell"):
+        with open(answer_path(world, "WEB")) as handle:
+            stored = json.load(handle)
+        assert stored["answer"] == "hold" and stored["why"] == "the export still runs", stored
+        assert stored["until"] == until_at and stored["jobs"] == ["shell-web"], stored
+    with and_("a ready keeps the ids of the chat's jobs too"):
+        world.answer("DOCS", "ready", "--jobs-may-stop")
+        with open(answer_path(world, "DOCS")) as handle:
+            assert json.load(handle)["jobs"] == ["agent-docs"]
+    with when("a chat writes something after --until that is no time of day"):
+        code, out, err = world.restart_as("DOCS", "hold", "--until", "soon", "the tests still run")
+    with then("nothing is stored, and the chat is told why"):
+        assert code != 0 and "soon" in err, (out, err)
+        with open(answer_path(world, "DOCS")) as handle:
+            assert json.load(handle)["answer"] == "ready"
+    with when("WEB's hold is 20 minutes old, past the 15 minutes an answer counts"):
+        age_answer(world, "WEB", 20 * 60)
+        plan = read_plan(world)
+    with then("the hold still keeps WEB, since its time has not come"):
+        assert plan["WEB"]["action"] == "leave", plan["WEB"]
+        assert plan["WEB"]["why"] == "it answered hold: the export still runs", plan["WEB"]
+    with when("the time of the stored hold passes"):
+        change_answer(world, "WEB", lambda data: dict(data, until=time.time() - 60))
+        plan = read_plan(world)
+    with then("the answer no longer keeps WEB, but it is still asked, with the time its hold named"):
+        assert plan["WEB"]["why"] == NOT_ANSWERED + f"it answered hold until {until}", plan["WEB"]
+    with when("that time passes for WEB's record too"):
+        change_record(world, "WEB", lambda data: data.update(held_until=time.time() - 60))
+        plan = read_plan(world)
+    with then("the hold is over, though WEB answered it well within 12 hours, and only its shell is a reason left"):
+        assert plan["WEB"]["why"] == NOT_ANSWERED + "it has an open task", plan["WEB"]
+        assert world.home.errors() == ""
+
+
 def test_a_shutdown_leaves_a_chat_open_when_the_user_types_in_it_before_the_stop(world):
     held = "HELD, not stopped: the user typed in it again, so it is still in use"
 
@@ -3060,13 +3141,13 @@ def test_the_doctor_names_an_idle_chat_with_nothing_to_lose_that_a_restart_would
         assert world.home.errors() == ""
 
 
-def open_task(world, name):
-    """A running task of the chat on hub's task list, kept as the task list keeps one."""
+def open_task(world, name, task_id="task1", kind="job"):
+    """A running task of the chat on hub's task list, kept as the task list keeps one: a job is a shell or a monitor."""
     folder = os.path.join(world.home.state, "task_list", "tasks")
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, "task1.json")
+    path = os.path.join(folder, task_id + ".json")
     with open(path, "w") as handle:
-        json.dump({"id": "task1", "state": "running", "owner": {"session": SESSIONS[name]}}, handle)
+        json.dump({"id": task_id, "kind": kind, "state": "running", "owner": {"session": SESSIONS[name]}}, handle)
     return path
 
 
