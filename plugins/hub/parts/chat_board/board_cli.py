@@ -110,6 +110,10 @@ NAME_TAKEN = ('hub did not reopen "{name}" as waiting on the user, because the u
 UNKNOWN_CHAT = "an unknown chat"  # who recorded an answer from a step that runs in no chat
 BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing changed.'
 BAD_UNTIL = '--until takes a later local date or time such as "2026-01-02" or "2026-01-02 10:15", so nothing changed.'
+BAD_DUE = '--due takes a date such as "2026-12-28", or none, so the row has no new date.'
+SEES_HINT = ('"{name}" has no --sees yet, so the map can not say what the user gets from it. Give it one now: '
+             "{command} --sees '<what the user gets, a noun phrase such as the new seed tray>'. "
+             "Add --due YYYY-MM-DD too when the user can expect it on a known day.")
 AFTER_VERBS = ("add", "later", "ask")
 OUTSIDE_VERBS = AFTER_VERBS + ("now",)  # the verbs --waits-for works with
 NO_AFTER = ("--after and --waits-for take a value. --after works with add, later and ask, and --waits-for with those "

@@ -316,7 +316,7 @@ def test_the_coordinator_hears_what_changed_in_short_lines_and_never_its_own_cha
     with then("the user's turn comes first, three lines show, and the rest is one count with the way to see all"):
         assert news_of(many) == ["▶ YOU: seed budget, your turn", "○ GARDEN: seed tray can start",
                                  "○ GARDEN: sensor test can start", "+ 3 more changes.",
-                                 'Say "show the map" for all steps.'], many
+                                 'Say "show the map" for what is next.'], many
     with when("LOBBY runs one command that adds a step and then fails on its second board call"):
         compound = ("python3 hub_switch.py board task add 'compost sift' --chat GARDEN --after 'GARDEN: seed tray'"
                     " && python3 hub_switch.py board task wobble")
@@ -386,7 +386,7 @@ def test_back_after_being_away_the_user_gets_one_count_line_and_a_message_never_
         back = typed(chats, "I'm back")
     with then("one count line stands in place of the news, with the plural first and the way to see all"):
         assert count_of(back) == ('While you were away, 2 steps ended, 1 started and 1 got free. '
-                                  'Say "show the map" for all steps.'), back
+                                  'Say "show the map" for what is next.'), back
         assert NEWS not in back
     with and_("the next prompt carries neither"):
         again = typed(chats, "and now?")
@@ -397,7 +397,7 @@ def test_back_after_being_away_the_user_gets_one_count_line_and_a_message_never_
         once = typed(chats, "hello again")
     with then("the count line uses the singular"):
         assert count_of(once) == ('While you were away, 1 step ended and 1 got free. '
-                                  'Say "show the map" for all steps.'), once
+                                  'Say "show the map" for what is next.'), once
     with when("the user is away once more, and nothing moves"):
         at(home, T + 7 * HOUR)
         still = typed(chats, "anything?")
@@ -619,7 +619,7 @@ def test_back_after_being_away_with_only_new_waits_the_count_line_names_them(hom
         back = typed(chats, "I'm back")
     with then("one count line names the new wait"):
         assert count_of(back) == ('While you were away, 1 step got a new wait. '
-                                  'Say "show the map" for all steps.'), back
+                                  'Say "show the map" for what is next.'), back
         assert NEWS not in back
     with and_("the next prompt carries neither line, and hub logs no error"):
         again = typed(chats, "and now?")
