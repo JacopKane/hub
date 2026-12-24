@@ -444,9 +444,27 @@ def why_child_kept(record, root, child, claude_dir, stopped):
     return why_open_elsewhere({}, child, claude_dir, None)
 
 
-def remove_and_look_again(record, session):
-    """Remove every per-id path and recorded file, then look at each again. Returns None when all are gone, or why
-    something stays."""
+def job_folder(claude_dir, session, job):
+    """([(root, parts)] of jobs/<job>, why it stays or None) for a stopped background chat that got no `claude rm`.
+    Its state.json holds the chat's prompt. The name must be the one Claude Code builds from the chat's exact id,
+    and the path a folder right in the jobs folder, not a link and with no link above it."""
+    import stat
+
+    if job is None:
+        return [], None
+    if not is_plain_name(job) or job != session[:8]:
+        return [], "its job folder is not named by its id"
+    found, mode = locate(claude_dir, ["jobs", job])
+    if found == "absent":
+        return [], None
+    if found == "linked" or not stat.S_ISDIR(mode):
+        return [], "its job folder is not a plain folder of its own"
+    return [(claude_dir, ["jobs", job])], None
+
+
+def remove_and_look_again(record, session, job=None):
+    """Remove every per-id path and recorded file, and the job folder job_folder allows, then look at each again.
+    Returns None when all are gone, or why something stays."""
     claude_dir = record["claude_dir"]
     targets = per_id_targets(record, session)
     if targets is None:
@@ -454,8 +472,10 @@ def remove_and_look_again(record, session):
     if not all(is_recordable(path, claude_dir) for path in recorded_of(record)):
         return "a recorded path has another shape"
     recorded = [parts_under(path, claude_dir) for path in recorded_of(record)]
-    everything = [*targets, *((claude_dir, parts) for parts in recorded)]
-    reasons = [reason for reason in (remove_exact(root, parts) for root, parts in everything) if reason]
+    job_target, job_reason = job_folder(claude_dir, session, job)
+    everything = [*targets, *((claude_dir, parts) for parts in recorded), *job_target]
+    reasons = [reason for reason in (*(remove_exact(root, parts) for root, parts in everything), job_reason)
+               if reason]
     for parts in recorded:
         if parts[0] == "projects":
             remove_empty_output_folders(claude_dir, parts)
@@ -479,11 +499,12 @@ def mark_deleted(session, record):
     return None
 
 
-def delete(session, claude_dir, process, child=None, stopped=False):
+def delete(session, claude_dir, process, child=None, stopped=False, job=None):
     """Delete what a private chat left under its id, and mark its running record deleted. This is the only
     function that deletes. claude_dir is the realpath of the Claude folder the caller holds, and process the
     (pid, start) of the chat it holds. With child, the id of a background chat the root's launcher ended, only that
-    chat's own paths go, under the root's stored roots, and stopped says whether its stop worked. Every check that
+    chat's own paths go, under the root's stored roots, and stopped says whether its stop worked. job is the short id
+    of such a chat that was stopped but got no `claude rm`, so its job folder goes here too. Every check that
     fails deletes nothing more, keeps the record and writes one doctor line with the id and the reason, never the
     chat's text. Returns whether everything is gone."""
     from . import sessions
@@ -492,7 +513,7 @@ def delete(session, claude_dir, process, child=None, stopped=False):
         record = read(session)
         if child is not None:
             reason = why_child_kept(record, session, child, claude_dir, stopped) or remove_and_look_again(
-                {"claude_dir": record["claude_dir"], "temp_dir": record.get("temp_dir")}, child)
+                {"claude_dir": record["claude_dir"], "temp_dir": record.get("temp_dir")}, child, job)
         else:
             reason = why_kept(record, session, claude_dir, process) or remove_and_look_again(record, session)
             if reason is None and record.get("state") == RUNNING:
@@ -654,7 +675,10 @@ MOVED_KEPT = ("hub kept the worktree {worktree} as it is, because it is no longe
               "place, so hub could not check it for work. The files in that folder are your own code and stay.")
 MOVED = "its worktree is no longer on its branch in that place"
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
+ENDED_KEPT = ("hub ended the background chat {short} and deleted its files, and kept the worktree it used, because "
+              "{reason}. The files in that worktree are your own code and stay.")
 NOT_STOPPED = "it could not be stopped"
+RM_FAILED = "claude rm failed"
 
 
 def git(folder, *words):
@@ -868,8 +892,8 @@ def end_cascade(record):
     held = {child.get("worktree") for child, done in zip(children, stopped) if not done}
     reasons = [why_not_removed(child, done, held, record.get("claude_dir")) for child, done in zip(children, stopped)]
     reasons = [reason if reason is not None or not is_background(child) or run_claude("rm", child.get("short"))
-               else "claude rm failed" for child, reason in zip(children, reasons)]
-    skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == "claude rm failed"}
+               else RM_FAILED for child, reason in zip(children, reasons)]
+    skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == RM_FAILED}
     entries = [*children, record]
     worktrees = [path for path in dict.fromkeys(entry.get("worktree") for entry in entries)
                  if isinstance(path, str) and path not in skipped]
@@ -893,8 +917,10 @@ def drop_cascade_keys(session, files_gone, kept_children):
 def end_of_launch(session, claude_dir, process):
     """What the launcher does once its claude exited: a record that never armed is dropped and nothing deleted. For
     a running or deleted one, every background chat it lists is stopped and removed and the worktrees end
-    (end_cascade). Then each of them and the chat itself go through the checked delete. A background chat hub kept
-    stays listed on the record, with one line for sam. Returns the state the record had and the lines for sam."""
+    (end_cascade). Then each of them and the chat itself go through the checked delete. A chat that was stopped but
+    got no `claude rm` for its worktree loses its job folder there too, and sam gets a line that the worktree stays.
+    A background chat hub kept stays listed on the record, with one line for sam. Returns the state the record had
+    and the lines for sam."""
     record = read(session)
     state = record.get("state") if isinstance(record, dict) and record.get("id") == session else None
     lines = []
@@ -904,13 +930,23 @@ def end_of_launch(session, claude_dir, process):
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
         ended, lines = end_cascade(record)
-        reasons = [reason if delete(session, claude_dir, None, child=child.get("id"), stopped=reason != NOT_STOPPED)
-                   else reason or "hub could not delete all of its files" for child, reason in ended]
-        kept = [(child, reason) for (child, _), reason in zip(ended, reasons) if reason]
+        gone = [delete(session, claude_dir, None, child=child.get("id"), stopped=reason != NOT_STOPPED,
+                       job=child.get("short") if kept_its_worktree(child, reason) else None) for child, reason in ended]
+        kept = [(child, reason or "hub could not delete all of its files") for (child, reason), done in zip(ended, gone)
+                if not done or reason in (NOT_STOPPED, RM_FAILED)]
         drop_cascade_keys(session, delete(session, claude_dir, process), [child for child, _ in kept])
-        lines = [*lines, *(CHILD_KEPT.format(short=child.get("short"), reason=reason) for child, reason in kept
-                           if is_background(child))]  # the delete's doctor line names the others
+        lines = [*lines,
+                 *(ENDED_KEPT.format(short=child.get("short"), reason=reason) for (child, reason), done
+                   in zip(ended, gone) if done and kept_its_worktree(child, reason)),
+                 *(CHILD_KEPT.format(short=child.get("short"), reason=reason) for child, reason in kept
+                   if is_background(child))]  # the delete's doctor line names the others
     return state, lines
+
+
+def kept_its_worktree(child, reason):
+    """Whether a background chat was stopped but got no `claude rm` because of the worktree it used. Its job folder
+    then goes with its own files, and the worktree stays."""
+    return is_background(child) and reason not in (None, NOT_STOPPED, RM_FAILED)
 
 
 def is_cleared_chat(session, environment):
