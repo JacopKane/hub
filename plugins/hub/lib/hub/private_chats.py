@@ -256,8 +256,9 @@ def start_kind(start):
 
 
 def surely_gone(pid, start):
-    """Whether the process is surely gone: no process has the pid, or one with the pid started at another time,
-    read in the same format as start. A process hub cannot see, or a start it cannot read, counts as running."""
+    """Whether the process is surely gone: no process has the pid, the one with the pid is a zombie, or it started
+    at another time, read in the same format as start. A zombie has exited and cannot write, and its pid is not
+    used again until it is reaped. A process hub cannot see, or a start it cannot read, counts as running."""
     from . import sessions
 
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -268,6 +269,8 @@ def surely_gone(pid, start):
         return True
     except (OSError, OverflowError):
         return False
+    if sessions.is_zombie(pid):
+        return True
     now = (sessions.process_info(pid) or {}).get("start")
     return isinstance(now, str) and isinstance(start, str) and bool(now) and bool(start) \
         and start_kind(now) == start_kind(start) and now != start
@@ -1125,9 +1128,13 @@ def never_armed_lines():
 def leaves_end_to_launcher(record, reason):
     """Whether a chat's SessionEnd leaves its delete to its launcher, which still runs: the chat has background
     chats or a worktree, and the launcher ends those first (end_cascade). A /clear deletes at once, since the
-    launcher's end still sees the deleted record's children."""
+    launcher's end still sees the deleted record's children. A launcher that is a zombie has exited, so the chat's own
+    end takes over, as for a launcher that is gone."""
+    from . import sessions
+
     return reason != "clear" and is_running(record, record.get("id")) \
-        and bool(children_of(record) or record.get("worktree")) and launcher_runs(record)
+        and bool(children_of(record) or record.get("worktree")) and launcher_runs(record) \
+        and not sessions.is_zombie(record.get("launcher_pid"))
 
 
 def delete_at_session_end(session, reason=None):
@@ -1197,16 +1204,14 @@ def recorded_process(session):
 
 def why_wait_cannot_end(pid):
     """Why hub cannot see the process go, however long it waits, or None: it belongs to another user, so hub cannot
-    look at it, or it is a zombie, which stays until its parent reaps it."""
-    from . import sessions
-
+    look at it."""
     try:
         os.kill(pid, 0)
     except PermissionError:
         return "it belongs to another user"
     except (OSError, OverflowError):
-        return None
-    return "it is a zombie that nothing reaps" if sessions._ps("stat", pid).startswith("Z") else None
+        pass
+    return None
 
 
 def end_after_exit(session, claude_dir, pid, start):

@@ -12,8 +12,10 @@ in tests/fakes/os_tools.py, whose sessions are panes of a second private
 tmux server, because driving the real app is unsafe. No real chat, terminal
 or tmux session is touched.
 """
+import builtins
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import re
@@ -911,6 +913,128 @@ def has_ended(pid):
         return stat[stat.rindex(")") + 2:].split()[0] == "Z"
     return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
                           text=True).stdout.strip().startswith("Z")
+
+
+# how hub reads a process that has exited but is not reaped yet
+
+FAKE_PS = '#!/bin/sh\necho "$* LC_ALL=$LC_ALL TZ=$TZ" >> "$HUB_FAKE_PS_CALLS"\nprintf "%s\\n" "$HUB_FAKE_PS_STAT"\n' \
+          'exit "$HUB_FAKE_PS_EXIT"\n'
+
+
+def proc_stat(pid, state, threads):
+    """A /proc/<pid>/stat line as Linux writes it, for a process whose name holds a space and a bracket."""
+    fields = ["0"] * 50
+    fields[0], fields[17] = state, str(threads)
+    return f"{pid} (garden) sensor) " + " ".join(fields) + "\n"
+
+
+def fake_proc(patch, stats):
+    """A /proc that is a folder, where /proc/<pid>/stat reads as stats gives it, and a pid it does not hold cannot be
+    read."""
+    real_isdir, real_open = os.path.isdir, builtins.open
+
+    def opened(path, *args, **options):
+        found = re.fullmatch(r"/proc/(\d+)/stat", str(path))
+        if not found:
+            return real_open(path, *args, **options)
+        if int(found.group(1)) not in stats:
+            raise FileNotFoundError(path)
+        return io.StringIO(stats[int(found.group(1))])
+
+    patch.setattr(os.path, "isdir", lambda path: path == "/proc/self" or real_isdir(path))
+    patch.setattr(builtins, "open", opened)
+
+
+def no_proc(patch):
+    """No /proc, as on macOS."""
+    real_isdir = os.path.isdir
+    patch.setattr(os.path, "isdir", lambda path: not str(path).startswith("/proc") and real_isdir(path))
+
+
+def fake_ps(patch, folder, stat, code):
+    """A ps first on PATH that prints stat and exits with code, and notes its arguments and settings in
+    <folder>/calls."""
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "ps"), "w") as handle:
+        handle.write(FAKE_PS)
+    os.chmod(os.path.join(folder, "ps"), 0o755)
+    patch.setenv("PATH", folder + os.pathsep + os.environ["PATH"])
+    patch.setenv("HUB_FAKE_PS_CALLS", os.path.join(folder, "calls"))
+    patch.setenv("HUB_FAKE_PS_STAT", stat)
+    patch.setenv("HUB_FAKE_PS_EXIT", str(code))
+
+
+def ps_calls(folder):
+    path = os.path.join(folder, "calls")
+    if not os.path.exists(path):
+        return []
+    with open(path) as handle:
+        return handle.read().splitlines()
+
+
+def test_hub_counts_a_process_as_a_zombie_only_when_a_read_that_works_shows_nothing_of_it_left_running(
+        monkeypatch, tmp_path):
+    sessions = load_restart().sessions
+    with given("a /proc with one stat line for each state, and a ps first on PATH that would say Z"):
+        stats = {4201: proc_stat(4201, "Z", 1), 4202: proc_stat(4202, "Z", 3), 4203: proc_stat(4203, "R", 1),
+                 4204: "4204 (garden"}
+        with monkeypatch.context() as patch:
+            fake_proc(patch, stats)
+            fake_ps(patch, str(tmp_path / "proc-bin"), "Z", 0)
+            with then("only state Z with one thread left is a zombie"):
+                assert sessions.is_zombie(4201)
+            with and_("Z with threads that still run, as ps shows Zl, a running process, a cut-off line and a pid "
+                      "whose stat cannot be read are not, and ps is never asked"):
+                assert [sessions.is_zombie(pid) for pid in (4202, 4203, 4204, 4205)] == [False] * 4
+                assert ps_calls(str(tmp_path / "proc-bin")) == []
+    with given("no /proc, as on macOS, and a ps first on PATH"):
+        answers = {}
+        for name, stat, code in (("zombie", "Z", 0), ("stopped", "T", 0), ("sleeping", "Ss", 0),
+                                 ("failed with Z", "Z", 1), ("failed", "", 1)):
+            folder = str(tmp_path / name.replace(" ", "-"))
+            with monkeypatch.context() as patch:
+                no_proc(patch)
+                fake_ps(patch, folder, stat, code)
+                answers[name] = (sessions.is_zombie(4301), ps_calls(folder))
+    with then("a ps that exits 0 with a stat that starts with Z is a zombie, read once in C and UTC"):
+        assert answers["zombie"] == (True, ["-o stat= -p 4301 LC_ALL=C TZ=UTC"]), answers
+    with and_("a stopped or sleeping process is not, and neither is a ps that fails, even when it printed Z"):
+        assert [answers[name][0] for name in ("stopped", "sleeping", "failed with Z", "failed")] == [False] * 4, \
+            answers
+    with and_("a pid that is not a number above 0 is never a zombie"):
+        assert [sessions.is_zombie(pid) for pid in (0, -1, None, "4301", True)] == [False] * 5
+
+
+def test_restart_counts_a_zombie_child_as_ended_and_a_stopped_one_or_one_whose_main_thread_alone_ended_as_running(
+        monkeypatch):
+    restart = load_restart()
+    with given("a child that has exited and that nothing reaps yet, and a child stopped with SIGSTOP"):
+        zombie = subprocess.Popen(["true"])
+        stopped = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        os.kill(stopped.pid, signal.SIGSTOP)
+        wait_for(lambda: process_state(zombie.pid).startswith("Z"), "the child to exit")
+        wait_for(lambda: process_state(stopped.pid).startswith("T"), "the child to stop")
+        with then("hub's zombie check and restart both count the zombie as ended"):
+            assert restart.sessions.is_zombie(zombie.pid)
+            assert not restart.runs(zombie.pid)
+        with and_("restart counts the stopped child as running"):
+            assert not restart.sessions.is_zombie(stopped.pid)
+            assert restart.runs(stopped.pid)
+        with when("/proc shows the stopped child as Z with three threads, as for a process whose main thread alone "
+                  "ended"):
+            with monkeypatch.context() as patch:
+                fake_proc(patch, {stopped.pid: proc_stat(stopped.pid, "Z", 3)})
+                with then("restart still counts it as running"):
+                    assert restart.runs(stopped.pid)
+    finally:
+        os.kill(stopped.pid, signal.SIGKILL)
+        stopped.wait()
+        zombie.wait()
+
+
+def process_state(pid):
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
 
 
 def restart_lines(world):

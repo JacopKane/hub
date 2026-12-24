@@ -1728,16 +1728,7 @@ def held_open(row, listed, kinds, server):
 
 def runs(pid):
     """Whether pid still runs. A zombie has exited, though no parent has reaped it yet."""
-    if not sessions.pid_runs(pid):
-        return False
-    try:
-        with open(f"/proc/{pid}/stat") as handle:
-            stat = handle.read()
-        return stat[stat.rindex(")") + 2:].split()[0] != "Z"
-    except (OSError, ValueError, IndexError):
-        pass
-    code, output = call(["ps", "-o", "stat=", "-p", str(pid)], timeout=5)
-    return not (code == 0 and output.strip().startswith("Z"))
+    return sessions.pid_runs(pid) and not sessions.is_zombie(pid)
 
 
 def holds_files(folder):

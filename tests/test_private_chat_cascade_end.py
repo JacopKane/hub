@@ -986,7 +986,7 @@ def process_start(home, pid):
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_and_an_end_with_no_record_or_for_another_users_process_or_a_zombie_deletes_nothing_with_a_doctor_line(
+def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_an_end_with_no_record_or_for_another_users_process_deletes_nothing_with_a_doctor_line_and_a_zombies_end_deletes_nothing_and_writes_no_line(
         home, launch):
     with given("GARDEN's process lives 8 seconds after its end"):
         home.env["HUB_FAKE_EXIT_DELAY"] = "8"
@@ -1038,12 +1038,15 @@ def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_a
         for session, pid in ends.values():
             run_end_after_exit(home, session, str(pid), process_start(home, pid))
         zombie.wait()
-    with then("each end stops waiting, and the doctor says why hub stopped and deleted nothing"):
-        for (session, pid), reason in zip(ends.values(), ("it belongs to another user",
-                                                         "it is a zombie that nothing reaps")):
-            line = (f"private chat {session} ended, but hub cannot wait for its process {pid} to go, because "
-                    f"{reason}, so hub stopped none of its background chats and deleted none of its files.")
-            assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
+    with then("the end for another user's process stops waiting, and the doctor says why hub stopped and deleted "
+              "nothing"):
+        session, pid = ends["another user's"]
+        line = (f"private chat {session} ended, but hub cannot wait for its process {pid} to go, because it belongs "
+                "to another user, so hub stopped none of its background chats and deleted none of its files.")
+        assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
+    with and_("the zombie's end does not wait, since a zombie has exited, and with no record it writes no line"):
+        session, _ = ends["a zombie"]
+        assert not any(session in text for text in doctor_lines(home)), doctor_lines(home)
     with and_("SHED's background chat got no stop or rm from them, and SHED's record still lists it"):
         assert calls_for(home, shed_child["short"]) == [], stop_and_remove_calls(home)
         assert record_state(home, shed.session) == "running"
@@ -1053,6 +1056,37 @@ def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_a
     with then("the launcher's end stops and removes SHED's background chat and deletes SHED"):
         assert calls_for(home, shed_child["short"]) == [["stop", shed_child["short"]], ["rm", shed_child["short"]]]
         assert record_state(home, shed.session) == "deleted"
+
+
+def test_a_launcher_left_as_a_zombie_does_not_keep_gardens_end_which_stops_and_removes_its_background_chat_then_deletes_it(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in a clean worktree"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree gate 'oil the gate'")
+    with when("GARDEN's launcher is killed with SIGKILL and its parent does not reap it, so it stays a zombie"):
+        launcher = garden.process.pid
+        os.kill(launcher, signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not process_stat(launcher).startswith("Z"):
+            time.sleep(0.1)
+        assert process_stat(launcher).startswith("Z"), process_stat(launcher)
+        assert process_runs(garden.pid)
+    with and_("GARDEN then ends on its own with its SessionEnd, and its process goes"):
+        garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
+        garden.process.stdin.flush()
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and process_runs(garden.pid):
+            time.sleep(0.2)
+        assert not process_runs(garden.pid)
+    with then("GARDEN's own end stopped and removed the background chat while GARDEN's files were still there"):
+        wait_for_the_end(home, garden)
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+    with and_("its clean worktree went, and GARDEN was deleted"):
+        assert_removed(home, "gate")
+        assert_root_deleted(home, garden, planted)
+    with and_("the launcher was a zombie the whole time"):
+        assert process_stat(launcher).startswith("Z"), process_stat(launcher)
 
 
 def doctor_lines(home):
