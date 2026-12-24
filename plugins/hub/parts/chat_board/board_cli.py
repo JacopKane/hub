@@ -432,10 +432,10 @@ def ask(tasks, args, words, at):
     row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
                                 asked=asked_time(args.asked_at, at))
     index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
-    if index is None:  # asked again after an answer: the new row keeps what the user sees and its day from the last
-        earlier = {key: next((task[key] for task in reversed(tasks) if task["text"] == words and task.get(key)), None)
-                   for key in ("sees", "due")}
-        row = dict(row, **{key: value for key, value in earlier.items() if value})
+    if index is None:  # asked again after an answer: the new row keeps what the user sees and its day from the
+        # newest row of its name only, so a --sees or --due cleared with none stays cleared
+        earlier = next((task for task in reversed(tasks) if task["text"] == words), {})
+        row = dict(row, **{key: earlier[key] for key in ("sees", "due") if earlier.get(key)})
         tasks.append(row)
     else:
         kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees", "due") if key in tasks[index]}

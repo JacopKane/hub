@@ -751,6 +751,19 @@ def test_a_date_stays_with_its_row_through_asks_answers_reopens_and_old_ledgers(
             assert any("the seed list" in line for line in section(drawn.stdout, NO_DATE)), drawn.stdout
             rows = [entry for entry in json.loads(listed)["tasks"] if entry["text"] == "seed order"]
             assert rows and all("due" not in entry for entry in rows), rows
+    with when("SHED asks about the bulb order with a date and --sees, sam answers, and SHED asks again with both "
+              "cleared"):
+        ask(home, shed, "bulb order", "order bulbs", "skip bulbs",
+            extra=("--due", "2026-12-26", "--sees", "the bulb order"))
+        typed(chats, "bulb order: order bulbs")
+        ask(home, shed, "bulb order", "order bulbs", "skip bulbs", extra=("--due", "none", "--sees", "none"))
+    with and_("sam answers again, and SHED asks once more with no --due and no --sees"):
+        typed(chats, "bulb order: order bulbs")
+        ask(home, shed, "bulb order", "order bulbs", "skip bulbs")
+    with then("the new question stays with no date and no --sees, as the newest row of its name has neither"):
+        assert row(home, "SHED", "bulb order")["state"] == "needs_you"
+        assert "due" not in row(home, "SHED", "bulb order"), row(home, "SHED", "bulb order")
+        assert "sees" not in row(home, "SHED", "bulb order"), row(home, "SHED", "bulb order")
 
 
 def test_repeated_undescribed_lines_fold_into_one_counted_line(home, chats):
