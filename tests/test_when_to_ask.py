@@ -355,7 +355,8 @@ def test_a_long_day_at_the_desk_lists_light_questions_once_and_names_only_what_s
         assert "waiting_hours" not in str(home.show("--all")) and home.errors() == ""
 
 
-def test_a_coordinator_on_a_replaced_copy_tells_the_user_once_and_again_at_each_return(home, chats):
+def test_a_coordinator_on_a_replaced_copy_restarts_itself_at_its_next_safe_point_once_and_again_at_each_return(
+        home, chats):
     with given("an update replaced the copy that LOBBY runs"):
         coordinator_on(home)
         new, old = home.plugin, put_old_copy(home)
@@ -370,7 +371,11 @@ def test_a_coordinator_on_a_replaced_copy_tells_the_user_once_and_again_at_each_
     with then("the first typed prompt and the return name the old version, and nothing else does"):
         told = [f"This chat still runs hub {OLD_VERSION}" in context for context in contexts]
         assert told == [False, True, False, True, False]
-        assert "restart skill" in contexts[1]
+    with and_("the line has LOBBY restart itself with the restart skill, and offers nothing that waits for a yes"):
+        line = re.search(r"This chat still runs hub [^\n]*", contexts[1]).group(0)
+        assert "restart skill" in line and "`--not-ordered`" in line
+        assert "If the restart is refused, tell the user in one line and do not try it another way." in line
+        assert "offer" not in line, line
     with when("LOBBY runs the new copy, and the user is back after 10 more hours"):
         from_copy(home, new)
         clock_at(home, 20 * HOUR)
