@@ -1464,6 +1464,39 @@ def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_work
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_stopped_background_chat_whose_recorded_short_is_not_its_id_prefix_keeps_the_job_folder_of_that_name_with_a_doctor_line(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in the worktree hedge, which has a new "
+               "file"):
+        garden, planted = start_garden(home, launch)
+        child = background_from_garden(home, garden, "--worktree hedge 'trim the hedge'")
+        write_file(os.path.join(worktree_path(home, "hedge"), "notes.txt"), "prune in spring\n")
+    with and_("GARDEN's record and Claude Code both name that chat by porch123, which is not its id's prefix, and "
+              "jobs/porch123 holds another chat's state"):
+        other_job = os.path.join(claude_folder(home), "jobs", "porch123", "state.json")
+        write_file(other_job, json.dumps({"prompt": "paint the porch"}))
+        record = root_record(home, garden)
+        home.write_json(record_path(home, garden.session), dict(record, children=[
+            dict(entry, short="porch123") if entry.get("id") == child["started"] else entry
+            for entry in record.get("children", [])]))
+        listing = home.env["HUB_FAKE_LISTING"] + ".bg.jsonl"
+        renamed = [dict(entry, short="porch123") if entry.get("short") == child["short"] else entry
+                   for entry in background_log(home)]
+        write_file(listing, "".join(json.dumps(entry) + "\n" for entry in renamed))
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub stopped the chat by that name and ran no claude rm, because hedge holds work"):
+        assert calls_for(home, "porch123") == [["stop", "porch123"]], stop_and_remove_calls(home)
+    with and_("jobs/porch123 is still there with the other chat's state"):
+        assert os.path.exists(other_job), other_job
+    with and_("the doctor names the chat and that its job folder is not named by its id"):
+        with open(os.path.join(home.state, "doctor.log")) as handle:
+            lines = [line.strip().partition(" ")[2] for line in handle if child["started"] in line]
+        assert any(line.endswith("because its job folder is not named by its id.") for line in lines), lines
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_background_chats_large_output_goes_with_gardens_delete_and_its_own_session_end_notes_no_kept_files(
         home, launch):
     with given("GARDEN, started with private-chat, with a background chat"):
