@@ -3,8 +3,9 @@
 Each kind of due work is one row in KINDS. It names the switch that turns it on, a module with found(now) and
 done(record, now), a route, a text, late_hours, again_hours, a title, a result, late_to and keeps_ended. found
 returns the items due now, each a dict with key, chat (a session id, or COORDINATOR), since, values, an optional route
-of its own, an optional name for its alarm (the key when it has none), an optional late_hours of its own and, for a
-kind with keeps_ended, an optional keep_until. done says whether the job an item asked for was done.
+of its own, an optional name for its alarm (the key when it has none), an optional late_hours of its own, an optional
+text_file to fill in place of the kind's text, an optional result for its alarm and, for a kind with keeps_ended, an
+optional keep_until. done says whether the job an item asked for was done.
 
 A kind with late_to COORDINATOR hands an item that is not done late_hours after it went out to the coordinator first,
 as a line with due_late.md, and its alarm comes late_hours after that. The item's own late_hours, when it has one,
@@ -53,7 +54,10 @@ class Kind:
     missing, filled with the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it
     raises an alarm.
     keeps_ended keeps an ended record that found no longer returns until again_hours after it ended and until the
-    item's keep_until, so the kind's found can still read it."""
+    item's keep_until, so the kind's found can still read it.
+    follows makes an open record take its item's route, text, values, result and late_hours at each check. It keeps
+    its first out_at, so one record keeps one alarm while its item moves between routes. A done record of such a kind
+    goes out at once when its item comes back."""
     name: str
     part: str
     functions: str
@@ -65,6 +69,7 @@ class Kind:
     result: str = "parts/coordinator/text/due_no_result.md"
     late_to: str = ""
     keeps_ended: bool = False
+    follows: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,8 +111,9 @@ KINDS = [
          late_to=COORDINATOR, keeps_ended=True),
     Kind("restart", "restart.after_update", "parts/restart/due_restart.py", START,
          "parts/restart/text/restart_by_hand.md", 24, 24, "parts/restart/text/due_restart_title.md",
-         "parts/restart/text/due_restart_result.md"),
+         "parts/restart/text/due_restart_result.md", follows=True),
 ]
+FOLLOWED = ("result", "late_hours", "text_file")  # what an item may have of its own, which a record follows
 
 
 def item_id(kind_name, key):
@@ -167,14 +173,14 @@ def rendered(kind, functions, item, now):
     gets its late line for the coordinator instead. A bad item raises."""
     if not (isinstance(item, dict) and isinstance(item.get("key"), str) and isinstance(item.get("chat"), str)
             and is_time(item.get("since")) and isinstance(item.get("values", {}), dict)
-            and isinstance(item.get("name", ""), str)
+            and all(isinstance(item.get(key, ""), str) for key in ("name", "text_file", "result"))
             and ("late_hours" not in item or (is_time(item["late_hours"]) and item["late_hours"] > 0))
             and item.get("route", kind.route) in ROUTES):
         raise ValueError(f"an item of {kind.name} has the wrong shape")
     if kind.late_to and item.get("closed"):
         late = late_of(kind, functions, item, now)
         return dict(item, text=late["text"], result=late["result"])
-    return dict(item, text=text_at(kind.text, **item.get("values", {})))
+    return dict(item, text=text_at(item.get("text_file", kind.text), **item.get("values", {})))
 
 
 def looked_kind(kind, records, now):
@@ -211,10 +217,10 @@ def look(flags, state, now):
 def new_record(kind, item, now):
     closed = {"late_to": kind.late_to, "result": item.get("result", "")} if kind.late_to and item.get("closed") else {}
     kept = {"keep_until": item["keep_until"]} if "keep_until" in item else {}
-    late = {"late_hours": item["late_hours"]} if "late_hours" in item else {}
+    own = {key: item[key] for key in FOLLOWED if key in item}
     return {"kind": kind.name, "key": item["key"], "name": item.get("name", item["key"]), "chat": item["chat"],
             "route": item.get("route", kind.route), "text": item["text"], "values": item.get("values", {}),
-            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept, **late}
+            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept, **own}
 
 
 def start_entry(record, item_key, attempt):
@@ -254,10 +260,15 @@ def with_late(record, late):
 
 def next_step(kind, item_key, record, item, done, now, late=None):
     """What one record does this run, before any hand-out, as (step, record, keep_out_at). step is "keep", "drop" (with
-    no record), "clear" for a record whose alarm ends, "late", or "out" for a hand-out. keep_out_at is True only for a
-    message sent again, whose clock goes on from its first send. late is look's entry for a kind with late_to: such a
-    record goes to the coordinator first, at once when its chat has closed, and is late only after that."""
+    no record), "clear" for a record whose alarm ends, "late", or "out" for a hand-out. keep_out_at is True for a
+    record handed out again, whose clock goes on from its first hand-out. late is look's entry for a kind with late_to: such a
+    record goes to the coordinator first, at once when its chat has closed, and is late only after that.
+    A sending, refused or out record of a kind with follows takes its found item's fields first. So it is late by the
+    item's late_hours, is sent again on the item's route, and goes out again when that route changed."""
     status = record["state"]
+    follows = kind.follows and item is not None and status in (SENDING, REFUSED, OUT)
+    moved = follows and item.get("route", kind.route) != record["route"]
+    record = current(kind, record, item) if follows else record
     if status in OPEN and item_key in done:
         return "clear" if status == LATE else "keep", dict(record, state=DONE, ended_at=now), False
     if status == LATE:
@@ -274,24 +285,30 @@ def next_step(kind, item_key, record, item, done, now, late=None):
         if item is None:
             kept = kind.keeps_ended and (not again or now < record.get("keep_until", 0))
             return ("keep", record, False) if kept else ("drop", None, False)
-        # a done start record whose item comes back goes out at once, as when a version lands right after a reload
-        if again or (status == DONE and record["route"] == START):
+        # a done start record whose item comes back goes out at once, as when a version lands right after a reload,
+        # and so does any done record of a kind with follows
+        if again or (status == DONE and (record["route"] == START or kind.follows)):
             return "out", dict(new_record(kind, item, now), attempt=record["attempt"]), False
         return "keep", record, False
     if status == AGAIN:
         if record["route"] == START and item is not None:
-            return "out", current(record, item), False
+            return "out", current(kind, record, item), False
         return "out", with_late(record, late) if record.get("late_to") else record, False
     if status in (SENDING, REFUSED):
         return "out", record, True
+    if moved:  # an out record whose item took another route, such as an ask in the next turn that becomes a message
+        return "out", record, True
     if record["route"] == START and item is not None and not item.get("values", {}).get("wait"):
-        return "out", current(record, item), True  # handed out again at each check, from its first out_at
+        return "out", current(kind, record, item), True  # handed out again at each check, from its first out_at
     return "keep", record, False
 
 
-def current(record, item):
-    """The record with its item's text and values now, so a hand-out sees today's wait."""
-    return dict(record, text=item["text"], values=item.get("values", {}))
+def current(kind, record, item):
+    """The record with its item's route, text and values now, so a hand-out sees today's wait. The item's own
+    result, late_hours and text_file replace the record's."""
+    kept = {key: value for key, value in record.items() if key not in FOLLOWED}
+    return dict(kept, route=item.get("route", kind.route), text=item["text"], values=item.get("values", {}),
+                **{key: item[key] for key in FOLLOWED if key in item})
 
 
 def joined_mark(current, mark, woken):

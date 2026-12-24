@@ -27,10 +27,12 @@ GARDEN = SESSIONS.get("GARDEN", "GARDEN")
 COORDINATOR = "coordinator"  # the chat an item names when it is for the coordinator, whatever its session
 FROST_TEXT = "Cover the {bed} against frost tonight."
 FROST_TITLE = "Frost check"
+TARP_TEXT = "Lay a tarp over the {bed} before dark."  # a second text, which an item names with text_file
+TARP_FILE = "parts/demo_frost/text/due_tarp.md"
 AGAIN_HOURS = 6
 FROST_KIND = ('KINDS.append(Kind("frost", "demo_frost", "parts/demo_frost/frost.py", "message", '
               f'"parts/demo_frost/text/due_frost.md", 2, {AGAIN_HOURS}, '
-              '"parts/demo_frost/text/due_frost_title.md"))\n')
+              '"parts/demo_frost/text/due_frost_title.md"{follows}))\n')
 FROST_PART = {
     "$schema": "../../../../schema/part.schema.json",
     "id": "demo_frost",
@@ -75,13 +77,14 @@ def chats(home):
     chats.close()
 
 
-def frost_kind(home):
-    """Add the frost check to the installed plugin: its part, its functions, its text and its line in the table."""
+def frost_kind(home, follows=False):
+    """Add the frost check to the installed plugin: its part, its functions, its texts and its line in the table.
+    With follows, its records follow their items."""
     table = os.path.join(home.plugin, "lib", "hub", "due_work.py")
     with open(table, encoding="utf-8") as handle:
         source = handle.read()
     with open(table, "w", encoding="utf-8") as handle:
-        handle.write(source + "\n" + FROST_KIND)
+        handle.write(source + "\n" + FROST_KIND.format(follows=", follows=True" if follows else ""))
     folder = os.path.join(home.plugin, "parts", "demo_frost")
     os.makedirs(os.path.join(folder, "text"))
     with open(os.path.join(folder, "part.json"), "w", encoding="utf-8") as handle:
@@ -92,6 +95,8 @@ def frost_kind(home):
         handle.write(FROST_TEXT + "\n")
     with open(os.path.join(folder, "text", "due_frost_title.md"), "w", encoding="utf-8") as handle:
         handle.write(FROST_TITLE + "\n")
+    with open(os.path.join(home.plugin, TARP_FILE), "w", encoding="utf-8") as handle:
+        handle.write(TARP_TEXT + "\n")
     home.step("apply")
     home.step("on", "demo_frost")
 
@@ -680,3 +685,115 @@ def test_the_rules_hand_out_each_item_once_and_bring_it_back_only_when_asked():
     with then("it counts as Skip: its alarm is cleared and it is not handed out"):
         assert herb in a_day.cleared and a_day.state["items"][herb]["state"] == "skipped"
         assert a_day.lines == [] and a_day.sends == []
+
+
+def tarp(name):
+    return TARP_TEXT.format(bed=name)
+
+
+def record_of(home, key):
+    """The periodic check's saved record for the item with this key."""
+    return next(record for record in periodic_state(home)["items"].values() if record["key"] == key)
+
+
+def test_a_record_that_follows_its_item_takes_its_route_text_and_late_time_from_its_first_time_out(home, chats):
+    night = 14 * HOUR  # 22:00
+    first_out = START + night * 60
+
+    def rose(route, **own):
+        return dict(bed("rose bed", GARDEN, night, route=route), **own)
+
+    with given("GARDEN and LOBBY run, and the frost check is on with records that follow their items"):
+        start_chats(home, chats)
+        frost_kind(home, follows=True)
+    with when("the frost check finds the rose bed for GARDEN's next turn with the tarp text, and the herb bed with "
+              "the kind's own text"):
+        due(home, rose("next_turn", text_file=TARP_FILE), bed("herb bed", GARDEN, night, route="next_turn"))
+        first = check(home, night)
+    with then("GARDEN's next prompt carries the tarp line for the rose bed and the frost line for the herb bed"):
+        assert quiet(first)
+        context = typed(chats, "what needs doing?", chat="GARDEN")
+        assert tarp("rose bed") in context and line("herb bed") in context and line("rose bed") not in context
+    looked(home, "herb bed")
+
+    with when("the rose bed's item drops the tarp text and stays on GARDEN's next turn"):
+        due(home, rose("next_turn"))
+        kept = check(home, night + 10)
+    with then("nothing goes out again, and the record keeps the kind's text with its first time out"):
+        assert quiet(kept)
+        assert line("rose bed") not in typed(chats, "anything new?", chat="GARDEN")
+        record = record_of(home, "rose bed")
+        assert (record["text"], record["out_at"], record["attempt"]) == (line("rose bed"), first_out, 1)
+
+    with when("GARDEN falls quiet, so the rose bed's item becomes a message"):
+        due(home, rose("message"))
+        moved = check(home, night + 20)
+    with then("the check sends it at once as the second attempt, and the record keeps its first time out"):
+        assert [(send["session"], send["text"], send["attempt"]) for send in moved["sends"]] == [
+            (GARDEN, line("rose bed"), 2)]
+        assert record_of(home, "rose bed")["out_at"] == first_out
+
+    with when("before the mod reports the message, the item goes back to GARDEN's next turn"):
+        due(home, rose("next_turn"))
+        back = check(home, night + 25)
+    with then("it goes out again on the route it just took, as a line in GARDEN's next prompt and not as a message"):
+        assert quiet(back)
+        assert line("rose bed") in typed(chats, "and now?", chat="GARDEN")
+
+    with when("the item gets a late time of one hour and a result of its own"):
+        due(home, rose("next_turn", late_hours=1, result="the rose bed is still bare"))
+        before = check(home, night + 50)
+        assert quiet(before) and frost_alarms(home, "rose bed") == []
+        check(home, night + 60)
+    with then("one alarm comes an hour after the first time out, and it names the item's result"):
+        [alarm] = frost_alarms(home, "rose bed")
+        assert "the rose bed is still bare" in json.dumps(alarm)
+        assert home.errors() == ""
+
+
+def test_a_following_record_ends_first_when_done_comes_back_at_once_and_a_start_item_goes_out_while_it_does_not_wait(
+        home, chats):
+    night = 14 * HOUR  # 22:00
+    pond = bed("pond edge", GARDEN, night, route="next_turn")
+    tray = {"key": "seed tray", "chat": GARDEN, "since": START + night * 60, "route": "start",
+            "values": {"bed": "seed tray", "verb": "cover", "wait": True}}
+
+    with given("GARDEN and LOBBY run, and the frost check is on with records that follow their items"):
+        start_chats(home, chats)
+        frost_kind(home, follows=True)
+    with when("the frost check finds the pond edge for GARDEN's next turn, and the seed tray to cover once it stops "
+              "waiting"):
+        due(home, pond, tray)
+        check(home, night)
+        assert line("pond edge") in typed(chats, "what needs doing?", chat="GARDEN")
+    with and_("the pond edge is covered at the same check that its item becomes a message"):
+        looked(home, "pond edge")
+        due(home, dict(pond, route="message"), tray)
+        done_check = check(home, night + 10)
+    with then("it ends as done, and nothing is sent"):
+        assert quiet(done_check)
+        assert record_of(home, "pond edge")["state"] == "done"
+
+    with when("the pond edge needs covering again while the check still finds it"):
+        looked(home)
+        back = check(home, night + 20)
+    with then("it goes out at once, not after six hours"):
+        assert [(send["session"], send["text"]) for send in back["sends"]] == [(GARDEN, line("pond edge"))]
+
+    with when("the seed tray still waits at the next check, and its bed's name changes"):
+        waiting = dict(tray, values=dict(tray["values"], bed="seed tray by the door"))
+        due(home, dict(pond, route="message"), waiting)
+        check(home, night + 30)
+    with then("it is not handed out again, and its record takes the new text and values"):
+        record = record_of(home, "seed tray")
+        assert record["attempt"] == 1 and record["text"] == line("seed tray by the door")
+        assert record["values"]["bed"] == "seed tray by the door"
+    with when("the seed tray stops waiting, and the check runs twice"):
+        due(home, dict(pond, route="message"), dict(waiting, values={"bed": "seed tray by the door", "verb": "cover"}))
+        check(home, night + 40)
+        after_one = record_of(home, "seed tray")
+        check(home, night + 50)
+    with then("it goes out at each check, from its first time out"):
+        assert (after_one["attempt"], record_of(home, "seed tray")["attempt"]) == (2, 3)
+        assert record_of(home, "seed tray")["out_at"] == START + night * 60
+        assert home.errors() == ""
