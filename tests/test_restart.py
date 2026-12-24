@@ -12,6 +12,7 @@ in tests/fakes/os_tools.py, whose sessions are panes of a second private
 tmux server, because driving the real app is unsafe. No real chat, terminal
 or tmux session is touched.
 """
+import fcntl
 import importlib.util
 import json
 import os
@@ -253,7 +254,11 @@ class World:
         result = os.path.join(os.path.dirname(report), "result.json")
         wait_for(lambda: os.path.exists(result), "the run to end", seconds=120)
         # result.json comes last, so a restart started as soon as it appears is not refused as a second run
-        assert not os.path.exists(os.path.join(self.home.state, "restart", "lock"))
+        lock = os.path.join(self.home.state, "restart", "lock")
+        with open(lock, "rb") as handle:  # the lock stays, empty and free
+            assert handle.read() == b""
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_UN)
         with open(report) as handle:
             text = handle.read()
         with open(result) as handle:
@@ -3041,6 +3046,76 @@ def test_a_refused_tool_call_asks_its_chat_until_its_next_prompt_even_once_the_r
         plan = read_plan(world)
     with then("API would restart without a question, as its thread went on"):
         assert plan["API"].get("unasked") is True, plan["API"]
+        assert world.home.errors() == ""
+
+
+def restart_line(home, *words):
+    """A restart.py command as auto mode sees it in a Bash call."""
+    return " ".join(["python3", "-I", os.path.join(home.plugin, "parts", "restart", "restart.py"), *words])
+
+
+def record_of(world, name):
+    with open(record_path(world, name)) as handle:
+        return json.load(handle)
+
+
+def refused_marks(world):
+    return {name: record_of(world, name).get("refused_call_at") for name in ("WEB", "DOCS", "API")}
+
+
+def test_a_refused_restart_or_reload_marks_each_chat_it_names_and_a_prompt_records_the_running_hub(world):
+    with open(os.path.join(world.home.plugin, ".claude-plugin", "plugin.json")) as handle:
+        running = json.load(handle)["version"]
+    with given("WEB, DOCS and API are idle, and HUB, which has no record here, runs the restart commands"):
+        for name in ("WEB", "DOCS", "API"):
+            world.start(name, "tmux")
+    with then("each chat's start hook records the hub that runs it, before any prompt"):
+        for name in ("WEB", "DOCS", "API"):
+            started = record_of(world, name)
+            assert started.get("hub_version") == running and started.get("hub_version_at"), started
+            assert "prompted" not in started, started
+    with when("auto mode refuses HUB's reload of WEB with no verdict"):
+        refuse(world.home, "HUB", restart_line(world.home, "reload", "--only", "WEB"),
+               reason="Classifier unavailable, so this action was not checked. Try again.")
+    with then("no chat is marked"):
+        assert refused_marks(world) == {"WEB": None, "DOCS": None, "API": None}
+    with when("auto mode refuses an agent's reload of WEB and DOCS as one --only= value"):
+        refuse(world.home, "HUB", restart_line(world.home, "reload", "--only=WEB,DOCS", "--caller", SESSIONS["HUB"]),
+               agent="agent-seed-order")
+    with then("WEB and DOCS get the time of the refusal, and API does not"):
+        first = refused_marks(world)
+        assert first["WEB"] and first["DOCS"] and first["API"] is None, first
+    with when("a message reaches WEB"):
+        message_comes(world.home, "WEB")
+    with then("WEB's prompt comes after its mark, and its record names the hub that runs its hooks"):
+        web = record_of(world, "WEB")
+        assert web["prompted"] >= web["refused_call_at"], web
+        assert web.get("hub_version") == running and web.get("hub_version_at") >= web["refused_call_at"], web
+    with when("auto mode refuses a restart of every chat but API"):
+        refuse(world.home, "HUB", restart_line(world.home, "run", "--skip", "API", "--no-upgrade"))
+    with then("WEB and DOCS are marked again, and API is still not"):
+        second = refused_marks(world)
+        assert second["WEB"] > first["WEB"] and second["DOCS"] > first["DOCS"] and second["API"] is None, second
+    with when("the chat listing fails, and auto mode refuses a restart of API by name"):
+        open(os.path.join(world.chats, "listing-fails"), "w").close()
+        cached = os.path.join(world.home.state, "sessions", "listing.json")
+        if os.path.exists(cached):
+            os.unlink(cached)
+        refuse(world.home, "HUB", restart_line(world.home, "run", "--only", "API"))
+    with then("API's live record is found by its title and marked, and the others are left as they were"):
+        third = refused_marks(world)
+        assert third["API"] and (third["WEB"], third["DOCS"]) == (second["WEB"], second["DOCS"]), third
+    with when("the listing works again, API takes the name WEB, and auto mode refuses a reload of WEB"):
+        os.unlink(os.path.join(world.chats, "listing-fails"))
+        world.type("API", "/rename WEB")
+        wait_for(lambda: (world.row("API") or {}).get("name") == "WEB", "API to be named WEB")
+        if os.path.exists(cached):
+            os.unlink(cached)
+        refuse(world.home, "HUB", restart_line(world.home, "reload", "--only=WEB"))
+    with then("both chats named WEB are marked again, and DOCS is left as it was"):
+        fourth = refused_marks(world)
+        assert fourth["WEB"] > third["WEB"] and fourth["API"] > third["API"], fourth
+        assert fourth["DOCS"] == third["DOCS"], fourth
         assert world.home.errors() == ""
 
 

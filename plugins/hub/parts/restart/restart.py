@@ -8,6 +8,7 @@
     restart.py shutdown [the same, without --upgrade, --no-upgrade and --auto]
     restart.py ready [--for restart|shutdown] [--jobs-may-stop] [--session S]
     restart.py hold <why> [--session S]
+    restart.py reload [--only A,B] [--caller S]
 
 plan reads only. It lists every chat with what will happen to it and why,
 sorted by name with the calling chat last. run always detaches, so it
@@ -16,7 +17,10 @@ writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 (the chats stopped and not yet back, with the command that resumes each),
 <name>-screen.txt (a chat's screen before its stop) and, last,
 result.json. ready and hold are a chat's answer to "may I restart you?" or
-"may I shut you down?".
+"may I shut you down?". reload types /reload-plugins into each chat it may
+type into, stops none, and writes the outcome and the installed version to
+the chat's record for the due work check, which starts it
+(due_restart.py). It shares the lock of run and shutdown.
 When the chat listing fails, or a name given to --only or --skip fits no chat,
 plan, run and shutdown stop with an error before any answer is used up.
 The answers are kept in <state>/restart/answers/, count for 15 minutes, and are
@@ -179,6 +183,7 @@ HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
 HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
 """
 import argparse
+import fcntl
 import glob
 import importlib.util
 import json
@@ -195,8 +200,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import (closed_chats, files, idle_chats, links, resolve, restart_answers, scheduled_prompts,  # noqa: E402
-                 sessions, tasks)
+from hub import (closed_chats, files, idle_chats, links, mail, newest, resolve, restart_answers,  # noqa: E402
+                 scheduled_prompts, sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -204,6 +209,7 @@ RETURN_FOCUS = "coordinator.return_focus"
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
 GAP_RUNNER = os.path.join(HERE, "gap_steps.py")
+DUE_RESTART = os.path.join(HERE, "due_restart.py")
 
 
 def load_gap_runner():
@@ -221,6 +227,15 @@ def load_release_watch():
     """release_watch.py, beside this file, by its path. Its install_of is the one copy apply uses too."""
     spec = importlib.util.spec_from_file_location("hub_part_restart_release_watch",
                                                   os.path.join(HERE, "release_watch.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_due_restart():
+    """due_restart.py, beside this file, by its path, for the outcome names a reload writes. python -I keeps this
+    folder off sys.path, and only a reload needs it, so plan and run never load it."""
+    spec = importlib.util.spec_from_file_location("hub_part_restart_due_restart", DUE_RESTART)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -251,6 +266,7 @@ WATCH = timing("HUB_RESTART_WATCH", 10)  # how often a wait looks at the chats i
 RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this often even with no turn end
 CLOSE_WAIT = timing("HUB_RESTART_CLOSE_WAIT", 5)  # after a shutdown stop, how long a tab may take to show only its shell
 RESUME_IDLE_WAIT = timing("HUB_RESTART_RESUME_IDLE_WAIT", 10)  # how long a tab may take to reach an idle shell prompt before the resume is typed
+RELOAD_LOOK = timing("HUB_RESTART_RELOAD_LOOK", 5)  # how long a reload waits for the line under its echo
 CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab must stay a bare shell this long, with nothing launching, before it is closed
 HARD_MARGIN = SETTLE * 2  # how long the caller's wait runs past the hard-interrupt point: Esc, the lag after it, a stop
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
@@ -372,6 +388,9 @@ PEEK_EMPTY = "space to close"  # the footer of a peek with nothing typed in its 
 PEEK_SELECTED = re.compile(PROMPT + r" \S (\S.*?)(?:\s{2,}|$)")  # the list's selected line: mark, status, name
 LIST_ENDS = ("? for shortcuts", "enter to resume it")  # the list's footer, also once the chat it showed exited
 WINDOW_NAME = re.compile(r"─+ (.+?) ─$")  # the chat's name at the right end of the rule above its box
+RELOAD = "/reload-plugins"
+RELOAD_ECHO = f"{PROMPT} {RELOAD}"  # the line Claude Code draws for a sent /reload-plugins, below the done line
+RELOADED_LINE = "Reloaded:"  # how the line under that echo starts when the reload worked
 DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
@@ -544,29 +563,32 @@ def screen_state(screen):
     return "idle"
 
 
-def turn_over(screen):
+def turn_over(screen, command="/exit"):
     """Whether the screen proves that the turn is over and only the chat's own work goes on.
 
     Two signs must agree. The last mark above the input box is the done line,
     which Claude Code draws after the Stop hooks and which names the work. The
     footer counts the work and shows FOOTER_END, so a narrow terminal did not
-    cut "esc to interrupt" off it. Once /exit is typed its menu covers the
-    footer, so the done line decides alone. A band title with another kind of
-    mark under it is an old one, and a ● line under that is a reply.
+    cut "esc to interrupt" off it. Once the command is in the box, the done line
+    decides alone, since /exit covers the footer with its menu. A band title
+    with another kind of mark under it is an old one, and a ● line under that is
+    a reply. The echo of an earlier /reload-plugins sits below the done line
+    and is no mark.
     """
     lines = tail(screen, 200)
     start = box_start(lines)
     if start is None:
         return False
     above = lines[:start]
+    is_mark = lambda line: bool(MARK.match(line)) and line != RELOAD_ECHO  # noqa: E731
     band = max((index for index, line in enumerate(above) if BAND_TITLE.match(line)), default=start)
-    if any(MARK.match(line) and not line.startswith(BAND_BUSY) for line in above[band + 1:]):
+    if any(is_mark(line) and not line.startswith(BAND_BUSY) for line in above[band + 1:]):
         band = start
     marks = [line for index, line in enumerate(above)
-             if MARK.match(line) and not (index > band and line.startswith(BAND_BUSY))]
+             if is_mark(line) and not (index > band and line.startswith(BAND_BUSY))]
     if not marks or not TURN_DONE.match(marks[-1]):
         return False
-    if input_text(screen) == "/exit":
+    if input_text(screen) == command:
         return True
     footer = "\n".join(lines[-3:])
     return bool(JOBS.search(footer)) and FOOTER_END in footer and "esc to interrupt" not in footer
@@ -1752,6 +1774,7 @@ class Run:
         self.gap_lines = []  # the gap steps' report lines, once the gap has run or was skipped
         self.todo = []
         self.shutdown = getattr(options, "shutdown", False)
+        self.reload = getattr(options, "verb", None) == "reload"  # types /reload-plugins and stops no chat
         self.verb = "stopped" if self.shutdown else "restarted"  # for the HELD lines
         self.results = {}
         self.stopped = {}
@@ -1808,9 +1831,9 @@ class Run:
         """True when a restart has to hold the chat, because it has no shell around it to come back in.
 
         A restart types the resume line into the shell that /exit leaves behind. A shutdown types nothing after
-        /exit, so the tab may go with the chat.
+        /exit, so the tab may go with the chat. A reload stops nothing.
         """
-        return not self.shutdown and not row.get("shell")
+        return not self.shutdown and not self.reload and not row.get("shell")
 
     def check_release(self, row):
         """A ready with --jobs-may-stop covers the jobs the chat had then. A prompt after it can start another one,
@@ -1848,7 +1871,10 @@ class Run:
         return ASKED_AGAIN if restart_answers.asked_again(record, kind, answered) else None
 
     def why_not_safe(self, row):
-        """None when the chat may be stopped now, else the reason."""
+        """None when the chat may be stopped now, else the reason.
+
+        A reload stops nothing, so it skips what only a stop could lose: a gone folder, a missing shell and running
+        work. A refusal still holds it, so a reload never gets a refused restart done another way."""
         self.check_release(row)
         now = self.row_now(row)
         if not now:
@@ -1865,12 +1891,13 @@ class Run:
             reason = why_ask(dict(row, status=now.get("status")), since=row["planned_at"], look=False)
             if reason:
                 return CHANGED + reason
-        if not self.shutdown and row.get("cwd") and not os.path.isdir(row["cwd"]):
+        if not self.shutdown and not self.reload and row.get("cwd") and not os.path.isdir(row["cwd"]):
             return FOLDER_GONE.format(row["cwd"])
         status = now.get("status")
         if status == "waiting":
             return DIALOG_OPEN
-        if status == "busy" and not self.only_released_work(row):
+        if status == "busy" and not (turn_over(terminal.screen(row["location"]), RELOAD) if self.reload
+                                     else self.only_released_work(row)):
             return "busy"
         if row["kind"] == "background":
             rows = [] if row["caller"] else sessions.listing(max_age=0)
@@ -1888,7 +1915,8 @@ class Run:
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
-        if state == "typed-text" and not row["jobs_may_stop"] and JOBS.search("\n".join(tail(screen, 3))):
+        if state == "typed-text" and not self.reload and not row["jobs_may_stop"] and \
+                JOBS.search("\n".join(tail(screen, 3))):
             return JOBS_RUN  # typed or grey suggestion text must not hide a running shell
         if state != "typed-text":
             row.pop("box_text", None)  # so a change is text that differs between two looks in a row
@@ -1909,7 +1937,7 @@ class Run:
             return TYPED
         if state == "draft":
             return "it has an unsent feedback draft, and /exit would ask to send or discard it"
-        if state == "jobs" and not row["jobs_may_stop"]:
+        if state == "jobs" and not self.reload and not row["jobs_may_stop"]:
             return JOBS_RUN
         return None
 
@@ -2144,36 +2172,98 @@ class Run:
         return self.wait_exit(row)
 
     def type_exit(self, row):
-        """Type /exit without Return, and press Return only when the box holds exactly that."""
+        return self.type_command(row, "/exit")
+
+    def type_command(self, row, command):
+        """Type the command without Return, and press Return only when the box holds exactly that. None once Return
+        was pressed, else why the chat was held. A command found after kept text is taken back."""
         location = row["location"]
-        if not terminal.type_into(location, "/exit", enter=False):
+        if not terminal.type_into(location, command, enter=False):
             self.forget(row)
-            return "its tab did not answer when /exit was typed; /exit may be in its input box, check it by hand"
-        box = self.box(row, "/exit")
+            return (f"its tab did not answer when {command} was typed; {command} may be in its input box, "
+                    "check it by hand")
+        box = self.box(row, command)
         try:
-            again = self.why_not_safe(row) if box == "/exit" else None
-        except Exception as error:  # noqa: BLE001 - a check that fails holds the chat, and /exit is taken back
+            again = self.why_not_safe(row) if box == command else None
+        except Exception as error:  # noqa: BLE001 - a check that fails holds the chat, and the command is taken back
             again = f"hub could not check it again ({type(error).__name__})"
-        if box == "/exit" and (not again or again in (TYPED, TYPING)):
+        if box == command and (not again or again in (TYPED, TYPING)):
             row["sent"] = True
-            return None if terminal.press(location, "enter") else self.return_failed(row)
+            pressed = terminal.press(location, "enter")
+            if command == "/exit":
+                return None if pressed else self.return_failed(row)
+            return None  # a Return that failed may still arrive, so the look after it decides
         self.forget(row)
         why = again or f"its input box shows {box!r}"
         if screen_state(terminal.screen(location)) in ("dialog", "exit-dialog") or not box:
             # Backspaces would go into a dialog, and an empty box shows nothing to take back.
-            return f"it changed just before the stop ({why}); /exit may still be in its input box, check it by hand"
-        typed = next((part for part in ("/exit", "/exi", "/ex", "/e", "/") if box.endswith(part)), "")
-        for _ in typed:
-            terminal.press(location, "backspace")
-        left = self.box(row, box[:len(box) - len(typed)]) if typed else box
+            return f"it changed just before the stop ({why}); {command} may still be in its input box, check it by hand"
+        left = self.take_back(row, command, box)
         if left and left == (row.get("box_text") or [None])[0]:
             row["kept_text"] = left
-            return f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back"
+            return TYPED if command == RELOAD else \
+                f"{TYPED}; /exit was typed after it to check for a grey suggestion, and taken back"
         if left:
             return f"it changed just before the stop ({why}); its input box still holds {left!r}, check it by hand"
         if not self.box_drawn(row):  # a screen that can not be read shows no text either
-            return f"it changed just before the stop ({why}); /exit may still be in its input box, check it by hand"
-        return f"it changed just before the stop ({why}); /exit was taken back"
+            return f"it changed just before the stop ({why}); {command} may still be in its input box, check it by hand"
+        return f"it changed just before the stop ({why}); {command} was taken back"
+
+    def take_back(self, row, command, box):
+        """Press one backspace for each character of the command at the end of the box, and return the box after.
+        A narrow box wraps the command over lines, which input_text joins with a space."""
+        found = next((match for length in range(len(command), 0, -1)
+                      if (match := re.search(r" ?".join(map(re.escape, command[:length])) + "$", box))), None)
+        if found is None:
+            return box
+        typed = len(found.group(0).replace(" ", ""))
+        for _ in range(typed):
+            terminal.press(row["location"], "backspace")
+        return self.box(row, box[:found.start()].rstrip())
+
+    @staticmethod
+    def echoes(screen):
+        """The /reload-plugins echoes above the input box, from the top."""
+        lines = tail(screen, 200)
+        start = box_start(lines)
+        above = lines[:start] if start is not None else []
+        return [index for index, line in enumerate(above) if line == RELOAD_ECHO], above
+
+    def look(self, row, before):
+        """The line under a new echo, once one comes, or None when none came in RELOAD_LOOK seconds."""
+        end = time.time() + RELOAD_LOOK
+        while True:
+            found, above = self.echoes(terminal.screen(row["location"]))
+            if len(found) > before:
+                under = [line.replace("⎿", "").strip() for line in above[found[-1] + 1:]]
+                said = next((line for line in under if line), None)
+                if said is not None:
+                    return said
+            if time.time() >= end:
+                return None
+            time.sleep(min(0.5, POLL))
+
+    def reload_chat(self, row, due):
+        """(outcome, why) for one chat: typed with /reload-plugins and Return when it is safe, else held."""
+        if row["record"] is None:
+            return due.NO_RECORD_OUTCOME, NO_RECORD
+        if row["location"] is None:
+            return due.NOT_TYPABLE_OUTCOME, NOT_TYPABLE
+        why = self.wait_safe(row, time.time() + STILL + 1)
+        if why in (REFUSED, ASKED_AGAIN):
+            return due.REFUSED_OUTCOME, why
+        if why:
+            return due.HELD, why
+        before = len(self.echoes(terminal.screen(row["location"]))[0])
+        held = self.type_command(row, RELOAD)
+        if held:
+            return due.HELD, held
+        said = self.look(row, before)
+        if said is not None and said.startswith(RELOADED_LINE):
+            return due.RELOADED, ""
+        if said is None and input_text(terminal.screen(row["location"])) == RELOAD:
+            self.take_back(row, RELOAD, RELOAD)  # the Return never came, so the box gets its old state back
+        return due.FAILED_OUTCOME, (f"{RELOAD} drew {said!r}" if said else f"no line came under {RELOAD}")
 
     def return_failed(self, row):
         """The Return after /exit failed, so it may still arrive or never. None when only the wait for the exit can
@@ -3176,13 +3266,49 @@ def running_now():
     return int(pid)
 
 
+def take_lock(folder):
+    """The open lock file, held with flock, or None when another restart, shutdown or reload runs.
+
+    The lock file stays, and it holds the pid of the run only while that run holds the flock. A run of an older hub
+    takes no flock, so running_now still asks its pid. The flock goes with the last process that holds the file,
+    which is the detached run after its forks."""
+    descriptor = os.open(os.path.join(folder, "lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        other = running_now()
+        held = bool(other and other != os.getpid())
+    except BlockingIOError:
+        other, held = running_now(), True
+    if not held:
+        return descriptor
+    os.close(descriptor)
+    print(f"Another restart is running{f' (pid {other})' if other else ''}, so nothing was done.", file=sys.stderr)
+    return None
+
+
+def hold_lock(descriptor, verb):
+    """Write the pid of the detached run into the lock it holds, and its start time to lock-start."""
+    lock = files.state_path(os.path.join(FOLDER, "lock"))
+    files.write_json(lock + "-start", {"pid": os.getpid(), "verb": verb,
+                                       "start": (sessions.process_info(os.getpid()) or {}).get("start")})
+    os.ftruncate(descriptor, 0)
+    os.pwrite(descriptor, str(os.getpid()).encode(), 0)
+
+
+def release_lock(descriptor):
+    """Empty the lock and let it go, so the next run may take it at once."""
+    try:
+        os.ftruncate(descriptor, 0)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
 def run(options, values, rows):
     folder = files.state_path(FOLDER)
     os.makedirs(folder, exist_ok=True)
-    lock = os.path.join(folder, "lock")
-    other = running_now()
-    if other and other != os.getpid():
-        print(f"Another restart is running (pid {other}), so nothing was done.", file=sys.stderr)
+    lock = take_lock(folder)
+    if lock is None:
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     picked = picked_sessions(options, rows)
@@ -3195,9 +3321,7 @@ def run(options, values, rows):
     print(f"The {'shutdown' if shutdown else 'restart'} runs on its own now. Log: {log_file}  "
           f"Report: {os.path.join(run_folder, 'report.md')}", flush=True)
     detach(log_file)
-    files.write_json(lock + "-start", {"pid": os.getpid(),
-                                       "start": (sessions.process_info(os.getpid()) or {}).get("start")})
-    files.write_text(lock, str(os.getpid()))
+    hold_lock(lock, options.verb)
     if shutil.which("caffeinate"):  # keeps a Mac awake until this run ends
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3217,13 +3341,91 @@ def run(options, values, rows):
         for session in callers:
             clear_pending(session)
         clear_answers(picked)
-        try:
-            os.unlink(lock)
-        except OSError:
-            pass
+        release_lock(lock)
         log("done")
-        # Written last, after the lock is gone, so a caller waiting for this file can start the next restart at once.
+        # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})
+    return 0
+
+
+def reload_rows(options, values, listed):
+    """The chats a reload looks at: every usable chat of the listing but the coordinator, the calling chat and the
+    chats --only leaves out, each with what why_not_safe reads."""
+    planned_at = time.time()
+    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    caller = options.caller or own_session()
+    only = names(options.only)
+    kinds = kinds_for(values.get(f"{PART}.terminal"))
+    server = os.environ.get("HUB_TMUX_SERVER") or None
+    chats = [(row, record_of(row)) for row in idle_chats.candidates(listed, mail.coordinator_name(flags),
+                                                                   mail.coordinator_sessions(flags, listed))
+             if row["sessionId"] != caller and (not only or selected(row["name"], only))]
+    return [{"name": row["name"], "session": row["sessionId"], "pid": row["pid"],
+             "kind": "background" if row.get("kind") == "background" else "interactive",
+             "status": row.get("status"), "caller": False, "cwd": row.get("cwd"), "flags": [],
+             "location": terminal.locate(data, server, kinds) if data and row.get("kind") != "background" else None,
+             "tty": (data or {}).get("tty", ""), "jobs_may_stop": False, "answered_at": None,
+             "planned_at": planned_at, "record": data}
+            for row, data in chats if not (data or {}).get("coordinator")]
+
+
+def record_of(row):
+    """The chat's record, or None when it has none or the record is of an earlier process of its session."""
+    data = sessions.record(row["sessionId"])
+    return data if data and data.get("pid") == row.get("pid") else None
+
+
+def reload_run(options):
+    """Type /reload-plugins into each chat --only names that is safe, and record each outcome for the due work."""
+    values = flag_values(os.getcwd())
+    if values[PART] != "on":
+        print("The restart part is off. Say \"turn on restart\" to turn it on.", file=sys.stderr)
+        return 1
+    if options.only is not None and not names(options.only):
+        print("--only names no chat, and without a name it would mean every chat. Nothing was done.", file=sys.stderr)
+        return 1
+    version = newest.installed_version()
+    if version is None:
+        # A copy outside the plugin cache has no installed version, and an outcome without one would start again.
+        print("Claude Code has no hub installed beside this copy, so there is nothing to reload.", file=sys.stderr)
+        return 1
+    listed = fresh_listing()
+    if listed is None:
+        print("The chat listing (claude agents --json) kept failing, so hub can not tell which chats run. Nothing was "
+              "done. Try again.", file=sys.stderr)
+        return 1
+    folder = files.state_path(FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    lock = take_lock(folder)
+    if lock is None:
+        return 1
+    due = load_due_restart()
+    run_folder = os.path.join(folder, "reload", f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    os.makedirs(run_folder)
+    log_file = os.path.join(run_folder, "restart.log")
+    print(f"The reload runs on its own now. Log: {log_file}", flush=True)
+    detach(log_file)
+    hold_lock(lock, options.verb)
+    reload = Run(options, run_folder, values)
+    try:
+        reload.rows = reload_rows(options, values, listed)
+        for row in reload.rows:
+            outcome, why = reload.reload_chat(row, due)
+            log(f"{row['name']}: {outcome}" + (f", {why}" if why else ""))
+            result = {"version": version, "outcome": outcome, "why": why, "at": time.time(),
+                      "until_prompt": why in (TYPED, TYPING) or why.endswith("check it by hand")}
+            reload.results[reload.key(row)] = result
+            if row["record"] is not None:
+                sessions.update(row["session"], reload=result)
+    except Exception as error:  # the result must still be written
+        log(f"error: {error!r}")
+        reload.problems.append(f"error {type(error).__name__}")
+    finally:
+        release_lock(lock)
+        log("done")
+        files.write_json(reload.path("result.json"), {"results": reload.results})
+    if not reload.problems and not any(row.get("sent") or row.get("kept_text") for row in reload.rows):
+        shutil.rmtree(run_folder, ignore_errors=True)  # a run that typed nothing leaves no folder behind
     return 0
 
 
@@ -3268,14 +3470,23 @@ def refused_lines(rows):
                      f"{', '.join(named)}.")]
 
 
+def running_verb():
+    """The verb that the run holding the lock wrote to lock-start, or None for a lock of an older hub."""
+    wrote = files.read_json(files.state_path(os.path.join(FOLDER, "lock")) + "-start")
+    return wrote.get("verb") if isinstance(wrote, dict) else None
+
+
 def last_run_lines(rows):
     folder = files.state_path(FOLDER)
+    pid = running_now()
+    if pid and running_verb() == "reload":  # its folder is under reload/, so the newest restart folder is not its own
+        return [("note", f"a reload runs now (pid {pid}), so a restart started now would end at once.")]
     run_folders = [name for name in sorted(os.listdir(folder)) if name[:1].isdigit()] if os.path.isdir(folder) else []
     if not run_folders:
         return []
     newest = os.path.join(folder, run_folders[-1])
     kind = "shutdown" if newest.endswith("-shutdown") else "restart"
-    if pid := running_now():
+    if pid:
         return [("note", f"a {kind} runs now (pid {pid}). Its report goes to {os.path.join(newest, 'report.md')}.")]
     if kind == "shutdown":  # a shutdown leaves its chats down on purpose
         ended = "ended" if os.path.exists(os.path.join(newest, "result.json")) else "was cut off before its end"
@@ -3358,6 +3569,9 @@ def parser():
     hold = verbs.add_parser("hold")
     hold.add_argument("why", nargs="+")
     hold.add_argument("--session")
+    reload = verbs.add_parser("reload")
+    reload.add_argument("--only")
+    reload.add_argument("--caller")
     return top
 
 
@@ -3365,6 +3579,8 @@ def main(argv):
     options = parser().parse_args(argv)
     if options.verb in ("ready", "hold"):
         return answer(options)
+    if options.verb == "reload":
+        return reload_run(options)
     options.shutdown = options.verb == "shutdown" or getattr(options, "shutdown", False)
     no_upgrade = getattr(options, "no_upgrade", False)
     if options.shutdown and (options.upgrade or no_upgrade or options.auto):

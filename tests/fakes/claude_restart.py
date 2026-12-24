@@ -22,6 +22,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             after the last 8 characters of its session until /rename
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
     status/<name>.history   lines of older output drawn at the top of the screen, above everything else
+    status/<name>.reload-fails  /reload-plugins draws an error line in place of the Reloaded line
     status/<name>.busy-line where a busy chat shows "esc to interrupt". By default it is in the line under
                             the box, as Claude Code 2.1 draws it. "above" puts it in a spinner line above
                             the box, as older versions drew it. "none" draws no busy line at all, as when a
@@ -51,7 +52,12 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             gets that process, as when the background service starts it again
     commands/<pid>.json     a command, as a JSON list of words, that the interactive chat with that pid runs as
                             its own child, as a chat runs a Bash call. Its code and output go to <pid>.out.json
-    events.jsonl            start, resume, stop, rm, sent, upgrade, in the order they happened
+    late-rows/<session>.json  a row that `claude agents --json` lists from its Nth call on, as a chat that
+                            starts while a check runs. N is in late-rows/after (default 2), and the calls are
+                            counted in listing-calls, which the test removes when it writes the row
+    events.jsonl            start, resume, stop, rm, sent, reload, ctrl-c, interrupted, upgrade and keys, in the
+                            order they happened. A keys event holds the keys an interactive chat read in one go,
+                            so a test can tell keys typed and taken back from keys never typed
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
     update-hangs            when present, `claude update` waits until it is gone
@@ -63,7 +69,8 @@ An interactive chat (`claude --session-id S -n NAME ...` or `claude --resume S
 -n NAME ...`) runs in its own terminal, the way Claude Code does: it runs
 its SessionStart hook as a child through sh, draws an input box, reads keys
 in raw mode, and exits when the box reads exactly /exit and Return comes.
-`/rename NAME` and Return renames it. Esc while it is busy ends the turn it is
+`/rename NAME` and Return renames it. `/reload-plugins` and Return draws its echo and a Reloaded line, and
+logs a "reload" event. Ctrl-C logs a "ctrl-c" event. Esc while it is busy ends the turn it is
 streaming, the way it interrupts a real chat: an "interrupted" event is logged,
 and its status drops to idle, which runs the turn-end hook. With
 status/<name>.esc-lag holding a number of seconds, it stays busy that long
@@ -119,6 +126,9 @@ VALUE_FLAGS = {"--model", "--effort", "--permission-mode", "--autocompact", "-n"
 MANY_VALUE_FLAGS = {"--mcp-config", "--add-dir", "--disallowedTools", "--tools"}
 RULE = "─" * 30
 PROMPT = "❯"
+# What /reload-plugins draws under its echo, as Claude Code 2.1 words it.
+RELOADED = "  ⎿  Reloaded: 4 plugins · 2 skills · 15 agents · 23 hooks · 2 plugin MCP servers · 2 plugin LSP servers"
+RELOAD_FAILED = "  ⎿  Error: plugins could not be reloaded"
 
 
 def event(kind, **values):
@@ -154,6 +164,26 @@ def rows():
         if "pid" not in row or runs(row["pid"]):  # a row with no pid, such as a background twin, is listed as is
             found.append(row)
     return found
+
+
+def late_rows():
+    """Count this listing call, and give the late rows once the count reaches late-rows/after."""
+    with open(os.path.join(FOLDER, "listing-calls"), "a") as handle:
+        handle.write("call\n")
+    with open(os.path.join(FOLDER, "listing-calls")) as handle:
+        calls = len(handle.read().splitlines())
+    folder = os.path.join(FOLDER, "late-rows")
+    after = int(read_file(os.path.join(folder, "after")) or 2)
+    names = sorted(name for name in os.listdir(folder) if name.endswith(".json")) if os.path.isdir(folder) else []
+    return [json.loads(read_file(os.path.join(folder, name))) for name in names] if calls >= after else []
+
+
+def read_file(path):
+    try:
+        with open(path) as handle:
+            return handle.read().strip()
+    except FileNotFoundError:
+        return ""
 
 
 def write_row(row):
@@ -230,13 +260,17 @@ def session_start(session, name, source):
     subprocess.run(["sh", "-c", command], stdout=subprocess.DEVNULL, check=True)
 
 
-def draw(name, text, suggestion=""):
+def draw(name, text, suggestion="", said=()):
+    """Draw the chat's screen. `said` holds the lines of commands the chat ran since its start, such as the echo
+    of /reload-plugins and its Reloaded line. They stand where Claude Code puts them, below the last output and
+    with own work below the done line, since a command's echo is the newest output on the screen."""
     status = read(name, "idle")
     lines = [f"chat {name}", *read(name + ".history").splitlines(), ""]
     busy_line = read(name + ".busy-line", "below") if status == "busy" else ""
     if status == "waiting":
         lines += ["Do you want to proceed?", f"{PROMPT} 1. Yes", "  2. No", "Enter to select · Esc to cancel"]
     else:
+        lines += [*said, ""] if said and not read(name + ".own-work") else []
         lines += [read(name + ".note"), ""] if read(name + ".note") else []
         lines += ["✻ Working… (esc to interrupt)", ""] if busy_line == "above" else []
         own_work = read(name + ".own-work")
@@ -245,6 +279,7 @@ def draw(name, text, suggestion=""):
         if own_work:
             lines += band if old_band else []
             lines += ["✻ Cooked for 2m 5s · done 19:54 · " + own_work + " still running", ""]
+            lines += [*said, ""] if said else []
             turn = [read(name + ".wakes")] if read(name + ".wakes") else [
                 "⏺ Background command completed", "✢ Stewing… (12s · ↓ 1.2k tokens)"]
             lines += turn if status == "busy" else []
@@ -329,6 +364,7 @@ def interactive(words):
     idle_at = None  # when an Esc that ended a busy turn lets the chat go idle
     hook_at = None  # when the Stop hook of a turn that ended runs
     wake_at = None  # when a new turn starts by itself after one that ended
+    said = []  # the lines that commands such as /reload-plugins drew
     try:
         while True:
             if idle_at is not None and time.time() >= idle_at:
@@ -339,7 +375,7 @@ def interactive(words):
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("busy")
                 wake_at = None
-            was, turn = turn, draw(name, text, suggestion)
+            was, turn = turn, draw(name, text, suggestion, said)
             row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
             if was == "busy" and turn != "busy":
@@ -354,7 +390,9 @@ def interactive(words):
             ready, _, _ = select.select([descriptor], [], [], 0.2)
             if not ready:
                 continue
-            for character in os.read(descriptor, 1024).decode(errors="replace"):
+            received = os.read(descriptor, 1024).decode(errors="replace")
+            event("keys", name=name, session=session, text=received)
+            for character in received:
                 suggestion = ""  # any key takes the grey suggestion away
                 if character in "\r\n":
                     if text == "/exit":
@@ -366,6 +404,10 @@ def interactive(words):
                     if text.startswith("/rename "):
                         name = row["name"] = text.split(" ", 1)[1]
                         event("rename", name=name, session=session)
+                    elif text == "/reload-plugins":
+                        fails = os.path.exists(os.path.join(FOLDER, "status", name + ".reload-fails"))
+                        said = [*said, f"{PROMPT} /reload-plugins", RELOAD_FAILED if fails else RELOADED]
+                        event("reload", name=name, session=session, ok=not fails)
                     elif text:
                         event("sent", name=name, text=text)
                     text = ""
@@ -375,6 +417,8 @@ def interactive(words):
                     if read(name) == "busy" and idle_at is None:
                         idle_at = time.time() + float(read(name + ".esc-lag") or 0)
                         event("interrupted", name=name, session=session)
+                elif character == "\x03":
+                    event("ctrl-c", name=name, session=session)
                 elif character >= " ":
                     text += character
                     if text == "/exit" and os.path.exists(os.path.join(FOLDER, "status", name + ".wakes")):
@@ -574,7 +618,7 @@ def main(words):
         if os.path.exists(os.path.join(FOLDER, "listing-fails")):
             print("claude agents: failed", file=sys.stderr)
             return 1
-        print(json.dumps(rows()))
+        print(json.dumps(rows() + late_rows()))
     elif shown == ["agents"] or shown[:1] == ["attach"]:
         window("fleet" if shown == ["agents"] else "bg_cli", " ".join(shown[1:2]))
     elif words == ["--version"]:

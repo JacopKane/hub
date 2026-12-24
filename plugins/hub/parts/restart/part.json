@@ -37,6 +37,8 @@
      "does": "A command whose output the final report lists, such as one that lists processes that ended chats left running. It runs without a shell, and only when permissions.allow in Claude Code's settings.json holds exactly Bash(<command>). Empty is off."},
     {"id": "gap_steps", "kind": "behavior", "default": "on", "cost": "per use",
      "does": "Steps armed for the calling chat run while it is down, before it comes back. Each runs only with its exact allow rule in settings.json and within its time limit. If a step leaves a process running, the chat stays down and is marked NOT BACK. A chat that a step waits for gets a reminder."},
+    {"id": "after_update", "kind": "behavior", "default": "on", "cost": "per use",
+     "does": "After a hub update, each topic chat loads the new version with /reload-plugins once it is idle with an empty input box. Its shells and agents keep running. A chat that hub can not reload gets one line that asks the user to reload it by hand."},
     {"id": "release_watch", "kind": "behavior", "default": "on", "cost": "per use",
      "does": "When a newer Claude Code is on disk and older chats still run, the user gets one note and one notification per version. The coordinator chat shows it, or every running chat when no coordinator runs."}
   ]

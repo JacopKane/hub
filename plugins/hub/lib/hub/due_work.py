@@ -33,7 +33,8 @@ DAY_SECONDS = 86400
 MESSAGE = "message"  # the mod sends the text to the chat and reports it with `check sent`
 NEXT_TURN = "next_turn"  # the text waits for the chat's next prompt
 MARK = "mark"  # nothing is sent, since the item is a mark the next coordinator prompt takes (the task sweep)
-ROUTES = (MESSAGE, NEXT_TURN, MARK)
+START = "start"  # nothing is sent: the check starts a run for the item (a reload), and not while it holds wait
+ROUTES = (MESSAGE, NEXT_TURN, MARK, START)
 
 SENDING, REFUSED, OUT, LATE, AGAIN, DONE, SKIPPED = "sending", "refused", "out", "late", "again", "done", "skipped"
 OPEN = (SENDING, REFUSED, OUT, LATE, AGAIN)
@@ -81,7 +82,8 @@ class Looked:
 class Decided:
     """What decide returns. sends are messages for the mod, lines are (session, text) for chat notices, wake says
     whether to wake the coordinator and swept whether a sweep mark went out, alarms are the items that became late
-    and cleared the ids whose alarm ends."""
+    and cleared the ids whose alarm ends. starts are the runs the check starts, each {id, attempt, session, verb,
+    name}."""
     state: dict
     sends: list
     lines: list
@@ -89,6 +91,7 @@ class Decided:
     swept: bool
     alarms: list
     cleared: list
+    starts: list = dataclasses.field(default_factory=list)
 
 
 SWEEP_AGAIN_HOURS = 24  # the longest period (check_cli.EVERY_HOURS_RANGE), so a skipped mark stays ended until lost
@@ -101,6 +104,9 @@ KINDS = [
     Kind("stalled", "coordinator.task_sweep", "parts/coordinator/due_stalled.py", MESSAGE,
          "parts/coordinator/text/due_stalled.md", 2, 24, "parts/coordinator/text/due_stalled_title.md",
          late_to=COORDINATOR, keeps_ended=True),
+    Kind("restart", "restart.after_update", "parts/restart/due_restart.py", START,
+         "parts/restart/text/restart_by_hand.md", 24, 24, "parts/restart/text/due_restart_title.md",
+         "parts/restart/text/due_restart_result.md"),
 ]
 
 
@@ -211,23 +217,34 @@ def new_record(kind, item, now):
             "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept, **late}
 
 
+def start_entry(record, item_key, attempt):
+    """The run the check starts for a start record, or None while the record's values hold wait."""
+    if record.get("values", {}).get("wait"):
+        return None
+    return {"id": item_key, "attempt": attempt, "session": record["chat"],
+            "verb": record.get("values", {}).get("verb", "reload"), "name": record.get("name", record["key"])}
+
+
 def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
-    """Returns (record, sends, lines, due mark or None, wants a wake) for the record once handed out. A fresh mark is
-    the coordinator's own due sweep, so handing it out only starts its clock. A record that went late to the
-    coordinator is a line for the coordinator, whichever chat it names."""
+    """Returns (record, sends, lines, due mark or None, wants a wake, start entry or None) for the record once handed
+    out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock. A record that went
+    late to the coordinator is a line for the coordinator, whichever chat it names. A start record sends nothing and
+    stays OUT, and gives a start entry unless its values hold wait."""
     attempt = record["attempt"] + 1
     out_at = record["out_at"] if keep_out_at else (record["since"] if fresh and record["route"] == MARK else now)
     handed = dict(record, attempt=attempt, out_at=out_at, state=OUT)
     if record["route"] == MARK:
         values = record.get("values", {})
         due = None if fresh else {"at": now, "rows": values.get("rows", [])}
-        return handed, [], [], due, due is not None
+        return handed, [], [], due, due is not None, None
     if record["chat"] in (COORDINATOR, coordinator) or record.get("late_to") == COORDINATOR:
-        return handed, [], [(coordinator, record["text"])], None, True
+        return handed, [], [(coordinator, record["text"])], None, True, None
+    if record["route"] == START:
+        return handed, [], [], None, False, start_entry(record, item_key, attempt)
     if record["route"] == MESSAGE:
         send = {"id": item_key, "attempt": attempt, "session": record["chat"], "text": record["text"]}
-        return dict(handed, state=SENDING), [send], [], None, False
-    return handed, [], [(record["chat"], record["text"])], None, False
+        return dict(handed, state=SENDING), [send], [], None, False, None
+    return handed, [], [(record["chat"], record["text"])], None, False, None
 
 
 def with_late(record, late):
@@ -257,14 +274,24 @@ def next_step(kind, item_key, record, item, done, now, late=None):
         if item is None:
             kept = kind.keeps_ended and (not again or now < record.get("keep_until", 0))
             return ("keep", record, False) if kept else ("drop", None, False)
-        if again:
+        # a done start record whose item comes back goes out at once, as when a version lands right after a reload
+        if again or (status == DONE and record["route"] == START):
             return "out", dict(new_record(kind, item, now), attempt=record["attempt"]), False
         return "keep", record, False
     if status == AGAIN:
+        if record["route"] == START and item is not None:
+            return "out", current(record, item), False
         return "out", with_late(record, late) if record.get("late_to") else record, False
     if status in (SENDING, REFUSED):
         return "out", record, True
+    if record["route"] == START and item is not None and not item.get("values", {}).get("wait"):
+        return "out", current(record, item), True  # handed out again at each check, from its first out_at
     return "keep", record, False
+
+
+def current(record, item):
+    """The record with its item's text and values now, so a hand-out sees today's wait."""
+    return dict(record, text=item["text"], values=item.get("values", {}))
 
 
 def joined_mark(current, mark, woken):
@@ -318,6 +345,7 @@ def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10
                  **({"result": step[1]["result"]} if step[1].get("result") else {})}
                 for key, (kind, step) in steps.items() if step[0] == "late"],
         cleared=[key for key, (_, step) in steps.items() if step[0] == "clear"],
+        starts=[result[5] for result in handed.values() if result[5]],
     )
 
 

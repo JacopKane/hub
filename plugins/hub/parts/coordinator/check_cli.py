@@ -36,6 +36,7 @@ import argparse
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -234,6 +235,27 @@ def clear_alarms(item_keys):
             log_error("alarm", error)
 
 
+RESTART_SCRIPT = os.path.join(files.PARTS_DIR, "restart", "restart.py")
+
+
+def start_runs(starts, session):
+    """Start one restart.py reload for the start entries, as its own process, while no restart or reload runs. A
+    name that two live chats share by now is left out, since --only matches names."""
+    wanted = [entry["name"] for entry in starts if entry.get("verb") == "reload"]
+    if not wanted or loaded("hub_coordinator_check_restart", RESTART_SCRIPT).running_now():
+        return
+    rows = sessions.listing(max_age=0)
+    if rows is None:
+        log_error("reload", RuntimeError("the chat listing (claude agents --json) failed"))
+        return
+    live = [row for row in sessions.one_row_per_chat(rows) if isinstance(row, dict) and row.get("pid")]
+    own = [name for name in wanted if len([row for row in live if sessions.same_name(row.get("name"), name)]) < 2]
+    if own:  # one argument with =, so a name that starts with - can not read as an option; no shell, so O'NEIL is whole
+        subprocess.Popen([sys.executable, "-I", RESTART_SCRIPT, "reload", f"--only={','.join(own)}", "--caller",
+                          session], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
 def check(session, busy=False):
     flags = current_flags()
     if not is_coordinator(session, flags):
@@ -255,6 +277,7 @@ def check(session, busy=False):
         board.write(path, decided.state)
     raise_late(decided.alarms, session)
     clear_alarms(decided.cleared)
+    start_runs(decided.starts, session)
     return {"coordinator": True, "prompt": wake_prompt(woke or decided.swept) if woke or decided.wake else None,
             "sends": decided.sends}
 

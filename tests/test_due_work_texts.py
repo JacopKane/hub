@@ -63,9 +63,9 @@ def read(folder, name):
         return handle.read()
 
 
-def fill(folder, name, **values):
+def fill(folder, file_name, **values):
     """As hub fills a text: one line, single spaces, the step command and the values put in."""
-    return " ".join(read(folder, name).split()).replace("{{step}}", STEP).format(**values)
+    return " ".join(read(folder, file_name).split()).replace("{{step}}", STEP).format(**values)
 
 
 def sentences(line):
@@ -268,10 +268,59 @@ def test_a_chat_hub_can_not_type_in_hears_what_to_ask_the_user_at_a_safe_point()
         assert claude.endswith("When you reach a safe point, tell the user to restart this chat by hand.")
 
 
+def due_restart():
+    spec = importlib.util.spec_from_file_location(
+        "due_restart_texts", os.path.join(PLUGIN, "parts", "restart", "due_restart.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_each_reason_hub_can_not_reload_a_chat_fills_the_by_hand_line_with_its_own_fix():
+    with given("the reasons and fixes of the restart kind, and a chat on hub 1.4.0 while hub 1.5.0 is installed"):
+        kind = due_restart()
+        reload_fix, restart_fix = "type /reload-plugins in this chat", "restart this chat by hand"
+    with then("there is one pair for each case, and the two that need a restart say so"):
+        assert len(kind.CASES) == 8 and len(set(kind.CASES)) == 8
+        assert {why: fix for why, fix in kind.CASES if fix == restart_fix} == {
+            kind.BACKGROUND[0]: restart_fix, kind.DID_NOT_TAKE[0]: restart_fix}
+        assert {fix for why, fix in kind.CASES} == {reload_fix, restart_fix}
+    for why, fix in kind.CASES:
+        with when(f"the line is filled for {why!r}"):
+            line = fill(RESTART, "restart_by_hand.md", new="hub 1.5.0", old="hub 1.4.0",
+                        why=why.format(old="hub 1.4.0"), fix=fix)
+        with then("it reads plainly, names both versions and ends with the fix"):
+            assert "\n" not in line and plain(line)
+            assert line.startswith("hub 1.5.0 is installed, and this chat still runs hub 1.4.0.")
+            assert line.endswith(f"tell the user to {fix}.")
+    with when("a reload did not take, and the chat had no recorded version"):
+        line = fill(RESTART, "restart_by_hand.md", new="hub 1.5.0", old="an older hub",
+                    why=kind.DID_NOT_TAKE[0].format(old="hub 1.4.0"), fix=kind.DID_NOT_TAKE[1])
+    with then("the hook's version is in the reason, and the chat's version reads as an older hub"):
+        assert line == ("hub 1.5.0 is installed, and this chat still runs an older hub. hub can not load it here by "
+                        "itself, because a hook after the reload still ran hub 1.4.0. When you reach a safe point, "
+                        "tell the user to restart this chat by hand.")
+
+
+def test_a_late_reload_names_its_kind_and_what_is_missing_in_one_short_alarm():
+    with given("the plain name and the result of the restart kind"):
+        title_file, result_file = read(RESTART, "due_restart_title.md"), read(RESTART, "due_restart_result.md")
+        title, result = title_file.strip(), result_file.strip().format(name="O'NEIL")
+    with then("both are one short line, and the result names the chat"):
+        assert one_line(title_file) and one_line(result_file)
+        assert title == "New hub version" and result == "O'NEIL still runs the older hub"
+        assert plain(title) and plain(result)
+    with when("the alarm is filled with them"):
+        alarm = fill(COORDINATOR, "due_alarm.md", kind=title, chat="O'NEIL", since="14:05", result=result)
+    with then("it reads as one plain line"):
+        assert alarm == "\"New hub version\" for O'NEIL is late since 14:05, O'NEIL still runs the older hub."
+
+
 def test_no_new_text_names_who_gets_it_or_a_chat_of_its_own():
     for folder, name in ((COORDINATOR, "due_stalled.md"), (COORDINATOR, "due_late.md"), (COORDINATOR, "due_alarm.md"),
                          (RESTART, "restart_ask.md"),
-                         (RESTART, "resume_timers.md"), (RESTART, "restart_by_hand.md")):
+                         (RESTART, "resume_timers.md"), (RESTART, "restart_by_hand.md"),
+                         (RESTART, "due_restart_title.md"), (RESTART, "due_restart_result.md")):
         text = read(folder, name)
         with then(f"{name} has no em dash and no private path, so a push of it passes the scan"):
             assert DASH not in text and not PRIVATE_PATH.search(text)

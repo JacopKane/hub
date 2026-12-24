@@ -1,0 +1,749 @@
+"""Scenario 6, a hub update: the topic chats load the new hub by themselves, or each is told once how to load it.
+
+Chats run in private tmux servers with tests/fakes/claude_restart.py as `claude`, as in test_restart.py. hub 1.4.0
+runs in every chat. A step installs a newer copy beside it in the plugin cache and names it in
+installed_plugins.json, as Claude Code does, and an orphaned 1.9.0 folder sits in the cache too. HUB's due work
+check runs as the mod runs it.
+"""
+import fcntl
+import glob
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+import pytest
+
+from chats import SESSIONS
+from steps import and_, given, then, when
+from test_alarm_widget import block
+from test_due_work import press
+from test_due_work_texts import RESTART, due_restart, fill
+from test_restart import (World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
+                          user_types, wait_for, write_answer)
+from test_when_to_ask import clock_at
+
+# The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
+# chat it shares a name with.
+NEW_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000c1", "SHED": "00000000-0000-4000-8000-0000000000c2",
+                "PORCH": "00000000-0000-4000-8000-0000000000c3", "O'NEIL": "00000000-0000-4000-8000-0000000000c4",
+                "GARDEN twin": "00000000-0000-4000-8000-0000000000c5",
+                "O'NEIL twin": "00000000-0000-4000-8000-0000000000c6"}
+NAMES = {"GARDEN twin": "GARDEN", "O'NEIL twin": "O'NEIL"}
+BY_HAND = "is installed, and this chat still runs"
+TYPING = ("stop", "sent", "ctrl-c", "interrupted")
+DAY = 24 * 60  # minutes
+CASE = due_restart()  # the (why, fix) pair of each by-hand case
+COMMAND = "/reload-plugins"
+OLD_RELOAD = ["❯ /reload-plugins", "  ⎿  Reloaded: 3 plugins · 2 skills · 9 agents · 20 hooks"]
+
+
+def read_json(path):
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        json.dump(data, handle)
+
+
+def set_version(plugin, version):
+    manifest = os.path.join(plugin, ".claude-plugin", "plugin.json")
+    write_json(manifest, {**read_json(manifest), "version": version})
+
+
+def by_hand_lines(case, new, hook_ran="hub 1.4.0"):
+    """The restart_by_hand.md line for a case, for a chat that ran hub 1.4.0 or has no recorded version."""
+    why, fix = case
+    return {fill(RESTART, "restart_by_hand.md", new=f"hub {new}", old=old, why=why.format(old=hook_ran), fix=fix)
+            for old in ("hub 1.4.0", "an older hub")}
+
+
+def one_line_of(texts, case, new):
+    expected = by_hand_lines(case, new)
+    return len(texts) == 1 and any(line in texts[0] for line in expected)
+
+
+class Scene(World):
+    """World, with HUB as the coordinator, hub 1.4.0 in every chat, and newer copies that a step installs."""
+
+    def __init__(self, home, tmp_path):
+        super().__init__(home, tmp_path)
+        self.cache = os.path.join(home.root, "plugin-copy")
+        self.taken = {}  # the notices that a prompt of the test took from each chat, by key
+        set_version(home.plugin, "1.4.0")
+        home.step("apply")
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "HUB")
+        home.step("on", "chat_board")
+        self.start("HUB")
+
+    # chats
+
+    def start(self, key, where="tmux", cwd=None):
+        """Start the chat under its own session and the name NAMES gives it. Words are quoted, for O'NEIL."""
+        session, name = SESSIONS[key], NAMES.get(key, key)
+        if where == "background":
+            self.home.run(["claude", "--bg", "--session-id", session, "-n", name], cwd=cwd)
+        else:
+            self.open_pane(key, where)
+            words = ["claude", "--session-id", session, "-n", name, "--model", "opus", "--effort", "high"]
+            self.type(key, f"cd {shlex.quote(cwd or self.home.work)} && {shlex.join(words)}")
+        wait_for(lambda: self.row(key) and (where == "background" or self.record(key)), f"{key} to run")
+        return session
+
+    def set(self, key, value, suffix=""):
+        self.status(NAMES.get(key, key), value, suffix)
+
+    def unset(self, key, suffix):
+        os.unlink(os.path.join(self.chats, "status", NAMES.get(key, key) + suffix))
+
+    def record_file(self, key):
+        path = os.path.join(self.home.state, "sessions", SESSIONS[key] + ".json")
+        return read_json(path) if os.path.exists(path) else {}
+
+    def reload_of(self, key):
+        return self.record_file(key).get("reload")
+
+    def reloads(self, key):
+        return [line for line in self.events() if line["event"] == "reload" and line.get("session") == SESSIONS[key]]
+
+    def typed_into(self, key):
+        """Every key press that stops, sends to or interrupts the chat."""
+        return [line["event"] for line in self.events() if line["event"] in TYPING and (
+            line.get("session") == SESSIONS[key] or line["event"] == "sent" and line.get("name") == NAMES.get(key, key))]
+
+    def keys_into(self, key, since=0):
+        """Every key the chat read since then, in order, with a backspace as \\x7f."""
+        return "".join(line["text"] for line in self.events(since)
+                       if line["event"] == "keys" and line.get("session") == SESSIONS[key])
+
+    def outcome(self, key):
+        """The last reload outcome in the chat's record, as (version, outcome, why, until_prompt)."""
+        found = self.reload_of(key) or {}
+        return found.get("version"), found.get("outcome"), found.get("why"), found.get("until_prompt")
+
+    def box_text(self, key):
+        """What the chat's input box shows, with the rows that a narrow terminal wraps it into joined again."""
+        lines = self.screen(key).splitlines()
+        starts = [index for index, line in enumerate(lines) if line.startswith("❯")]
+        if not starts:
+            return None
+        rows = [lines[starts[-1]][1:]]
+        for line in lines[starts[-1] + 1:]:
+            if line.startswith("─"):
+                break
+            rows.append(line)
+        return "".join(rows).strip()
+
+    def narrow(self, key, columns):
+        server, pane, _tty = self.panes[key]
+        self.tmux(server, "resize-window", "-t", pane, "-x", str(columns))
+        wait_for(lambda: self.tmux(server, "display-message", "-p", "-t", pane, "#{pane_width}") == str(columns),
+                 f"{key}'s terminal to be {columns} columns wide")
+
+    def forget(self, key, field=None):
+        """Drop one field of the chat's record, or the whole record, as for a chat that started before hub ran."""
+        path = os.path.join(self.home.state, "sessions", SESSIONS[key] + ".json")
+        if field is None:
+            os.unlink(path)
+            return
+        write_json(path, {name: value for name, value in read_json(path).items() if name != field})
+
+    # hub copies
+
+    def install(self, version):
+        """A newer hub in the cache, named in installed_plugins.json. The orphaned 1.9.0 is only in the cache."""
+        copy = os.path.join(self.cache, version)
+        if not os.path.isdir(copy):
+            shutil.copytree(self.home.plugin, copy, symlinks=True)
+            set_version(copy, version)
+        orphan = os.path.join(self.cache, "1.9.0")
+        if not os.path.isdir(orphan):
+            write_json(os.path.join(orphan, ".claude-plugin", "plugin.json"),
+                       {**read_json(os.path.join(self.home.plugin, ".claude-plugin", "plugin.json")), "version": "1.9.0"})
+            with open(os.path.join(orphan, ".orphaned_at"), "w") as handle:
+                handle.write(str(int(time.time() * 1000)))
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        write_json(os.path.join(self.home.root, ".claude", "plugins", "installed_plugins.json"), {
+            "version": 2, "plugins": {"hub@hub": [{"scope": "user", "installPath": copy, "version": version,
+                                                    "installedAt": now, "lastUpdated": now}]}})
+        return copy
+
+    def checkout(self):
+        """A copy of hub outside the cache, as a developer runs HUB from a checkout."""
+        folder = os.path.join(self.home.root, "checkout", "hub")
+        if not os.path.isdir(folder):
+            shutil.copytree(self.home.plugin, folder, symlinks=True)
+        return folder
+
+    # hooks and notices
+
+    def notices(self, key):
+        path = os.path.join(self.home.state, "chat_notices", SESSIONS[key] + ".jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as handle:
+            return [json.loads(line)["text"] for line in handle if line.strip()]
+
+    def keep_notices(self, key):
+        """Keep what waits for the chat, since its next prompt takes it."""
+        self.taken[key] = [*self.taken.get(key, []), *self.notices(key)]
+
+    def by_hand(self, key):
+        """Every by-hand line the chat got or still has waiting."""
+        return [text for text in [*self.taken.get(key, []), *self.notices(key)] if BY_HAND in text]
+
+    def hook_from(self, copy, key, words="Go on with the beds, please."):
+        """The chat's next prompt hook, run by the copy of hub the chat runs now."""
+        self.keep_notices(key)
+        script = os.path.join(copy, "lib", "hub", "dispatch.py")
+        self.home.run([sys.executable, "-I", script, "UserPromptSubmit"], cwd=self.home.work,
+                      stdin=json.dumps(prompt_input(self.home, key, prompt=words)))
+
+    def prompt(self, key, words="Also fix the second page, please."):
+        self.keep_notices(key)
+        return user_types(self.home, key, words)
+
+    def late_row(self, key, pid):
+        """A row for the chat that the listing gives from its second call on, as for a chat that starts while the
+        check runs. The count of calls and hub's cached listing start fresh, so the check's first read is call 1."""
+        folder = os.path.join(self.chats, "late-rows")
+        write_json(os.path.join(folder, SESSIONS[key] + ".json"), {
+            "cwd": self.home.work, "kind": "interactive", "startedAt": int(time.time() * 1000), "pid": pid,
+            "status": "idle", "sessionId": SESSIONS[key], "name": NAMES.get(key, key)})
+        with open(os.path.join(folder, "after"), "w") as handle:
+            handle.write("2")
+        for path in (os.path.join(self.chats, "listing-calls"),
+                     os.path.join(self.home.state, "sessions", "listing.json")):
+            if os.path.exists(path):
+                os.unlink(path)
+
+    def drop_late_row(self, key):
+        path = os.path.join(self.chats, "late-rows", SESSIONS[key] + ".json")
+        if os.path.exists(path):
+            os.unlink(path)
+
+    def take_turn(self, key):
+        """The turn a prompt starts: the chat works, goes idle and runs its Stop hook."""
+        since = time.time()
+        self.set(key, "busy")
+        wait_for(lambda: self.row(key)["status"] == "busy", f"{key} to be busy")
+        self.set(key, "idle")
+        wait_for(lambda: [line for line in self.events(since) if line["event"] == "turn-end"
+                          and line.get("session") == SESSIONS[key]], f"{key}'s turn to end")
+
+    # the check
+
+    def check(self, minute, plugin=None):
+        """HUB's due work check at this minute, as the mod runs it, then the wait for the reload it starts."""
+        clock_at(self.home, minute)
+        kept, self.home.plugin = self.home.plugin, plugin or self.home.plugin
+        try:
+            found = self.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json", "--busy")
+        finally:
+            self.home.plugin = kept
+        self.settle()
+        return found
+
+    def first_reload_result(self, seconds=60):
+        """The result.json of the first reload run, looked for every 10 ms, so the test acts the moment it appears."""
+        pattern = os.path.join(self.home.state, "restart", "reload", "*", "result.json")
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            found = glob.glob(pattern)
+            if found:
+                return found[0]
+            time.sleep(0.01)
+        raise AssertionError(f"waited {seconds} s for a reload run's result.json")
+
+    def answer_file(self, key):
+        return os.path.join(self.home.state, "restart", "answers", SESSIONS[key] + ".json")
+
+    def reload_runs(self):
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+        roots = (self.home.root, os.path.realpath(self.home.root))
+        return [line for line in listed.splitlines()
+                if "restart.py reload" in line and any(root in line for root in roots)]
+
+    def settle(self):
+        time.sleep(0.3)
+        wait_for(lambda: not self.reload_runs(), "the reload run to end", 60)
+
+    def restart_script(self, *words, plugin=None):
+        script = os.path.join(plugin or self.home.plugin, "parts", "restart", "restart.py")
+        return self.home.run([sys.executable, "-I", script, *words], check=False)
+
+    def alarms_for(self, key):
+        line = fill(RESTART, "due_restart_result.md", name=NAMES.get(key, key))
+        return [row for row in block(self.home)["rows"] if line in row["text"]]
+
+
+@pytest.fixture
+def scene(home, tmp_path, monkeypatch):
+    for key, session in NEW_SESSIONS.items():
+        monkeypatch.setitem(SESSIONS, key, session)
+    made = Scene(home, tmp_path)
+    yield made
+    made.close()
+
+
+@pytest.mark.parametrize("lands_right_after", [False, True], ids=["one version", "a newer version minutes later"])
+def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after):
+    with given("GARDEN is idle with an empty box, while a shell and two agents it started still run"):
+        scene.start("GARDEN")
+        scene.set("GARDEN", "1 shell", ".own-work")
+        wait_for(lambda: "← 2 agents" in scene.screen("GARDEN") and scene.row("GARDEN")["status"] == "busy",
+                 "GARDEN's own work to show")
+        pid = scene.row("GARDEN")["pid"]
+    with when("hub 1.5.0 is installed, with an orphaned 1.9.0 beside it in the cache, and HUB's check runs"):
+        installed = scene.install("1.5.0")
+        scene.check(5)
+    with then("GARDEN gets /reload-plugins and Return, and nothing that stops, sends to or interrupts it"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        assert scene.typed_into("GARDEN") == []
+        assert scene.row("GARDEN")["pid"] == pid
+        assert "Reloaded:" in scene.screen("GARDEN")
+    with and_("GARDEN's record says it reloaded the installed 1.5.0, never the newest folder in the cache"):
+        assert (scene.reload_of("GARDEN")["version"], scene.reload_of("GARDEN")["outcome"]) == ("1.5.0", "RELOADED")
+    with when("the check runs again before GARDEN's next hook, which marks its start record done"):
+        scene.check(10)
+    with then("no second reload starts"):
+        assert len(scene.reloads("GARDEN")) == 1
+    if lands_right_after:
+        with when("hub 1.6.0 lands minutes after the reload, and the check runs"):
+            installed = scene.install("1.6.0")
+            scene.check(15)
+        with then("GARDEN reloads again for 1.6.0 at once, with no wait of a day"):
+            assert [line["ok"] for line in scene.reloads("GARDEN")] == [True, True]
+            assert scene.reload_of("GARDEN")["version"] == "1.6.0"
+            assert scene.typed_into("GARDEN") == []
+    else:
+        with when("the check runs once more before GARDEN's next hook"):
+            scene.check(15)
+        with then("still no second reload starts"):
+            assert len(scene.reloads("GARDEN")) == 1
+    version = os.path.basename(installed)
+    reloaded = len(scene.reloads("GARDEN"))
+    with when(f"GARDEN's next hook runs from the {version} copy"):
+        scene.hook_from(installed, "GARDEN")
+    with then(f"its record names {version}"):
+        assert scene.record_file("GARDEN").get("hub_version") == version
+    with when("the check runs twice more"):
+        scene.check(20)
+        scene.check(25)
+    with then("GARDEN is not reloaded again and gets no by-hand line"):
+        assert len(scene.reloads("GARDEN")) == reloaded
+        assert scene.by_hand("GARDEN") == []
+    with when("hub 1.7.0 is installed while HUB runs from a checkout outside the cache, and its check runs"):
+        scene.install("1.7.0")
+        scene.check(30, plugin=scene.checkout())
+    with then("that check finds no installed version for its copy, so nothing is reloaded"):
+        assert len(scene.reloads("GARDEN")) == reloaded
+    with and_("HUB itself was never reloaded or typed into"):
+        assert scene.reloads("HUB") == [] and scene.typed_into("HUB") == []
+        assert scene.row("GARDEN")["pid"] == pid
+
+
+def test_a_chat_in_a_long_turn_reloads_once_after_the_turn_ends_with_the_newest_version(scene):
+    with given("SHED is in a long turn"):
+        scene.start("SHED")
+        scene.set("SHED", "busy")
+        wait_for(lambda: scene.row("SHED")["status"] == "busy", "SHED to be busy")
+    with when("hub 1.5.0, 1.6.0 and 1.7.0 land one after another while SHED works, each with a check after it"):
+        for minute, version in ((5, "1.5.0"), (10, "1.6.0"), (15, "1.7.0")):
+            scene.install(version)
+            scene.check(minute)
+    with then("nothing is typed into SHED while its turn runs"):
+        assert scene.reloads("SHED") == [] and scene.typed_into("SHED") == []
+    with when("SHED's turn ends and the check runs"):
+        since = time.time()
+        scene.set("SHED", "idle")
+        wait_for(lambda: [line for line in scene.events(since) if line["event"] == "turn-end"
+                          and line.get("session") == SESSIONS["SHED"]], "SHED's turn to end")
+        scene.check(20)
+    with then("SHED reloads once, and its record names the newest version, 1.7.0"):
+        assert [line["ok"] for line in scene.reloads("SHED")] == [True]
+        assert (scene.reload_of("SHED")["version"], scene.reload_of("SHED")["outcome"]) == ("1.7.0", "RELOADED")
+    with when("the check runs again"):
+        scene.check(25)
+    with then("there is still only the one reload"):
+        assert len(scene.reloads("SHED")) == 1
+        assert scene.typed_into("SHED") == []
+
+
+def test_a_chat_with_half_a_sentence_in_a_narrow_box_is_tried_once_and_keeps_its_text_until_its_next_prompt(scene):
+    text = "Please water the seed tray"
+    with given("PORCH has had half a sentence in its input box for a while, in a terminal 40 columns wide"):
+        scene.set("PORCH", text, ".typed")
+        scene.start("PORCH")
+        scene.narrow("PORCH", 40)
+        wait_for(lambda: scene.box_text("PORCH") == text, "PORCH's text to show")
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        since = time.time()
+        scene.install("1.5.0")
+        scene.check(5)
+    with then("the reload is held because text is typed, until PORCH's next prompt"):
+        assert scene.outcome("PORCH") == ("1.5.0", "HELD", load_restart().TYPED, True)
+    with and_("the command was typed after the text, which the box wrapped, then taken back key by key, and the "
+              "text is as it was"):
+        assert scene.keys_into("PORCH", since) == COMMAND + "\x7f" * len(COMMAND)
+        assert scene.box_text("PORCH") == text
+    with and_("nothing was sent"):
+        assert scene.reloads("PORCH") == [] and scene.typed_into("PORCH") == []
+    held = scene.reload_of("PORCH")
+    with when("the check runs twice more"):
+        since = time.time()
+        scene.check(10)
+        scene.check(15)
+    with then("no new reload is tried, since PORCH had no prompt since"):
+        assert scene.reload_of("PORCH") == held
+        assert scene.keys_into("PORCH", since) == ""
+        assert scene.box_text("PORCH") == text
+    with when("the user erases the text without a prompt, and the check runs"):
+        scene.erase("PORCH", len(text))
+        wait_for(lambda: scene.box_text("PORCH") == "", "PORCH's box to be empty")
+        scene.check(20)
+    with then("the reload still waits for PORCH's next prompt"):
+        assert scene.reload_of("PORCH") == held and scene.reloads("PORCH") == []
+    with when("PORCH says ready and the user orders a restart of it"):
+        write_answer(scene.home, SESSIONS["PORCH"], "ready")
+        plan = read_plan(scene, "--only", "PORCH")
+        os.unlink(os.path.join(scene.home.state, "restart", "answers", SESSIONS["PORCH"] + ".json"))
+    with then("the restart's own plan restarts PORCH, since the wait for a prompt binds only the check's reloads"):
+        assert plan["PORCH"]["action"] == "restart", plan["PORCH"]
+    with when("PORCH gets its next prompt, its turn ends with an empty box, and the check runs"):
+        scene.prompt("PORCH")
+        scene.take_turn("PORCH")
+        scene.check(25)
+    with then("PORCH reloads 1.5.0 once, and nothing else was typed into it"):
+        assert [line["ok"] for line in scene.reloads("PORCH")] == [True]
+        assert scene.outcome("PORCH")[:2] == ("1.5.0", "RELOADED")
+        assert scene.typed_into("PORCH") == []
+
+
+def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_reason(scene):
+    with given("O'NEIL in the background, a second O'NEIL in tmux, LOBBY in a plain terminal, PORCH with no record, "
+               "SHED with no recorded hub version, and GARDEN in a long turn"):
+        scene.start("O'NEIL", "background")
+        scene.start("O'NEIL twin")
+        scene.start("LOBBY", "plain")
+        scene.start("PORCH")
+        scene.forget("PORCH")
+        scene.start("SHED")
+        scene.forget("SHED", "hub_version")
+        scene.set("GARDEN", "busy")
+        scene.start("GARDEN")
+        wait_for(lambda: scene.row("GARDEN")["status"] == "busy", "GARDEN to be busy")
+    with when("hub 1.5.0 is installed and HUB's check runs three times"):
+        scene.install("1.5.0")
+        for minute in (5, 10, 15):
+            scene.check(minute)
+    with then("SHED, with no recorded version, counts as older and reloads"):
+        assert [line["ok"] for line in scene.reloads("SHED")] == [True]
+        assert scene.outcome("SHED")[:2] == ("1.5.0", "RELOADED")
+    with and_("nothing is typed into a chat that hub can not reach"):
+        for key in ("O'NEIL", "O'NEIL twin", "LOBBY", "PORCH"):
+            assert (scene.reloads(key), scene.typed_into(key)) == ([], []), key
+    with and_("each of those gets the by-hand line once, with its own reason and fix"):
+        for key, case in (("O'NEIL", CASE.BACKGROUND), ("O'NEIL twin", CASE.SHARED_NAME),
+                          ("LOBBY", CASE.PLAIN_TERMINAL), ("PORCH", CASE.NO_RECORD)):
+            assert one_line_of(scene.by_hand(key), case, "1.5.0"), (key, scene.by_hand(key))
+        assert scene.by_hand("SHED") == []
+    with and_("GARDEN, in its turn, got nothing yet"):
+        assert (scene.reloads("GARDEN"), scene.typed_into("GARDEN"), scene.by_hand("GARDEN")) == ([], [], [])
+    with when("a second chat starts under the name GARDEN while GARDEN's start item is open, the turns of both end, "
+              "and the check runs twice"):
+        since = time.time()
+        scene.start("GARDEN twin")
+        scene.set("GARDEN", "idle")
+        wait_for(lambda: {line.get("session") for line in scene.events(since) if line["event"] == "turn-end"}
+                 >= {SESSIONS["GARDEN"], SESSIONS["GARDEN twin"]}, "the turns of both GARDEN chats to end")
+        scene.check(20)
+        scene.check(25)
+    with then("nothing is typed into either GARDEN"):
+        assert scene.reloads("GARDEN") == [] and scene.reloads("GARDEN twin") == []
+        assert scene.typed_into("GARDEN") == [] and scene.typed_into("GARDEN twin") == []
+    with and_("each GARDEN gets the by-hand line once, for the name they share"):
+        for key in ("GARDEN", "GARDEN twin"):
+            assert one_line_of(scene.by_hand(key), CASE.SHARED_NAME, "1.5.0"), (key, scene.by_hand(key))
+
+
+def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
+    with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails"):
+        scene.set("DOCS", "\n".join(OLD_RELOAD), ".history")
+        scene.set("DOCS", "", ".reload-fails")
+        scene.start("DOCS")
+        wait_for(lambda: "Reloaded:" in scene.screen("DOCS"), "DOCS's old Reloaded line to show")
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        scene.check(5)
+    with then("DOCS gets /reload-plugins once, the old Reloaded line above its echo does not count, and it FAILED"):
+        assert [line["ok"] for line in scene.reloads("DOCS")] == [False]
+        assert scene.outcome("DOCS")[:2] == ("1.5.0", "FAILED")
+        assert scene.typed_into("DOCS") == []
+    with when("the check runs again, the first one to read that outcome"):
+        scene.check(10)
+    with then("DOCS gets the by-hand line once"):
+        assert one_line_of(scene.by_hand("DOCS"), CASE.FAILED, "1.5.0"), scene.by_hand("DOCS")
+    with when("the check runs once more"):
+        scene.check(15)
+    with then("no second reload starts for 1.5.0, and no second line comes"):
+        assert len(scene.reloads("DOCS")) == 1
+        assert len(scene.by_hand("DOCS")) == 1
+    with when("hub 1.6.0 lands, DOCS's reload works again, and the check runs"):
+        scene.unset("DOCS", ".reload-fails")
+        scene.install("1.6.0")
+        scene.check(20)
+    with then("DOCS gets a start item again and reloads 1.6.0"):
+        assert [line["ok"] for line in scene.reloads("DOCS")] == [False, True]
+        assert scene.outcome("DOCS")[:2] == ("1.6.0", "RELOADED")
+        assert scene.typed_into("DOCS") == []
+        assert len(scene.by_hand("DOCS")) == 1
+    with when("a day passes and the check runs"):
+        scene.check(DAY + 30)
+    with then("no alarm names DOCS, since the reload ended its open by-hand item"):
+        assert scene.alarms_for("DOCS") == []
+
+
+def test_a_reload_that_did_not_take_gets_one_by_hand_line_and_only_that_line_raises_an_alarm(scene):
+    with given("WEB and API are idle with empty boxes, on hub 1.4.0"):
+        for key in ("WEB", "API"):
+            scene.start(key)
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        scene.check(5)
+    with then("both show Reloaded for 1.5.0"):
+        for key in ("WEB", "API"):
+            assert [line["ok"] for line in scene.reloads(key)] == [True], key
+            assert scene.outcome(key)[:2] == ("1.5.0", "RELOADED"), key
+    with when("API's next hook still runs hub 1.4.0, before the next check, and the check runs twice"):
+        scene.hook_from(scene.home.plugin, "API")
+        scene.check(10)
+        scene.check(15)
+    with and_("WEB's next hook still runs hub 1.4.0 after those two checks ended its start record, and the check "
+              "runs twice more"):
+        scene.hook_from(scene.home.plugin, "WEB")
+        scene.check(20)
+        scene.check(25)
+    with then("each record names 1.4.0, and each chat got exactly one reload and nothing else"):
+        for key in ("WEB", "API"):
+            assert scene.record_file(key).get("hub_version") == "1.4.0", key
+            assert len(scene.reloads(key)) == 1 and scene.typed_into(key) == [], key
+    with and_("each gets the by-hand line once, since the reload did not take"):
+        for key in ("WEB", "API"):
+            assert one_line_of(scene.by_hand(key), CASE.DID_NOT_TAKE, "1.5.0"), (key, scene.by_hand(key))
+    with when("a day passes and the check runs"):
+        scene.check(DAY + 30)
+    with then("each chat has one alarm, the by-hand item's, since its start item ended at the reload"):
+        for key in ("WEB", "API"):
+            assert len(scene.alarms_for(key)) == 1, (key, scene.alarms_for(key))
+
+
+def test_a_chat_whose_ready_or_call_auto_mode_refused_is_not_typed_into_until_a_prompt_comes_after_it(scene):
+    refused_reload = " ".join(["python3", "-I", os.path.join(scene.home.plugin, "parts", "restart", "restart.py"),
+                               "reload", "--only", "GARDEN"])
+    with given("SHED's ready was refused, PORCH's ready was refused and the user typed in it after, and LOBBY, "
+               "O'NEIL and GARDEN are idle"):
+        for key in ("SHED", "PORCH", "LOBBY", "O'NEIL", "GARDEN"):
+            scene.start(key)
+        refuse(scene.home, "SHED", ready_command(scene.home))
+        refuse(scene.home, "PORCH", ready_command(scene.home))
+        scene.prompt("PORCH")
+    with when("hub 1.5.0 is installed, LOBBY has a call refused with a real verdict, O'NEIL has one refused with no "
+              "verdict, and HUB's check runs"):
+        installed = scene.install("1.5.0")
+        refuse(scene.home, "LOBBY", "rm -r old-seed-orders")
+        refuse(scene.home, "O'NEIL", "rm -r old-seed-orders",
+               reason="Classifier unavailable, so this action was not checked. Try again.")
+        scene.check(5)
+    with then("nothing is typed into SHED or PORCH, and each gets the by-hand line once for its refusal"):
+        for key in ("SHED", "PORCH"):
+            assert (scene.reloads(key), scene.typed_into(key), scene.keys_into(key)) == ([], [], ""), key
+            assert one_line_of(scene.by_hand(key), CASE.REFUSED, "1.5.0"), (key, scene.by_hand(key))
+    with and_("LOBBY is not reloaded, since its refusal came after its last prompt"):
+        assert (scene.reloads("LOBBY"), scene.keys_into("LOBBY")) == ([], "")
+    with and_("O'NEIL's refusal had no verdict, so O'NEIL reloads at once, and so does GARDEN"):
+        for key in ("O'NEIL", "GARDEN"):
+            assert [line["ok"] for line in scene.reloads(key)] == [True], key
+            assert scene.outcome(key)[:2] == ("1.5.0", "RELOADED"), key
+    with when("the check runs twice more"):
+        scene.check(10)
+        scene.check(15)
+    with then("no second by-hand line comes, and LOBBY is still not reloaded"):
+        for key in ("SHED", "PORCH"):
+            assert len(scene.by_hand(key)) == 1, (key, scene.by_hand(key))
+        assert (scene.reloads("LOBBY"), scene.keys_into("LOBBY")) == ([], "")
+    with when("SHED's reload is run by hand, after its record of the check's outcome is dropped"):
+        scene.forget("SHED", "reload")
+        since = time.time()
+        scene.restart_script("reload", "--only", "SHED")
+        scene.settle()
+    with then("the run itself holds SHED: it types nothing and records REFUSED"):
+        assert (scene.reloads("SHED"), scene.keys_into("SHED", since)) == ([], "")
+        assert scene.outcome("SHED")[:2] == ("1.5.0", "REFUSED")
+    with when("a message from another chat reaches LOBBY, its turn ends with an empty box, and the check runs"):
+        scene.prompt("LOBBY", '<cross-session-message from="GARDEN">The frost check is done.</cross-session-message>')
+        scene.take_turn("LOBBY")
+        scene.check(20)
+    with then("LOBBY reloads 1.5.0"):
+        assert [line["ok"] for line in scene.reloads("LOBBY")] == [True]
+        assert scene.outcome("LOBBY")[:2] == ("1.5.0", "RELOADED")
+    with when("GARDEN's next hook runs hub 1.5.0, hub 1.6.0 lands, and auto mode refuses HUB's reload of GARDEN "
+              "with a real verdict"):
+        scene.hook_from(installed, "GARDEN")
+        scene.install("1.6.0")
+        refuse(scene.home, "HUB", refused_reload)
+    with then("GARDEN's record keeps the time of that refusal"):
+        assert scene.record_file("GARDEN").get("refused_call_at"), scene.record_file("GARDEN")
+    with when("the check runs twice"):
+        scene.check(25)
+        scene.check(30)
+    with then("GARDEN is not reloaded again before its next prompt"):
+        assert len(scene.reloads("GARDEN")) == 1
+    with when("GARDEN gets its next prompt, its turn ends with an empty box, and the check runs"):
+        scene.prompt("GARDEN")
+        scene.take_turn("GARDEN")
+        scene.check(35)
+    with then("GARDEN reloads 1.6.0, and nothing else was typed into any of the chats"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True, True]
+        assert scene.outcome("GARDEN")[:2] == ("1.6.0", "RELOADED")
+        for key in ("SHED", "PORCH", "LOBBY", "O'NEIL", "GARDEN"):
+            assert scene.typed_into(key) == [], key
+
+
+def test_a_reload_never_runs_beside_another_run_and_a_restart_right_after_one_is_not_refused(scene):
+    from hub import sessions  # test_due_work_texts put hub's lib folder on the path
+
+    lock = os.path.join(scene.home.state, "restart", "lock")
+    with given("GARDEN is idle on hub 1.4.0, SHED said ready for a restart, and hub 1.5.0 is installed"):
+        for key in ("GARDEN", "SHED"):
+            scene.start(key)
+        write_answer(scene.home, SESSIONS["SHED"], "ready")
+        scene.install("1.5.0")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+    holder = open(lock, "a")
+    try:
+        with when("another run has taken the lock's flock at the same moment, before it wrote its pid, and a restart "
+                  "and a reload start by hand"):
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            restarted = scene.restart_script("run", "--only", "SHED")
+            reloaded = scene.restart_script("reload", "--only", "GARDEN")
+        with then("both end at once and say why"):
+            for found in (restarted, reloaded):
+                assert found.returncode == 1 and "Another restart is running" in found.stderr, (found.stdout,
+                                                                                                found.stderr)
+        with and_("SHED's ready is still there, the other run's lock file is as it was, and nothing was typed"):
+            assert os.path.exists(scene.answer_file("SHED"))
+            assert os.path.getsize(lock) == 0
+            for key in ("GARDEN", "SHED"):
+                assert (scene.reloads(key), scene.typed_into(key), scene.keys_into(key)) == ([], [], ""), key
+    finally:
+        holder.close()  # closing it gives the flock up
+    sleeper = subprocess.Popen(["sleep", "600"])
+    try:
+        with when("a lock that an older hub wrote names a live pid with its start time, and a reload by hand and "
+                  "HUB's check run"):
+            with open(lock, "w") as handle:
+                handle.write(str(sleeper.pid))
+            write_json(lock + "-start", {"pid": sleeper.pid, "start": sessions.process_info(sleeper.pid)["start"]})
+            reloaded = scene.restart_script("reload", "--only", "GARDEN")
+            scene.check(10)
+        with then("the reload by hand ends with nothing done, and the check starts none"):
+            assert reloaded.returncode == 1 and "Another restart is running" in reloaded.stderr, (reloaded.stdout,
+                                                                                                  reloaded.stderr)
+            assert (scene.reloads("GARDEN"), scene.keys_into("GARDEN")) == ([], "")
+        with when("the lock's start record names a reload, as a reload run writes it, and the user runs hub doctor"):
+            write_json(lock + "-start", {"pid": sleeper.pid, "verb": "reload",
+                                         "start": sessions.process_info(sleeper.pid)["start"]})
+            lines = restart_lines(scene)
+        with then("the doctor says a reload runs now, with its pid, and not that a restart runs"):
+            [line] = [line for line in lines if "runs now" in line]
+            assert line.startswith("note: ") and f"a reload runs now (pid {sleeper.pid})" in line, line
+            assert "a restart runs" not in line, line
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    with when("that run has ended, HUB's check starts a reload, and a restart of SHED starts the moment the "
+              "reload's result.json appears"):
+        clock_at(scene.home, 15)
+        scene.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json", "--busy")
+        scene.first_reload_result()
+        started = time.time()
+        restarted = scene.restart_script("run", "--only", "SHED")
+    with then("the restart is not refused as a second run"):
+        assert restarted.returncode == 0 and "Another restart" not in restarted.stderr, (restarted.stdout,
+                                                                                        restarted.stderr)
+    with and_("GARDEN reloaded once, and the restart runs to its end"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        scene.finish((started, restarted.stdout.split("Report: ", 1)[1].split()[0]))
+
+
+def test_the_check_reloads_the_chats_it_can_and_raises_one_alarm_for_a_chat_that_never_reloads(scene):
+    folder = os.path.join(scene.home.root, "porch-bed")
+    with given("O'NEIL, GARDEN and SHED are idle, SHED said ready for a restart the user ordered, PORCH's folder "
+               "is gone, and DOCS and LOBBY are in long turns"):
+        os.makedirs(folder)
+        scene.start("PORCH", cwd=folder)
+        shutil.rmtree(folder)
+        for key in ("O'NEIL", "GARDEN", "SHED"):
+            scene.start(key)
+        write_answer(scene.home, SESSIONS["SHED"], "ready")
+        for key in ("DOCS", "LOBBY"):
+            scene.set(key, "busy")
+            scene.start(key)
+        wait_for(lambda: all(scene.row(key)["status"] == "busy" for key in ("DOCS", "LOBBY")),
+                 "DOCS and LOBBY to be busy")
+    sleeper = subprocess.Popen(["sleep", "600"])
+    try:
+        with when("hub 1.5.0 is installed, a second chat named GARDEN shows in the listing just after the check "
+                  "first reads it, and the check runs"):
+            scene.install("1.5.0")
+            scene.late_row("GARDEN twin", sleeper.pid)
+            scene.check(5)
+        with then("O'NEIL, whose name holds a quote, SHED and PORCH, whose folder is gone, each reload 1.5.0 once"):
+            for key in ("O'NEIL", "SHED", "PORCH"):
+                assert [line["ok"] for line in scene.reloads(key)] == [True], key
+                assert scene.outcome(key)[:2] == ("1.5.0", "RELOADED"), key
+        with and_("GARDEN, whose name two live chats share by then, is left out: nothing is typed and no by-hand "
+                  "line comes from that check"):
+            assert (scene.reloads("GARDEN"), scene.keys_into("GARDEN"), scene.by_hand("GARDEN")) == ([], "", [])
+        with and_("SHED's ready still counts for the restart the user ordered"):
+            assert os.path.exists(scene.answer_file("SHED"))
+            assert read_plan(scene, "--only", "SHED")["SHED"]["action"] == "restart"
+        with and_("HUB itself is never reloaded"):
+            assert (scene.reloads("HUB"), scene.keys_into("HUB")) == ([], "")
+    finally:
+        scene.drop_late_row("GARDEN twin")
+        sleeper.kill()
+        sleeper.wait()
+    with when("DOCS exits in its turn, and the check runs"):
+        scene.type("DOCS", "/exit")
+        wait_for(lambda: not scene.row("DOCS"), "DOCS to exit")
+        scene.check(10)
+    with and_("a day passes while LOBBY's turn still runs, and the check runs"):
+        scene.check(DAY + 30)
+    with then("DOCS, which left the live list, raised no alarm, and LOBBY raised one"):
+        assert scene.alarms_for("DOCS") == []
+        alarms = scene.alarms_for("LOBBY")
+        assert len(alarms) == 1, alarms
+    with when("LOBBY's turn ends with an empty box, and the check runs"):
+        since = time.time()
+        scene.set("LOBBY", "idle")
+        wait_for(lambda: [line for line in scene.events(since) if line["event"] == "turn-end"
+                          and line.get("session") == SESSIONS["LOBBY"]], "LOBBY's turn to end")
+        scene.check(DAY + 35)
+    with then("no reload is tried, since nobody pressed Try again"):
+        assert (scene.reloads("LOBBY"), scene.keys_into("LOBBY")) == ([], "")
+    with when("Try again is pressed on LOBBY's alarm, and the check runs"):
+        press(scene.home, alarms[0], "Try again")
+        scene.check(DAY + 40)
+    with then("LOBBY reloads 1.5.0, and nothing else was typed into it"):
+        assert [line["ok"] for line in scene.reloads("LOBBY")] == [True]
+        assert scene.outcome("LOBBY")[:2] == ("1.5.0", "RELOADED")
+        assert scene.typed_into("LOBBY") == []
