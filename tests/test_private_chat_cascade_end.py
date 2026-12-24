@@ -702,10 +702,10 @@ def test_a_kill_9_of_both_the_launcher_and_gardens_claude_leaves_everything_and_
         assert listed_under(home, garden) == [child["started"]], root_record(home, garden)
     with when("sam runs hub doctor"):
         doctor = home.step("doctor", check=False).stdout
-    with then("the doctor names GARDEN's record and says hub deleted nothing, and says nothing of PORCH"):
+    with then("the doctor names GARDEN's record and says hub did not finish ending it, and says nothing of PORCH"):
         line = (f"private chat {garden.session} still says \"running\" in {record_path(home, garden.session)}, but its "
-                "launcher and the chat are gone, so hub deleted none of its files and ended none of its background "
-                "chats.")
+                "launcher and the chat are gone, so hub did not finish ending it. Some of its files and the background "
+                "chats listed there may still be left.")
         assert line in doctor, doctor
         assert porch.session not in doctor, doctor
     with and_("the doctor deleted nothing either"):
