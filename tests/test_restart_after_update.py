@@ -281,7 +281,7 @@ class Scene(World):
 
     def alarms_for(self, key):
         line = fill(RESTART, "due_restart_result.md", name=NAMES.get(key, key))
-        return [alarm for alarm in block(self.home) if line in json.dumps(alarm, ensure_ascii=False)]
+        return [row for row in block(self.home)["rows"] if line in row["text"]]
 
 
 @pytest.fixture
