@@ -326,6 +326,22 @@ def test_a_chat_hub_can_not_type_in_hears_what_to_ask_the_user_at_a_safe_point()
         assert claude.endswith("When you reach a safe point, tell the user to restart this chat by hand.")
 
 
+def test_a_late_restart_ask_names_the_chat_and_why_it_needs_a_restart():
+    with given("the alarm result for a chat that was asked to restart when it is safe"):
+        text = read(RESTART, "due_restart_due_result.md")
+    with then("it is one short line that fills in the chat and the reason"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "why"]
+    with when("it is filled for a newer Claude Code and put in the alarm"):
+        result = text.strip().format(name="O'NEIL", why="a newer Claude Code is installed")
+        alarm = fill(COORDINATOR, "due_alarm.md", kind=read(RESTART, "due_restart_title.md").strip(), chat="O'NEIL",
+                     since="14:05", result=result)
+    with then("the alarm reads plainly and gives the reason, not the older hub and not a restart by hand"):
+        assert plain(alarm) and "older hub" not in alarm and "by hand" not in alarm
+        assert alarm == "\"New version\" for O'NEIL is late since 14:05, O'NEIL needs a restart, because a newer " \
+                        "Claude Code is installed."
+
+
 def due_restart():
     spec = importlib.util.spec_from_file_location(
         "due_restart_texts", os.path.join(PLUGIN, "parts", "restart", "due_restart.py"))
@@ -379,7 +395,8 @@ def test_no_new_text_names_who_gets_it_or_a_chat_of_its_own():
                          (RESTART, "restart_ask.md"),
                          (RESTART, "resume_timers.md"), (RESTART, "restart_by_hand.md"),
                          (RESTART, "due_restart_title.md"), (RESTART, "due_restart_result.md"),
-                         (RESTART, "restart_due.md"), (RESTART, "due_restart_by_hand_result.md")):
+                         (RESTART, "restart_due.md"), (RESTART, "due_restart_by_hand_result.md"),
+                         (RESTART, "due_restart_due_result.md")):
         text = read(folder, name)
         with then(f"{name} has no em dash and no private path, so a push of it passes the scan"):
             assert DASH not in text and not PRIVATE_PATH.search(text)

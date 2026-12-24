@@ -111,7 +111,13 @@ def record_build():
 
 
 def installed_version():
-    """The newest hub version Claude Code has installed beside this copy, or None.
+    """The newest hub version Claude Code has installed beside this copy, or None."""
+    copy = installed_copy()
+    return manifest_version(copy) if copy else None
+
+
+def installed_copy():
+    """The folder of the newest hub copy Claude Code has installed beside this copy, or None.
 
     It reads installed_plugins.json and takes hub's entry the way self_update.own_marketplace does: a copy whose
     installPath sits in the same versions folder as this copy. Of those it counts only copies whose folder exists
@@ -127,8 +133,8 @@ def installed_version():
     own_copies = [path for path in paths
                   if isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == versions
                   and os.path.isdir(path) and not os.path.lexists(os.path.join(path, ORPHANED))]
-    found = [version for version in map(manifest_version, own_copies) if version_key(version)]
-    return max(found, key=version_key) if found else None
+    found = [path for path in own_copies if version_key(manifest_version(path))]
+    return max(found, key=lambda path: version_key(manifest_version(path))) if found else None
 
 
 def left_alone_line(newer):

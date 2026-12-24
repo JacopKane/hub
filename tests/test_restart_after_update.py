@@ -22,9 +22,10 @@ from steps import and_, given, then, when
 from test_alarm_widget import block
 from test_due_work import press
 from test_due_work_texts import RESTART, due_restart, fill
-from test_restart import (World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
+from test_release_watch import native_file
+from test_restart import (FAKES, World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
                           user_types, wait_for, write_answer)
-from test_when_to_ask import clock_at
+from test_when_to_ask import START, clock_at
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
 # chat it shares a name with.
@@ -747,3 +748,124 @@ def test_the_check_reloads_the_chats_it_can_and_raises_one_alarm_for_a_chat_that
         assert [line["ok"] for line in scene.reloads("LOBBY")] == [True]
         assert scene.outcome("LOBBY")[:2] == ("1.5.0", "RELOADED")
         assert scene.typed_into("LOBBY") == []
+
+
+NEWER_CLAUDE = "a newer Claude Code is installed"
+PAST_START = 1_765_859_040  # a job that started on an earlier day, so its start shows the day too
+
+
+def land_claude(scene, version):
+    """Claude Code at version from the native installer, with the claude on PATH pointed at it. Returns the time the
+    install changed, as hub reads it."""
+    binary = native_file(scene.home, version)
+    os.makedirs(os.path.dirname(binary), exist_ok=True)
+    shutil.copy(os.path.join(FAKES, "claude_restart.py"), binary)
+    os.chmod(binary, 0o755)
+    link = os.path.join(scene.home.root, "replay-bin", "claude")
+    os.unlink(link)
+    os.symlink(binary, link)
+    return os.stat(binary).st_ctime
+
+
+def own_job(scene, key, task_id, source, title, started, state="running"):
+    """A job of the chat on hub's task list, kept as the task list keeps one."""
+    write_json(os.path.join(scene.home.state, "task_list", "tasks", task_id + ".json"), {
+        "id": task_id, "kind": "agent" if source == "agent" else "job", "state": state, "title": title,
+        "source": {"type": source}, "owner": {"session": SESSIONS[key]}, "started": started})
+
+
+def due_records(scene):
+    """The check's open and ended records, by their key."""
+    items = read_json(os.path.join(scene.home.state, "coordinator_periodic.json"))["items"]
+    return {record["key"]: record for record in items.values()}
+
+
+def restart_asks(scene, key):
+    return [text for text in scene.notices(key) if text.startswith("From hub's check of new versions")]
+
+
+def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a_quiet_one_gets_it_as_a_message(
+        scene):
+    today = time.time()
+    script = shlex.quote(os.path.join(scene.home.plugin, "parts", "restart", "restart.py"))
+    past = time.localtime(PAST_START)
+    garden_jobs = (f"a monitor \"garden sensor job\" at {past.tm_mday} {time.strftime('%b %H:%M', past)} and "
+                   f"a shell \"water the beds\" at {time.strftime('%H:%M', time.localtime(today))}")
+    garden_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs=garden_jobs, script=script)
+    shed_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+    o_neil_line = fill(RESTART, "restart_by_hand.md", new="a newer Claude Code", old="an older Claude Code",
+                       why=CASE.SHARED_NAME[0], fix=CASE.SHARED_NAME[1])
+    with given("the task list is on, GARDEN is idle with a monitor and a shell it started, SHED is in a long turn and "
+               "the only shell it started has ended, two chats named O'NEIL run in tmux, each chat had a prompt just "
+               "now, and hub 1.5.0 is installed"):
+        scene.home.step("on", "task_list")
+        own_job(scene, "GARDEN", "monitor1", "monitor", "garden sensor job", PAST_START)
+        own_job(scene, "GARDEN", "shell1", "shell", "water the beds", today)
+        own_job(scene, "SHED", "shell2", "shell", "fix the shed door", today, state="done")
+        scene.start("GARDEN")
+        scene.set("SHED", "busy")
+        scene.start("SHED")
+        wait_for(lambda: scene.row("SHED")["status"] == "busy", "SHED to be busy")
+        scene.start("O'NEIL")
+        scene.start("O'NEIL twin")
+        for key in ("GARDEN", "SHED", "O'NEIL", "O'NEIL twin"):
+            scene.prompt(key)
+        installed = scene.install("1.5.0")
+    with when("Claude Code 2.1.1 lands, and HUB's check runs"):
+        changed = land_claude(scene, "2.1.1")
+        first = json.loads(scene.check(545).stdout)
+    with then("GARDEN and SHED each have one ask for a restart waiting for their next turn, GARDEN's naming its two "
+              "running jobs and SHED's none"):
+        assert restart_asks(scene, "GARDEN") == [garden_ask]
+        assert restart_asks(scene, "SHED") == [shed_ask]
+    with and_("nothing is typed or sent into any chat, and no reload starts, though both run the older hub too"):
+        assert first["sends"] == []
+        for key in ("GARDEN", "SHED", "O'NEIL", "O'NEIL twin"):
+            assert (scene.reloads(key), scene.typed_into(key)) == ([], []), key
+    with and_("each O'NEIL, which hub can not tell apart by name, gets one by-hand line about Claude Code"):
+        for key in ("O'NEIL", "O'NEIL twin"):
+            lines = scene.by_hand(key)
+            assert len(lines) == 1 and o_neil_line in lines[0], (key, lines)
+    with and_("each record holds the line its alarm would show and the time Claude Code changed"):
+        records = due_records(scene)
+        garden = records[f"restart {SESSIONS['GARDEN']}"]
+        assert (garden["route"], garden["since"], garden["out_at"]) == ("next_turn", changed, START + 545 * 60)
+        assert garden["result"] == fill(RESTART, "due_restart_due_result.md", name="GARDEN", why=NEWER_CLAUDE)
+        o_neil = records["by hand " + SESSIONS["O'NEIL"]]
+        assert o_neil["since"] == changed
+        assert o_neil["result"] == fill(RESTART, "due_restart_by_hand_result.md", name="O'NEIL",
+                                        why=CASE.SHARED_NAME[0])
+    with when("Claude Code 2.1.2 and then 2.1.3 land, and the check runs after each"):
+        land_claude(scene, "2.1.2")
+        scene.check(550)
+        land_claude(scene, "2.1.3")
+        last = json.loads(scene.check(555).stdout)
+    with then("each chat still has its one line, and each record still dates from 2.1.1"):
+        assert restart_asks(scene, "GARDEN") == [garden_ask] and restart_asks(scene, "SHED") == [shed_ask]
+        for key in ("O'NEIL", "O'NEIL twin"):
+            assert len(scene.by_hand(key)) == 1, key
+        assert last["sends"] == []
+        assert due_records(scene)[f"restart {SESSIONS['SHED']}"]["since"] == changed
+    with when("SHED's last prompt is more than a day old, and the check runs"):
+        record = os.path.join(scene.home.state, "sessions", SESSIONS["SHED"] + ".json")
+        write_json(record, {**read_json(record), "prompted": time.time() - 25 * 3600})
+        quiet = json.loads(scene.check(560).stdout)
+    with then("SHED gets the same ask as a message now, with its clock still from the first check"):
+        assert [(send["session"], send["text"]) for send in quiet["sends"]] == [(SESSIONS["SHED"], shed_ask)]
+        shed = due_records(scene)[f"restart {SESSIONS['SHED']}"]
+        assert (shed["route"], shed["out_at"]) == ("message", START + 545 * 60)
+    with and_("GARDEN, with a recent prompt, is not sent anything"):
+        assert restart_asks(scene, "GARDEN") == [garden_ask]
+    with when("PORCH starts on the newest Claude Code before hub has any record of it, and the check runs twice"):
+        scene.start("PORCH")
+        scene.forget("PORCH")
+        os.unlink(os.path.join(scene.home.state, "sessions", "listing.json"))  # so the check lists PORCH at once
+        scene.check(565)
+        porch_first = due_records(scene)[f"by hand {SESSIONS['PORCH']}"]["since"]
+        scene.check(570)
+    with then("PORCH gets the hub by-hand line once, dated from when hub 1.5.0 was installed both times"):
+        assert one_line_of(scene.by_hand("PORCH"), CASE.NO_RECORD, "1.5.0"), scene.by_hand("PORCH")
+        mtime = os.stat(installed).st_mtime
+        assert porch_first == mtime
+        assert due_records(scene)[f"by hand {SESSIONS['PORCH']}"]["since"] == mtime
+        assert restart_asks(scene, "PORCH") == []

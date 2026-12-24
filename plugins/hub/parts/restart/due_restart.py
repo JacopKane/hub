@@ -10,10 +10,34 @@ auto mode refused a call of the chat after its last prompt (refused_call_at >= p
 it). Both times are real time, so they are compared only with each other, never with the check's clock. The next
 prompt rule lives only here, so it binds only the runs the check starts.
 
-found and done share one pure function, case, that gives a chat's item now: a start item, a by-hand item or nothing.
-So a start item is done once case gives the chat no start item, and the two can never loop.
+A chat that started before the installed Claude Code changed needs a restart, not a reload, and case looks at that
+first. Such a chat gets restart_due.md, which names the shells, monitors and agents it started that still run. It
+waits for the chat's next turn, or is sent as a message when the chat had no prompt for a day. A chat hub can not
+tell apart gets restart_by_hand.md about Claude Code instead.
+
+found and done share one pure function, case, that gives a chat's item now: a start item, a restart item, a by-hand
+item or nothing. So a start item is done once case gives the chat no start item, and the two can never loop.
 """
-from hub import due_work, idle_chats, mail, newest, resolve, restart_answers, sessions
+import importlib.util
+import os
+import shlex
+import time
+
+from hub import due_work, files, idle_chats, mail, newest, resolve, restart_answers, sessions, tasks
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_release_watch():
+    """release_watch.py, beside this file, by its path, for the Claude Code install and a chat's start."""
+    spec = importlib.util.spec_from_file_location("hub_part_restart_release_watch",
+                                                  os.path.join(HERE, "release_watch.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RELEASE_WATCH = load_release_watch()
 
 RESTART_BY_HAND = "restart this chat by hand"
 RELOAD_BY_HAND = "type /reload-plugins in this chat"
@@ -37,8 +61,20 @@ OUTCOME_CASES = {FAILED_OUTCOME: FAILED, REFUSED_OUTCOME: REFUSED, NOT_TYPABLE_O
                  NO_RECORD_OUTCOME: NO_RECORD}
 
 KIND = "restart"
-START_KEY, BY_HAND_KEY = "reload", "by hand"
+START_KEY, BY_HAND_KEY, RESTART_KEY = "reload", "by hand", "restart"
 OLDER = "an older hub"
+
+# The Claude Code case. Its items carry their own text, result and late hours, since a record that follows an item
+# drops the ones its item lacks.
+NEWER_CLAUDE, OLDER_CLAUDE = "a newer Claude Code", "an older Claude Code"
+CLAUDE_WHY = "a newer Claude Code is installed"
+RESTART_TEXT = "parts/restart/text/restart_due.md"
+RESTART_RESULT = "parts/restart/text/due_restart_due_result.md"
+BY_HAND_RESULT = "parts/restart/text/due_restart_by_hand_result.md"
+SCRIPT = shlex.quote(os.path.join(HERE, "restart.py"))
+JOB_KINDS = ("job", "agent")  # the task list's shells, monitors and agents
+JOB_WORDS = {"shell": "a shell", "monitor": "a monitor", "agent": "an agent"}
+NO_JOBS = "no shell, agent or monitor"
 
 
 # the pure core
@@ -58,7 +94,7 @@ def last_reload(record):
     return found if isinstance(found, dict) else {}
 
 
-def item_for(row, record, installed, now, why_fix=None, wait=False):
+def item_for(row, record, installed, since, why_fix=None, wait=False):
     """The chat's start item, or its by-hand item with that (why, fix). Every item carries {new, old, why, fix},
     since the kind's one text is filled for each, and the raw version it was made for."""
     session, name = row["sessionId"], row["name"]
@@ -67,9 +103,9 @@ def item_for(row, record, installed, now, why_fix=None, wait=False):
     values = {"new": f"hub {installed}", "old": f"hub {recorded}" if recorded else OLDER, "why": why, "fix": fix,
               "version": installed, "reload_at": number(last_reload(record).get("at"))}
     if why_fix is None:
-        return {"key": f"{START_KEY} {session}", "chat": session, "name": name, "since": now,
+        return {"key": f"{START_KEY} {session}", "chat": session, "name": name, "since": since,
                 "values": {**values, **({"wait": True} if wait else {})}}
-    return {"key": f"{BY_HAND_KEY} {session}", "chat": session, "name": name, "since": now,
+    return {"key": f"{BY_HAND_KEY} {session}", "chat": session, "name": name, "since": since,
             "route": due_work.NEXT_TURN, "values": values}
 
 
@@ -99,29 +135,103 @@ def waits(record):
     return held or (refused is not None and refused >= prompted)
 
 
-def case(row, record, installed, shares_name, now):
-    """The chat's item now: a start item, a by-hand item, or None when it runs the installed hub or nothing is due."""
+def older_claude(row, record, claude):
+    """Whether the chat started before the installed Claude Code changed. A chat with no known start counts as older,
+    and no readable install (claude is None) as none."""
+    if claude is None:
+        return False
+    started = RELEASE_WATCH.started_at(row, record)
+    return started is None or started < claude["changed"]
+
+
+def job_words(task, now):
+    """A running job in the ask's words, with its kind, its title and when it started. The day shows too when it did
+    not start today."""
+    source = task.get("source") if isinstance(task.get("source"), dict) else {}
+    word = JOB_WORDS.get(source.get("type"), "an agent" if task.get("kind") == "agent" else "a shell")
+    started = number(task.get("started"))
+    if started is None:
+        return f"{word} \"{task.get('title') or task['id']}\""
+    moment, today = time.localtime(started), time.localtime(now)
+    at = time.strftime("%H:%M", moment) if moment[:3] == today[:3] else \
+        f"{moment.tm_mday} {time.strftime('%b %H:%M', moment)}"
+    return f"{word} \"{task.get('title') or task['id']}\" at {at}"
+
+
+def jobs_of(task_list, session, now):
+    """The shells, monitors and agents the chat started that still run, in the order they started, as one phrase."""
+    own = sorted((task for task in task_list
+                  if task.get("kind") in JOB_KINDS and task.get("state") == "running"
+                  and isinstance(task.get("owner"), dict) and task["owner"].get("session") == session),
+                 key=lambda task: number(task.get("started")) or 0)
+    words = [job_words(task, now) for task in own]
+    if not words:
+        return NO_JOBS
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def claude_item(row, record, claude, why_fix=None):
+    """The chat's restart item for a newer Claude Code, or its by-hand item with that (why, fix). The restart item
+    waits for the chat's next turn, and is a message when the chat had no prompt for a day. Both prompted and
+    claude["now"] are real time."""
+    session, name = row["sessionId"], row["name"]
+    kind = due_work.kind_named(KIND)
+    own = {"chat": session, "name": name, "since": claude["changed"], "late_hours": kind.late_hours}
+    if why_fix is not None:
+        why, fix = why_fix
+        return {**own, "key": f"{BY_HAND_KEY} {session}", "route": due_work.NEXT_TURN, "text_file": kind.text,
+                "result": due_work.text_at(BY_HAND_RESULT, name=name, why=why),
+                "values": {"new": NEWER_CLAUDE, "old": OLDER_CLAUDE, "why": why, "fix": fix}}
+    prompted = number((record or {}).get("prompted"))
+    quiet = prompted is None or claude["now"] - prompted > due_work.DAY_SECONDS
+    return {**own, "key": f"{RESTART_KEY} {session}", "route": due_work.MESSAGE if quiet else due_work.NEXT_TURN,
+            "text_file": RESTART_TEXT, "result": due_work.text_at(RESTART_RESULT, name=name, why=CLAUDE_WHY),
+            "values": {"why": CLAUDE_WHY, "jobs": jobs_of(claude["tasks"], session, claude["now"]),
+                       "script": SCRIPT}}
+
+
+def claude_case(row, record, shares_name, claude):
+    """The item of a chat on an older Claude Code. A background chat gets the restart ask too, since the ask is
+    words for the chat and not typed keys."""
+    if record is None:
+        return claude_item(row, record, claude, NO_RECORD)
+    if shares_name:
+        return claude_item(row, record, claude, SHARED_NAME)
+    if "," in row["name"]:
+        return claude_item(row, record, claude, COMMA)
+    if restart_answers.refused_at(record, "restart") is not None or restart_answers.asked_again(record, "restart"):
+        return claude_item(row, record, claude, REFUSED)
+    return claude_item(row, record, claude)
+
+
+def case(row, record, installed, shares_name, since, claude=None):
+    """The chat's item now: a restart item or a by-hand item for an older Claude Code first, else a start item, a
+    by-hand item, or None when it runs the installed hub or nothing is due. since is when the installed hub copy
+    changed, and claude is None or {changed, tasks, now}: when the installed Claude Code changed, the task list, and
+    the real time now."""
+    if older_claude(row, record, claude):
+        return claude_case(row, record, shares_name, claude)
     if record is not None and at_least(record.get("hub_version"), installed):
         return None
     if row.get("kind") == "background":
-        return item_for(row, record, installed, now, BACKGROUND)
+        return item_for(row, record, installed, since, BACKGROUND)
     if record is None:
-        return item_for(row, record, installed, now, NO_RECORD)
+        return item_for(row, record, installed, since, NO_RECORD)
     if shares_name:
-        return item_for(row, record, installed, now, SHARED_NAME)
+        return item_for(row, record, installed, since, SHARED_NAME)
     if "," in row["name"]:
-        return item_for(row, record, installed, now, COMMA)
+        return item_for(row, record, installed, since, COMMA)
     if restart_answers.refused_at(record, "restart") is not None or restart_answers.asked_again(record, "restart"):
-        return item_for(row, record, installed, now, REFUSED)
+        return item_for(row, record, installed, since, REFUSED)
     by_hand = reload_case(record, installed)
     if by_hand == "done":
         return None
     if by_hand is not None:
-        return item_for(row, record, installed, now, by_hand)
-    return item_for(row, record, installed, now, wait=waits(record))
+        return item_for(row, record, installed, since, by_hand)
+    return item_for(row, record, installed, since, wait=waits(record))
 
 
-def cases(rows, records, installed, coordinator_name, coordinator_sessions, now):
+def cases(rows, records, installed, coordinator_name, coordinator_sessions, since, claude=None):
     """{session: item} for each live topic chat. A name two live chats share is shared, the coordinator's too."""
     live = [row for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row)]
 
@@ -129,7 +239,7 @@ def cases(rows, records, installed, coordinator_name, coordinator_sessions, now)
         return any(other["sessionId"] != row["sessionId"] and sessions.same_name(other["name"], row["name"])
                    for other in live)
     topic = [row for row in live if not idle_chats.is_coordinator_row(row, coordinator_name, coordinator_sessions)]
-    found = {row["sessionId"]: case(row, records.get(row["sessionId"]), installed, shares_name(row), now)
+    found = {row["sessionId"]: case(row, records.get(row["sessionId"]), installed, shares_name(row), since, claude)
              for row in topic}
     return {session: item for session, item in found.items() if item is not None}
 
@@ -148,10 +258,22 @@ def by_hand_done(record, item, chat_record):
 
 # the edges
 
+def claude_now(flags):
+    """{changed, tasks, now} for the Claude Code on PATH, or None when hub can not read which install it is. The task
+    list is read only while it runs, and leniently, since it only words the ask."""
+    program = RELEASE_WATCH.claude_path()
+    if not RELEASE_WATCH.install_of(program):
+        return None
+    task_list = tasks.Store(files.state_path("task_list")).all() if mail.runs(flags, "task_list") else []
+    return {"changed": os.stat(program).st_ctime, "tasks": task_list, "now": time.time()}
+
+
 def now_cases(now):
     """{session: item} now, or {} when no installed copy is beside this one, as for a --plugin-dir checkout. A
-    failed listing raises, so due_work keeps the kind's records as they are."""
-    installed = newest.installed_version()
+    failed listing raises, so due_work keeps the kind's records as they are. A hub item dates from when its copy's
+    folder changed, so it stays the same from check to check."""
+    copy = newest.installed_copy()
+    installed = newest.manifest_version(copy) if copy else None
     if installed is None:
         return {}
     rows = sessions.listing()
@@ -161,7 +283,8 @@ def now_cases(now):
     flags = resolve.current()["tools"]["claude_code"]["flags"]
     records = {row["sessionId"]: sessions.record(row["sessionId"]) for row in rows
                if isinstance(row.get("sessionId"), str)}
-    return cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows), now)
+    return cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows),
+                 os.stat(copy).st_mtime, claude_now(flags))
 
 
 def found(now):
@@ -169,7 +292,11 @@ def found(now):
 
 
 def done(record, now):
+    """A start record ends as start_done says, and a hub by-hand record, whose values name a version, as
+    by_hand_done says. Any other record ends when the chat has no item now or an item with another key."""
     item = now_cases(now).get(record["chat"])
     if record.get("route") == due_work.START:
         return start_done(item)
-    return by_hand_done(record, item, sessions.record(record["chat"]))
+    if "version" in record.get("values", {}):
+        return by_hand_done(record, item, sessions.record(record["chat"]))
+    return item is None or item["key"] != record["key"]
