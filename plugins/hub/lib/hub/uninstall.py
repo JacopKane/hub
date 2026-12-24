@@ -40,7 +40,7 @@ import shlex
 import shutil
 import subprocess
 
-from . import files, resolve
+from . import files, private_chats, resolve
 
 # Every hook asks is_out, so this module loads on every tool call. It loads the
 # cleanup of old jobs and the part switch code only in run(). Keys, links and
@@ -195,6 +195,7 @@ def run():
             elif os.path.lexists(entry["path"]):
                 lines.append(f"hub left {entry['path']} as it is, because it changed since hub made it.")
         give_back_held(lines)
+        lines += private_chats.uninstall_lines()  # before the state folder goes, which holds the records
         not_put_back = restore_keys(lines)
         lines += old_jobs.remove(give_back=False)  # the chat notices go with the state, so held messages are kept
         running = switched.running_parts(files.read_state(resolve.RESOLVED))

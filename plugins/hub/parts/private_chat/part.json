@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "private_chat",
+  "family": "chats",
+  "kind": "extra",
+  "default": "on",
+  "runs_in": ["claude_code"],
+  "does": "Links the private-chat program in hub's state folder. It starts a Claude Code chat that saves no transcript or prompt history, that hub keeps nothing of, and whose files hub deletes when it ends."
+}

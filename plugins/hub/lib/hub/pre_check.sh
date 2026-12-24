@@ -48,6 +48,11 @@
 # After a call, the permission relay only removes records of answered prompts.
 # So a PostToolUse or PostToolUseFailure marker that names only the relay starts
 # the dispatcher only while relay/waiting has a record or can not be read.
+# In a private chat, where CLAUDE_HUB_PRIVATE_CHAT is set, a PostToolUse call
+# that may name a file the chat's end deletes starts it, and so does a
+# PreToolUse call with claude and --bg, --background, -p or --print in it
+# (-p also joined with other short flags, such as -cp), since the dispatcher
+# gives that background chat or -p run the private chat's marks.
 # In every other case the hook ends at once with no answer. The dispatcher
 # gets only the event name.
 config_name=  # the settings and state folders' name, from the one file that holds it
@@ -152,7 +157,7 @@ mark_turn_end() {  # a restart run that waits for this chat learns that its turn
 named_tool() {  # starts the dispatcher unless the call's tool surely has no marker in the folder $1
   tools="$state/$1"
   { [ -d "$tools" ] && [ -r "$tools" ] && [ -x "$tools" ]; } || dispatch
-  input=$(cat)
+  [ -n "$piped" ] || input=$(cat)
   piped=1
   rest=${input#*'"tool_name"'}
   [ "$rest" = "$input" ] && dispatch
@@ -198,7 +203,28 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
   [ -n "$named" ]
 }
 
+private_output() {  # in a private chat, starts the dispatcher for a call that may name a file its end deletes
+  [ -n "$CLAUDE_HUB_PRIVATE_CHAT" ] || return 0
+  [ -n "$piped" ] || input=$(cat)
+  piped=1
+  case $input in
+    *'"persistedOutputPath"'*|*'Output has been saved to '*) dispatch ;;
+    *'"Write"'*) case $input in *'"create"'*) dispatch ;; esac ;;
+  esac
+}
+
+private_start() {  # in a private chat, starts the dispatcher for a call that may start a background chat
+  [ -n "$CLAUDE_HUB_PRIVATE_CHAT" ] || return 0
+  [ -n "$piped" ] || input=$(cat)
+  piped=1
+  case $input in
+    *claude*) case $input in *--bg*|*--background*|*-p*|*-c*p*) dispatch ;; esac ;;
+  esac
+}
+
 [ "$event" = Stop ] && mark_turn_end
+[ "$event" = PostToolUse ] && private_output
+[ "$event" = PreToolUse ] && private_start
 done_mark="$state/markers_done"
 [ -f "$done_mark" ] && [ -r "$done_mark" ] || dispatch
 [ "$done_mark" -ot "$state/resolved.json" ] && dispatch

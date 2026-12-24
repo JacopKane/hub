@@ -77,20 +77,22 @@ def make_old_layout(home):
 
     The folder gets its old name, every record names the old folder, each link hub made
     points into it, and every history line came through the door "hubctl". File times stay,
-    so pre_check.sh sees the marks as an earlier hub left them. No hub with the old name had the
-    key store, so its two program links in the state folder go, with their record.
+    so pre_check.sh sees the marks as an earlier hub left them. No hub with the old name had a
+    program part, such as the key store or the private chat launcher, so every program link in the
+    state folder goes, with its record.
     """
     new, old = new_state(home), old_state(home)
     if os.path.isdir(new):
         os.rename(new, old)
-    for program in ("store-key", "with-key"):
-        if os.path.islink(os.path.join(old, program)):
-            os.unlink(os.path.join(old, program))
     record = os.path.join(old, "links.json")
     if os.path.exists(record):
         times = os.stat(record)
         with open(record) as handle:
             listed = json.load(handle)
+        for entry in listed["links"]:
+            program = os.path.join(old, os.path.basename(entry["path"]))
+            if entry["kind"] == "program" and os.path.islink(program):
+                os.unlink(program)
         listed["links"] = [entry for entry in listed["links"] if entry["kind"] != "program"]
         with open(record, "w") as handle:
             json.dump(listed, handle)

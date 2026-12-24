@@ -533,4 +533,4 @@ def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
         assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in readme
         assert "The sweep's first part, the reply watch, is on." in readme
         assert "sweeper is planned, and with it the sweep on demand." in readme
-        assert "Core, 38 parts and one planned part" in readme
+        assert "Core, 39 parts and one planned part" in readme

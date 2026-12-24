@@ -4,7 +4,7 @@
 FROM python:3.13-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git procps tmux \
+    && apt-get install -y --no-install-recommends git procps tini tmux \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir pytest==9.2.0
 
@@ -12,7 +12,9 @@ RUN pip install --no-cache-dir pytest==9.2.0
 # It gets your user id, so it can write into the repo on a Linux host. Docker Desktop does not need that.
 ARG TESTER_UID=1000
 RUN useradd --create-home --uid "$TESTER_UID" tester
-USER tester
+# Root's tini is pid 1, like init on a real machine. It reaps a process whose parent died, so no zombie stays,
+# and it is another user's process. The command itself runs as tester.
+ENTRYPOINT ["tini", "--", "runuser", "-u", "tester", "--"]
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTEST_ADDOPTS="-p no:cacheprovider"
 WORKDIR /src

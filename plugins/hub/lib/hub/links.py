@@ -57,7 +57,8 @@ PREFIX = "hub-"
 PINNED_KINDS = ("agent", "skill", "style", "bin")
 STYLE_FILE = "hub-style.md"
 # The programs a user or a script starts by a path that stays the same, {part: {name in the state folder: script}}.
-PROGRAMS = {"key_store": {"store-key": "store_key.py", "with-key": "with_key.py"}}
+PROGRAMS = {"key_store": {"store-key": "store_key.py", "with-key": "with_key.py"},
+            "private_chat": {"private-chat": "private_chat.py"}}
 
 
 class LinkError(ValueError):

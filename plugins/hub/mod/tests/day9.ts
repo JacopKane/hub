@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 36,
-    "parts_total": 39,
+    "parts_on": 37,
+    "parts_total": 40,
     "start_text": 14204
   },
   "strip": [
@@ -299,8 +299,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "chats",
-      "parts_on": 7,
-      "parts_total": 7,
+      "parts_on": 8,
+      "parts_total": 8,
       "parts": [
         {
           "id": "chat_board",
@@ -375,6 +375,23 @@ export const DAY9: HubScreen = /* json */ {
           "name": "permission_relay",
           "depth": 0,
           "does": "Shows the coordinator the permission prompts and auto mode blocks that wait in other chats, with a button that opens that chat's tab. It approves nothing.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "private_chat",
+          "name": "private_chat",
+          "depth": 0,
+          "does": "Links the private-chat program in hub's state folder. It starts a Claude Code chat that saves no transcript or prompt history, that hub keeps nothing of, and whose files hub deletes when it ends.",
           "value": "on",
           "effective": "on",
           "runs": true,

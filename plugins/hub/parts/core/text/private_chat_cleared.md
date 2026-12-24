@@ -1,1 +1,1 @@
-This chat is no longer private, so it is kept like any other chat.
+This chat is no longer private in hub, so hub keeps it. Claude Code still saves no transcript of it.

@@ -56,7 +56,8 @@ import re
 import shutil
 import subprocess
 
-from . import apply, board, build, clock, files, keys, links, old_python, profile, resolve, scan, settings, slots, tuner
+from . import apply, board, build, clock, files, keys, links, old_python, private_chats, profile, resolve, scan
+from . import settings, slots, tuner
 from . import tree as tree_module
 from .adapters import terminal
 
@@ -425,6 +426,7 @@ def part_lines(cwd=None):
             except Exception as error:  # one broken part never hides the others
                 own = [("warning", f"its own check failed ({type(error).__name__}).")]
             found.extend((level, f"{part.id}: {text}") for level, text in own)
+    found.extend(("warning", line) for line in private_chats.never_armed_lines())
     log = doctor_log_line()
     if log:
         found.append(("note", log))

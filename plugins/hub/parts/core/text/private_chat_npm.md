@@ -1,1 +1,1 @@
-This Claude Code install runs through node, so hub cannot make this chat private. It starts as a normal chat that is kept, and any first prompt you gave is not sent.
+No chat started, because this Claude Code install runs through node, and hub cannot make a chat private there. To use private-chat, install Claude Code without npm.

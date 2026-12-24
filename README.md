@@ -110,7 +110,7 @@ When a script needs the key, the chat runs the script with it. If the script pri
 
 ## What starts on
 
-Thirty-seven parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
+Thirty-eight parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -196,7 +196,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 ## Feature flags
 
 <details>
-<summary>Core, 38 parts and one planned part, and how they start</summary>
+<summary>Core, 39 parts and one planned part, and how they start</summary>
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -232,6 +232,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | chat_names | Sends a message by chat name to the live chat of that name | on | "turn off chat names" |
 | task_list | Lists each chat's agents, background jobs, questions, waits and timers with their state, and what each agent has cost so far | on | "turn off the task list" |
 | permission_relay | Shows the coordinator the permission prompts and auto mode blocks that wait in other chats. It approves nothing | on | "turn off the permission relay" |
+| private_chat | Starts a chat that hub keeps nothing of. Claude Code saves no transcript or prompt history for it. Run `~/.local/state/claude-hub/private-chat` in your own Terminal, and add `--model`, `--permission-mode`, `--add-dir`, `--worktree` or a first prompt if you like. When the chat ends, hub deletes every Claude Code file with its id, plus the large tool outputs and plan file the chat made. Background chats it starts with `claude --bg` are private too when `claude` is the command itself or follows a `NAME=value` setting, `env`, `nohup`, `timeout`, `time`, `nice`, `caffeinate`, `exec` or `command`. Any other start is not private, such as one inside quotes, backticks, `if`, `for` or `{ }`, or one through `sudo`, `eval`, another shell, `xargs`, `npx` or a script. Neither is one with a redirect before `claude`, as in `>log claude`, or with an `env` option other than `-i` and `-u`, as in `env -C dir claude`. Neither is one after a `$'...'` string with `\'` in it, as in `echo $'don\'t'; claude -p`. Neither is one after a heredoc inside `"$(...)"` whose text has an odd number of `"`, as in a `git commit -m "$(cat <<'EOF'` message that says `Say "hi`. At the end, hub stops and removes them and deletes their files. It removes their worktrees too, unless one holds work of its own. That check covers every worktree a background chat's folder sits in. When a worktree stays, or hub cannot tell which worktree a chat used, hub still stops that chat and deletes its files and its job folder, but does not run `claude rm`, so the worktree stays. hub unlocks a worktree only when it removes it, so a kept one stays locked. When hub cannot tell which worktree a chat it could not stop still uses, it removes no worktree in that run. A worktree also stays when its chat switched it to another branch, or when it holds an ignored file that no build makes again, such as a .env or a local config. Ignored build folders, such as node_modules, .venv or dist, go with it. Hooks from other apps still see the chat | on | "turn off private chat" |
 | restart | Restarts the running chats, each under its own name, and upgrades Claude Code while they are down. A restart of only some chats upgrades only when you ask for it, and any restart can skip the upgrade. It saves pop-up lines before each stop, and alerts you on macOS when the calling chat does not come back. A progress file for a status band and a list of processes that ended chats left running are optional. Steps you approve can run while the calling chat is down, before it comes back. A chat answers only for itself. When auto mode refuses its ready, that counts as its no. The chat stays open until it answers ready again. When you type in it, hub asks it again. An idle chat with nothing to lose is stopped or closed without a question. When auto mode refuses the coordinator's close of a chat, that chat stays open until you type in it. You can choose to ask every chat, or to skip the question only in a restart. When a newer Claude Code is on disk and older chats still run, it tells you once per version, in the coordinator chat or in every chat when none runs | on | "turn off restart" |
 | status_band | Rows above the prompt with your other chats, every chat's tasks, unread notes, recent changes and offers, and one row under the prompt with the pages your chats published | on | "turn off the status band" |
 | chat_colors | Gives each running chat in a terminal its own prompt bar color, so you can tell your tabs apart. Up to eight chats get different colors. hub runs `/color` once per chat, while the chat is idle and its prompt box is empty. A color you picked or reset stays. A resumed chat keeps its color too, unless hub gave it that color and another running chat has it now. Then hub gives it a free one. A chat after `/clear` or `/branch` is a new one, so hub runs `/color` again with the tab's color | on | "turn off chat colors" |
@@ -258,6 +259,8 @@ The remote_control part is on by default and turns on Claude Code's Remote Contr
 In a terminal chat you named, hub also has Claude Code send that name to claude.ai, so your phone can show it. "turn off phone names" stops only that.
 
 While Remote Control is connected, Claude Code also sends the chat's prompt bar color to claude.ai, and that includes a color hub picked. The [commands docs](https://code.claude.com/docs/en/commands) say so under `/color`. "turn off chat colors" stops hub from picking colors.
+
+A private chat keeps less, but not nothing. Its scratchpad folder stays, and so do copies outside hub, such as backups and sync tools. Hooks from other apps still see it. If you connect Remote Control, Anthropic's servers keep a copy. If the chat and its launcher both stop at once, for example after a power cut, its files stay. Its start notice lists them, so you can delete them by hand.
 
 ## License
 
