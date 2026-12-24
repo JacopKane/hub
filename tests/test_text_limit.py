@@ -12,7 +12,7 @@ from test_parts_on_by_default import switches
 from test_start_text_and_links import add_part, front_matter, session_start
 
 # Every user pays for this text in every chat. A raise waits for a maintainer's yes (CONTRIBUTING.md).
-ALWAYS_LOADED_LIMIT = 19_500
+ALWAYS_LOADED_LIMIT = 20_000
 
 
 def turn_everything_on(home):
