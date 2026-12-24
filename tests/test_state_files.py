@@ -605,6 +605,6 @@ def test_the_readme_lists_state_files_as_a_part_that_starts_on_and_no_longer_as_
         assert DASH not in STATE_FILES_ROW
     with and_("the README counts state_files as a part, and only sweeper stays planned"):
         assert "sweeper is planned, and with it the sweep on demand." in readme
-        assert "Core, 38 parts and one planned part" in readme
+        assert "Core, 39 parts and one planned part" in readme
         assert "Own repos are planned." not in readme
         assert "a guard for working-state files" not in readme
