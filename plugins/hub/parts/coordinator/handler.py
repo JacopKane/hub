@@ -11,7 +11,8 @@
   own dialogs pass.
 - task_sweep: a working or queued board row that has not moved for
   unchanged_hours (4 by default), or that has waited for something outside the
-  board for outside_hours (8 by default), goes to its own chat as due work
+  board for outside_hours (8 by default), or, for a row somebody waits for,
+  waited_hours (1 by default), goes to its own chat as due work
   (due_stalled.py), never as a line on a coordinator prompt. A row its chat
   leaves with no result goes to the coordinator later, as late work. Later rows, rows that wait
   on the user and steps that wait for other rows never go out that way. A row
@@ -169,6 +170,7 @@ COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
 CLAIM_CHARS = 80  # of a claim in the notice and the refusal
 SWEEP_HOURS = 4  # the default of task_sweep.unchanged_hours, how long a working or queued row may stand still
 OUTSIDE_HOURS = 8  # the default of task_sweep.outside_hours, for a row that waits for something outside the board
+WAITED_HOURS = 1  # the default of task_sweep.waited_hours, for a row somebody waits for
 SWEEP_HOURS_MOST = 720  # the top of the options' range, so a huge value in the file never hides a row
 SWEEP_NAMED = 5  # steps a line names, the first ones
 SWEEP_TASK_CHARS = 60
@@ -593,9 +595,11 @@ def option_hours(flags, option, default):
 
 
 def stand_still_hours(flags):
-    """How long a row may stand still before its chat gets it: working or queued, and waiting for something outside."""
+    """How long a row may stand still before its chat gets it: working or queued, waiting for something outside, and
+    a row somebody waits for."""
     return {"working": option_hours(flags, "unchanged_hours", SWEEP_HOURS),
-            "outside": option_hours(flags, "outside_hours", OUTSIDE_HOURS)}
+            "outside": option_hours(flags, "outside_hours", OUTSIDE_HOURS),
+            "waited": option_hours(flags, "waited_hours", WAITED_HOURS)}
 
 
 def checked_at(task):
@@ -609,27 +613,30 @@ def sweep_age(task, at, hours, since=0):
     hours). It counts from the latest of a move, the wait's start, the last checked and since, the time a round
     carried the row along before its time. Later rows, every row that waits on the user, also one with an outside
     wait, and steps that wait for other rows give (0, "", 0), since they wait by design. A step that got free counts
-    from then."""
+    from then. A row somebody waits for may stand still for waited hours, also while it waits for something
+    outside."""
     waits = task.get("waits") or {}
     if task["state"] not in ("working", "queued") or waits.get("left"):
         return 0, "", 0
     start = max(checked_at(task), since)
+    waited = hours["waited"] if task.get("waited") else None
     outside = (task.get("after") or {}).get("outside") if waits.get("state") in ("waits", "look") else None
     if outside:
-        return at - max(outside["since"], start), f", waits for {outside['text']}", hours["outside"]
+        return at - max(outside["since"], start), f", waits for {outside['text']}", waited or hours["outside"]
     if waits.get("state") == "waits":
         return 0, "", 0
-    return at - max(task["time"], waits.get("since", 0), start), "", hours["working"]
+    return at - max(task["time"], waits.get("since", 0), start), "", waited or hours["working"]
 
 
 def due_tasks(ledgers, at, hours, carried):
-    """{session: [(age, task, outside wait, due)]}: each chat's open rows that can fall due (sweep_age), oldest first,
-    with whether each stood still past its time. carried is {session: {row: when a round carried it along}}."""
+    """{session: [(age, task, outside wait, due)]}: each chat's open rows that can fall due (sweep_age), the rows
+    somebody waits for first, then the oldest, with whether each stood still past its time. carried is
+    {session: {row: when a round carried it along}}."""
     def aged(session, task):
         age, wait, limit = sweep_age(task, at, hours, carried.get(session, {}).get(task["text"], 0))
         return age, task, wait, limit, age >= limit * 3600
     rows = {session: sorted([row for row in map(lambda task: aged(session, task), tasks) if row[3]],
-                            key=lambda row: -row[0])
+                            key=lambda row: (not row[1].get("waited"), -row[0]))
             for session, (_, tasks) in sorted(ledgers.items())}
     return {session: [(age, task, wait, due) for age, task, wait, _, due in found]
             for session, found in rows.items() if found}

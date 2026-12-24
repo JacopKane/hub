@@ -10,6 +10,7 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... (add, later and ask) [--waits-for <text> or none] (add, later, ask and now)
         [--sees <what the user gets> or none]   (now, add, later and ask)
+        [--waited]   (now and add)
     board task checked <row> --why <reason> [--session <id> | --chat <name>]
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
@@ -40,6 +41,9 @@ It never counts as a move, and the row keeps the time it last moved. Any move cl
 
 --sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
 The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
+
+--waited marks a row that somebody waits for. The mark stays through moves and later until the row ends.
+The other verbs ignore it, as they ignore --sees.
 
 `board task` finds its chat by walking up its parent processes until it
 meets the process of a chat that hub holds a record of. --session names the
@@ -320,11 +324,12 @@ def put_sees(task, sees):
         task.pop("sees", None)
 
 
-def work(tasks, verb, words, at, sees=None, others_stay=False):
+def work(tasks, verb, words, at, sees=None, others_stay=False, waited=False):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
     later row, and leaves a row that is queued, working or waiting as it is. A given sees replaces the row's, except
     on done, which ignores it. now queues the chat's other working rows, unless others_stay, since a row that gets a
-    wait goes to the queue itself."""
+    wait goes to the queue itself. waited marks the row of now or add as one somebody waits for. add marks the row
+    without moving it."""
     found = open_row(tasks, words)
     if verb == "now" and not others_stay:
         for task in tasks:
@@ -339,6 +344,8 @@ def work(tasks, verb, words, at, sees=None, others_stay=False):
         moved(found, state=STATE_OF[verb], time=at)
     if verb != "done":
         put_sees(found, sees)
+    if waited and verb in ("now", "add"):
+        found["waited"] = True
 
 
 def check(tasks, words, why, at):
@@ -438,7 +445,7 @@ def change_rows(targets, args, words, by):
             if args.verb == "done" and not named and still_open:
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
             work(ledgers[home], args.verb, words, at, args.sees,
-                 others_stay=bool(args.waits_for) and not clears(args.waits_for))
+                 others_stay=bool(args.waits_for) and not clears(args.waits_for), waited=args.waited)
         elif args.verb == "checked":
             named = open_row(ledgers[home], words)
             if named is None:
@@ -626,6 +633,7 @@ def task_parser():
     parser.add_argument("--after", action="append", metavar="CHAT: ROW")
     parser.add_argument("--waits-for", metavar="TEXT")
     parser.add_argument("--sees", metavar="TEXT")
+    parser.add_argument("--waited", action="store_true")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
     parser.add_argument("--until")
