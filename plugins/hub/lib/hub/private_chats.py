@@ -4,6 +4,8 @@ A chat is private while its record, <state>/private_chats/<session id>.json, has
 holds {id, state, claude_dir, temp_dir, pid, start, recorded}, which are the chat's id, its state, the realpaths
 of the Claude folder it writes to and of Claude Code's temp folder, the pid and start time of its process, as
 sessions.process_info gives them, and the large outputs and plan file the chat made, which record_outputs adds.
+Its "child_outputs" list holds, as {id, pid, start, recorded}, the large outputs of each normal chat its shell
+started with no start token (record_child_outputs). They go once that chat has ended (delete_child_outputs).
 Its "children" list holds each background chat the private chat started, also further down, as {id, short, cwd}
 (arm_child), and those chats are private too while the record runs. A foreground `claude -p` run is listed there as
 {id, kind "foreground", cwd} and the chat /clear made as {id, kind "cleared", cwd} (arm_cleared). After /clear
@@ -246,6 +248,60 @@ def record_outputs(hook_input):
         added = [path for path in paths_to_record(hook_input, record.get("claude_dir")) if path not in known]
         if added:
             files.write_json(record_path(owner), dict(record, recorded=[*known, *added]))
+        return added
+
+
+def child_outputs_of(record):
+    """The child_outputs entries, each {id, pid, start, recorded}. Each is for a normal chat that a private chat's
+    shell started with no start token, and its large outputs go once that chat has ended."""
+    entries = record.get("child_outputs") if isinstance(record, dict) else None
+    return [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+
+
+def holds_child_outputs(record, root, claude_dir):
+    return isinstance(record, dict) and record.get("id") == root and record.get("state") in (RUNNING, DELETED) \
+        and isinstance(claude_dir, str) and record.get("claude_dir") == claude_dir
+
+
+def entry_of(entries, child, pid, start):
+    """The entry of this chat and process, or None."""
+    return next((entry for entry in entries if (entry.get("id"), entry.get("pid"), entry.get("start"))
+                 == (child, pid, start)), None)
+
+
+def with_added(entries, entry, child, pid, start, added):
+    """The entries with the paths added to the entry, or with a new entry for the chat and process when none."""
+    if entry is None:
+        return [*entries, {"id": child, "pid": pid, "start": start, "recorded": added}]
+    return [dict(item, recorded=[*recorded_of(item), *added]) if item is entry else item for item in entries]
+
+
+def record_child_outputs(hook_input, environment):
+    """Record the large outputs of a normal chat on the running or deleted record of the root whose shell started
+    it. That chat has the root's id and the history switch but no start token. It can be a plain `claude`, the
+    chat after /clear once the launcher is gone, or a resumed chat. The paths go under the chat's id and process,
+    so the delete can wait until that process is gone. Returns the paths it added."""
+    from . import links, sessions
+
+    session, root = hook_input.get("session_id"), environment.get(VARIABLE)
+    if environment.get(SKIP_HISTORY) != "1" or not is_safe_id(session) or session == root or record_path(root) is None:
+        return []
+    claude_dir = os.path.realpath(links.claude_dir())
+    pid, info = sessions.chat_process()
+    if pid is None:
+        return []  # an entry with no process could never be deleted
+    with files.locked(), files.locked(LOCK):
+        record = read(root)
+        if not holds_child_outputs(record, root, claude_dir):
+            return []
+        entries, start = child_outputs_of(record), info.get("start")
+        entry = entry_of(entries, session, pid, start)
+        known = recorded_of(entry)
+        added = [path for path in paths_to_record(hook_input, claude_dir)
+                 if is_output_shape(path, claude_dir) and path not in known]  # only large outputs, not plan files
+        if added:
+            files.write_json(record_path(root), dict(
+                record, child_outputs=with_added(entries, entry, session, pid, start, added)))
         return added
 
 
@@ -513,23 +569,24 @@ def remove_and_look_again(record, session, job=None):
 
 
 def mark_deleted(session, record):
-    """Mark a running record deleted, keeping only the id, the state, the two stored roots and what the launcher's
-    end still needs (CASCADE_KEYS), when it still names the process the delete checked. Returns None, or why the
-    record stays as it was."""
+    """Mark a running record deleted, keeping only the id, the state, the two stored roots, what the launcher's
+    end still needs (CASCADE_KEYS) and the large outputs of chats its shell started that may still run, when it
+    still names the process the delete checked. Returns None, or why the record stays as it was."""
     current = read(session)
     if not is_running(current, session) or (current.get("pid"), current.get("start")) != (record.get("pid"),
                                                                                            record.get("start")):
         return "its record changed during the delete"
-    kept = {key: current[key] for key in ("id", "claude_dir", "temp_dir", *CASCADE_KEYS) if key in current}
+    kept = {key: current[key] for key in ("id", "claude_dir", "temp_dir", *CASCADE_KEYS, "child_outputs")
+            if key in current}
     files.write_json(record_path(session), dict(kept, state=DELETED))
     return None
 
 
 def delete(session, claude_dir, process, child=None, stopped=False, job=None, still_applies=None):
-    """Delete what a private chat left under its id, and mark its running record deleted. This is the only
-    function that deletes. claude_dir is the realpath of the Claude folder the caller holds, and process the
-    (pid, start) of the chat it holds. With child, the id of a background chat the root's launcher ended, only that
-    chat's own paths go, under the root's stored roots, and stopped says whether its stop worked. job is the short id
+    """Delete what a private chat left under its id, and mark its running record deleted. This and
+    delete_child_outputs are the only functions that delete. claude_dir is the realpath of the Claude folder the
+    caller holds, and process the (pid, start) of the chat it holds. With child, the id of a background chat the
+    root's launcher ended, only that chat's own paths go, under the root's stored roots, and stopped says whether its stop worked. job is the short id
     of such a chat that was stopped but got no `claude rm`, so its job folder goes here too. still_applies, from the
     sweep, says whether its plan still holds for the record as read again under the locks. When it does not, as
     when a background chat armed on the record meanwhile, nothing is deleted and the doctor gets no line. Every
@@ -554,6 +611,55 @@ def delete(session, claude_dir, process, child=None, stopped=False, job=None, st
         sessions.doctor_line(f"hub kept {kept} of private chat {named if is_safe_id(named) else '(no safe id)'}"
                              f", because {reason}.")
     return reason is None
+
+
+CHILD_MAY_RUN = "its chat may still run"  # the chat goes on, so the doctor gets no line
+
+
+def why_child_outputs_stay(entry, claude_dir):
+    """Delete the large outputs of one child_outputs entry once its chat's process is surely gone and no other
+    process has the chat open. Returns None when they are gone, or why they stay."""
+    child, recorded = entry.get("id"), recorded_of(entry)
+    if not surely_gone(entry.get("pid"), entry.get("start")):
+        return CHILD_MAY_RUN
+    reason = why_open_elsewhere({"pid": entry.get("pid")}, child, claude_dir, None)
+    if reason is None and not all(is_output_shape(path, claude_dir) for path in recorded):
+        reason = "a recorded path has another shape"
+    if reason is not None:
+        return reason
+    parts = [parts_under(path, claude_dir) for path in recorded]
+    reasons = [reason for reason in (remove_exact(claude_dir, each) for each in parts) if reason]
+    for each in parts:
+        remove_empty_output_folders(claude_dir, each)
+    if reasons:
+        return reasons[0]
+    return "one of its paths is still there" if any(locate(claude_dir, each)[0] != "absent" for each in parts) else None
+
+
+def delete_child_outputs(session, claude_dir):
+    """Delete the large outputs that record_child_outputs put on the private chat's record, for each chat whose
+    process is gone. A chat that may still run keeps its entry, with no line. When outputs stay, the entry stays and
+    the doctor gets one line with both ids and the reason. A record that is not the chat's, is neither running nor
+    deleted, or names another Claude folder is left alone. The delete of the chat itself already writes a line for
+    it. Returns whether no entry is left."""
+    from . import sessions
+
+    with files.locked(), files.locked(LOCK):
+        record = read(session)
+        if not holds_child_outputs(record, session, claude_dir):
+            return False
+        entries = child_outputs_of(record)
+        reasons = [why_child_outputs_stay(entry, claude_dir) for entry in entries]
+        left = [entry for entry, reason in zip(entries, reasons) if reason is not None]
+        if left != entries:
+            kept = {key: value for key, value in record.items() if key != "child_outputs"}
+            files.write_json(record_path(session), dict(kept, child_outputs=left) if left else kept)
+    for entry, reason in zip(entries, reasons):
+        if reason not in (None, CHILD_MAY_RUN):
+            child = entry.get("id")
+            sessions.doctor_line(f"hub kept the large outputs of chat {child if is_safe_id(child) else '(no safe id)'}"
+                                 f" started from private chat {session}, because {reason}.")
+    return not left
 
 
 VARIABLE = "CLAUDE_HUB_PRIVATE_CHAT"  # the launcher puts the chat's id in claude's environment
@@ -1055,6 +1161,7 @@ def end_of_launch(session, claude_dir, process):
         kept = [(child, reason or "hub could not delete all of its files") for (child, reason), done in zip(ended, gone)
                 if not done or reason in (NOT_STOPPED, RM_FAILED)]
         drop_cascade_keys(session, delete(session, claude_dir, process), [child for child, _ in kept])
+        delete_child_outputs(session, claude_dir)
         lines = [*lines,
                  *(ENDED_KEPT.format(short=child.get("short"), reason=reason) for (child, reason), done
                    in zip(ended, gone) if done and kept_its_worktree(child, reason)),
@@ -1147,7 +1254,7 @@ DROP, DELETE, FORGET = "drop", "delete", "forget"
 def sweep_action(record):
     """What the sweep at a chat start does with another chat's record: drop a starting record whose launcher is
     surely gone, delete a running one whose chat is surely gone, forget a deleted one that nothing needs any more,
-    or None to leave it."""
+    such as large outputs of chats started from its shell, or None to leave it."""
     state = record.get("state")
     if state == STARTING:
         return DROP if surely_gone(record.get("launcher_pid"), record.get("launcher_start")) else None
@@ -1159,9 +1266,12 @@ def sweep_action(record):
             return None
         return DELETE if surely_gone(record.get("pid"), record.get("start")) else None
     if state == DELETED:
-        # After /clear the launcher still runs, and its delete after the chat exits needs the record. When the
-        # launcher is gone too, the files of the chats it lists stay, and the doctor names it (never_armed_lines).
-        needed = record.get("children") or record.get("recorded") or launcher_runs(record)
+        # After /clear the launcher still runs, and its delete after the chat exits needs the record. The large
+        # outputs of a chat started from its shell need it too, until that chat has ended (delete_child_outputs).
+        # When the launcher is gone too, the files of the chats it lists stay, and the doctor names it
+        # (never_armed_lines).
+        needed = record.get("children") or record.get("recorded") or record.get("child_outputs") \
+            or launcher_runs(record)
         return None if needed else FORGET
     return None
 
@@ -1169,8 +1279,10 @@ def sweep_action(record):
 def sweep(caller_session):
     """At every chat start, private or not, end what crashed private chats in this Claude folder left. Each record
     gets at most one action per sweep, so a crashed chat is deleted at one start and its record forgotten at a later
-    one. The caller's own record is never touched. The listing is read only for a record that may be deleted or
-    forgotten, and when it fails, delete keeps the files and writes the doctor line."""
+    one. A record that is not dropped or forgotten also loses the large outputs of each chat started from its shell
+    that has ended (delete_child_outputs). The caller's own record is never touched. The listing is read only for a
+    record that may be deleted or forgotten, or for such a chat. When it fails, the files stay and the doctor gets a
+    line."""
     from . import links
 
     claude_dir = os.path.realpath(links.claude_dir())
@@ -1185,6 +1297,8 @@ def sweep(caller_session):
             delete(session, claude_dir, (record.get("pid"), record.get("start")), still_applies=still_planned(action))
         elif action == DROP or (action == FORGET and why_open_elsewhere({}, session, claude_dir, None) is None):
             drop_record(session, still_planned(action))
+        if action not in (DROP, FORGET) and record.get("child_outputs"):
+            delete_child_outputs(session, claude_dir)
 
 
 def leaves_end_to_launcher(record, reason):
