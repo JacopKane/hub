@@ -104,6 +104,9 @@ KINDS = [
     Kind("stalled", "coordinator.task_sweep", "parts/coordinator/due_stalled.py", MESSAGE,
          "parts/coordinator/text/due_stalled.md", 2, 24, "parts/coordinator/text/due_stalled_title.md",
          late_to=COORDINATOR, keeps_ended=True),
+    Kind("restart", "restart.after_update", "parts/restart/due_restart.py", START,
+         "parts/restart/text/restart_by_hand.md", 24, 24, "parts/restart/text/due_restart_title.md",
+         "parts/restart/text/due_restart_result.md"),
 ]
 
 
