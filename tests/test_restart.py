@@ -3064,6 +3064,11 @@ def test_a_refused_restart_or_reload_marks_each_chat_it_names_and_a_prompt_recor
     with given("WEB, DOCS and API are idle, and HUB, which has no record here, runs the restart commands"):
         for name in ("WEB", "DOCS", "API"):
             world.start(name, "tmux")
+    with then("each chat's start hook records the hub that runs it, before any prompt"):
+        for name in ("WEB", "DOCS", "API"):
+            started = record_of(world, name)
+            assert started.get("hub_version") == running and started.get("hub_version_at"), started
+            assert "prompted" not in started, started
     with when("auto mode refuses HUB's reload of WEB with no verdict"):
         refuse(world.home, "HUB", restart_line(world.home, "reload", "--only", "WEB"),
                reason="Classifier unavailable, so this action was not checked. Try again.")
@@ -3095,6 +3100,17 @@ def test_a_refused_restart_or_reload_marks_each_chat_it_names_and_a_prompt_recor
     with then("API's live record is found by its title and marked, and the others are left as they were"):
         third = refused_marks(world)
         assert third["API"] and (third["WEB"], third["DOCS"]) == (second["WEB"], second["DOCS"]), third
+    with when("the listing works again, API takes the name WEB, and auto mode refuses a reload of WEB"):
+        os.unlink(os.path.join(world.chats, "listing-fails"))
+        world.type("API", "/rename WEB")
+        wait_for(lambda: (world.row("API") or {}).get("name") == "WEB", "API to be named WEB")
+        if os.path.exists(cached):
+            os.unlink(cached)
+        refuse(world.home, "HUB", restart_line(world.home, "reload", "--only=WEB"))
+    with then("both chats named WEB are marked again, and DOCS is left as it was"):
+        fourth = refused_marks(world)
+        assert fourth["WEB"] > third["WEB"] and fourth["API"] > third["API"], fourth
+        assert fourth["DOCS"] == third["DOCS"], fourth
         assert world.home.errors() == ""
 
 
