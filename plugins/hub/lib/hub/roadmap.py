@@ -13,14 +13,21 @@ read works out a mark, `waits`, for every row that has one (marked):
     left   the rows it still waits for
 
 A running row keeps its waits, but they do not count while it runs. drawing() turns marked ledgers into the plain
-lines that the coordinator shows when the user asks for all steps. free_steps() lists the steps whose turn it is.
+lines that the coordinator shows when the user asks for the map. free_steps() lists the steps whose turn it is.
 Both start no process but `ps`, and read no chat listing.
 
-The view has no signs. "Needs you" lists each question that counts now, in its own text. "No date yet" has one
-sentence for every other open row of a live chat. Each sentence opens with what the step waits for and ends with
-what the user sees, the row's `sees`, or says that the chat goes on with a step it has not described yet. A step
-whose whole wait is a question shows only with that question.
+The view has no signs. "Needs you" lists each question that counts now, in its own text. Then come the other open
+rows of live chats, one sentence each. A row with a `due` day stands under that day, earliest first, with a day
+that has passed first of all, and "No date yet" holds the rest. Each sentence opens with what the step waits for
+and ends with what the user sees, the row's `sees`, or says that the chat goes on with a step it has not described
+yet. A step whose whole wait is a question shows only with that question.
+
+Under one day, the same line of rows with no `sees` shows once, with the number of steps it stands for. A running
+row, a row that needs a look and a held question never fold. "No date yet" also leaves out the rows put aside and
+counts them in one line, unless every asks for each of them in full. A row put aside that needs a look is never
+counted there, so its line always shows.
 """
+import datetime
 import functools
 import os
 import time
@@ -362,6 +369,28 @@ def same_day(one, other):
     return time.localtime(one)[:3] == time.localtime(other)[:3]
 
 
+def due_of(task):
+    """The row's due day as a datetime.date, or None when it has none."""
+    day = board.day_of(task.get("due"))
+    return datetime.date.fromisoformat(day) if day else None
+
+
+def date_head(due, at):
+    """The head of the steps due on that day: "Today, Wed 23 Dec", "Tomorrow, Thu 24 Dec", "Tue 22 Dec, which has
+    passed" or "Mon 28 Dec", with the year only when it is not this year. Today is the local day of at."""
+    today = datetime.date.fromtimestamp(at)
+    year = f" {due.year}" if due.year != today.year else ""
+    date = f"{time.strftime('%a', due.timetuple())} {due.day} {time.strftime('%b', due.timetuple())}{year}"
+    head = "today_head" if due == today else "tomorrow_head" if due == today + datetime.timedelta(days=1) \
+        else "passed_head" if due < today else ""
+    return words()[head].format(date=date) if head else date
+
+
+def counted(word, count):
+    """The words' key for one step, or its _many key for more."""
+    return f"{word}_many" if count > 1 else word
+
+
 def joined(parts, word):
     """The parts as "a", "a word b", or "a, b word c"."""
     return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} {words()[word]} {parts[-1]}"
@@ -382,23 +411,26 @@ def outside_of(task):
     return safe_text(outside["text"]) if held and isinstance(outside, dict) else ""
 
 
-def also_waits(waits):
-    """ "Also waits for: <wait>." for each wait, and that no date is known, or "" with no wait."""
+def also_waits(waits, task):
+    """ "Also waits for: <wait>." for each wait, and that no date is known unless the step has a due day, or "" with
+    no wait."""
     return sentence(*[words()["also_waits_for"].format(wait=wait) for wait in waits],
-                    words()["no_date_yet"] if waits else "")
+                    words()["no_date_yet"] if waits and due_of(task) is None else "")
 
 
-def ending(view, key, task):
-    """How a step's sentence ends: what the user sees, or that its chat goes on with a step it has not described."""
+def ending(view, key, task, count=1):
+    """How a step's sentence ends: what the user sees, or that its chat goes on with count steps it has not
+    described."""
     sees = sees_of(task)
-    return words()["you_see"].format(sees=sees) if sees else words()["not_described"].format(chat=view["names"][key[0]])
+    return words()["you_see"].format(sees=sees) if sees \
+        else words()[counted("not_described", count)].format(chat=view["names"][key[0]], count=count)
 
 
-def then_sees(view, key, task):
+def then_sees(view, key, task, count=1):
     """The same as a sentence of its own."""
     sees = sees_of(task)
     return words()["then_you_see"].format(sees=sees) if sees \
-        else words()["then_not_described"].format(chat=view["names"][key[0]])
+        else words()[counted("then_not_described", count)].format(chat=view["names"][key[0]], count=count)
 
 
 def is_asked_now(task, at):
@@ -472,51 +504,54 @@ def view_reason(view, task, reason, value):
         words=board.in_quotes(safe_text(value, SAID_CHARS)))
 
 
-def check_sentence(view, key, task, sees=None):
+def check_sentence(view, key, task, sees=None, count=1):
     """"<Reasons>, so you do not see <sees> yet." Two reasons join with "and", and the second starts lower case.
     sees is the step's own --sees unless given."""
     reasons = list(dict.fromkeys(view_reason(view, task, reason, value) for reason, value in task["waits"]["why"]))
     reason = sentence(reasons[0], *[f"{words()['list_and']} {text[:1].lower()}{text[1:]}" for text in reasons[1:]])
     sees = sees_of(task) if sees is None else sees
     return words()["not_seen_yet"].format(reason=reason, sees=sees) if sees \
-        else words()["cannot_go_on"].format(reason=reason, chat=view["names"][key[0]])
+        else words()[counted("cannot_go_on", count)].format(reason=reason, chat=view["names"][key[0]], count=count)
 
 
-def step_sentence(view, key, task):
-    """The step's line, or None when the step shows only under Needs you. What it waits for opens the line."""
+def step_sentence(view, key, task, count=1):
+    """The step's line, or None when the step shows only under Needs you. What it waits for opens the line. count is
+    the number of steps a folded line stands for."""
     said, mark = words(), task.get("waits", {})
     state, chat = mark.get("state", "free"), view["names"][key[0]]
+    end = ending(view, key, task, count)
     if state == "look":
-        return check_sentence(view, key, task)
+        return check_sentence(view, key, task, count=count)
     if task["state"] == "needs_you":
-        return sentence(asks_opening(view, task), then_sees(view, key, task), also_waits(question_waits(view, task)))
+        return sentence(asks_opening(view, task), then_sees(view, key, task, count),
+                        also_waits(question_waits(view, task), task))
     if state == "free":
         word = "next_running" if task["state"] == "working" else "later_aside" if task["state"] == "later" \
             else "next_free"
-        return said[word].format(ending=ending(view, key, task), chat=chat)
+        return said[counted(word, count)].format(ending=end, chat=chat)
     links, outside = links_left(task), outside_of(task)
     waits = [outside] if outside else []
     if not links and task["state"] == "later":
-        return sentence(said["later_aside"].format(ending=ending(view, key, task), chat=chat), also_waits(waits))
+        return sentence(said[counted("later_aside", count)].format(ending=end, chat=chat), also_waits(waits, task))
     if not links:
-        return sentence(said["waits_for"].format(wait=outside), then_sees(view, key, task), said["no_date_yet"])
+        return sentence(said["waits_for"].format(wait=outside), then_sees(view, key, task, count),
+                        said["no_date_yet"] if due_of(task) is None else "")
     kinds = [link_kind(view, near) for near in links]
     if kinds == ["asked_now"]:
         labels = clearing_labels(linked_row(view, links[0]))
-        return sentence(said["after_you_say"].format(labels=labels, ending=ending(view, key, task)),
-                        also_waits(waits)) if waits else None
+        return sentence(said["after_you_say"].format(labels=labels, ending=end), also_waits(waits, task)) \
+            if waits else None
     if kinds == ["asked_later"]:
         question = linked_row(view, links[0])
-        return sentence(asks_opening(view, question), then_sees(view, key, task),
-                        also_waits(question_waits(view, question) + waits))
+        return sentence(asks_opening(view, question), then_sees(view, key, task, count),
+                        also_waits(question_waits(view, question) + waits, task))
     seen = [sees_of(linked_row(view, near)) for near in links] if set(kinds) == {"described"} else []
-    opening = said["after_seen_one"].format(first=seen[0], ending=ending(view, key, task)) \
-        if kinds == ["described"] else \
-        said["after_seen_two"].format(first=seen[0], second=seen[1], ending=ending(view, key, task)) \
+    opening = said["after_seen_one"].format(first=seen[0], ending=end) if kinds == ["described"] else \
+        said["after_seen_two"].format(first=seen[0], second=seen[1], ending=end) \
         if kinds == ["described", "described"] else \
-        said["after_own_step"].format(chat=view["names"][links[0][0]], ending=ending(view, key, task)) \
-        if kinds == ["undescribed"] else said["after_steps"].format(count=len(links), ending=ending(view, key, task))
-    return sentence(opening, also_waits(waits))
+        said["after_own_step"].format(chat=view["names"][links[0][0]], ending=end) \
+        if kinds == ["undescribed"] else said["after_steps"].format(count=len(links), ending=end)
+    return sentence(opening, also_waits(waits, task))
 
 
 def needs_you_sentence(view, key, task, waiting):
@@ -538,19 +573,50 @@ def needs_you_sentence(view, key, task, waiting):
     return sentence(text, when, after, early)
 
 
+def in_coordinator_chat(session, hub):
+    """Whether the session is the coordinator's own chat, whose bookkeeping rows need no text for the user."""
+    return board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))
+
+
 def describe_line(view, steps):
     """The coordinator's own line that names the open steps of other live chats with no text for the user."""
     hub = view["hub"]
     found = [f"{view['names'][session]}: {safe_text(text)}" for (session, text), (task, _) in steps.items()
-             if task["state"] != "needs_you" and not sees_of(task)
-             and not board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))]
+             if task["state"] != "needs_you" and not sees_of(task) and not in_coordinator_chat(session, hub)]
     return words()["asked_to_describe"].format(hub=hub, steps=", ".join(found)) if found else ""
 
 
-def drawing(ledgers, at):
+def folds(key, task, alerts):
+    """Whether the step's line may fold with its copies: a row with no sees that is not running, does not need a
+    look and is not a held question."""
+    return not sees_of(task) and task["state"] not in ("working", "needs_you") and key not in alerts
+
+
+def folded_lines(view, keys, steps, lines, alerts):
+    """The lines of keys in their order. The same line of steps that fold shows once, where the first of them
+    stood, drawn again with the number of steps it stands for."""
+    folding = [key for key in keys if lines[key] and folds(key, steps[key][0], alerts)]
+    copies = {lines[key]: [other for other in folding if lines[other] == lines[key]] for key in folding}
+
+    def drawn_line(key):
+        count = len(copies[lines[key]]) if key in folding else 1
+        return step_sentence(view, key, steps[key][0], count) if count > 1 else lines[key]
+    return [drawn_line(key) for key in keys if lines[key] and (key not in folding or copies[lines[key]][0] == key)]
+
+
+def aside_line(count):
+    """The line that counts the undated steps put aside, or "" with none."""
+    if not count:
+        return ""
+    return words()["put_aside_one"] if count == 1 else words()["put_aside_many"].format(count=count)
+
+
+def drawing(ledgers, at, every=False):
     """The roadmap as plain lines, or "" when no question counts and no live chat has an open row. ledgers come
-    from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. No date yet
-    has one sentence for every other open row of a live chat, in the order of groups_of."""
+    from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. Every other
+    open row of a live chat has a sentence under its due day, earliest first, or under No date yet, in the order of
+    groups_of, with the same undescribed lines folded. No date yet counts the rows put aside in one line, unless
+    every shows each of them. A row put aside that needs a look keeps its own line."""
     ended = ended_chats(ledgers)
     steps = view_steps(ledgers, ended)
     questions = asked_questions(ledgers, at)
@@ -571,12 +637,20 @@ def drawing(ledgers, at):
                   and near not in asked_now}
     alerts = {key for key, (task, _) in steps.items() if task.get("waits", {}).get("state") == "look"}
     order = [key for group in groups_of(steps, all_before(steps), alerts) for key in group]
-    lines = [step_sentence(view, key, steps[key][0]) for key in order
-             if key not in asked_now and key not in only_there and key not in taken_over]
+    drawn = [key for key in order if key not in asked_now and key not in only_there and key not in taken_over]
+    lines = {key: step_sentence(view, key, steps[key][0]) for key in drawn}
+    dues = {key: due_of(steps[key][0]) for key in drawn}
+    aside = [] if every else [key for key in drawn if dues[key] is None and steps[key][0]["state"] == "later"
+                              and key not in alerts]
+    undated = [*folded_lines(view, [key for key in drawn if dues[key] is None and key not in aside], steps, lines,
+                             alerts), aside_line(sum(1 for key in aside if lines[key]))]
+    dated = [(date_head(day, at), folded_lines(view, [key for key in drawn if dues[key] == day], steps, lines, alerts))
+             for day in sorted({day for day in dues.values() if day is not None})]
     needs = [needs_you_sentence(view, key, questions[key], [steps[waiter][0] for waiter in sorted(only_there)
                                                             if single[waiter] == key]) for key in asked_now]
     blocks = [[words()["needs_you_head"], *[f"- {line}" for line in needs or [words()["nothing_needs_you"]]]],
-              [words()["no_date"], *[f"- {line}" for line in lines if line]] if any(lines) else [],
+              *([head, *[f"- {line}" for line in day_lines]] for head, day_lines in dated if day_lines),
+              [words()["no_date"], *[f"- {line}" for line in undated if line]] if any(undated) else [],
               [describe_line(view, steps)]]
     return "\n\n".join("\n".join(block) for block in blocks if any(block))
 

@@ -47,7 +47,10 @@ WORDS = {
     "no_date_yet": [], "not_seen_yet": ["reason", "sees"], "cannot_go_on": ["reason", "chat"], "nothing_needs_you": [],
     "asked_to_describe": ["hub", "steps"], "view_dropped": [], "view_gone": [], "view_links_lost": [],
     "view_yes_missing": [], "view_said_decision": ["words"], "view_said_approval": ["words"], "view_own_answer": [],
-    "view_own_yes": [],
+    "view_own_yes": [], "today_head": ["date"], "tomorrow_head": ["date"], "passed_head": ["date"],
+    "next_free_many": ["ending", "chat"], "later_aside_many": ["ending", "chat"],
+    "not_described_many": ["chat", "count"], "then_not_described_many": ["chat", "count"],
+    "cannot_go_on_many": ["reason", "chat", "count"], "put_aside_one": [], "put_aside_many": ["count"],
 }
 # The view's words are whole sentences that a phone wraps, and a chat's name there is an upper-case name in a
 # sentence that calls the user "you". So they skip the quote and width rules below and use only plain words.
