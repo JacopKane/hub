@@ -26,6 +26,9 @@ Keys the user stored stay in the keychain, or in the keyring on Linux.
 uninstall prints the line that deletes each one without hub, also when the key
 store is off.
 
+First it deletes what crashed private chats left, with the sweep every chat
+start runs (see private_chats.sweep), since their records go with the state.
+
 Before it removes anything it writes a mark, uninstalled.json, that names
 this copy of hub. While the mark names the copy in place, every hook does
 nothing and apply changes nothing, so a session start or a tool call can not
@@ -178,11 +181,22 @@ def kept_names():
     return names
 
 
+def sweep_private_chats():
+    """Delete what crashed private chats left, as a chat start does, while their records still name the files. The
+    chat that runs the uninstall is never swept. A record the sweep keeps is named later by uninstall_lines, with
+    its paths. Returns one line when the sweep fails, so the uninstall goes on."""
+    try:
+        private_chats.sweep(private_chats.calling_session())
+    except Exception as error:  # noqa: BLE001  the uninstall must go on whatever the sweep raises
+        return [f"hub could not finish deleting the files of crashed private chats ({error})."]
+    return []
+
+
 def run():
     """Returns the lines to print."""
     from . import links, old_jobs, switched
     from . import tree as tree_module
-    lines = []
+    lines = sweep_private_chats()  # before the files lock, which each delete of the sweep takes itself
     with files.locked():
         files.write_json(files.state_path(MARK), {"copy": copy_stamp(), "time": resolve.now()})
         lines += links.record_problems()

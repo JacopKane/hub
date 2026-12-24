@@ -2052,6 +2052,49 @@ def test_a_garden_whose_claude_dies_while_its_launcher_is_stopped_and_a_chat_who
         assert record_state(home, garden.session) == "deleted"
 
 
+def uninstall_from(home, session):
+    """hub's uninstall as a command in the chat with this id runs it, with the id in the environment."""
+    saved = dict(home.env)
+    home.env["CLAUDE_CODE_SESSION_ID"] = session
+    try:
+        return home.step("uninstall").stdout
+    finally:
+        home.env.clear()
+        home.env.update(saved)
+
+
+def test_uninstall_first_deletes_a_crashed_garden_and_its_recorded_large_output_and_names_a_running_chat_one_with_a_background_chat_and_the_calling_chats_own_record_whose_files_stay(
+        home, chats, launch):
+    with given("GARDEN, started with private-chat, with one large output it recorded"):
+        garden, planted = start_garden(home, launch)
+        output = garden.tool("Bash", {"command": "cat seed-rows.csv"}, large=True)["path"]
+        assert output in root_record(home, garden).get("recorded", []), root_record(home, garden)
+    with and_("a record whose chat still runs, a crashed record with a background chat and PORCH's own crashed "
+              "record, each with a file under its id"):
+        running = str(uuid.uuid4())
+        running_file = crashed_record(home, running, pid=os.getpid(), start=process_start(home, os.getpid()))
+        with_child = str(uuid.uuid4())
+        child_file = crashed_record(home, with_child, children=[{"id": str(uuid.uuid4()), "short": "frost2",
+                                                                 "cwd": home.work}])
+        porch_file = crashed_record(home, PORCH)
+    with when("GARDEN's launcher and then its claude are killed with SIGKILL, so nothing sends an end"):
+        kill_launcher_then_claude(garden)
+    with and_("sam uninstalls hub from PORCH"):
+        printed = uninstall_from(home, PORCH)
+    with then("GARDEN's per-id paths and its recorded output are gone"):
+        assert [path for path in [*per_id_paths(home, garden.session), planted, output]
+                if os.path.lexists(path)] == []
+    with and_("the other three keep their files, PORCH's own included, since uninstall never deletes the chat it "
+              "runs in"):
+        assert [os.path.exists(path) for path in (running_file, child_file, porch_file)] == [True, True, True]
+    with and_("one line names each of the three with its Claude folder, and GARDEN, whose files went, has none"):
+        lines = printed.splitlines()
+        named = {session: [line for line in lines if session in line] for session in (running, with_child, PORCH)}
+        assert all(len(found) == 1 and os.path.realpath(claude_folder(home)) in found[0]
+                   for found in named.values()), named
+        assert garden.session not in printed, printed
+
+
 # a chat started from a private chat's shell with no start token, such as a plain `claude`
 
 CHILD_OUTPUTS_KEPT = "hub kept the large outputs of chat {child} started from private chat {root}, because "

@@ -151,9 +151,14 @@ def in_calling_chat():
     no id, its parent processes decide. Every step that asks this of the calling chat asks it here."""
     if not running_ids():
         return False
+    return is_private(calling_session())
+
+
+def calling_session():
+    """The id of the chat that runs this step, or None outside a chat."""
     from . import board
 
-    return is_private(os.environ.get("CLAUDE_CODE_SESSION_ID") or board.own_session())
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or board.own_session()
 
 
 # What a private chat leaves, recorded while it runs and deleted when it ends

@@ -1062,11 +1062,10 @@ def test_uninstall_names_each_private_chat_not_deleted_yet_with_its_recorded_fil
         list_both(chats, shed)
         shed.end()
         assert record_state(home, shed.session) == "deleted"
-    with and_("GARDEN saves a large output, and claude and the launcher are killed together"):
+    with and_("GARDEN saves a large output and still runs"):
         garden = launch()
         list_both(chats, garden)
         output = garden.tool("Bash", {"command": "cat plum-list.txt"}, large=True)["path"]
-        garden.stop()
         assert record_state(home, garden.session) == "running"
         with open(record_path(home, garden.session)) as handle:
             temp_dir = json.load(handle)["temp_dir"]
