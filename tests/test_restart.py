@@ -12,6 +12,7 @@ in tests/fakes/os_tools.py, whose sessions are panes of a second private
 tmux server, because driving the real app is unsafe. No real chat, terminal
 or tmux session is touched.
 """
+import fcntl
 import importlib.util
 import json
 import os
@@ -253,7 +254,11 @@ class World:
         result = os.path.join(os.path.dirname(report), "result.json")
         wait_for(lambda: os.path.exists(result), "the run to end", seconds=120)
         # result.json comes last, so a restart started as soon as it appears is not refused as a second run
-        assert not os.path.exists(os.path.join(self.home.state, "restart", "lock"))
+        lock = os.path.join(self.home.state, "restart", "lock")
+        with open(lock, "rb") as handle:  # the lock stays, empty and free
+            assert handle.read() == b""
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_UN)
         with open(report) as handle:
             text = handle.read()
         with open(result) as handle:
