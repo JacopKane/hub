@@ -15,9 +15,17 @@ first. Such a chat gets restart_due.md, which names the shells, monitors and age
 waits for the chat's next turn, or is sent as a message when the chat had no prompt for a day. A chat hub can not
 tell apart gets restart_by_hand.md about Claude Code instead.
 
+A chat on an older Claude Code that answered ready, or that is idle with nothing to lose while the restart part
+lets a run stop such a chat without a question, gets a start item instead of the ask, and the check starts
+restart.py run --due for it. The item waits while the last run held the chat until its next prompt. A run that
+left the chat with a reason no later run gets past (BY_HAND) gives a by-hand item with that reason. Each item's
+result says what holds the restart: the last run that held it, the jobs the chat started that still run, or no
+answer since the item began.
+
 found and done share one pure function, case, that gives a chat's item now: a start item, a restart item, a by-hand
 item or nothing. So a start item is done once case gives the chat no start item, and the two can never loop.
 """
+import functools
 import importlib.util
 import os
 import shlex
@@ -75,6 +83,12 @@ SCRIPT = shlex.quote(os.path.join(HERE, "restart.py"))
 JOB_KINDS = ("job", "agent")  # the task list's shells, monitors and agents
 JOB_WORDS = {"shell": "a shell", "monitor": "a monitor", "agent": "an agent"}
 NO_JOBS = "no shell, agent or monitor"
+# What holds a restart, for the alarm's result. A restart run writes restart {outcome, why, at, until_prompt}, and a
+# BY_HAND outcome names a reason no later run gets past.
+BY_HAND_OUTCOME = "BY_HAND"
+HELD_WORDS = "the last try at {moment} held it, because {why}"
+WAITS_WORDS = "it waits for {jobs}"
+SILENT_WORDS = "it has had no answer since {moment}"
 
 
 # the pure core
@@ -91,6 +105,12 @@ def number(value):
 
 def last_reload(record):
     found = (record or {}).get("reload")
+    return found if isinstance(found, dict) else {}
+
+
+def last_restart(record):
+    """The outcome the last restart run wrote to the chat's record, as restart {outcome, why, at, until_prompt}."""
+    found = (record or {}).get("restart")
     return found if isinstance(found, dict) else {}
 
 
@@ -125,12 +145,11 @@ def reload_case(record, installed):
     return OUTCOME_CASES.get(outcome)
 
 
-def waits(record):
-    """Whether the chat's reload waits for its next prompt: after an outcome with until_prompt, or after a refused
-    call. A missing prompted reads as 0."""
+def waits(record, last):
+    """Whether the chat's next run waits for its next prompt: after the last outcome, a reload's or a restart's, held
+    it with until_prompt, or after a refused call. A missing prompted reads as 0."""
     prompted = number(record.get("prompted")) or 0
-    reload = last_reload(record)
-    held = bool(reload.get("until_prompt")) and prompted <= (number(reload.get("at")) or 0)
+    held = bool(last.get("until_prompt")) and prompted <= (number(last.get("at")) or 0)
     refused = number(record.get("refused_call_at"))
     return held or (refused is not None and refused >= prompted)
 
@@ -152,10 +171,25 @@ def job_words(task, now):
     started = number(task.get("started"))
     if started is None:
         return f"{word} \"{task.get('title') or task['id']}\""
-    moment, today = time.localtime(started), time.localtime(now)
-    at = time.strftime("%H:%M", moment) if moment[:3] == today[:3] else \
+    return f"{word} \"{task.get('title') or task['id']}\" at {moment_words(started, now)}"
+
+
+def moment_words(at, now):
+    """A moment as HH:MM, with the day and month before it when it was not today."""
+    moment, today = time.localtime(at), time.localtime(now)
+    return time.strftime("%H:%M", moment) if moment[:3] == today[:3] else \
         f"{moment.tm_mday} {time.strftime('%b %H:%M', moment)}"
-    return f"{word} \"{task.get('title') or task['id']}\" at {at}"
+
+
+def holds_of(record, jobs, since, now):
+    """What holds the chat's restart, in the alarm's words: the last run that held it, else the jobs it started that
+    still run, else that it has not answered since the item began."""
+    last = last_restart(record)
+    if last.get("outcome") == HELD:
+        return HELD_WORDS.format(moment=moment_words(number(last.get("at")) or now, now), why=last.get("why"))
+    if jobs != NO_JOBS:
+        return WAITS_WORDS.format(jobs=jobs)
+    return SILENT_WORDS.format(moment=moment_words(since, now))
 
 
 def jobs_of(task_list, session, now):
@@ -170,10 +204,11 @@ def jobs_of(task_list, session, now):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def claude_item(row, record, claude, why_fix=None):
+def claude_item(row, record, claude, why_fix=None, start=False):
     """The chat's restart item for a newer Claude Code, or its by-hand item with that (why, fix). The restart item
-    waits for the chat's next turn, and is a message when the chat had no prompt for a day. Both prompted and
-    claude["now"] are real time."""
+    asks the chat, waits for its next turn, and is a message when the chat had no prompt for a day. With start, it is
+    a start item for a restart.py run instead, which waits while the last run held the chat until its next prompt.
+    Both prompted and claude["now"] are real time."""
     session, name = row["sessionId"], row["name"]
     kind = due_work.kind_named(KIND)
     own = {"chat": session, "name": name, "since": claude["changed"], "late_hours": kind.late_hours}
@@ -182,12 +217,17 @@ def claude_item(row, record, claude, why_fix=None):
         return {**own, "key": f"{BY_HAND_KEY} {session}", "route": due_work.NEXT_TURN, "text_file": kind.text,
                 "result": due_work.text_at(BY_HAND_RESULT, name=name, why=why),
                 "values": {"new": NEWER_CLAUDE, "old": OLDER_CLAUDE, "why": why, "fix": fix}}
+    jobs = jobs_of(claude["tasks"], session, claude["now"])
+    values = {"why": CLAUDE_WHY, "jobs": jobs, "script": SCRIPT}
+    result = due_work.text_at(RESTART_RESULT, name=name, why=CLAUDE_WHY,
+                              holds=holds_of(record, jobs, claude["changed"], claude["now"]))
+    asked = {**own, "key": f"{RESTART_KEY} {session}", "text_file": RESTART_TEXT, "result": result}
+    if start:
+        wait = {"wait": True} if waits(record, last_restart(record)) else {}
+        return {**asked, "route": due_work.START, "values": {**values, "verb": "run", **wait}}
     prompted = number((record or {}).get("prompted"))
     quiet = prompted is None or claude["now"] - prompted > due_work.DAY_SECONDS
-    return {**own, "key": f"{RESTART_KEY} {session}", "route": due_work.MESSAGE if quiet else due_work.NEXT_TURN,
-            "text_file": RESTART_TEXT, "result": due_work.text_at(RESTART_RESULT, name=name, why=CLAUDE_WHY),
-            "values": {"why": CLAUDE_WHY, "jobs": jobs_of(claude["tasks"], session, claude["now"]),
-                       "script": SCRIPT}}
+    return {**asked, "route": due_work.MESSAGE if quiet else due_work.NEXT_TURN, "values": values}
 
 
 def claude_case(row, record, shares_name, claude):
@@ -201,7 +241,11 @@ def claude_case(row, record, shares_name, claude):
         return claude_item(row, record, claude, COMMA)
     if restart_answers.refused_at(record, "restart") is not None or restart_answers.asked_again(record, "restart"):
         return claude_item(row, record, claude, REFUSED)
-    return claude_item(row, record, claude)
+    last = last_restart(record)
+    if last.get("outcome") == BY_HAND_OUTCOME:  # a restart by hand starts a new record, so this counts while it lives
+        return claude_item(row, record, claude, (last.get("why") or "the last restart run could not restart it",
+                                                 RESTART_BY_HAND))
+    return claude_item(row, record, claude, start=row["sessionId"] in claude.get("startable", ()))
 
 
 def case(row, record, installed, shares_name, since, claude=None):
@@ -228,7 +272,7 @@ def case(row, record, installed, shares_name, since, claude=None):
         return None
     if by_hand is not None:
         return item_for(row, record, installed, since, by_hand)
-    return item_for(row, record, installed, since, wait=waits(record))
+    return item_for(row, record, installed, since, wait=waits(record, last_reload(record)))
 
 
 def cases(rows, records, installed, coordinator_name, coordinator_sessions, since, claude=None):
@@ -268,6 +312,43 @@ def claude_now(flags):
     return {"changed": os.stat(program).st_ctime, "tasks": task_list, "now": time.time()}
 
 
+@functools.lru_cache(maxsize=None)
+def load_restart():
+    """restart.py, beside this file, by its path, for its answers and its reasons to ask. It is loaded here at the
+    edge and only once, since restart.py loads this file too."""
+    spec = importlib.util.spec_from_file_location("hub_part_restart_restart_due", os.path.join(HERE, "restart.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def startable(rows, records, claude):
+    """The sessions of the live chats on an older Claude Code that the check may restart now, as restart.py run
+    decides it: a ready that still counts and that no later refusal took back, or, when the restart part may stop
+    a chat with no answer, a chat that is idle with nothing to lose (why_ask gives no reason to ask it)."""
+    restart = load_restart()
+    values = restart.flag_values(os.getcwd())
+    answered = restart.answers("restart")
+    unasked = values.get(f"{restart.PART}.ask_first") != "on" or restart.may_skip_question(values, "restart")
+    server = os.environ.get("HUB_TMUX_SERVER") or None
+    kinds = restart.kinds_for(values.get(f"{restart.PART}.terminal"))
+
+    def ready(session, record):
+        answer = answered.get(session) or {}
+        return answer.get("answer") == "ready" and not restart_answers.beaten(record, "restart", answer)
+
+    def nothing_to_lose(row, record):
+        entry = {"session": row["sessionId"], "pid": row.get("pid"), "status": row.get("status"), "caller": False,
+                 "kind": "background" if row.get("kind") == "background" else "interactive",
+                 "location": restart.terminal.locate(record, server, kinds)}
+        return restart.why_ask(entry) is None
+
+    live = [row for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row)]
+    return frozenset(row["sessionId"] for row in live
+                     if (record := records.get(row["sessionId"])) is not None and older_claude(row, record, claude)
+                     and (ready(row["sessionId"], record) or (unasked and nothing_to_lose(row, record))))
+
+
 def now_cases(now):
     """{session: item} now, or {} when no installed copy is beside this one, as for a --plugin-dir checkout. A
     failed listing raises, so due_work keeps the kind's records as they are. A hub item dates from when its copy's
@@ -283,8 +364,11 @@ def now_cases(now):
     flags = resolve.current()["tools"]["claude_code"]["flags"]
     records = {row["sessionId"]: sessions.record(row["sessionId"]) for row in rows
                if isinstance(row.get("sessionId"), str)}
+    claude = claude_now(flags)
+    if claude is not None:  # a failure here raises too, so the kind is skipped this check
+        claude = {**claude, "startable": startable(rows, records, claude)}
     return cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows),
-                 os.stat(copy).st_mtime, claude_now(flags))
+                 os.stat(copy).st_mtime, claude)
 
 
 def found(now):

@@ -4,7 +4,7 @@
     restart.py plan [--only A,B] [--skip C] [--upgrade | --no-upgrade] [--auto] [--caller S] [--leave-caller]
                     [--json] [--no-gap-steps] [--model NAME|keep] [--effort LEVEL] [--autocompact TOKENS]
     restart.py plan --shutdown [the same, without --upgrade, --no-upgrade, --auto and --no-gap-steps]
-    restart.py run  [the plan's options] [--wait MINUTES]
+    restart.py run  [the plan's options] [--wait MINUTES] [--due]
     restart.py shutdown [the same, without --upgrade, --no-upgrade and --auto]
     restart.py ready [--for restart|shutdown] [--jobs-may-stop] [--session S]
     restart.py hold <why> [--session S]
@@ -16,7 +16,9 @@ outlives the chat that started it, prints where its log and report go, and
 writes <state>/restart/<time>-<pid>/: restart.log, report.md, stopped.json
 (the chats stopped and not yet back, with the command that resumes each),
 <name>-screen.txt (a chat's screen before its stop) and, last,
-result.json. ready and hold are a chat's answer to "may I restart you?" or
+result.json. The run that the due work check starts takes --due. Its
+folder ends in -due, and it is removed at the end when the run stopped
+no chat and hit no error. ready and hold are a chat's answer to "may I restart you?" or
 "may I shut you down?". reload types /reload-plugins into each chat it may
 type into, stops none, and writes the outcome and the installed version to
 the chat's record for the due work check, which starts it
@@ -3433,9 +3435,9 @@ def run(options, values, rows):
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     picked = picked_sessions(options, rows)
     clear_answers(picked)
-    shutdown = getattr(options, "shutdown", False)
+    shutdown, due = getattr(options, "shutdown", False), getattr(options, "due", False)
     run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-                                      f"{'-shutdown' if shutdown else ''}")
+                                      f"{'-shutdown' if shutdown else ''}{'-due' if due else ''}")
     os.makedirs(run_folder)
     log_file = os.path.join(run_folder, "restart.log")
     print(f"The {'shutdown' if shutdown else 'restart'} runs on its own now. Log: {log_file}  "
@@ -3467,6 +3469,9 @@ def run(options, values, rows):
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})
+    stopped_none = not any((outcome_of(row) or {}).get("outcome") == "RESTARTED" for row in rows)
+    if due and not restart.problems and stopped_none:
+        shutil.rmtree(run_folder, ignore_errors=True)  # a check's run that stopped no chat leaves no folder behind
     return 0
 
 
@@ -3688,6 +3693,8 @@ def parser():
         each.add_argument("--auto", action="store_true")
         if verb == "plan":
             each.add_argument("--shutdown", action="store_true")
+        if verb == "run":  # the due work check's run, whose folder goes when it stopped no chat
+            each.add_argument("--due", action="store_true")
         each.add_argument("--caller")
         each.add_argument("--leave-caller", action="store_true")
         # Nobody ordered this round, such as one the coordinator starts after a note from hub: the run never

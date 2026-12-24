@@ -329,17 +329,18 @@ def test_a_chat_hub_can_not_type_in_hears_what_to_ask_the_user_at_a_safe_point()
 def test_a_late_restart_ask_names_the_chat_and_why_it_needs_a_restart():
     with given("the alarm result for a chat that was asked to restart when it is safe"):
         text = read(RESTART, "due_restart_due_result.md")
-    with then("it is one short line that fills in the chat and the reason"):
+    with then("it is one short line that fills in the chat, the reason and what holds the restart"):
         assert one_line(text)
-        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "why"]
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "why", "holds"]
     with when("it is filled for a newer Claude Code and put in the alarm"):
-        result = text.strip().format(name="O'NEIL", why="a newer Claude Code is installed")
+        result = text.strip().format(name="O'NEIL", why="a newer Claude Code is installed",
+                                     holds="it waits for a shell \"water the beds\" at 13:50")
         alarm = fill(COORDINATOR, "due_alarm.md", kind=read(RESTART, "due_restart_title.md").strip(), chat="O'NEIL",
                      since="14:05", result=result)
     with then("the alarm reads plainly and gives the reason, not the older hub and not a restart by hand"):
         assert plain(alarm) and "older hub" not in alarm and "by hand" not in alarm
         assert alarm == "\"New version\" for O'NEIL is late since 14:05, O'NEIL needs a restart, because a newer " \
-                        "Claude Code is installed."
+                        "Claude Code is installed, and it waits for a shell \"water the beds\" at 13:50."
 
 
 def due_restart():

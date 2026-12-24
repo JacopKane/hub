@@ -24,7 +24,7 @@ from test_due_work import press
 from test_due_work_texts import RESTART, due_restart, fill
 from test_release_watch import native_file
 from test_restart import (FAKES, World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
-                          user_types, wait_for, write_answer)
+                          touched, user_types, wait_for, write_answer)
 from test_when_to_ask import START, clock_at
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
@@ -241,15 +241,17 @@ class Scene(World):
 
     # the check
 
-    def check(self, minute, plugin=None):
-        """HUB's due work check at this minute, as the mod runs it, then the wait for the reload it starts."""
+    def check(self, minute, plugin=None, wait=True):
+        """HUB's due work check at this minute, as the mod runs it, then the wait for the reload or restart it starts.
+        Without wait, a step can end a chat's turn before the run ends."""
         clock_at(self.home, minute)
         kept, self.home.plugin = self.home.plugin, plugin or self.home.plugin
         try:
             found = self.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json", "--busy")
         finally:
             self.home.plugin = kept
-        self.settle()
+        if wait:
+            self.settle()
         return found
 
     def first_reload_result(self, seconds=60):
@@ -266,15 +268,19 @@ class Scene(World):
     def answer_file(self, key):
         return os.path.join(self.home.state, "restart", "answers", SESSIONS[key] + ".json")
 
-    def reload_runs(self):
+    def reload_runs(self, verb="reload"):
         listed = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
         roots = (self.home.root, os.path.realpath(self.home.root))
         return [line for line in listed.splitlines()
-                if "restart.py reload" in line and any(root in line for root in roots)]
+                if f"restart.py {verb}" in line and any(root in line for root in roots)]
 
     def settle(self):
         time.sleep(0.3)
-        wait_for(lambda: not self.reload_runs(), "the reload run to end", 60)
+        wait_for(lambda: not self.reload_runs() and not self.reload_runs("run"), "the reload or restart run to end", 60)
+
+    def due_folders(self):
+        """The folders of the restart runs the check started."""
+        return sorted(glob.glob(os.path.join(self.home.state, "restart", "*-due")))
 
     def restart_script(self, *words, plugin=None):
         script = os.path.join(plugin or self.home.plugin, "parts", "restart", "restart.py")
@@ -830,7 +836,8 @@ def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a
         records = due_records(scene)
         garden = records[f"restart {SESSIONS['GARDEN']}"]
         assert (garden["route"], garden["since"], garden["out_at"]) == ("next_turn", changed, START + 545 * 60)
-        assert garden["result"] == fill(RESTART, "due_restart_due_result.md", name="GARDEN", why=NEWER_CLAUDE)
+        assert garden["result"] == fill(RESTART, "due_restart_due_result.md", name="GARDEN", why=NEWER_CLAUDE,
+                                        holds=f"it waits for {garden_jobs}")
         o_neil = records["by hand " + SESSIONS["O'NEIL"]]
         assert o_neil["since"] == changed
         assert o_neil["result"] == fill(RESTART, "due_restart_by_hand_result.md", name="O'NEIL",
@@ -869,3 +876,168 @@ def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a
         assert porch_first == mtime
         assert due_records(scene)[f"by hand {SESSIONS['PORCH']}"]["since"] == mtime
         assert restart_asks(scene, "PORCH") == []
+
+
+def due_result(key, holds):
+    return fill(RESTART, "due_restart_due_result.md", name=key, why=NEWER_CLAUDE, holds=holds)
+
+
+def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene):
+    words = "plant the seeds"
+    folder = os.path.join(scene.home.root, "old-beds")
+    script = shlex.quote(os.path.join(scene.home.plugin, "parts", "restart", "restart.py"))
+    with given("a restart waits a minute for a turn, hub 1.4.0 is installed, GARDEN is idle with nothing to lose, "
+               "SHED is in a long turn, PORCH is idle with words in its input box, O'NEIL is in a long turn in a "
+               "folder of its own, and each chat had a prompt just now"):
+        scene.home.step("set", "restart.wait_minutes", "1")
+        os.makedirs(folder)
+        scene.start("GARDEN")
+        scene.set("SHED", "busy")
+        scene.start("SHED")
+        scene.set("PORCH", words, ".typed")
+        scene.start("PORCH")
+        scene.set("O'NEIL", "busy")
+        scene.start("O'NEIL", cwd=folder)
+        wait_for(lambda: scene.row("SHED")["status"] == scene.row("O'NEIL")["status"] == "busy",
+                 "SHED and O'NEIL to be busy")
+        for key in ("GARDEN", "SHED", "PORCH"):
+            scene.prompt(key)
+        scene.keep_notices("O'NEIL")
+        scene.home.send("claude_code", "UserPromptSubmit", prompt_input(scene.home, "O'NEIL", cwd=folder))
+        scene.install("1.4.0")
+    with when("Claude Code 2.1.1 lands, and HUB's check runs four times"):
+        changed = land_claude(scene, "2.1.1")
+        for minute in (545, 550, 555, 560):
+            scene.check(minute)
+    with then("GARDEN was restarted by one run of the check, and that run kept its folder"):
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert len(scene.due_folders()) == 1
+    with and_("PORCH got /exit after its words only once, the words are back, and it is held until its next prompt"):
+        assert scene.keys_into("PORCH").count("/exit") == 1
+        assert scene.box_text("PORCH") == words
+        porch = scene.record_file("PORCH")["restart"]
+        assert (porch["outcome"], porch["until_prompt"]) == ("HELD", True)
+        assert porch["why"].startswith(load_restart().TYPED + "; /exit was typed after it"), porch["why"]
+        porch_record = due_records(scene)[f"restart {SESSIONS['PORCH']}"]
+        assert porch_record["values"].get("wait") is True
+        held = f"the last try at {CASE.moment_words(porch['at'], time.time())} held it, because {porch['why']}"
+        assert porch_record["result"] == due_result("PORCH", held)
+    with and_("SHED and O'NEIL, in their turns, are asked once, and SHED's record says it has had no answer"):
+        assert restart_asks(scene, "SHED") == [fill(RESTART, "restart_due.md", why=NEWER_CLAUDE,
+                                                    jobs="no shell, agent or monitor", script=script)]
+        assert len(restart_asks(scene, "O'NEIL")) == 1
+        silent = f"it has had no answer since {CASE.moment_words(changed, time.time())}"
+        assert due_records(scene)[f"restart {SESSIONS['SHED']}"]["result"] == due_result("SHED", silent)
+    with when("SHED answers ready while still in its turn, the check runs, and then SHED's turn ends"):
+        write_answer(scene.home, SESSIONS["SHED"], "ready")
+        scene.check(565, wait=False)
+        wait_for(lambda: scene.reload_runs("run"), "the check's restart run to start")
+        scene.set("SHED", "idle")
+        scene.settle()
+    with then("SHED was restarted after its turn, and O'NEIL was left alone"):
+        assert touched(scene, "SHED") == ["stop", "resume"]
+        assert touched(scene, "O'NEIL") == []
+        assert len(scene.due_folders()) == 2
+    with when("PORCH's words are erased, PORCH gets a prompt, and the check runs"):
+        scene.erase("PORCH", len(words))
+        scene.unset("PORCH", ".typed")
+        scene.prompt("PORCH")
+        scene.check(570)
+    with then("PORCH is restarted now"):
+        assert touched(scene, "PORCH") == ["stop", "resume"]
+        assert len(scene.due_folders()) == 3
+    with when("O'NEIL answers ready, its folder is removed, and the check runs twice"):
+        write_answer(scene.home, SESSIONS["O'NEIL"], "ready")
+        shutil.rmtree(folder)
+        scene.check(575)
+        tried = scene.record_file("O'NEIL")["restart"]
+        scene.check(580)
+    with then("O'NEIL keeps running and gets one by-hand line that says its folder is gone"):
+        gone = load_restart().FOLDER_GONE.format(os.path.realpath(folder))
+        assert (tried["outcome"], tried["why"]) == ("BY_HAND", gone)
+        lines = scene.by_hand("O'NEIL")
+        assert len(lines) == 1 and fill(RESTART, "restart_by_hand.md", new="a newer Claude Code",
+                                        old="an older Claude Code", why=gone, fix=CASE.RESTART_BY_HAND) in lines[0]
+        assert touched(scene, "O'NEIL") == []
+        assert due_records(scene)["by hand " + SESSIONS["O'NEIL"]]["result"] == fill(
+            RESTART, "due_restart_by_hand_result.md", name="O'NEIL", why=gone)
+    with and_("only one run tried it, and that run left no folder"):
+        assert scene.record_file("O'NEIL")["restart"] == tried
+        assert len(scene.due_folders()) == 3
+
+
+def test_a_new_chat_with_no_saved_file_is_held_only_until_its_first_prompt_and_then_restarts(scene):
+    saved = os.path.join(scene.chats, "saved", SESSIONS["GARDEN"] + ".jsonl")
+    with given("hub 1.4.0 is installed, GARDEN is idle with no saved file yet, as a new chat has before its first "
+               "prompt, and Claude Code 2.1.1 landed"):
+        scene.start("GARDEN")
+        os.unlink(saved)
+        scene.install("1.4.0")
+        land_claude(scene, "2.1.1")
+    with when("the check runs, GARDEN answers ready, and the check runs again"):
+        scene.check(545)
+        write_answer(scene.home, SESSIONS["GARDEN"], "ready")
+        scene.check(550)
+    with then("that run left GARDEN running and held it until its next prompt, not for good"):
+        tried = scene.record_file("GARDEN")["restart"]
+        assert (tried["outcome"], tried["why"], tried["until_prompt"]) == \
+            ("HELD", load_restart().NOT_SAVED, True), tried
+        assert touched(scene, "GARDEN") == []
+    with when("GARDEN's first prompt writes its saved file, and the check runs"):
+        open(saved, "a").close()
+        scene.prompt("GARDEN")
+        scene.check(555)
+    with then("GARDEN is restarted now, with no by-hand line"):
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert scene.by_hand("GARDEN") == []
+
+
+def test_with_idle_without_answer_at_never_an_idle_chat_on_an_older_claude_code_is_asked_and_not_started(scene):
+    with given("an idle chat may never restart without an answer, hub 1.4.0 is installed, and GARDEN is idle with "
+               "nothing to lose and had a prompt just now"):
+        scene.home.step("set", "restart.idle_without_answer", "never")
+        scene.home.step("set", "restart.wait_minutes", "1")
+        scene.start("GARDEN")
+        scene.prompt("GARDEN")
+        scene.install("1.4.0")
+    with when("Claude Code 2.1.1 lands, and HUB's check runs"):
+        land_claude(scene, "2.1.1")
+        scene.check(545)
+    with then("GARDEN is asked once and no run starts"):
+        assert len(restart_asks(scene, "GARDEN")) == 1
+        assert touched(scene, "GARDEN") == [] and scene.due_folders() == []
+    with when("GARDEN answers ready, and the check runs"):
+        write_answer(scene.home, SESSIONS["GARDEN"], "ready")
+        scene.check(550)
+    with then("GARDEN is restarted"):
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert len(scene.due_folders()) == 1
+
+
+def test_the_check_starts_one_run_at_a_time_and_takes_a_reload_and_a_restart_in_turn(scene):
+    with given("GARDEN is idle on an older Claude Code and answered ready, SHED started on the newest Claude Code and "
+               "is in a long turn, and hub 1.5.0 is installed, newer than both chats run"):
+        scene.home.step("set", "restart.wait_minutes", "1")
+        scene.start("GARDEN")
+        scene.prompt("GARDEN")
+        land_claude(scene, "2.1.1")
+        scene.set("SHED", "busy")
+        scene.start("SHED")
+        wait_for(lambda: scene.row("SHED")["status"] == "busy", "SHED to be busy")
+        scene.prompt("SHED")
+        scene.install("1.5.0")
+        write_answer(scene.home, SESSIONS["GARDEN"], "ready")
+    with when("HUB's check runs"):
+        scene.check(545)
+    with then("only the reload ran: it held SHED in its turn, and GARDEN was left alone"):
+        assert scene.outcome("SHED")[1] == "HELD"
+        reloaded_at = scene.reload_of("SHED")["at"]
+        assert touched(scene, "GARDEN") == [] and scene.due_folders() == []
+    with when("the check runs again"):
+        scene.check(550)
+    with then("only GARDEN's restart ran this time"):
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert scene.reload_of("SHED")["at"] == reloaded_at
+    with and_("the check logged no error"):
+        errors = os.path.join(scene.home.state, "errors.log")
+        assert not os.path.exists(errors) or "due work" not in open(errors).read()
