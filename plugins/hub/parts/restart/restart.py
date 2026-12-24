@@ -200,12 +200,13 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import (closed_chats, files, idle_chats, links, mail, newest, resolve, restart_answers,  # noqa: E402
-                 scheduled_prompts, sessions, tasks)
+from hub import (chat_notices, closed_chats, files, idle_chats, links, mail, newest, resolve,  # noqa: E402
+                 restart_answers, scheduled_prompts, sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
 RETURN_FOCUS = "coordinator.return_focus"
+AT_STOP_FLAG = "mail.at_stop"  # a held notice is also sent when the chat's reply ends, as mail's notices are
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = "restart"
 GAP_RUNNER = os.path.join(HERE, "gap_steps.py")
@@ -283,6 +284,12 @@ NO_RECORD = "hub has no record of its terminal, because it started before hub ra
 NOT_SHELL = "it was not started from a shell, so /exit would close its tab"
 NOT_SAVED = "this chat's saved file is not there, so a resume could not bring it back, and hub leaves the chat running"
 NO_SAVED_PATH = "hub does not know where this chat's saved file is, so it leaves the chat running"
+# Why plan() leaves the calling chat when the caller chose that itself, so a round it was not ordered to run
+# leaves it no held notice. A --skip that names the calling chat gives it NOT_SELECTED, as it gives any chat.
+CALLER_NOT_SELECTED = "the calling chat, not selected"
+CALLER_OUT_OF_SWITCH = "the calling chat, left out of a model switch unless --only names it"
+NOT_SELECTED = "not selected"
+CALLER_CHOSE = (CALLER_NOT_SELECTED, CALLER_OUT_OF_SWITCH, NOT_SELECTED)
 TAB_GONE = "nothing was typed because its tab is gone"
 UNREAD_TAB = "nothing was typed because the programs in its tab could not be read"
 TAB_MOVED = "nothing was typed because its tab changed since the plan, or it could not be found again"
@@ -439,11 +446,11 @@ CHILDREN = ("ask_first", "idle_without_answer", "upgrade", "terminal", "wait_min
 
 
 def flag_values(cwd=None):
-    """{flag id: value or None} for the restart part, its children and coordinator.return_focus, None when a flag
-    does not run."""
+    """{flag id: value or None} for the restart part, its children, coordinator.return_focus and mail.at_stop,
+    None when a flag does not run."""
     section = resolve.current(cwd)["tools"]["claude_code"]["flags"]
     found = {}
-    for flag_id in (PART, *(f"{PART}.{child}" for child in CHILDREN), RETURN_FOCUS):
+    for flag_id in (PART, *(f"{PART}.{child}" for child in CHILDREN), RETURN_FOCUS, AT_STOP_FLAG):
         record = section.get(flag_id) or {}
         found[flag_id] = record.get("value") if record.get("runs") else None
     return found
@@ -1229,11 +1236,11 @@ def plan(options, values, rows):
         # keep the chat, so a chat that is not selected never gets its screen read.
         reason = ""
         if entry["caller"] and (options.leave_caller or (only and not selected(entry["name"], only))):
-            entry["action"], entry["why"] = "leave", "the calling chat, not selected"
+            entry["action"], entry["why"] = "leave", CALLER_NOT_SELECTED
         elif entry["caller"] and switch and not only:
-            entry["action"], entry["why"] = "leave", "the calling chat, left out of a model switch unless --only names it"
+            entry["action"], entry["why"] = "leave", CALLER_OUT_OF_SWITCH
         elif selected(entry["name"], skip) or (only and not selected(entry["name"], only)):
-            entry["action"], entry["why"] = "leave", "not selected"
+            entry["action"], entry["why"] = "leave", NOT_SELECTED
         elif kind == "background" and not entry["pid"]:
             entry["action"], entry["why"] = "leave", "it has already ended"
         elif not_saved(data):  # restart or shutdown, asked or not, calling chat included
@@ -2965,6 +2972,10 @@ class Run:
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.finish(rows)
+        # After finish(), so the report the notice points at is there
+        for row in [row for row in rows if row["caller"] and row["action"] not in TO_DO
+                    and row["why"] not in CALLER_CHOSE]:
+            self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
 
     def finish(self, rows):
         """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
@@ -2980,9 +2991,11 @@ class Run:
         name = self.key(row)
         if runs(row["pid"]):
             if self.problems:
-                self.results[name] = (f"HELD, not {self.verb}: an earlier step failed ({', '.join(self.problems)}), "
-                                      "so this chat stays up to deal with it")
+                why = (f"an earlier step failed ({', '.join(self.problems)}), "
+                       "so this chat stays up to deal with it")
+                self.results[name] = f"HELD, not {self.verb}: {why}"
                 self.held_alert(row)
+                self.held_notice(row, why)
                 return
             self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
                 "restarted last (the calling chat)"
@@ -2995,9 +3008,10 @@ class Run:
                     time.sleep(min(1, POLL))
                 why = None if not runs(row["pid"]) else why
             if why and runs(row["pid"]):
-                self.results[name] = f"HELD, not {self.verb}: " + (
-                    "it left the chat listing, so it could not be checked" if why == "gone" else why)
+                why = "it left the chat listing, so it could not be checked" if why == "gone" else why
+                self.results[name] = f"HELD, not {self.verb}: {why}"
                 self.held_alert(row)
+                self.held_notice(row, why)
                 return
         if self.shutdown:
             self.caller_down(row)
@@ -3064,11 +3078,13 @@ class Run:
         the boundary is a finished turn); after hard_interrupt_after, when the
         only thing left is its own streaming turn, it presses Esc to end that
         turn and stop, which discards the in-flight turn and notifies.
+        A round run with --not-ordered never takes the third rung, so a turn the
+        user starts in the caller always ends on its own.
         """
         start = time.time()
         end = start + self.options.wait * 60
         force_at = start + self.caller_after("force_after", 2)
-        hard_at = start + self.caller_after("hard_interrupt_after", 10)
+        hard_at = float("inf") if self.not_ordered() else start + self.caller_after("hard_interrupt_after", 10)
         if hard_at <= end:
             # The loop runs only while time < end, so a hard-interrupt point at the very end of the wait (10 and
             # 10 minutes by default) would never be reached. Give it a margin for Esc, the lag after it, and a stop.
@@ -3202,6 +3218,26 @@ class Run:
             return
         if terminal.notify(ALERT_TITLE, text("held_alert.md", name=row["name"], verb=self.verb)):
             log(f"{row['name']}: HELD notification shown")
+
+    def not_ordered(self):
+        """Whether nobody ordered this round. Namespaces built by other callers may lack the option."""
+        return bool(getattr(self.options, "not_ordered", False))
+
+    def held_notice(self, row, why):
+        """In a round nobody ordered, tell the calling chat why it was not stopped, so it can tell the user.
+
+        A chat notice that hub's hooks deliver, not a line typed into its live box. It is also sent when the
+        chat's reply ends while mail.at_stop runs. A notice that can not be written is logged, and the run goes on.
+        """
+        if not self.not_ordered():
+            return
+        line = text("held_notice.md", name=row["name"], verb=self.verb, why=why, report=self.path("report.md"))
+        mark = chat_notices.AT_STOP if self.values.get(AT_STOP_FLAG) == "on" else None
+        try:
+            chat_notices.leave(row["session"], line, mark=mark)
+            log(f"{row['name']}: held notice left")
+        except OSError as error:
+            log(f"{row['name']}: held notice not written, {error!r}")
 
     def kept(self, row):
         """Whether the box still holds the text that a /exit check already found real."""
@@ -3554,6 +3590,9 @@ def parser():
             each.add_argument("--shutdown", action="store_true")
         each.add_argument("--caller")
         each.add_argument("--leave-caller", action="store_true")
+        # Nobody ordered this round, such as one the coordinator starts after a note from hub: the run never
+        # presses Esc to end a turn in the calling chat, and a notice says why when it is held
+        each.add_argument("--not-ordered", dest="not_ordered", action="store_true")
         each.add_argument("--json", action="store_true")
         each.add_argument("--wait", type=float)
         each.add_argument("--force-after", dest="force_after", type=float)

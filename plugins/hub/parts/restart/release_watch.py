@@ -124,27 +124,32 @@ def live_chats():
 
 
 def announce(flags, version, count, chats, at):
-    """One note for the user, and a notice in the coordinator, or in every live chat when none runs.
+    """A note for the user while mail runs, kept as read by the watch, and the notices for the chats.
 
+    While a coordinator runs, only the coordinator gets a notice, release_notice_coordinator, which has it
+    restart the older chats itself, and the note and notification carry release_note_body_coordinator. With
+    no coordinator, every live chat gets release_notice, which asks the user to say "restart all chats".
     The desktop notification goes out even when the note or a notice fails. One chat whose notice cannot be
     written does not keep the others from theirs. The first failure is raised at the end."""
-    from hub import mail
+    from hub import chat_notices, mail
     from hub.adapters import terminal
     title = text("release_note_title.md", version=version)
     body = counted("release_note_body", count, version=version)
     try:
         rows = [row for _chat, row, _start in chats]
         coordinators = mail.coordinator_sessions(flags, rows)
-        mail_on = flags.runs("mail") and flags.runs("mail.deliver")
-        if mail_on and coordinators:
-            note = mail.create(mail.new_note(SENDER, True, mail.USER, title, body, at))
-            mail.deliver(note, flags, rows, at)
-            return
+        if coordinators:
+            body = counted("release_note_body_coordinator", count, version=version)
         if flags.runs("mail"):
             mail.create(dict(mail.new_note(SENDER, True, mail.USER, title, body, at), read_at=at, read_by=SENDER))
-        line = counted("release_notice", count, version=version)
+        if coordinators:
+            line = counted("release_notice_coordinator", count, version=version)
+            mark = chat_notices.AT_STOP if flags.runs("mail.at_stop") else None
+        else:
+            line = counted("release_notice", count, version=version)
+            mark = None
         receivers = coordinators or {chat["session"] for chat, _row, _start in chats}
-        failures = [failure for failure in (left_or_failure(session, line) for session in sorted(receivers))
+        failures = [failure for failure in (left_or_failure(session, line, mark) for session in sorted(receivers))
                     if failure]
         if failures:
             raise failures[0]
@@ -152,11 +157,11 @@ def announce(flags, version, count, chats, at):
         terminal.notify(title, body)
 
 
-def left_or_failure(session, line):
-    """Leave line for the chat. Returns None, or the OSError that kept it from being written."""
+def left_or_failure(session, line, mark=None):
+    """Leave line for the chat, with mark when given. Returns None, or the OSError that kept it from being written."""
     from hub import chat_notices
     try:
-        chat_notices.leave(session, line)
+        chat_notices.leave(session, line, mark=mark)
     except OSError as failure:
         return failure
     return None
