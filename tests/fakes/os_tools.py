@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A recording stand-in for launchctl, systemctl, osascript, caffeinate, tmux, security and secret-tool.
+"""A recording stand-in for launchctl, systemctl, osascript, caffeinate, tmux, ps, security and secret-tool.
 
 Copy it into a folder that comes first on PATH under each tool's name. It
 picks its part by the name it runs as. Every call adds a line
@@ -17,7 +17,9 @@ session answers OK only when that session exists, and a row may add a pane
 of a private tmux server that stands in for the tab. A close script closes
 that session, killing its pane, only while it still holds the tty the script
 names, and answers CHANGED otherwise. tmux always says no
-server runs, for tests that must not reach a real tmux.
+server runs, for tests that must not reach a real tmux. ps lists only the
+processes whose pid is a file name in $HUB_FAKE_TOOLS/processes, as the
+real ps shows each one, whatever it is asked. If ps-fails is there, it fails.
 
 iTerm's windows and the tab in front of each are in $HUB_FAKE_TOOLS/front.json,
 a list of {"sessions": [ids], "current": id} with the frontmost window first.
@@ -73,6 +75,7 @@ import json
 import os
 import plistlib
 import re
+import subprocess
 import sys
 import time
 
@@ -460,5 +463,19 @@ if TOOL == "secret-tool":
 if TOOL == "tmux":
     print("no server running on /tmp/tmux-fake/default", file=sys.stderr)
     sys.exit(1)
+
+if TOOL == "ps":
+    # hub's listing of every process: only the windows the fake claude put in processes/, read from the real ps
+    # one pid at a time, so a test never reads the machine's own process table.
+    if os.path.exists(os.path.join(FOLDER, "ps-fails")):
+        print("ps: the process table could not be read", file=sys.stderr)
+        sys.exit(1)
+    folder = os.path.join(FOLDER, "processes")
+    for pid in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if pid.isdigit():
+            real = "/bin/ps" if os.path.exists("/bin/ps") else "/usr/bin/ps"
+            print(subprocess.run([real, "-ww", "-o", "pid=,args=", "-p", pid], capture_output=True,
+                                 text=True).stdout, end="")
+    sys.exit(0)
 
 sys.exit(0)  # caffeinate and anything else: recorded only

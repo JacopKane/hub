@@ -18,6 +18,8 @@
     processes_on(tty)           [(pid, words)] of every process in that terminal now
                                 (foreground=True: only its foreground process group,
                                 parents=True: [(pid, parent pid, words)])
+    machine_processes()         [(pid, words)] of every process on the machine now, from /proc
+                                or else ps, None when that listing fails
 
 tmux inside iTerm counts as tmux, because the pane is what a restart reopens.
 locate() matches the tty in a chat's session record (sessions.note writes
@@ -150,6 +152,41 @@ def processes_on(tty, foreground=False, parents=False):
     return [(int(fields[0]), int(fields[1]), fields[3:]) if parents else (int(fields[0]), fields[3:])
             for fields in rows if len(fields) > 3 and fields[0].isdigit() and fields[1].isdigit()
             and (not foreground or "+" in fields[2])]
+
+
+def _command_line(folder, name):
+    """The words of /proc/<name>/cmdline in folder, or [] when the process ended or can not be read."""
+    try:
+        with open(os.path.join(folder, name, "cmdline"), "rb") as handle:
+            return [word.decode("utf-8", "replace") for word in handle.read().split(b"\0") if word]
+    except OSError:
+        return []
+
+
+def _machine_processes_from_proc(folder):
+    try:
+        names = [name for name in os.listdir(folder) if name.isdigit()]
+    except OSError:
+        return None
+    lines = ((int(name), _command_line(folder, name)) for name in names)
+    return [(pid, words) for pid, words in lines if words]
+
+
+def machine_processes():
+    """[(pid, words)] of every process on the machine, read from /proc or else from ps, or None when that fails.
+
+    From /proc each word is one whole argument. From ps the command line is split on spaces, as in processes_on.
+    HUB_TEST_PROCESSES and HUB_TEST_PROC name stand-ins for ps and /proc, so a test never sees the processes of the
+    machine it runs on.
+    """
+    proc = os.environ.get("HUB_TEST_PROC") or "/proc"
+    if os.path.isdir(proc):
+        return _machine_processes_from_proc(proc)
+    result = _run([os.environ.get("HUB_TEST_PROCESSES") or "ps", "-A", "-ww", "-o", "pid=,args="])
+    if result is None or result.returncode != 0:
+        return None
+    rows = [line.split() for line in result.stdout.splitlines()]
+    return [(int(fields[0]), fields[1:]) for fields in rows if len(fields) > 1 and fields[0].isdigit()]
 
 
 def _locate_tmux(tty, server):

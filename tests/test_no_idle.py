@@ -1073,7 +1073,7 @@ def test_a_background_chat_whose_last_reply_ends_with_a_question_closes_on_dispo
 
 
 def test_a_background_chat_that_really_waits_on_the_user_is_still_held_on_dispose(home, tmp_path, monkeypatch):
-    from test_restart import close_window, open_window, steps_of, wait_for
+    from test_restart import WINDOW_UNREAD, close_window, open_window, steps_of, wait_for
 
     world = background_world(home, tmp_path, monkeypatch, "SHED", "PORCH")
     window = None
@@ -1091,9 +1091,10 @@ def test_a_background_chat_that_really_waits_on_the_user_is_still_held_on_dispos
             started = time.time()
             _folder, results = shutdown_of(
                 home.step("chats", "dispose", SESSIONS["SHED"], SESSIONS["PORCH"], check=False))
-        with then("SHED is held for its dialog, PORCH because somebody has it open, and neither is stopped"):
+        with then("SHED is held for its dialog, PORCH because hub can not read the window that has it open, and "
+                  "neither is stopped"):
             assert results["SHED"].startswith("HELD") and "a question dialog is open" in results["SHED"]
-            assert results["PORCH"].startswith("HELD") and "somebody has it open" in results["PORCH"]
+            assert results["PORCH"].startswith("HELD") and WINDOW_UNREAD in results["PORCH"]
             assert steps_of(world.events(started), {"SHED", "PORCH", "HUB"}) == []
             assert world.row("SHED") and world.row("PORCH")
             assert home.errors() == ""
