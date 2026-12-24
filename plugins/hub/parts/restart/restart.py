@@ -3470,14 +3470,23 @@ def refused_lines(rows):
                      f"{', '.join(named)}.")]
 
 
+def running_verb():
+    """The verb that the run holding the lock wrote to lock-start, or None for a lock of an older hub."""
+    wrote = files.read_json(files.state_path(os.path.join(FOLDER, "lock")) + "-start")
+    return wrote.get("verb") if isinstance(wrote, dict) else None
+
+
 def last_run_lines(rows):
     folder = files.state_path(FOLDER)
+    pid = running_now()
+    if pid and running_verb() == "reload":  # its folder is under reload/, so the newest restart folder is not its own
+        return [("note", f"a reload runs now (pid {pid}), so a restart started now would end at once.")]
     run_folders = [name for name in sorted(os.listdir(folder)) if name[:1].isdigit()] if os.path.isdir(folder) else []
     if not run_folders:
         return []
     newest = os.path.join(folder, run_folders[-1])
     kind = "shutdown" if newest.endswith("-shutdown") else "restart"
-    if pid := running_now():
+    if pid:
         return [("note", f"a {kind} runs now (pid {pid}). Its report goes to {os.path.join(newest, 'report.md')}.")]
     if kind == "shutdown":  # a shutdown leaves its chats down on purpose
         ended = "ended" if os.path.exists(os.path.join(newest, "result.json")) else "was cut off before its end"

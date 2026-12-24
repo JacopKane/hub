@@ -22,8 +22,8 @@ from steps import and_, given, then, when
 from test_alarm_widget import block
 from test_due_work import press
 from test_due_work_texts import RESTART, due_restart, fill
-from test_restart import (World, load_restart, prompt_input, read_plan, ready_command, refuse, user_types, wait_for,
-                          write_answer)
+from test_restart import (World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
+                          user_types, wait_for, write_answer)
 from test_when_to_ask import clock_at
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
@@ -658,6 +658,14 @@ def test_a_reload_never_runs_beside_another_run_and_a_restart_right_after_one_is
             assert reloaded.returncode == 1 and "Another restart is running" in reloaded.stderr, (reloaded.stdout,
                                                                                                   reloaded.stderr)
             assert (scene.reloads("GARDEN"), scene.keys_into("GARDEN")) == ([], "")
+        with when("the lock's start record names a reload, as a reload run writes it, and the user runs hub doctor"):
+            write_json(lock + "-start", {"pid": sleeper.pid, "verb": "reload",
+                                         "start": sessions.process_info(sleeper.pid)["start"]})
+            lines = restart_lines(scene)
+        with then("the doctor says a reload runs now, with its pid, and not that a restart runs"):
+            [line] = [line for line in lines if "runs now" in line]
+            assert line.startswith("note: ") and f"a reload runs now (pid {sleeper.pid})" in line, line
+            assert "a restart runs" not in line, line
     finally:
         sleeper.kill()
         sleeper.wait()
