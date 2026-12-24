@@ -288,6 +288,43 @@ def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_a_fresh_install_reads_the_whole_story_before_any_draft_the_user_sends_and_the_rule_switches_off_alone(home):
+    flag, drafts_flag = "working_rules.read_first.whole_story", "working_rules.writing.save_reply_drafts"
+    with given("hub is installed, and the user switched nothing"):
+        home.install()
+        rules = dict(rule_texts(home))
+        assert flag in rules, "the rule sits under working_rules.read_first"
+        story = rules[flag]
+        other_reading_rules = [text for name, text in rules.items() if ".read_first." in name and name != flag]
+    with when("a chat starts, and later drafts a reply to sam about the seed order"):
+        fresh, _ = session_start(home)
+    with then("its start text holds the rule once, under the reading heading, before the chat writes a word"):
+        heading = fresh.index(text_of(home, "working_rules", "read_first.md"))
+        assert fresh.count(story) == 1 and heading < fresh.index(story)
+        assert all(text in fresh for text in other_reading_rules)
+        assert rules[drafts_flag] not in fresh, "the rule does not wait for the drafts rule, which starts off"
+    with and_("it covers every text the user sends, from a reply or an application to a short answer or a form field"):
+        assert story.startswith("- Before you draft any text the user will send")
+        assert all(kind in story for kind in ("a reply", "an application", "a mail", "a short answer", "a form field"))
+    with and_("it reads the whole mail thread, the chat history and the other related data first"):
+        assert "the full thread in both directions" in story and "other mail with that person" in story
+        assert all(source in story for source in ("past chats", "the ledger", "memory", "related files"))
+        assert "who the person is to the user" in story and "what was sent, asked, agreed and paid" in story
+    with and_("each fact it could not check is marked unverified, and a fact no source holds goes to the user first"):
+        assert "Mark each fact you could not check as unverified" in story
+        assert "When no source answers a fact, ask the user before you draft" in story
+    with and_("the draft, and any question about it, comes with one line on what was read"):
+        assert "any question about it, with one line on what you read and where things stand" in story
+    with and_("every agent that drafts such a text gets the rule in its brief"):
+        assert "Put this rule in the brief of every agent that drafts such a text" in story
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("only that rule is gone, and every other reading rule stays"):
+        assert story not in after
+        assert all(text in after for text in other_reading_rules)
+
+
 def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning_it_off_drops_only_that_rule(home):
     flag = "working_rules.published.reason_not_who_asked"
     with given("working_rules is on, and the user never switched its published rules one by one"):
