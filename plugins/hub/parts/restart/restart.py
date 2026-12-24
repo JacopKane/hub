@@ -200,8 +200,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import (chat_notices, closed_chats, files, idle_chats, links, mail, newest, resolve,  # noqa: E402
-                 restart_answers, scheduled_prompts, sessions, tasks)
+from hub import (chat_notices, closed_chats, files, idle_chats, links, mail, newest, private_chats,  # noqa: E402
+                 resolve, restart_answers, scheduled_prompts, sessions, tasks)
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -1728,16 +1728,7 @@ def held_open(row, listed, kinds, server):
 
 def runs(pid):
     """Whether pid still runs. A zombie has exited, though no parent has reaped it yet."""
-    if not sessions.pid_runs(pid):
-        return False
-    try:
-        with open(f"/proc/{pid}/stat") as handle:
-            stat = handle.read()
-        return stat[stat.rindex(")") + 2:].split()[0] != "Z"
-    except (OSError, ValueError, IndexError):
-        pass
-    code, output = call(["ps", "-o", "stat=", "-p", str(pid)], timeout=5)
-    return not (code == 0 and output.strip().startswith("Z"))
+    return sessions.pid_runs(pid) and not sessions.is_zombie(pid)
 
 
 def holds_files(folder):
@@ -2913,6 +2904,10 @@ class Run:
             lines.append(switch_line(switch_of(self.options)))
         for row in rows:
             lines.append(f"- {self.key(row)} ({row['kind']}): {self.results.get(self.key(row), row.get('why') or 'left alone')}")
+        left_open = len(private_chats.open_ids())  # hub's listing hides them, so no row above names one
+        if left_open:
+            lines.append(text("private_left_open_one.md") if left_open == 1
+                         else text("private_left_open_many.md", count=left_open))
         if self.stopped and self.shutdown:
             lines.append(f"\nThese chats got the stop ({self.path('stopped.json')}). "
                          "To bring one back after it has exited, run its command:")

@@ -44,13 +44,18 @@ APP_PROBE_FOLDERS = ("/Library/Application Support/CodexBar/ClaudeProbe",)
 
 # processes
 
-def _ps(field, pid):
+def _ps_run(field, pid):
+    """ps's answer for one field of pid, in C and UTC, or None when ps cannot run."""
     try:
-        process = subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True,
-                                 env=dict(os.environ, LC_ALL="C", TZ="UTC"), timeout=2)
+        return subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True,
+                              env=dict(os.environ, LC_ALL="C", TZ="UTC"), timeout=2)
     except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return " ".join(process.stdout.split())
+        return None
+
+
+def _ps(field, pid):
+    process = _ps_run(field, pid)
+    return " ".join(process.stdout.split()) if process else ""
 
 
 def _darwin_start(pid):
@@ -140,6 +145,24 @@ def process_info(pid):
     tty = _ps("tty", pid)
     return {"ppid": int(ppid) if ppid.isdigit() else 0, "start": start, "name": _ps("comm", pid),
             "tty": "" if tty in ("", "??", "?") else tty, "args": _darwin_args(pid) or _ps("args", pid).split(" ")}
+
+
+def is_zombie(pid):
+    """Whether pid has exited and only waits for its parent to reap it. On Linux a process whose main thread alone
+    has ended also shows Z, so /proc must show one thread left too. A read that fails is never a zombie, so the
+    process still counts as running."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.path.isdir("/proc/self"):
+        try:
+            with open(f"/proc/{pid}/stat") as handle:
+                stat = handle.read()
+            fields = stat[stat.rindex(")") + 2:].split()
+            return fields[0] == "Z" and fields[17] == "1"
+        except (OSError, ValueError, IndexError):
+            return False
+    process = _ps_run("stat", pid)
+    return bool(process) and process.returncode == 0 and process.stdout.strip().startswith("Z")
 
 
 def start_epoch(start):

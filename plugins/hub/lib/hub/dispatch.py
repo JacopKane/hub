@@ -414,9 +414,15 @@ def run(event, hook_input, tool="claude_code"):
     if event == "SessionStart" and tool == "claude_code" and os.environ.get(private_chats.VARIABLE):
         with fails_alone("private arm"):  # before the check below, which is true only for an armed record
             private_chats.arm(hook_input, os.environ)
+    if event == "SessionStart" and tool == "claude_code" and not hook_input.get("agent_id"):
+        with fails_alone("private sweep"):  # every chat's start, private or not, ends what crashed private chats left
+            private_chats.sweep(session)
     in_private_chat = tool == "claude_code" and private_chats.is_private(session)
     if in_private_chat:
         return run_private(event, hook_input, tool)
+    if event == "PostToolUse" and tool == "claude_code" and os.environ.get(private_chats.VARIABLE):
+        with fails_alone("private child output"):  # a normal chat started from a private chat's shell
+            private_chats.record_child_outputs(hook_input, os.environ)
     notices = marked = ""
     if tool == "claude_code" and not hook_input.get("agent_id"):
         hook_input = with_schedule(event, hook_input)

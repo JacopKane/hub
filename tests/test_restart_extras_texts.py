@@ -60,6 +60,14 @@ FIELDS = {
     "gap_plan.md": ["name", "ids", "seconds"], "gap_skipped.md": ["ids", "name"], "gap_ok.md": ["id"],
     "gap_failed.md": ["id", "why"], "gap_not_back.md": ["groups", "command"], "gap_reminder.md": ["id"],
     "gap_refused.md": ["id", "why"],
+    "private_left_open_one.md": [], "private_left_open_many.md": ["count"],
+}
+# The report's line for private chats. hub's listing hides them, so no run stops or resumes one.
+PRIVATE = {
+    "private_left_open_one.md": ("1 private chat left open, because hub never stops or restarts a private chat. It "
+                                 "ends when you close it."),
+    "private_left_open_many.md": ("3 private chats left open, because hub never stops or restarts a private chat. "
+                                  "Each ends when you close it."),
 }
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan
@@ -131,6 +139,20 @@ def test_a_gap_step_runs_while_the_chat_is_down_and_one_that_leaves_a_process_ke
         assert all(reads_cleanly(name, line) for name, line in filled.items())
     with and_("they read as the agreed lines"):
         assert filled == GAP
+
+
+def test_the_report_says_how_many_private_chats_a_run_left_open_and_why():
+    with given("the report's lines for one private chat and for several"):
+        lines = {name: read(name) for name in PRIVATE}
+    with then("each is one line that fills in only what the logic knows"):
+        for name, line in lines.items():
+            assert line.endswith("\n") and "\n" not in line[:-1], name
+            assert VALUE.findall(line) == FIELDS[name], name
+    with when("each is filled in with 3 for several"):
+        filled = {name: fill(name, count=3) for name in PRIVATE}
+    with then("each reads cleanly and reads as the agreed line"):
+        assert all(reads_cleanly(name, line) for name, line in filled.items())
+        assert filled == PRIVATE
 
 
 def test_no_restart_extras_text_has_a_dash_a_private_path_or_a_chat_name():
