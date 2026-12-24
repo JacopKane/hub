@@ -729,6 +729,51 @@ def test_a_background_chat_is_stopped_only_when_its_work_is_done_or_it_let_the_w
         assert results["API"] == "back" and results["LOBBY"] == "back"
 
 
+CRASHED = "00000000-0000-4000-8000-00000000d004"  # a private chat whose process is gone, which no run counts
+PRIVATE_LEFT_OPEN = "1 private chat left open, because hub never stops or restarts a private chat."
+
+
+def write_private_record(home, session, pid):
+    """hub's record of a chat that is private now, as the launcher's arm writes it, naming the chat's process."""
+    home.write_json(os.path.join(home.state, "private_chats", session + ".json"),
+                    {"id": session, "state": "running", "pid": pid,
+                     "claude_dir": os.path.realpath(os.path.join(home.root, ".claude"))})
+
+
+def test_a_restart_and_a_shutdown_leave_a_private_chat_open_and_say_so_and_a_crashed_one_does_not_count(world):
+    with given("WEB and DOCS run in tmux panes, DOCS is private now, and a crashed private chat left its record"):
+        for name in ("WEB", "DOCS"):
+            world.start(name, "tmux")
+        docs_pid = world.row("DOCS")["pid"]
+        write_private_record(world.home, SESSIONS["DOCS"], docs_pid)
+        crashed = subprocess.Popen(["true"])
+        crashed.wait()
+        write_private_record(world.home, CRASHED, crashed.pid)
+    with when("the restart is planned"):
+        plan = json.loads(world.restart("plan", "--json").stdout)
+    with then("the plan names only WEB, since hub's listing hides DOCS"):
+        assert [row["name"] for row in plan] == ["WEB"]
+    with when("WEB answers ready and the restart runs"):
+        world.answer("WEB", "ready")
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("WEB is back, and the report says one private chat was left open and why, without naming it"):
+        assert results == {"WEB": "back"}
+        assert PRIVATE_LEFT_OPEN in report and "It ends when you close it." in report
+        assert "DOCS" not in report and SESSIONS["DOCS"] not in report
+    with and_("DOCS still runs as it was, and got no stop"):
+        assert world.row("DOCS")["pid"] == docs_pid
+        assert steps_of(world.events(started), {"DOCS"}) == []
+    with when("the crashed chat's record says running again, since WEB's new start swept it, and the shutdown runs "
+              "after WEB answers ready for it"):
+        write_private_record(world.home, CRASHED, crashed.pid)
+        world.answer("WEB", "ready", "--for", "shutdown")
+        started, report, results = world.run_to_end("--wait", "0.1", verb="shutdown")
+    with then("WEB is stopped, DOCS still runs, and the report says the same about the private chat"):
+        assert results["WEB"].startswith("stopped, not resumed")
+        assert world.row("DOCS")["pid"] == docs_pid
+        assert PRIVATE_LEFT_OPEN in report and "DOCS" not in report
+
+
 def test_a_restart_brings_back_a_background_chat_whose_last_reply_ended_with_a_question(world):
     with given("DOCS runs in the background and answered ready, and its last reply ended with a question, so the "
                "listing shows it idle and blocked"):

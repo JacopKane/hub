@@ -138,6 +138,14 @@ def running_ids():
         {child.get("id") for record in roots for child in children_of(record) if is_safe_id(child.get("id"))}
 
 
+def open_ids():
+    """The ids in running_ids whose chat may still run, which hub's listing hides, so a restart leaves them open. A
+    running record whose own chat is surely gone has crashed, and the next chat start deletes it."""
+    crashed = {record["id"] for record in read_all()
+               if record.get("state") == RUNNING and surely_gone(record.get("pid"), record.get("start"))}
+    return running_ids() - crashed
+
+
 def in_calling_chat():
     """Whether the chat that runs this step is private. Its session id decides. In the chat's own shell, which has
     no id, its parent processes decide. Every step that asks this of the calling chat asks it here."""
