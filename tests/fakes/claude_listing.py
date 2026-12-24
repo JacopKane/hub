@@ -23,7 +23,8 @@ CLAUDE_JOB_DIR=<Claude folder>/jobs/<short>. With `--worktree <name>` it adds th
 <repo>/.claude/worktrees/<name> on the branch worktree-<name>, locks it with a reason that names its pid, and runs
 there. It writes jobs/<short>/state.json with no worktreePath, runs every SessionStart hook of $HUB_FAKE_PLUGIN
 with the source "startup" and prints "backgrounded · <short>". `stop` runs SessionEnd with the reason "other" for
-that chat, after $HUB_FAKE_STOP_DELAY seconds when set, and `rm` deletes jobs/<short> and keeps the worktree. Each call adds one JSON line to the same path
+that chat, after $HUB_FAKE_STOP_DELAY seconds when set, and `rm` deletes jobs/<short> and `git worktree remove`s
+the worktree its state.json names in worktreePath, if any (remove_background). Each call adds one JSON line to the same path
 plus ".bg.jsonl": {"started", "short", "args", "env", "cwd", "answers"}, {"stopped", "args", "answers"} or
 {"removed", "args"}. A `-p` or `--print` run without --session-id runs as a foreground chat in the caller's shell
 (print_run) and adds {"printed", "args", "env", "cwd", "files", "answers"}.
@@ -151,9 +152,24 @@ def print_run(arguments):
                     "files": files, "answers": answers})
 
 
+def job_worktree(job):
+    """The worktreePath of a job's state.json, or None."""
+    try:
+        with open(os.path.join(job, "state.json")) as handle:
+            return json.load(handle).get("worktreePath")
+    except (OSError, ValueError):
+        return None
+
+
 def remove_background(short):
+    """As Claude Code 2.1.357 did in the lab: delete jobs/<short>, and first `git worktree remove` the worktree its
+    state.json names in worktreePath, with no force flag. git takes a worktree whose only extra files are ignored."""
     background_log({"removed": short, "args": sys.argv[1:]})
-    shutil.rmtree(os.path.join(claude_folder(), "jobs", short), ignore_errors=True)
+    job = os.path.join(claude_folder(), "jobs", short)
+    worktree = job_worktree(job)
+    if isinstance(worktree, str) and os.path.isdir(worktree):
+        subprocess.run(["git", "-C", worktree, "worktree", "remove", worktree], capture_output=True)
+    shutil.rmtree(job, ignore_errors=True)
 
 
 if os.environ.get("HUB_FAKE_BG") == "1":

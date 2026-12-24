@@ -784,19 +784,77 @@ def stop_child(child):
     return is_plain_name(short) and not short.startswith("-") and run_claude("stop", short)
 
 
-def why_not_removed(child, stopped, held):
+UNKNOWN_WORKTREE = "hub could not tell which worktree it used"
+
+
+def in_git_folder(folder):
+    """Whether the folder or a folder above it holds a .git."""
+    parent = os.path.dirname(folder)
+    return os.path.lexists(os.path.join(folder, ".git")) or (parent != folder and in_git_folder(parent))
+
+
+def linked_worktree(folder):
+    """{worktree, branch, repo} of the linked worktree the folder sits in, at any depth, whoever made it. {} when it
+    sits in none, as in a repo's main folder or outside a repo. None when that cannot be told: the folder is gone, a
+    git step fails, or the worktree is on no branch."""
+    if not isinstance(folder, str) or not os.path.isabs(folder) or not os.path.isdir(folder):
+        return None
+    if not in_git_folder(os.path.realpath(folder)):
+        return {}
+    paths = git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+    branch = git(folder, "symbolic-ref", "--short", "HEAD")
+    lines = (paths or "").splitlines()
+    if len(lines) != 3:
+        return None
+    top, git_dir, common = (os.path.realpath(line) for line in lines)
+    if git_dir == common:
+        return {}
+    return {"worktree": top, "branch": branch.strip(), "repo": os.path.dirname(common)} if branch else None
+
+
+def job_worktree(claude_dir, child):
+    """The linked worktree a background chat's job state names in worktreePath, the one `claude rm` removes (lab,
+    Claude Code 2.1.357). It may also name one the chat entered after its start. {} when it names none or one that
+    is gone, None when the state cannot be read."""
+    import json
+
+    short = child.get("short")
+    if not isinstance(claude_dir, str) or not is_plain_name(short):
+        return None
+    try:
+        with open(os.path.join(claude_dir, "jobs", short, "state.json")) as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    path = state.get("worktreePath")
+    if path is None:
+        return {}
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    return linked_worktree(path) if os.path.lexists(path) else {}
+
+
+def why_not_removed(child, stopped, held, claude_dir):
     """Why `claude rm` must not run for a background chat, or None. held is the worktrees of the chats that could
-    not be stopped. A worktree that holds work is checked before rm, so rm never takes that work, and one that lost
-    its recorded shape cannot be checked, so rm never runs for it."""
+    not be stopped. Every worktree the chat may have used is checked before rm, so rm never takes work: the one hub
+    recorded, the one its folder sits in and the one its job state names. One that lost its recorded shape, or one
+    hub cannot tell, cannot be checked, so rm never runs for it."""
     recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
     has_shape = isinstance(recorded["worktree"], str) and worktree_shape(recorded["worktree"]) == recorded
     if not stopped:
         return NOT_STOPPED
     if isinstance(recorded["worktree"], str) and not has_shape:
         return MOVED
-    if has_shape and recorded["worktree"] in held:
+    found = [recorded if has_shape else {}, *((linked_worktree(child.get("cwd")), job_worktree(claude_dir, child))
+                                               if is_background(child) else ())]
+    if None in found:
+        return UNKNOWN_WORKTREE
+    worktrees = list({entry["worktree"]: entry for entry in found if entry}.values())
+    if any(entry["worktree"] in held for entry in worktrees):
         return "a background chat that could not be stopped still uses its worktree"
-    if has_shape and holds_own_work(recorded):
+    if any(holds_own_work(entry) for entry in worktrees):
         return "its worktree holds work that is not committed or not pushed"
     return None
 
@@ -808,7 +866,7 @@ def end_cascade(record):
     children = children_of(record)
     stopped = [stop_child(child) for child in children]
     held = {child.get("worktree") for child, done in zip(children, stopped) if not done}
-    reasons = [why_not_removed(child, done, held) for child, done in zip(children, stopped)]
+    reasons = [why_not_removed(child, done, held, record.get("claude_dir")) for child, done in zip(children, stopped)]
     reasons = [reason if reason is not None or not is_background(child) or run_claude("rm", child.get("short"))
                else "claude rm failed" for child, reason in zip(children, reasons)]
     skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == "claude rm failed"}

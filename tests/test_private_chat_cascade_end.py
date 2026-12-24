@@ -504,6 +504,71 @@ def test_a_worktree_whose_chat_switched_it_to_another_branch_is_kept_as_it_is_wi
         assert record_state(home, shed.session) == "deleted"
 
 
+def own_worktree(home, name, folder):
+    """A worktree sam made himself, <repo>/.claude/worktrees/<name> on the branch <name> with no commit of its own,
+    and a folder in it. hub's record of a chat started in that folder names no worktree."""
+    path = os.path.join(home.work, ".claude", "worktrees", name)
+    git_ok(home, "worktree", "add", "-q", path, "-b", name)
+    os.makedirs(os.path.join(path, folder))
+    return os.path.realpath(path)
+
+
+def background_in(home, garden, folder, words):
+    answer = garden.tool("Bash", {"command": f"cd {folder} && claude --bg {words}"}, run=True)
+    return started_entry(home, answer["response"]["stdout"])
+
+
+def job_state_path(home, child):
+    return os.path.join(claude_folder(home), "jobs", child["short"], "state.json")
+
+
+def test_a_background_chat_in_a_worktree_hub_did_not_record_gets_the_work_check_before_rm_and_one_whose_worktree_is_unknown_gets_no_rm(
+        home, launch):
+    with given("GARDEN, started with private-chat, in a repo whose .env files git ignores"):
+        garden, planted = start_garden(home, launch)
+        write_file(os.path.join(home.work, ".git", "info", "exclude"), ".env\n")
+    with and_("sam's own worktrees: loft with an ignored beds/.env, shelf clean, attic with a new file"):
+        loft, shelf, attic = (own_worktree(home, name, folder) for name, folder in
+                              (("loft", "beds"), ("shelf", "pots"), ("attic", "boxes")))
+        write_file(os.path.join(loft, "beds", ".env"), "TOKEN=only-on-this-disk\n")
+        write_file(os.path.join(attic, "attic.txt"), "old lamps")
+    with when("GARDEN's shell starts a background chat in loft/beds and one in shelf/pots, below each worktree's top"):
+        in_loft = background_in(home, garden, os.path.join(loft, "beds"), "'water the beds'")
+        in_shelf = background_in(home, garden, os.path.join(shelf, "pots"), "'stack the pots'")
+        assert (in_loft["cwd"], in_shelf["cwd"]) == (os.path.join(loft, "beds"), os.path.join(shelf, "pots"))
+        assert "worktree" not in root_record(home, garden)["children"][0], root_record(home, garden)
+    with and_("one more that Claude Code's job state then puts in attic, as for a chat that entered it mid-chat"):
+        moved = background_from_garden(home, garden, "'sort the attic'")
+        with open(job_state_path(home, moved)) as handle:
+            job = json.load(handle)
+        write_file(job_state_path(home, moved), json.dumps(dict(job, worktreePath=attic, worktreeBranch="attic")))
+    with and_("one more whose job state no one can read"):
+        unknown = background_from_garden(home, garden, "'oil the gate'")
+        write_file(job_state_path(home, unknown), "{")
+    with and_("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the chat in shelf was stopped and removed, and sam's clean shelf stays, with no line"):
+        assert_stopped_then_removed_before_the_root_delete(home, [in_shelf])
+        assert os.path.isdir(shelf) and shelf in worktree_blocks(home), worktree_blocks(home)
+        assert_no_kept_line_for(garden, home, "shelf")
+    with and_("the chats in loft and attic and the unknown one were stopped, but claude rm never ran for them"):
+        for child in (in_loft, moved, unknown):
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("loft keeps its .env and attic its new file, and sam sees why each chat stays"):
+        assert os.path.isfile(os.path.join(loft, "beds", ".env")) and loft in worktree_blocks(home)
+        assert os.path.isfile(os.path.join(attic, "attic.txt")) and attic in worktree_blocks(home)
+        work = "its worktree holds work that is not committed or not pushed"
+        for child, reason in ((in_loft, work), (moved, work),
+                              (unknown, "hub could not tell which worktree it used")):
+            assert CHILD_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
+                launcher_said(garden)
+        assert listed_under(home, garden) == [in_loft["started"], moved["started"], unknown["started"]], \
+            root_record(home, garden)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_unlocked_with_the_line(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot"):
