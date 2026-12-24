@@ -9,7 +9,13 @@ that another row starts. The item keeps each due row's state and times from when
 compares the rows with them, never with the time alone. A due row has a result when it moved (it ended, moved to
 later, or went from queued to working), got a watched wait (it waits on another open row, or got a new wait outside
 the board in the round) or became a question (it is, or waits on, a row that waits on the user). Checked alone is no
-result. A row the round carried along before its time needs none, and its time counts from the round.
+result. A row the round carried along before its time needs none, and its time counts from the round, unless the
+round holds a row somebody waits for.
+
+A row somebody waits for (waited) comes first in its round and says so. A round where such a row is due goes to the
+coordinator WAITED_LATE_HOURS after it went out, and its alarm comes WAITED_LATE_HOURS after that. Every row due in
+that round shares that time. Such a round restarts no carried row's clock. So a chat that answers its marked row
+each hour still gets its other rows at their own time.
 
 A chat that ended handler.CLEANUP_AFTER ago or more has closed, and hub opens it no more. So its rows go to the
 coordinator at once as a late item, which settles them with the chat's session. A chat that is only down for its
@@ -30,6 +36,8 @@ RESULTS = ("moved", "later", "wait", "question")  # what counts as a result, unl
 COUNTED = (("moved", "moved"), ("later", "moved to later"), ("wait", "in a watched wait"), ("question", "a question"),
            ("checked", "checked"))
 CLOSED = "its chat has closed"
+WAITED = ", somebody waits for it"
+WAITED_LATE_HOURS = 1  # how long a round with a row somebody waits for may stay open, at each later step
 
 
 def loaded_handler():
@@ -54,9 +62,11 @@ def stalled_records():
 
 
 def carried_rows(records):
-    """{session: {row: when its last round carried it along}}, from each chat's newest round."""
+    """{session: {row: when its last round carried it along}}, from each chat's newest round. A round with its own
+    late_hours held a row somebody waits for, so it restarts no carried row's clock."""
     newest = {}
-    for record in sorted(records, key=lambda record: record["values"].get("round_at", 0)):
+    plain = [record for record in records if "late_hours" not in record]
+    for record in sorted(plain, key=lambda record: record["values"].get("round_at", 0)):
         newest[record["chat"]] = record["values"]
     return {session: {row: values.get("round_at", 0) for row in values.get("carried", [])}
             for session, values in newest.items()}
@@ -79,29 +89,34 @@ def closed_chats(found, now):
 def snapshot(task):
     outside = (task.get("after") or {}).get("outside") or {}
     return {"text": task["text"], "state": task["state"], "time": task["time"], "outside": outside.get("since", 0),
-            "free": (task.get("waits") or {}).get("since", 0)}
+            "free": (task.get("waits") or {}).get("since", 0), **({"waited": True} if task.get("waited") else {})}
 
 
 def row_text(age, task, wait):
-    return f'"{board.clean(task["text"], ROW_CHARS)}" ({board.since(age)}{wait})'
+    waited = WAITED if task.get("waited") else ""
+    return f'"{board.clean(task["text"], ROW_CHARS)}" ({board.since(age)}{wait}{waited})'
 
 
 def stand_still(saved):
-    """A row's saved state, move time, outside wait and the time it got free of the steps it waited on, which stay
-    the same only while the row stands still. An older record without that last time reads it as 0."""
-    return [saved["text"], saved["state"], saved["time"], saved["outside"], saved.get("free", 0)]
+    """A row's saved state, move time, outside wait, the time it got free of the steps it waited on, and its mark
+    when somebody waits for it. These stay the same only while the row stands still. An older record without the
+    free time reads it as 0. A row that gets the mark after its round was skipped counts as a new row, so it goes
+    out again."""
+    return [saved["text"], saved["state"], saved["time"], saved["outside"], saved.get("free", 0)] + (
+        [True] if saved.get("waited") else [])
 
 
 def item(session, rows, now, closed, hours):
     """The chat's round. Its key holds each due row's saved state, move time and wait, so a row that moved since an
     ended round is a new round, and only a round of rows that stood still waits for again_hours. Its record stays
     after the round ends until the rows it carried along can fall due, since their time counts from the round
-    (carried_rows)."""
+    (carried_rows). A round with a row somebody waits for due gets its own late_hours, WAITED_LATE_HOURS."""
     due = [(age, task) for age, task, _, is_due in rows if is_due]
     carries = any(not is_due for *_, is_due in rows)
+    waited = {"late_hours": WAITED_LATE_HOURS} if any(task.get("waited") for _, task in due) else {}
     return {"key": json.dumps([session, sorted(stand_still(snapshot(task)) for _, task in due)]), "chat": session,
             "since": now - max(age for age, _ in due), "name": board.chat_name(session), "closed": closed,
-            "keep_until": now + max(hours.values()) * 3600 if carries else 0,
+            "keep_until": now + max(hours.values()) * 3600 if carries else 0, **waited,
             "values": {"rows": ", ".join(row_text(age, task, wait) for age, task, wait, _ in rows),
                        "session": session, "round_at": now, "due": [snapshot(task) for _, task in due],
                        "carried": [task["text"] for _, task, _, is_due in rows if not is_due]}}

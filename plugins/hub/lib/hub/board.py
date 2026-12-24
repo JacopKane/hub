@@ -387,8 +387,8 @@ def after_parts(task):
 
 def task_of(task, ledger_time):
     """One plain row of a ledger. An unknown state reads as queued. A waiting row keeps its question and options,
-    an ended row the state it had before (was), a row the old timer closed why it closed, and any row what the user
-    sees once it is done (sees)."""
+    an ended row the state it had before (was), a row the old timer closed why it closed, any row what the user
+    sees once it is done (sees), and an open row the mark that somebody waits for it (waited)."""
     state = task.get("state") if task.get("state") in STORED else "queued"
     row = {"text": clean(task["text"]), "state": state,
            "time": task["time"] if is_number(task.get("time")) else ledger_time,
@@ -398,7 +398,8 @@ def task_of(task, ledger_time):
     marks = {"closed": closed, "told": task.get("told") is True} if closed else {}
     sees = clean(task.get("sees")) if isinstance(task.get("sees"), str) else ""
     return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {}),
-            **checked_part(task, state)}
+            **checked_part(task, state),
+            **({"waited": True} if task.get("waited") is True and state not in ENDED else {})}
 
 
 def checked_part(task, state):

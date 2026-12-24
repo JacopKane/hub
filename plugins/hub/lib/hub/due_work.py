@@ -3,13 +3,14 @@
 Each kind of due work is one row in KINDS. It names the switch that turns it on, a module with found(now) and
 done(record, now), a route, a text, late_hours, again_hours, a title, a result, late_to and keeps_ended. found
 returns the items due now, each a dict with key, chat (a session id, or COORDINATOR), since, values, an optional route
-of its own, an optional name for its alarm (the key when it has none) and, for a kind with keeps_ended, an optional
-keep_until. done says whether the job an item asked for was done.
+of its own, an optional name for its alarm (the key when it has none), an optional late_hours of its own and, for a
+kind with keeps_ended, an optional keep_until. done says whether the job an item asked for was done.
 
 A kind with late_to COORDINATOR hands an item that is not done late_hours after it went out to the coordinator first,
-as a line with due_late.md, and its alarm comes late_hours after that. Its module also has late(record, now), which
-gives the chat's name, its session, what the result lacks and whether the chat has closed. An item whose chat has
-closed goes to the coordinator at once, and found marks a new one with closed.
+as a line with due_late.md, and its alarm comes late_hours after that. The item's own late_hours, when it has one,
+takes the kind's place at both steps. Its module also has late(record, now), which gives the chat's name, its
+session, what the result lacks and whether the chat has closed. An item whose chat has closed goes to the coordinator
+at once, and found marks a new one with closed.
 
 The check calls look before its lock, since found and done may read other files, and decide under it. decide is
 pure. It takes what look found and the saved state, and returns the new state and what to hand out.
@@ -46,9 +47,10 @@ STATE = "coordinator_periodic.json"  # the periodic check's state, where the ite
 @dataclasses.dataclass(frozen=True)
 class Kind:
     """One kind of due work. functions, text, title and result are paths under the plugin. An item not done
-    late_hours after it went out raises one alarm, and a done or skipped item that found still returns goes out
-    again after again_hours. title is the kind's plain name and result what its alarm says is missing, filled with
-    the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it raises an alarm.
+    late_hours, or the item's own, after it went out raises one alarm, and a done or skipped item that found still
+    returns goes out again after again_hours. title is the kind's plain name and result what its alarm says is
+    missing, filled with the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it
+    raises an alarm.
     keeps_ended keeps an ended record that found no longer returns until again_hours after it ended and until the
     item's keep_until, so the kind's found can still read it."""
     name: str
@@ -160,6 +162,7 @@ def rendered(kind, functions, item, now):
     if not (isinstance(item, dict) and isinstance(item.get("key"), str) and isinstance(item.get("chat"), str)
             and is_time(item.get("since")) and isinstance(item.get("values", {}), dict)
             and isinstance(item.get("name", ""), str)
+            and ("late_hours" not in item or (is_time(item["late_hours"]) and item["late_hours"] > 0))
             and item.get("route", kind.route) in ROUTES):
         raise ValueError(f"an item of {kind.name} has the wrong shape")
     if kind.late_to and item.get("closed"):
@@ -202,9 +205,10 @@ def look(flags, state, now):
 def new_record(kind, item, now):
     closed = {"late_to": kind.late_to, "result": item.get("result", "")} if kind.late_to and item.get("closed") else {}
     kept = {"keep_until": item["keep_until"]} if "keep_until" in item else {}
+    late = {"late_hours": item["late_hours"]} if "late_hours" in item else {}
     return {"kind": kind.name, "key": item["key"], "name": item.get("name", item["key"]), "chat": item["chat"],
             "route": item.get("route", kind.route), "text": item["text"], "values": item.get("values", {}),
-            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept}
+            "since": item["since"], "state": OUT, "attempt": 0, "out_at": now, **closed, **kept, **late}
 
 
 def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
@@ -243,7 +247,7 @@ def next_step(kind, item_key, record, item, done, now, late=None):
         expired = now - record.get("late_at", now) >= alarms.LIFETIME_HOURS * 3600  # an unpressed alarm is a Skip
         return ("clear", dict(record, state=SKIPPED, ended_at=now), False) if expired else ("keep", record, False)
     pending = status in (SENDING, REFUSED, OUT)
-    overdue = now - record["out_at"] >= kind.late_hours * 3600
+    overdue = now - record["out_at"] >= record.get("late_hours", kind.late_hours) * 3600
     if pending and kind.late_to and late and not record.get("late_to") and (overdue or late["closed"]):
         return "out", dict(with_late(record, late), late_to=kind.late_to), False
     if pending and overdue:
