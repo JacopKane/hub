@@ -734,7 +734,8 @@ def test_a_restart_brings_back_a_background_chat_whose_last_reply_ended_with_a_q
     with then("DOCS is stopped and resumed in the background with no flags, and the report says back"):
         assert steps_of(world.events(started), {"DOCS"}) == [("stop", "DOCS"), ("resume", "DOCS")]
         resumed = [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "DOCS"]
-        assert resumed[0]["args"] == ["--resume", SESSIONS["DOCS"]]
+        words = resumed[0]["args"]
+        assert words[:words.index("--")] == ["--resume", SESSIONS["DOCS"]]  # after "--" comes the resume prompt
         assert results["DOCS"] == "back" and "- DOCS (background): back" in report
 
 
