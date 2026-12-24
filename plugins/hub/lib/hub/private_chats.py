@@ -767,36 +767,43 @@ def holds_own_work(entry):
 
 
 def end_worktree(entry):
-    """Unlock a recorded worktree that still has its recorded shape, then remove it and its branch when it holds no
-    work of its own, with no force flag. A recorded worktree that lost that shape, such as after `git switch` in it,
-    cannot be checked for work, so it stays as it is. Returns the line for sam when it stays, else None."""
+    """Check a recorded worktree that still has its recorded shape for work of its own. When it holds none, unlock
+    it and remove it and its branch, with no force flag. One with work keeps its lock. A recorded worktree that lost
+    that shape, such as after `git switch` in it, cannot be checked for work, so it stays as it is. Returns the line
+    for sam when it stays, else None."""
     recorded = {key: entry.get(key) for key in ("worktree", "branch", "repo")}
     if not isinstance(recorded["worktree"], str):
         return None
     if worktree_shape(recorded["worktree"]) != recorded:
         return MOVED_KEPT.format(**recorded)
+    if holds_own_work(recorded):
+        return WORKTREE_KEPT.format(**recorded)
     git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
-    if holds_own_work(recorded) or git(recorded["repo"], "worktree", "remove", recorded["worktree"]) is None:
+    if git(recorded["repo"], "worktree", "remove", recorded["worktree"]) is None:
         return WORKTREE_KEPT.format(**recorded)
     git(recorded["repo"], "branch", "-d", recorded["branch"])
     return None
 
 
-def kept_after_failed_stop(child):
+def kept_after_failed_stop(child, claude_dir):
     """The line for sam when a background chat that could not be stopped ran in a worktree that still has its
-    recorded shape, or whose folder sits in a linked worktree, else None. The worktree stays as it is, lock and
-    all."""
+    recorded shape, else one line for each linked worktree its folder sits in or its job state names. The worktree
+    stays as it is, lock and all."""
     recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
     if isinstance(recorded["worktree"], str) and worktree_shape(recorded["worktree"]) == recorded:
-        return STOP_FAILED_KEPT.format(**recorded)
-    found = linked_worktree(child.get("cwd")) or {}
-    return STOP_FAILED_IN_KEPT.format(short=child.get("short"), **found) if found else None
+        return [STOP_FAILED_KEPT.format(**recorded)]
+    found = [linked_worktree(child.get("cwd")) or {}, job_worktree(claude_dir, child) or {}]
+    return [STOP_FAILED_IN_KEPT.format(short=child.get("short"), **entry)
+            for entry in {entry["worktree"]: entry for entry in found if entry}.values()]
 
 
-def held_worktrees(child):
-    """The worktrees a background chat that could not be stopped may still use: the one hub recorded and the
-    linked worktree its folder sits in."""
-    return {child.get("worktree"), (linked_worktree(child.get("cwd")) or {}).get("worktree")} - {None}
+def held_worktrees(child, claude_dir):
+    """The worktrees a background chat that could not be stopped may still use: the one hub recorded, the linked
+    worktree its folder sits in and the one its job state names, which may be one it entered later. Returns those hub
+    can tell, and whether it could tell them all. It cannot when the folder is gone or the job state cannot be
+    read."""
+    found = [linked_worktree(child.get("cwd")), job_worktree(claude_dir, child)]
+    return {child.get("worktree"), *((entry or {}).get("worktree") for entry in found)} - {None}, None not in found
 
 
 def run_claude(*words):
@@ -820,6 +827,11 @@ def stop_child(child):
 
 
 UNKNOWN_WORKTREE = "hub could not tell which worktree it used"
+HELD_UNKNOWN = "hub could not tell which worktree a background chat that could not be stopped still uses"
+HELD_UNKNOWN_KEPT = ("hub kept the worktree {worktree} (branch {branch}) as it is, because " + HELD_UNKNOWN +
+                     ". The files in that folder are your own code and stay.")
+ROOT_KEPT = ("hub kept the worktree {worktree} (branch {branch}) as it is, and did not delete private chat {id} "
+             "either, because {reason}. The files in that folder are your own code and stay.")
 
 
 def in_git_folder(folder):
@@ -877,9 +889,10 @@ def job_worktree(claude_dir, child):
 
 def why_not_removed(child, stopped, held, claude_dir):
     """Why `claude rm` must not run for a background chat, or None. held is the worktrees of the chats that could
-    not be stopped. Every worktree the chat may have used is checked before rm, so rm never takes work: the one hub
-    recorded, the one its folder sits in and the one its job state names. One that lost its recorded shape, or one
-    hub cannot tell, cannot be checked, so rm never runs for it."""
+    not be stopped, or None when hub cannot tell them, and then rm runs only for a chat that used no worktree.
+    Every worktree the chat may have used is checked before rm, so rm never takes work: the one hub recorded, the
+    one its folder sits in and the one its job state names. One that lost its recorded shape, or one hub cannot
+    tell, cannot be checked, so rm never runs for it."""
     recorded = {key: child.get(key) for key in ("worktree", "branch", "repo")}
     has_shape = isinstance(recorded["worktree"], str) and worktree_shape(recorded["worktree"]) == recorded
     if not stopped:
@@ -891,30 +904,47 @@ def why_not_removed(child, stopped, held, claude_dir):
     if None in found:
         return UNKNOWN_WORKTREE
     worktrees = list({entry["worktree"]: entry for entry in found if entry}.values())
-    if any(entry["worktree"] in held for entry in worktrees):
+    if held is None and worktrees:
+        return HELD_UNKNOWN
+    if any(entry["worktree"] in (held or ()) for entry in worktrees):
         return "a background chat that could not be stopped still uses its worktree"
     if any(holds_own_work(entry) for entry in worktrees):
         return "its worktree holds work that is not committed or not pushed"
     return None
 
 
-def end_cascade(record):
+def end_cascade(record, root_kept):
     """Stop every background chat the record lists. Then `claude rm` each one that may go, and then end each
     worktree once, the chat's own too, unless a chat that could not be stopped or could not be removed still has
-    it. Returns each background chat with why it was kept or None, and the lines for sam."""
+    it. When hub cannot tell every worktree a chat that could not be stopped may use, no worktree is removed in this
+    run, and sam gets a line for each. The chat's own worktree also stays, with a line, while root_kept() gives the
+    reason the chat's own delete will keep it, such as the chat still being open in another process. Returns each
+    background chat with why it was kept or None, and the lines for sam."""
     children = children_of(record)
+    claude_dir = record.get("claude_dir")
     stopped = [stop_child(child) for child in children]
-    held = {path for child, done in zip(children, stopped) if not done for path in held_worktrees(child)}
-    reasons = [why_not_removed(child, done, held, record.get("claude_dir")) for child, done in zip(children, stopped)]
+    holds = [held_worktrees(child, claude_dir) for child, done in zip(children, stopped) if not done]
+    held = {path for paths, _ in holds for path in paths}
+    told = all(known for _, known in holds)
+    reasons = [why_not_removed(child, done, held if told else None, claude_dir)
+               for child, done in zip(children, stopped)]
     reasons = [reason if reason is not None or not is_background(child) or run_claude("rm", child.get("short"))
                else RM_FAILED for child, reason in zip(children, reasons)]
     skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == RM_FAILED}
+    own = record.get("worktree")
+    own_kept = root_kept() if isinstance(own, str) and own not in skipped else None
     entries = [*children, record]
     worktrees = [path for path in dict.fromkeys(entry.get("worktree") for entry in entries)
-                 if isinstance(path, str) and path not in skipped]
-    failed_stop = [kept_after_failed_stop(child) for child, done in zip(children, stopped) if not done]
-    ended = [end_worktree(next(entry for entry in entries if entry.get("worktree") == path)) for path in worktrees]
-    return list(zip(children, reasons)), [line for line in (*failed_stop, *ended) if line]
+                 if isinstance(path, str) and path not in skipped and not (own_kept and path == own)]
+    failed_stop = [line for child, done in zip(children, stopped) if not done
+                   for line in kept_after_failed_stop(child, claude_dir)]
+    open_kept = [ROOT_KEPT.format(worktree=own, branch=record.get("branch"), id=record.get("id"), reason=own_kept)
+                 ] if own_kept else []
+    recorded = [next(entry for entry in entries if entry.get("worktree") == path) for path in worktrees]
+    ended = [end_worktree(entry) if told else HELD_UNKNOWN_KEPT.format(worktree=entry["worktree"],
+                                                                       branch=entry.get("branch"))
+             for entry in recorded]
+    return list(zip(children, reasons)), [line for line in (*failed_stop, *open_kept, *ended) if line]
 
 
 def drop_cascade_keys(session, files_gone, kept_children):
@@ -944,7 +974,7 @@ def end_of_launch(session, claude_dir, process):
             if (read(session) or {}).get("state") == STARTING:
                 os.unlink(record_path(session))
     elif state in (RUNNING, DELETED):
-        ended, lines = end_cascade(record)
+        ended, lines = end_cascade(record, lambda: why_kept(read(session), session, claude_dir, process))
         gone = [delete(session, claude_dir, None, child=child.get("id"), stopped=reason != NOT_STOPPED,
                        job=child.get("short") if kept_its_worktree(child, reason) else None) for child, reason in ended]
         kept = [(child, reason or "hub could not delete all of its files") for (child, reason), done in zip(ended, gone)

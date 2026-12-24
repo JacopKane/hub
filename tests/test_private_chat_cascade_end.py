@@ -2,9 +2,9 @@
 
 Every chat started from inside a private chat is private too. When the launcher of the first one ends, it stops
 and removes each background chat that chat or its children started (`claude stop <short>`, then `claude rm
-<short>`), and only then deletes the first chat's files. A worktree such a chat ran in is unlocked, and removed with
+<short>`), and only then deletes the first chat's files. A worktree such a chat ran in is unlocked and removed with
 its branch only when it is clean and its branch holds no commit that is on no other branch or remote. Every other
-worktree stays, and sam is told which one and why. The fake claude (tests/fakes/claude_listing.py with
+worktree stays with its lock, and sam is told which one and why. The fake claude (tests/fakes/claude_listing.py with
 HUB_FAKE_BG=1, and tests/fakes/claude_chat.py) is the only stand-in. A watching `claude` first on PATH notes each
 call with the first chat's record state at that moment, then runs the fake. GARDEN is the private chat started
 with the launcher. Every name and site is made up.
@@ -35,6 +35,11 @@ ENDED_KEPT = ("hub ended the background chat {short} and deleted its files, and 
               "{reason}. The files in that worktree are your own code and stay.")
 MOVED_KEPT = ("hub kept the worktree {path} as it is, because it is no longer on its branch {branch} in that place, "
               "so hub could not check it for work. The files in that folder are your own code and stay.")
+UNKNOWN_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, because hub could not tell which worktree a "
+                "background chat that could not be stopped still uses. The files in that folder are your own code "
+                "and stay.")
+ROOT_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, and did not delete private chat {id} "
+             "either, because {reason}. The files in that folder are your own code and stay.")
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
@@ -278,7 +283,7 @@ def assert_kept(home, garden, name):
     assert has_branch(home, branch), branch
     block = worktree_blocks(home).get(path)
     assert block is not None, worktree_blocks(home)
-    assert not any(line.startswith("locked") for line in block), block
+    assert any(line.startswith("locked") for line in block), block
     assert KEPT.format(path=path, branch=branch) in launcher_said(garden), launcher_said(garden)
 
 
@@ -326,7 +331,7 @@ def test_the_end_stops_then_removes_a_child_and_its_nested_child_before_garden_i
         assert_root_deleted(home, garden, planted)
 
 
-def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_local_commit_or_an_unpushed_commit_keeps_it_unlocked_with_the_line(
+def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_local_commit_or_an_unpushed_commit_keeps_it_locked_with_the_line(
         home, launch):
     with given("GARDEN, started with private-chat, in a repo with a remote"):
         garden, planted = start_garden(home, launch)
@@ -362,7 +367,7 @@ def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_loc
         for name in ("tidy", "merged", "shipped"):
             assert_removed(home, name)
             assert_no_kept_line_for(garden, home, name)
-    with and_("untracked, local and ahead stay unlocked with their branches, each with its own line"):
+    with and_("untracked, local and ahead stay locked with their branches, each with its own line"):
         for name in ("untracked", "local", "ahead"):
             assert_kept(home, garden, name)
     with and_("each of their chats was ended with its job folder and has a line that its worktree stays, and no chat "
@@ -413,7 +418,7 @@ def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_i
     with and_("built is gone with its branch and its rebuildable folders, and sam hears nothing of it"):
         assert_removed(home, "built")
         assert_no_kept_line_for(garden, home, "built")
-    with and_("secrets, config, mixed, logged and scripted stay unlocked with their branches and their ignored files, "
+    with and_("secrets, config, mixed, logged and scripted stay locked with their branches and their ignored files, "
               "each with its own line"):
         for name in names[1:]:
             assert_kept(home, garden, name)
@@ -460,7 +465,7 @@ def test_an_ignored_file_inside_a_tracked_build_or_dist_folder_keeps_the_worktre
         assert_stopped_then_removed_before_the_root_delete(home, children[:1])
         assert_removed(home, "rebuilt")
         assert_no_kept_line_for(garden, home, "rebuilt")
-    with and_("certs and envs stay unlocked with their branches and their files, and claude rm never ran for them"):
+    with and_("certs and envs stay locked with their branches and their files, and claude rm never ran for them"):
         for name, child, kept in zip(names[1:], children[1:], ("dist/cert.p12", "build/.env")):
             assert_kept(home, garden, name)
             assert os.path.isfile(os.path.join(worktree_path(home, name), kept)), kept
@@ -645,7 +650,7 @@ def test_a_background_chat_whose_job_state_names_a_worktree_moved_to_another_bra
         assert_root_deleted(home, garden, planted)
 
 
-def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_unlocked_with_the_line(
+def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_locked_with_the_line(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot"):
         garden, planted = start_garden(home, launch, "--worktree", "plot")
@@ -661,10 +666,31 @@ def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keep
         plant(os.path.join(worktree_path(home, "bed"), "notes.txt"), "plum notes")
     with and_("it ends"):
         assert shed.end() == 0
-    with then("bed stays unlocked with its branch, and sam sees the line"):
+    with then("bed stays locked with its branch, and sam sees the line"):
         assert_kept(home, shed, "bed")
         assert_no_force_flag(home)
         assert record_state(home, shed.session) == "deleted"
+
+
+def test_a_clean_launcher_worktree_stays_locked_with_a_line_while_its_chat_is_still_open_in_another_process(
+        home, launch):
+    with given("GARDEN, started with private-chat --worktree plot, which leaves no work in it"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        path, branch = worktree_path(home, "plot"), "worktree-plot"
+    with and_("a sessions file names GARDEN for another live process, as after /background"):
+        home.write_json(os.path.join(claude_folder(home), "sessions", f"{os.getpid()}.json"),
+                        {"pid": os.getpid(), "sessionId": garden.session, "cwd": path, "kind": "bg"})
+    with when("the launcher ends"):
+        assert garden.end() == 0
+    with then("plot stays with its branch and its lock, and sam sees why"):
+        assert os.path.isdir(path) and has_branch(home, branch), path
+        assert any(line.startswith("locked") for line in worktree_blocks(home).get(path, [])), worktree_blocks(home)
+        line = ROOT_KEPT.format(path=path, branch=branch, id=garden.session,
+                                reason="a sessions file names it for another process")
+        assert line in launcher_said(garden), launcher_said(garden)
+    with and_("GARDEN itself was not deleted either"):
+        assert record_state(home, garden.session) == "running"
+        assert os.path.exists(planted)
 
 
 def normal_chats_worktree(home, name):
@@ -1460,6 +1486,69 @@ def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_work
         assert CHILD_KEPT.format(short=second["short"], reason="it could not be stopped") in launcher_said(garden), \
             launcher_said(garden)
         assert listed_under(home, garden) == [second["started"]], root_record(home, garden)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chat_that_cannot_be_stopped_and_whose_job_state_names_the_launchers_worktree_keeps_it_locked_with_a_line(
+        home, launch):
+    with given("GARDEN, started with private-chat --worktree plot"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        plot = worktree_path(home, "plot")
+    with and_("a background chat started in the repo's main folder, which later entered plot, so its job state "
+              "names plot"):
+        wanderer = background_in(home, garden, os.path.realpath(home.work), "'weed the plot'")
+        with open(job_state_path(home, wanderer)) as handle:
+            job = json.load(handle)
+        write_file(job_state_path(home, wanderer), json.dumps(dict(job, worktreePath=plot,
+                                                                   worktreeBranch="worktree-plot")))
+    with and_("Claude Code no longer knows it, so its stop fails"):
+        forget_background_chat(home, wanderer["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub tried the stop and never removed the chat"):
+        assert calls_for(home, wanderer["short"]) == [["stop", wanderer["short"]]], stop_and_remove_calls(home)
+    with and_("plot, which that chat may still use, stays with its branch and its lock"):
+        assert os.path.isdir(plot) and has_branch(home, "worktree-plot"), plot
+        assert any(line.startswith("locked") for line in worktree_blocks(home)[plot]), worktree_blocks(home)
+    with and_("sam sees a line that names plot and the chat"):
+        assert STOP_IN_KEPT.format(path=plot, branch="worktree-plot", short=wanderer["short"]) in \
+            launcher_said(garden), launcher_said(garden)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_when_hub_cannot_tell_the_worktree_of_a_chat_it_could_not_stop_no_worktree_is_removed_and_sam_sees_each_one_kept(
+        home, launch):
+    with given("GARDEN, started with private-chat --worktree plot"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        plot = worktree_path(home, "plot")
+    with and_("a background chat in the clean worktree hedge, which stops as it should"):
+        tidy = background_in(home, garden, os.path.realpath(home.work), "--worktree hedge 'trim the hedge'")
+        hedge = worktree_path(home, "hedge")
+        assert tidy["cwd"] == hedge
+    with and_("a background chat started in the folder porch, which is then taken away, and which Claude Code no "
+              "longer knows, so its stop fails"):
+        porch = os.path.join(home.root, "porch")
+        os.makedirs(porch)
+        lost = background_in(home, garden, porch, "'sweep the porch'")
+        os.rmdir(porch)
+        forget_background_chat(home, lost["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("both chats were asked to stop, and claude rm ran for neither"):
+        for child in (tidy, lost):
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("plot and hedge both stay with their branches, and plot keeps its lock"):
+        assert os.path.isdir(plot) and has_branch(home, "worktree-plot"), plot
+        assert os.path.isdir(hedge) and has_branch(home, "worktree-hedge"), hedge
+        assert any(line.startswith("locked") for line in worktree_blocks(home)[plot]), worktree_blocks(home)
+    with and_("sam sees that plot stays and why, and that the stopped chat was ended and hedge kept"):
+        reason = "hub could not tell which worktree a background chat that could not be stopped still uses"
+        assert UNKNOWN_KEPT.format(path=plot, branch="worktree-plot") in launcher_said(garden), launcher_said(garden)
+        assert ENDED_KEPT.format(short=tidy["short"], reason=reason) in launcher_said(garden), launcher_said(garden)
+        assert not os.path.lexists(os.path.dirname(job_state_path(home, tidy))), tidy["short"]
     with and_("GARDEN was still deleted"):
         assert_root_deleted(home, garden, planted)
 
