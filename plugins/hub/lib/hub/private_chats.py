@@ -1071,33 +1071,73 @@ def start_end_after_exit(session, claude_dir, process):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, close_fds=True)
     except OSError:
-        for line in end_of_launch(session, claude_dir, process)[1]:
+        for line in to_act_on(end_of_launch(session, claude_dir, process)[1]):
             sessions.doctor_line(line)
         return False
     return True
 
 
+def to_act_on(lines):
+    """The end's lines that sam must act on, for the doctor log when the launcher is gone. A line saying hub removed
+    a worktree names its path and branch and asks nothing of sam, so it goes only to the launcher's terminal. That
+    way a private chat leaves no lasting trace of it."""
+    removed = REMOVED.partition("{")[0]
+    return [line for line in lines if not line.startswith(removed)]
+
+
+def recorded_process(session):
+    """(pid, start) that the chat's running record names, or None."""
+    record = read(session) if is_safe_id(session) else None
+    if not isinstance(record, dict) or record.get("id") != session or record.get("state") != RUNNING:
+        return None
+    pid, start = record.get("pid"), record.get("start")
+    known = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and isinstance(start, str) and start
+    return (pid, start) if known else None
+
+
+def why_wait_cannot_end(pid):
+    """Why hub cannot see the process go, however long it waits, or None: it belongs to another user, so hub cannot
+    look at it, or it is a zombie, which stays until its parent reaps it."""
+    from . import sessions
+
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return "it belongs to another user"
+    except (OSError, OverflowError):
+        return None
+    return "it is a zombie that nothing reaps" if sessions._ps("stat", pid).startswith("Z") else None
+
+
 def end_after_exit(session, claude_dir, pid, start):
     """The launcher's end for a chat whose launcher is gone, run after the chat's SessionEnd hook returned. Like the
     launcher, it waits for the chat's process to go, however long that takes, looking every EXIT_POLL seconds. Then
-    it runs end_of_launch and writes each line for sam to the doctor log. With no known process it cannot tell when
-    the chat has ended, so it writes one doctor line and ends nothing."""
+    it runs end_of_launch and writes each line sam must act on to the doctor log (to_act_on). With no process from
+    the hook it waits for the one the chat's running record names. With none known, or for a process it cannot see
+    go, it writes one doctor line and ends nothing."""
     import time
 
     from . import sessions
 
-    process = (int(pid), start) if pid.isdigit() and int(pid) > 0 and start else None
+    named = session if is_safe_id(session) else "(no safe id)"
+    given = (int(pid), start) if pid.isdigit() and int(pid) > 0 and start else None
+    process = given or recorded_process(session)
     if process is None:
-        named = session if is_safe_id(session) else "(no safe id)"
         sessions.doctor_line(f"private chat {named} ended, but hub could not tell its process, so hub stopped none "
                              "of its background chats and deleted none of its files.")
         return
     while not surely_gone(*process):
+        reason = why_wait_cannot_end(process[0])
+        if reason:
+            sessions.doctor_line(f"private chat {named} ended, but hub cannot wait for its process {process[0]} to "
+                                 f"go, because {reason}, so hub stopped none of its background chats and deleted "
+                                 "none of its files.")
+            return
         time.sleep(EXIT_POLL)
     try:
         _, lines = end_of_launch(session, claude_dir, process)
     except Exception as error:  # no hook is left to log it, so the doctor log names it
         lines = [f"hub could not finish the end of private chat {session if is_safe_id(session) else '(no safe id)'}"
                  f" ({type(error).__name__})."]
-    for line in lines:
+    for line in to_act_on(lines):
         sessions.doctor_line(line)

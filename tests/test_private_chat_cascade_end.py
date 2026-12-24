@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 
 from steps import and_, given, then, when
 from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
@@ -755,7 +756,7 @@ def test_a_kill_9_of_gardens_claude_with_no_session_end_still_stops_removes_and_
         assert_root_deleted(home, garden, planted)
 
 
-def test_a_kill_9_of_both_the_launcher_and_gardens_claude_leaves_everything_and_the_doctor_names_the_running_record(
+def test_a_kill_9_of_both_the_launcher_and_gardens_claude_leaves_everything_the_doctor_names_the_running_record_and_an_end_with_no_known_process_ends_it_by_the_records_pid(
         home, launch):
     with given("GARDEN, started with private-chat, with a background chat in a clean worktree, and PORCH running"):
         garden, planted = start_garden(home, launch)
@@ -789,6 +790,13 @@ def test_a_kill_9_of_both_the_launcher_and_gardens_claude_leaves_everything_and_
     with and_("PORCH still ends as usual"):
         assert porch.end() == 0
         assert record_state(home, porch.session) == "deleted"
+    with when("the end then runs on its own for GARDEN with no known chat process"):
+        run_end_after_exit(home, garden.session, "0", "")
+    with then("it took the pid and start on GARDEN's record, found that process gone and ended everything"):
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+        assert_removed(home, "tidy")
+        assert_root_deleted(home, garden, planted)
 
 
 def test_a_kill_9_of_only_gardens_launcher_lets_gardens_own_end_stop_and_remove_its_background_chat_then_delete_it(
@@ -805,6 +813,10 @@ def test_a_kill_9_of_only_gardens_launcher_lets_gardens_own_end_stop_and_remove_
     with and_("its clean worktree went, and GARDEN was deleted"):
         assert_removed(home, "porch")
         assert_root_deleted(home, garden, planted)
+    with and_("the doctor log has no line that names the removed worktree or its branch"):
+        named = [line for line in doctor_lines(home)
+                 if worktree_path(home, "porch") in line or "worktree-porch" in line]
+        assert not named, doctor_lines(home)
 
 
 def test_with_the_launcher_gone_a_stop_that_takes_longer_than_the_session_end_hooks_timeout_still_ends_the_background_chat_and_deletes_garden(
@@ -832,7 +844,26 @@ END_AFTER_EXIT = ("import sys; sys.path.insert(0, sys.argv[1]); from hub import 
                   "private_chats.end_after_exit(*sys.argv[2:])")
 
 
-def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_and_an_end_with_no_known_process_deletes_nothing_with_a_doctor_line(
+def run_end_after_exit(home, session, pid, start):
+    """Run that end for the chat id with the pid and start, as the SessionEnd hook passes them, until it returns."""
+    subprocess.run([sys.executable, "-I", "-c", END_AFTER_EXIT, os.path.join(home.plugin, "lib"), session,
+                    os.path.realpath(claude_folder(home)), pid, start], env=home.env, capture_output=True, timeout=60,
+                   check=True)
+
+
+def process_stat(pid):
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
+def process_start(home, pid):
+    """The start of the process as hub reads it, the form the SessionEnd hook passes on."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from hub import sessions; "
+            "print((sessions.process_info(int(sys.argv[2])) or {}).get('start', ''))")
+    return subprocess.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib"), str(pid)],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_and_an_end_with_no_record_or_for_another_users_process_or_a_zombie_deletes_nothing_with_a_doctor_line(
         home, launch):
     with given("GARDEN's process lives 8 seconds after its end"):
         home.env["HUB_FAKE_EXIT_DELAY"] = "8"
@@ -844,10 +875,14 @@ def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_a
         garden.process.wait(timeout=30)
         garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
         garden.process.stdin.flush()
-    with then("while GARDEN's process still runs, nothing is stopped or removed"):
+    with then("while GARDEN's process still runs, nothing is stopped, removed or deleted, and its record still lists "
+              "the background chat"):
         time.sleep(3)
         assert process_runs(garden.pid)
         assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert os.path.exists(planted), planted
+        assert record_state(home, garden.session) == "running"
+        assert listed_under(home, garden) == [child["started"]], root_record(home, garden)
     with when("GARDEN's process exits"):
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and process_runs(garden.pid):
@@ -863,14 +898,30 @@ def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_a
         home.env.pop("HUB_FAKE_EXIT_DELAY")
         shed = launch()
         shed_child = background_from_garden(home, shed, "'paint the shed'")
-    with when("SHED's end runs on its own with no known chat process, as when hub could not tell it"):
-        subprocess.run([sys.executable, "-I", "-c", END_AFTER_EXIT, os.path.join(home.plugin, "lib"), shed.session,
-                        os.path.realpath(claude_folder(home)), "0", ""], env=home.env, capture_output=True, timeout=60, check=True)
-    with then("the doctor says hub stopped and deleted nothing for SHED"):
-        line = (f"private chat {shed.session} ended, but hub could not tell its process, so hub stopped none of its "
+    with when("an end runs on its own for a chat id with no record and no known chat process"):
+        lost = str(uuid.uuid4())
+        run_end_after_exit(home, lost, "0", "")
+    with then("the doctor says hub stopped and deleted nothing for it"):
+        line = (f"private chat {lost} ended, but hub could not tell its process, so hub stopped none of its "
                 "background chats and deleted none of its files.")
         assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
-    with and_("SHED's background chat got no stop or rm, and SHED's record still lists it"):
+    with when("an end runs on its own for a process of another user, launchd's pid 1, and for a zombie process "
+              "that nothing reaps"):
+        zombie = subprocess.Popen(["true"])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not process_stat(zombie.pid).startswith("Z"):
+            time.sleep(0.1)
+        ends = {"another user's": (str(uuid.uuid4()), 1), "a zombie": (str(uuid.uuid4()), zombie.pid)}
+        for session, pid in ends.values():
+            run_end_after_exit(home, session, str(pid), process_start(home, pid))
+        zombie.wait()
+    with then("each end stops waiting, and the doctor says why hub stopped and deleted nothing"):
+        for (session, pid), reason in zip(ends.values(), ("it belongs to another user",
+                                                         "it is a zombie that nothing reaps")):
+            line = (f"private chat {session} ended, but hub cannot wait for its process {pid} to go, because "
+                    f"{reason}, so hub stopped none of its background chats and deleted none of its files.")
+            assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
+    with and_("SHED's background chat got no stop or rm from them, and SHED's record still lists it"):
         assert calls_for(home, shed_child["short"]) == [], stop_and_remove_calls(home)
         assert record_state(home, shed.session) == "running"
         assert listed_under(home, shed) == [shed_child["started"]], root_record(home, shed)
