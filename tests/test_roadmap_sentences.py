@@ -803,6 +803,25 @@ def test_repeated_undescribed_lines_fold_into_one_counted_line(home, chats):
         assert "- Next, SHED goes on with 3 steps it has not described yet. SHED can start them now." in \
             section(shown, NO_DATE), shown
         assert "- Next, you see the tidy shelf. SHED can start it now." in section(shown, NO_DATE), shown
+    with when("GARDEN's ledger is edited to run two steps at once, LOBBY puts off two GARDEN questions to 22:00, "
+              "and two SHED steps wait on a step SHED drops, none with --sees"):
+        for name in ("mend net", "coil rope"):
+            task(home, garden, "add", name)
+        rewrite(home, "GARDEN", lambda entry: dict(entry, state="working")
+                if entry["text"] in ("mend net", "coil rope") else entry)
+        for name in ("hose length", "net colour"):
+            ask(home, garden, name, "go on", "wait")
+            task(home, lobby, "defer", name, "--until", "2026-12-23 22:00", "--chat", "GARDEN")
+        task(home, shed, "add", "dig bed")
+        for name in ("sow bed", "water bed"):
+            task(home, shed, "add", name, "--after", "SHED: dig bed")
+        task(home, shed, "drop", "dig bed")
+        undated = section(the_map(home), NO_DATE)
+    with then("each pair keeps two lines of its own, since running, put-off and look steps never fold"):
+        for line in ("- Next, GARDEN goes on with a step it has not described yet. GARDEN is working on it now.",
+                     "- LOBBY asks you from 22:00. Then GARDEN goes on with a step it has not described yet.",
+                     "- An earlier step was dropped, so SHED cannot go on with a step it has not described yet."):
+            assert undated.count(line) == 2, (line, undated)
 
 
 def test_put_aside_steps_fold_on_the_map_and_show_in_full_on_show_all_steps(home, chats):
