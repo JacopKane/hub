@@ -221,7 +221,8 @@ def run_tool(name, tool_input, options):
                    tool_input.get("content", ""))
         return {"type": kind, "filePath": path, "content": tool_input.get("content", ""), "structuredPatch": []}, None
     if name == "Bash" and options.get("run"):
-        done = subprocess.run(["sh", "-c", tool_input["command"]], cwd=cwd, env=os.environ, stdin=subprocess.DEVNULL,
+        # Claude Code's Bash tool runs bash or zsh, where time is a keyword. A plain sh, such as dash, has no time.
+        done = subprocess.run(["bash", "-c", tool_input["command"]], cwd=cwd, env=os.environ, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
         return {"stdout": done.stdout, "stderr": done.stderr, "interrupted": False, "isImage": False}, None
     response = options.get("response", {"stdout": "done", "stderr": "", "interrupted": False, "isImage": False})
