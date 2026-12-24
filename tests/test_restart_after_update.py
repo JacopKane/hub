@@ -86,15 +86,17 @@ class Scene(World):
 
     # chats
 
-    def start(self, key, where="tmux", cwd=None):
-        """Start the chat under its own session and the name NAMES gives it. Words are quoted, for O'NEIL."""
+    def start(self, key, where="tmux", cwd=None, launcher=""):
+        """Start the chat under its own session and the name NAMES gives it. Words are quoted, for O'NEIL. With
+        launcher "exec" the chat takes the place of its shell, so no shell is left in its tab once it exits."""
         session, name = SESSIONS[key], NAMES.get(key, key)
         if where == "background":
             self.home.run(["claude", "--bg", "--session-id", session, "-n", name], cwd=cwd)
         else:
             self.open_pane(key, where)
             words = ["claude", "--session-id", session, "-n", name, "--model", "opus", "--effort", "high"]
-            self.type(key, f"cd {shlex.quote(cwd or self.home.work)} && {shlex.join(words)}")
+            command = " ".join(filter(None, (launcher, shlex.join(words))))
+            self.type(key, f"cd {shlex.quote(cwd or self.home.work)} && {command}")
         wait_for(lambda: self.row(key) and (where == "background" or self.record(key)), f"{key} to run")
         return session
 
@@ -881,7 +883,6 @@ def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a
 def due_result(key, holds):
     return fill(RESTART, "due_restart_due_result.md", name=key, why=NEWER_CLAUDE, holds=holds)
 
-
 def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene):
     words = "plant the seeds"
     folder = os.path.join(scene.home.root, "old-beds")
@@ -1041,3 +1042,119 @@ def test_the_check_starts_one_run_at_a_time_and_takes_a_reload_and_a_restart_in_
     with and_("the check logged no error"):
         errors = os.path.join(scene.home.state, "errors.log")
         assert not os.path.exists(errors) or "due work" not in open(errors).read()
+
+
+def ready_with_jobs(scene, key, jobs):
+    """A ready that lets the jobs the chat runs now stop, stored as restart.py stores it."""
+    write_json(scene.answer_file(key), {"answer": "ready", "for": "restart", "jobs_may_stop": True, "jobs": jobs,
+                                        "time": time.time()})
+
+
+def garden_with_a_shell(scene):
+    """The task list is on, hub 1.4.0 is installed, and GARDEN, which had a prompt just now, runs a shell that its
+    footer shows."""
+    scene.home.step("on", "task_list")
+    scene.home.step("set", "restart.wait_minutes", "0.2")
+    own_job(scene, "GARDEN", "shell1", "shell", "water the beds", time.time())
+    scene.set("GARDEN", "1 shell", ".jobs")
+    scene.start("GARDEN")
+    scene.prompt("GARDEN")
+    scene.install("1.4.0")
+
+
+def test_a_chat_asked_then_held_by_a_new_shell_raises_one_alarm_a_day_after_its_first_ask(scene):
+    key = f"restart {SESSIONS['GARDEN']}"
+    with given("GARDEN runs a shell, and hub 1.4.0 is installed"):
+        garden_with_a_shell(scene)
+    with when("Claude Code 2.1.1 lands, and HUB's check runs at 10:00"):
+        land_claude(scene, "2.1.1")
+        scene.check(600)
+    with then("GARDEN is asked in its next turn"):
+        assert len(restart_asks(scene, "GARDEN")) == 1
+        assert (due_records(scene)[key]["route"], due_records(scene)[key]["out_at"]) == ("next_turn",
+                                                                                         START + 600 * 60)
+    with when("GARDEN says ready at 10:30 and lets its shell stop, then starts a new shell, and the check runs at "
+              "10:35 and 10:40"):
+        ready_with_jobs(scene, "GARDEN", ["shell1"])
+        own_job(scene, "GARDEN", "shell3", "shell", "fill the water tank", time.time())
+        scene.check(635)
+        held = scene.record_file("GARDEN").get("restart")
+        scene.check(640)
+    with then("the run held GARDEN for its new shell, and its next turn carries the ask again"):
+        assert (held or {}).get("outcome") == "HELD", held
+        assert touched(scene, "GARDEN") == []
+        record = due_records(scene)[key]
+        assert (record["route"], record["state"]) == ("next_turn", "out"), record
+    with when("the check runs just before 10:00 the next day, and again just after"):
+        scene.check(DAY + 595)
+        before = due_records(scene)[key]["state"]
+        scene.check(DAY + 605)
+    with then("exactly one alarm came, with the time of the first ask"):
+        assert before == "out"
+        record = due_records(scene)[key]
+        assert (record["state"], record["out_at"]) == ("late", START + 600 * 60), record
+        assert len([row for row in block(scene.home)["rows"] if "GARDEN" in row["text"]]) == 1, \
+            block(scene.home)["rows"]
+
+
+def test_a_chat_restarted_by_hand_is_asked_again_at_once_when_a_newer_claude_code_lands(scene):
+    key = f"restart {SESSIONS['GARDEN']}"
+    with given("GARDEN runs a shell, hub 1.4.0 is installed, Claude Code 2.1.1 landed, and the check at 10:00 asked "
+               "GARDEN in its next turn"):
+        garden_with_a_shell(scene)
+        land_claude(scene, "2.1.1")
+        scene.check(600)
+        assert due_records(scene)[key]["route"] == "next_turn"
+    with when("the user restarts GARDEN by hand at 11:00 in its own tab, and the check runs at 11:05"):
+        scene.type("GARDEN", "/exit")
+        wait_for(lambda: not scene.row("GARDEN"), "GARDEN to exit")
+        scene.type("GARDEN", shlex.join(["claude", "--resume", SESSIONS["GARDEN"], "-n", "GARDEN"]))
+        wait_for(lambda: scene.row("GARDEN"), "GARDEN to come back")
+        scene.prompt("GARDEN")
+        os.unlink(os.path.join(scene.home.state, "sessions", "listing.json"))  # so the check sees GARDEN's new start
+        scene.check(665)
+    with then("GARDEN's ask has ended"):
+        record = due_records(scene)[key]
+        assert (record["state"], record["route"]) == ("done", "next_turn"), record
+    with when("Claude Code 2.1.2 lands at 11:20, and the check runs at 11:25"):
+        scene.keep_notices("GARDEN")
+        land_claude(scene, "2.1.2")
+        scene.check(685)
+    with then("GARDEN is asked again at once"):
+        record = due_records(scene)[key]
+        assert (record["state"], record["route"], record["out_at"]) == ("out", "next_turn", START + 685 * 60), record
+        assert len(restart_asks(scene, "GARDEN")) == 1
+
+
+def test_a_restart_the_user_ordered_that_held_two_chats_is_tried_again_by_the_check_with_no_new_order(scene):
+    words = "plant the seeds"
+    with given("hub 1.4.0 is installed, GARDEN shows a shell in its footer and said ready, PORCH is idle with words "
+               "in its input box, and each had a prompt just now"):
+        scene.home.step("set", "restart.wait_minutes", "0.2")
+        scene.set("GARDEN", "1 shell", ".jobs")
+        scene.start("GARDEN")
+        scene.set("PORCH", words, ".typed")
+        scene.start("PORCH")
+        for chat in ("GARDEN", "PORCH"):
+            scene.prompt(chat)
+        scene.install("1.4.0")
+        land_claude(scene, "2.1.1")
+        write_answer(scene.home, SESSIONS["GARDEN"], "ready")
+    with when("the user orders a restart of both from HUB"):
+        ordered = scene.restart_script("run", "--only=GARDEN,PORCH", "--caller", SESSIONS["HUB"], "--leave-caller")
+        scene.settle()
+    with then("the run held both and restarted neither"):
+        assert ordered.returncode == 0, (ordered.stdout, ordered.stderr)
+        for chat in ("GARDEN", "PORCH"):
+            assert scene.record_file(chat).get("restart", {}).get("outcome") == "HELD", (chat, ordered.stdout)
+            assert touched(scene, chat) == [], chat
+    with when("GARDEN's shell ends, PORCH's words are erased and PORCH gets a prompt, and HUB's check runs"):
+        scene.unset("GARDEN", ".jobs")
+        scene.erase("PORCH", len(words))
+        scene.unset("PORCH", ".typed")
+        scene.prompt("PORCH")
+        scene.check(545)
+    with then("the check restarted both, though nobody ordered it again"):
+        for chat in ("GARDEN", "PORCH"):
+            assert touched(scene, chat) == ["stop", "resume"], chat
+        assert len(scene.due_folders()) == 1

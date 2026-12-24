@@ -377,10 +377,12 @@ def found(now):
 
 def done(record, now):
     """A start record ends as start_done says, and a hub by-hand record, whose values name a version, as
-    by_hand_done says. Any other record ends when the chat has no item now or an item with another key."""
+    by_hand_done says. Any other record ends when the chat has no item now or an item with another key. A start
+    record whose item keeps its key on another route does not end. That happens when a run holds a restart and the
+    item becomes the ask again. The record moves to that route, and its alarm still counts from its first hand-out."""
     item = now_cases(now).get(record["chat"])
     if record.get("route") == due_work.START:
-        return start_done(item)
+        return start_done(item) and (item is None or item["key"] != record["key"])
     if "version" in record.get("values", {}):
         return by_hand_done(record, item, sessions.record(record["chat"]))
     return item is None or item["key"] != record["key"]
