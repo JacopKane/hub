@@ -110,6 +110,27 @@ def record_build():
                                                "root": files.PLUGIN_ROOT})
 
 
+def installed_version():
+    """The newest hub version Claude Code has installed beside this copy, or None.
+
+    It reads installed_plugins.json and takes hub's entry the way self_update.own_marketplace does: a copy whose
+    installPath sits in the same versions folder as this copy. Of those it counts only copies whose folder exists
+    and has no .orphaned_at. A copy outside the cache, such as a --plugin-dir checkout, matches no entry.
+    """
+    from . import self_update
+
+    versions = os.path.dirname(os.path.realpath(files.PLUGIN_ROOT))
+    installed = self_update.read_object(os.path.join(self_update.plugins_folder(), "installed_plugins.json"))
+    plugins = installed.get("plugins")
+    entries = [copies for copies in (plugins.values() if isinstance(plugins, dict) else ()) if isinstance(copies, list)]
+    paths = [copy.get("installPath") for copies in entries for copy in copies if isinstance(copy, dict)]
+    own_copies = [path for path in paths
+                  if isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == versions
+                  and os.path.isdir(path) and not os.path.lexists(os.path.join(path, ORPHANED))]
+    found = [version for version in map(manifest_version, own_copies) if version_key(version)]
+    return max(found, key=version_key) if found else None
+
+
 def left_alone_line(newer):
     own = manifest_version(files.PLUGIN_ROOT)
     return (f"hub {own} changed no built files, because the newer hub {newer} built them. "
