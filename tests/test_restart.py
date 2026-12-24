@@ -722,6 +722,22 @@ def test_a_background_chat_is_stopped_only_when_its_work_is_done_or_it_let_the_w
         assert results["API"] == "back" and results["LOBBY"] == "back"
 
 
+def test_a_restart_brings_back_a_background_chat_whose_last_reply_ended_with_a_question(world):
+    with given("DOCS runs in the background and answered ready, and its last reply ended with a question, so the "
+               "listing shows it idle and blocked"):
+        world.status("DOCS", "blocked", ".state")
+        world.start("DOCS", "background")
+        world.answer("DOCS", "ready")
+        wait_for(lambda: world.row("DOCS").get("state") == "blocked", "DOCS's row to show blocked")
+    with when("the restart of DOCS alone runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--only", "DOCS", "--wait", "0.1")
+    with then("DOCS is stopped and resumed in the background with no flags, and the report says back"):
+        assert steps_of(world.events(started), {"DOCS"}) == [("stop", "DOCS"), ("resume", "DOCS")]
+        resumed = [line for line in world.events(started) if line["event"] == "resume" and line["name"] == "DOCS"]
+        assert resumed[0]["args"] == ["--resume", SESSIONS["DOCS"]]
+        assert results["DOCS"] == "back" and "- DOCS (background): back" in report
+
+
 def age_answer(world, name, seconds):
     path = os.path.join(world.home.state, "restart", "answers", SESSIONS[name] + ".json")
     with open(path) as handle:
