@@ -6,10 +6,10 @@ chats write their rows with `board task`. None of it is a terminal command.
     board [--all] [--json] [--plain]
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
-    board roadmap   (always every step; --all is still accepted and changes nothing)
+    board roadmap [--all]   (--all also shows each row put aside in full)
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... (add, later and ask) [--waits-for <text> or none] (add, later, ask and now)
-        [--sees <what the user gets> or none]   (now, add, later and ask)
+        [--sees <what the user gets> or none] [--due YYYY-MM-DD or none]   (now, add, later and ask)
         [--waited]   (now and add)
     board task checked <row> --why <reason> [--session <id> | --chat <name>]
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
@@ -41,6 +41,8 @@ It never counts as a move, and the row keeps the time it last moved. Any move cl
 
 --sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
 The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
+--due is the local day the user can expect the row, such as "2026-12-28", and the map shows the row under it. The
+row keeps it the same way. done, drop and the other verbs ignore --due.
 
 --waited marks a row that somebody waits for. The mark stays through moves and later until the row ends.
 The other verbs ignore it, as they ignore --sees.
@@ -328,13 +330,29 @@ def put_sees(task, sees):
         task.pop("sees", None)
 
 
-def work(tasks, verb, words, at, sees=None, others_stay=False, waited=False):
+def put_due(task, due):
+    """Give the row the --due day, stored as "YYYY-MM-DD". "none" or an empty text clears it, and no --due keeps it.
+    Anything else keeps the row's day and returns BAD_DUE, else ""."""
+    if due is None:
+        return ""
+    day = board.day_of(due)
+    if day:
+        task["due"] = day
+    elif clears(due) or not due.strip():
+        task.pop("due", None)
+    else:
+        return BAD_DUE
+    return ""
+
+
+def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=False):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
-    later row, and leaves a row that is queued, working or waiting as it is. A given sees replaces the row's, except
-    on done, which ignores it. now queues the chat's other working rows, unless others_stay, since a row that gets a
-    wait goes to the queue itself. waited marks the row of now or add as one somebody waits for. add marks the row
-    without moving it."""
+    later row, and leaves a row that is queued, working or waiting as it is. A given sees and due replace the row's,
+    except on done, which ignores them. now queues the chat's other working rows, unless others_stay, since a row
+    that gets a wait goes to the queue itself. waited marks the row of now or add as one somebody waits for. add
+    marks the row without moving it. Returns the row, whether it is new, and BAD_DUE or ""."""
     found = open_row(tasks, words)
+    made = found is None
     if verb == "now" and not others_stay:
         for task in tasks:
             if task["state"] == "working" and task is not found:
@@ -346,10 +364,12 @@ def work(tasks, verb, words, at, sees=None, others_stay=False, waited=False):
         end(found, "done", at)
     elif verb != "add" or found["state"] == "later":
         moved(found, state=STATE_OF[verb], time=at)
-    if verb != "done":
-        put_sees(found, sees)
     if waited and verb in ("now", "add"):
         found["waited"] = True
+    if verb == "done":
+        return found, made, ""
+    put_sees(found, sees)
+    return found, made, put_due(found, due)
 
 
 def check(tasks, words, why, at):
@@ -399,14 +419,16 @@ def ask(tasks, args, words, at):
     row = needs_you.waiting_row(words, args.question, options, at, header=args.header, approval=args.approval,
                                 asked=asked_time(args.asked_at, at))
     index = next((index for index, task in enumerate(tasks) if board.is_open(task) and task["text"] == words), None)
-    if index is None:  # asked again after an answer: the new row keeps what the user sees from the last one
-        earlier = next((task for task in reversed(tasks) if task["text"] == words and task.get("sees")), None)
-        row = dict(row, sees=earlier["sees"]) if earlier else row
+    if index is None:  # asked again after an answer: the new row keeps what the user sees and its day from the last
+        earlier = {key: next((task[key] for task in reversed(tasks) if task["text"] == words and task.get(key)), None)
+                   for key in ("sees", "due")}
+        row = dict(row, **{key: value for key, value in earlier.items() if value})
         tasks.append(row)
     else:
-        kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees") if key in tasks[index]}
+        kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees", "due") if key in tasks[index]}
         row = tasks[index] = dict(row, **kept)
     put_sees(row, args.sees)
+    return row, index is None, put_due(row, args.due)
 
 
 def reopen(tasks, task, args, at):
@@ -438,7 +460,7 @@ def change_rows(targets, args, words, by):
         ledgers = {session: everyone.setdefault(board.safe(session), []) for session in targets}
         at = board.now()
         home = targets[0]
-        printed = ""
+        printed = due_note = ""
         only_clears = all(clears(value) for value in [*(args.after or []), *([args.waits_for] if args.waits_for else [])])
         if (args.after or args.waits_for) and only_clears and args.verb != "ask":
             one_row({home: ledgers[home]}, args.verb, words, lambda task: task is open_row(ledgers[home], words))
@@ -448,8 +470,9 @@ def change_rows(targets, args, words, by):
             still_open = rows_where({home: ledgers[home]}, board.is_open)
             if args.verb == "done" and not named and still_open:
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
-            work(ledgers[home], args.verb, words, at, args.sees,
-                 others_stay=bool(args.waits_for) and not clears(args.waits_for), waited=args.waited)
+            _, _, due_note = work(ledgers[home], args.verb, words, at, args.sees, args.due,
+                                  others_stay=bool(args.waits_for) and not clears(args.waits_for),
+                                  waited=args.waited)
         elif args.verb == "checked":
             named = open_row(ledgers[home], words)
             if named is None:
@@ -457,7 +480,7 @@ def change_rows(targets, args, words, by):
             words = named["text"]  # the row's own name, since the one typed can differ in case
             check(ledgers[home], words, args.why, at)
         elif args.verb == "ask":
-            ask(ledgers[home], args, words, at)
+            _, _, due_note = ask(ledgers[home], args, words, at)
         elif args.verb == "drop":
             home, task = one_row(ledgers, "drop", words, board.is_open)
             end(task, "dropped", at)
@@ -479,7 +502,8 @@ def change_rows(targets, args, words, by):
             set_waits(ledgers[home], everyone, home, args, words, at)
         aside = board.write_ledger(home, ledgers[home])
     broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""
-    return "\n".join([line for line in [printed, broken] if line] + lines_about_waits(before, home, args, words))
+    return "\n".join([line for line in [printed, due_note, broken] if line]
+                     + lines_about_waits(before, home, args, words))
 
 
 def list_rows(session, args):
@@ -637,6 +661,7 @@ def task_parser():
     parser.add_argument("--after", action="append", metavar="CHAT: ROW")
     parser.add_argument("--waits-for", metavar="TEXT")
     parser.add_argument("--sees", metavar="TEXT")
+    parser.add_argument("--due", metavar="YYYY-MM-DD")
     parser.add_argument("--waited", action="store_true")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")

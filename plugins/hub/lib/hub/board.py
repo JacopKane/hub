@@ -385,10 +385,20 @@ def after_parts(task):
         **({"in_turn": True} if after.get("in_turn") is True else {}), **({"broken": True} if broken else {})}}
 
 
+def day_of(value):
+    """The day a text such as "2026-12-28" names, written again as "YYYY-MM-DD", so "2027-1-4" reads as
+    "2027-01-04". It is "" for anything else, a number or a list included."""
+    try:
+        return time.strftime("%Y-%m-%d", time.strptime(value.strip(), "%Y-%m-%d"))
+    except (TypeError, AttributeError, ValueError):
+        return ""
+
+
 def task_of(task, ledger_time):
     """One plain row of a ledger. An unknown state reads as queued. A waiting row keeps its question and options,
     an ended row the state it had before (was), a row the old timer closed why it closed, any row what the user
-    sees once it is done (sees), and an open row the mark that somebody waits for it (waited)."""
+    sees once it is done (sees) and the local day it is due (due), kept only in the "YYYY-MM-DD" form a write
+    stores, and an open row the mark that somebody waits for it (waited)."""
     state = task.get("state") if task.get("state") in STORED else "queued"
     row = {"text": clean(task["text"]), "state": state,
            "time": task["time"] if is_number(task.get("time")) else ledger_time,
@@ -397,8 +407,9 @@ def task_of(task, ledger_time):
     closed = clean(task.get("closed"), 40) if state == "done" and isinstance(task.get("closed"), str) else ""
     marks = {"closed": closed, "told": task.get("told") is True} if closed else {}
     sees = clean(task.get("sees")) if isinstance(task.get("sees"), str) else ""
+    due = task.get("due") if day_of(task.get("due")) == task.get("due") else ""
     return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {}),
-            **checked_part(task, state),
+            **({"due": due} if due else {}), **checked_part(task, state),
             **({"waited": True} if task.get("waited") is True and state not in ENDED else {})}
 
 
