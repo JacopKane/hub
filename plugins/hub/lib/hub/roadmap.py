@@ -538,12 +538,16 @@ def needs_you_sentence(view, key, task, waiting):
     return sentence(text, when, after, early)
 
 
+def in_coordinator_chat(session, hub):
+    """Whether the session is the coordinator's own chat, whose bookkeeping rows need no text for the user."""
+    return board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))
+
+
 def describe_line(view, steps):
     """The coordinator's own line that names the open steps of other live chats with no text for the user."""
     hub = view["hub"]
     found = [f"{view['names'][session]}: {safe_text(text)}" for (session, text), (task, _) in steps.items()
-             if task["state"] != "needs_you" and not sees_of(task)
-             and not board.sessions.same_name(board.chat_name(session), board.clean(hub, cell_limit=board.NAME_CELLS))]
+             if task["state"] != "needs_you" and not sees_of(task) and not in_coordinator_chat(session, hub)]
     return words()["asked_to_describe"].format(hub=hub, steps=", ".join(found)) if found else ""
 
 

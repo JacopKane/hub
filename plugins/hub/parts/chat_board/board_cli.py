@@ -42,7 +42,8 @@ It never counts as a move, and the row keeps the time it last moved. Any move cl
 --sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
 The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
 --due is the local day the user can expect the row, such as "2026-12-28", and the map shows the row under it. The
-row keeps it the same way. done, drop and the other verbs ignore --due.
+row keeps it the same way. A new row of now, add, later or ask with no --sees gets a hint with the command that
+adds one, except in the coordinator's own chat. done, drop and the other verbs ignore --due and print no hint.
 
 --waited marks a row that somebody waits for. The mark stays through moves and later until the row ends.
 The other verbs ignore it, as they ignore --sees.
@@ -345,6 +346,18 @@ def put_due(task, due):
     return ""
 
 
+def sees_hint(session, row, made, args):
+    """SEES_HINT for a new row of now, add, later or ask that has no --sees, outside the coordinator's own chat, or "".
+    Its command uses later for a row put aside and add for any other row, so running it moves no row."""
+    from hub import roadmap  # only a new row with no --sees loads it
+    if not made or row.get("sees") or roadmap.in_coordinator_chat(session, roadmap.coordinator_name()):
+        return ""
+    verb = "later" if row["state"] == "later" else "add"
+    chat = next((f" {flag} {shlex.quote(value)}" for flag, value in (("--chat", args.chat), ("--session", args.session))
+                 if value), "")
+    return SEES_HINT.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
+
+
 def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=False):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
     later row, and leaves a row that is queued, working or waiting as it is. A given sees and due replace the row's,
@@ -460,7 +473,7 @@ def change_rows(targets, args, words, by):
         ledgers = {session: everyone.setdefault(board.safe(session), []) for session in targets}
         at = board.now()
         home = targets[0]
-        printed = due_note = ""
+        printed = due_note = hint = ""
         only_clears = all(clears(value) for value in [*(args.after or []), *([args.waits_for] if args.waits_for else [])])
         if (args.after or args.waits_for) and only_clears and args.verb != "ask":
             one_row({home: ledgers[home]}, args.verb, words, lambda task: task is open_row(ledgers[home], words))
@@ -470,9 +483,10 @@ def change_rows(targets, args, words, by):
             still_open = rows_where({home: ledgers[home]}, board.is_open)
             if args.verb == "done" and not named and still_open:
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
-            _, _, due_note = work(ledgers[home], args.verb, words, at, args.sees, args.due,
-                                  others_stay=bool(args.waits_for) and not clears(args.waits_for),
-                                  waited=args.waited)
+            row, made, due_note = work(ledgers[home], args.verb, words, at, args.sees, args.due,
+                                       others_stay=bool(args.waits_for) and not clears(args.waits_for),
+                                       waited=args.waited)
+            hint = sees_hint(home, row, made, args) if args.verb != "done" else ""
         elif args.verb == "checked":
             named = open_row(ledgers[home], words)
             if named is None:
@@ -480,7 +494,8 @@ def change_rows(targets, args, words, by):
             words = named["text"]  # the row's own name, since the one typed can differ in case
             check(ledgers[home], words, args.why, at)
         elif args.verb == "ask":
-            _, _, due_note = ask(ledgers[home], args, words, at)
+            row, made, due_note = ask(ledgers[home], args, words, at)
+            hint = sees_hint(home, row, made, args)
         elif args.verb == "drop":
             home, task = one_row(ledgers, "drop", words, board.is_open)
             end(task, "dropped", at)
@@ -502,7 +517,7 @@ def change_rows(targets, args, words, by):
             set_waits(ledgers[home], everyone, home, args, words, at)
         aside = board.write_ledger(home, ledgers[home])
     broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""
-    return "\n".join([line for line in [printed, due_note, broken] if line]
+    return "\n".join([line for line in [printed, due_note, hint, broken] if line]
                      + lines_about_waits(before, home, args, words))
 
 
