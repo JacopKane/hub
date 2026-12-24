@@ -848,9 +848,11 @@ def linked_worktree(folder):
 
 
 def job_worktree(claude_dir, child):
-    """The linked worktree a background chat's job state names in worktreePath, the one `claude rm` removes (lab,
-    Claude Code 2.1.357). It may also name one the chat entered after its start. {} when it names none or one that
-    is gone, None when the state cannot be read."""
+    """The linked worktree a background chat's job state names in worktreePath, the one `claude rm` removes with the
+    branch named in worktreeBranch (lab, Claude Code 2.1.357). It may also name one the chat entered after its
+    start. {} when it names none. None when the state cannot be read, or when what it names is not still that
+    worktree on that branch: a folder that is gone, one that is no linked worktree, such as a main checkout, or one
+    now on another branch. rm would then take a branch hub has not checked."""
     import json
 
     short = child.get("short")
@@ -866,9 +868,11 @@ def job_worktree(claude_dir, child):
     path = state.get("worktreePath")
     if path is None:
         return {}
-    if not isinstance(path, str) or not os.path.isabs(path):
+    if not isinstance(path, str) or not os.path.isabs(path) or not os.path.lexists(path):
         return None
-    return linked_worktree(path) if os.path.lexists(path) else {}
+    found = linked_worktree(path)
+    named = found and found["worktree"] == os.path.realpath(path) and found["branch"] == state.get("worktreeBranch")
+    return found if named else None
 
 
 def why_not_removed(child, stopped, held, claude_dir):

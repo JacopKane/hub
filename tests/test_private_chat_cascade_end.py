@@ -599,6 +599,51 @@ def test_a_background_chat_in_a_worktree_hub_did_not_record_gets_the_work_check_
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_background_chat_whose_job_state_names_a_worktree_moved_to_another_branch_a_gone_one_or_the_main_checkout_gets_no_rm_and_the_branch_with_its_own_commit_stays(
+        home, launch):
+    with given("GARDEN, started with private-chat, and sam's worktrees barn and loom, each with a commit only its "
+               "branch has"):
+        garden, planted = start_garden(home, launch)
+        base = git_ok(home, "rev-parse", "HEAD").stdout.strip()
+        barn, loom = (own_worktree(home, name, folder) for name, folder in (("barn", "hay"), ("loom", "yarn")))
+        commit_in(home, barn, "barn.txt")
+        commit_in(home, loom, "loom.txt")
+    with and_("sam switched barn to a new branch barn-fix from the base, and took the loom folder away but kept its "
+              "branch"):
+        git_ok(home, "switch", "-q", "-c", "barn-fix", base, cwd=barn)
+        git_ok(home, "worktree", "remove", loom)
+    with and_("GARDEN's shell starts three background chats, whose job states name barn on branch barn, loom on "
+              "branch loom, and the repo's main checkout"):
+        main_branch = git_ok(home, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        children = [background_from_garden(home, garden, f"'{words}'")
+                    for words in ("sweep the barn", "wind the loom", "mop the porch")]
+        for child, (path, branch) in zip(children, ((barn, "barn"), (loom, "loom"),
+                                                    (os.path.realpath(home.work), main_branch))):
+            with open(job_state_path(home, child)) as handle:
+                job = json.load(handle)
+            write_file(job_state_path(home, child), json.dumps(dict(job, worktreePath=path, worktreeBranch=branch)))
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("each chat was stopped, but claude rm never ran for it"):
+        for child in children:
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+        assert_no_force_flag(home)
+    with and_("barn stays on barn-fix, and the branches barn and loom stay with the commit only each has"):
+        assert os.path.isdir(barn) and barn in worktree_blocks(home), worktree_blocks(home)
+        assert git_ok(home, "symbolic-ref", "--short", "HEAD", cwd=barn).stdout.strip() == "barn-fix"
+        for branch, name in (("barn", "barn.txt"), ("loom", "loom.txt")):
+            assert git_ok(home, "log", "-1", "--format=%s", branch).stdout.strip() == f"add {name}", branch
+    with and_("each chat is still ended: its job folder went, sam sees why hub kept the worktree it used, and none "
+              "stays on GARDEN's record"):
+        for child in children:
+            assert not os.path.lexists(os.path.dirname(job_state_path(home, child))), child["short"]
+            assert ENDED_KEPT.format(short=child["short"], reason="hub could not tell which worktree it used") \
+                in launcher_said(garden), launcher_said(garden)
+        assert listed_under(home, garden) == [], root_record(home, garden)
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_unlocked_with_the_line(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot"):
