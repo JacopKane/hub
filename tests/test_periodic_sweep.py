@@ -175,9 +175,8 @@ def test_an_open_question_comes_back_after_the_period_and_then_less_often(home, 
 
 
 def test_away_means_quiet_except_a_new_question_that_holds_up_work(home, chats):
-    with given("the water plan has not moved for 28 hours, the seed order waits, and the user typed good night"):
+    with given("the seed order waits, and the user typed good night"):
         garden = start_chats(home, chats)
-        stalled(home, garden, 28)
         typed(chats, "good night")
         ask(home, garden, "seed order")
         message(chats)
@@ -208,100 +207,8 @@ def test_away_means_quiet_except_a_new_question_that_holds_up_work(home, chats):
         assert rows_in(back, DIALOG) == ["frost cover", "seed order"] and away_status(home) == "not away"
     with when("LOBBY opens a dialog that asks about the frost cover and the seed order"):
         shown(chats, "Shall I order the frost cover, and is the seed order still wanted?")
-    with when("the first check after the return runs the sweep, which never ran"):
-        swept = woken(home, chats, 5 * HOUR + 15)
-    with then("LOBBY's lines name the stalled water plan, and no question the return dialog just asked"):
-        assert swept is not None and rows_in(swept, DIALOG) == [] and STALE in swept
-    with and_("no other check in the next four hours prints a prompt"):
-        assert checks(home, 5 * HOUR + 45, 9 * HOUR + 5, every=30) == [] and home.errors() == ""
-
-
-def test_a_stalled_task_is_named_once_per_period(home, chats):
-    with given("the water plan has not moved for 25 hours, and the user is at the desk"):
-        garden = start_chats(home, chats)
-        stays_here(home)
-        stalled(home, garden, 25)
-    with when("the check runs"):
-        lines = woken(home, chats, 0)
-    with then("it wakes LOBBY once, whose lines name the water plan as stalled"):
-        assert STALE in lines and 'GARDEN "water plan"' in lines and rows_in(lines, DIALOG) == []
-    with and_("the checks in the next four hours print nothing"):
-        assert checks(home, 5, 235, every=30) == []
-    with when("GARDEN finishes the water plan"):
-        clock_at(home, 4 * HOUR)
-        in_chat(home, garden, "board", "task", "done", "water plan")
-    with then("no check prints a prompt again"):
-        assert checks(home, 4 * HOUR + 5, 12 * HOUR, every=60) == [] and home.errors() == ""
-
-
-def came_back_now(home):
-    """Whether away_guard stored the current test time as the user's last return."""
-    with open(state_file(home, "last_return.json"), encoding="utf-8") as handle:
-        return json.load(handle).get("at") == float(home.env["HUB_NOW"])
-
-
-def returns(home, chats, minute, words):
-    """The user types at this minute after a break of over an hour. Returns whether it counted as a return."""
-    clock_at(home, minute)
-    typed(chats, words)
-    return came_back_now(home)
-
-
-def test_a_user_who_comes_back_often_still_gets_the_sweep_four_hours_after_the_last_one(home, chats):
-    with given("the water plan has not moved for 25 hours, and the user says good morning at 0:00"):
-        garden = start_chats(home, chats)
-        stalled(home, garden, 25)
-        typed(chats, "good morning")
-    with when("the check runs at 0:05"):
-        first = woken(home, chats, 5)
-    with then("it wakes LOBBY, whose lines name the water plan as stalled"):
-        assert first is not None and STALE in first and 'GARDEN "water plan"' in first
-    with when("the user takes breaks of over an hour and comes back at 1:15 and 3:25, as the check runs every 5 minutes"):
-        quiet = checks(home, 10, HOUR + 10)
-        back = [returns(home, chats, HOUR + 15, "how are the beds?")]
-        quiet += checks(home, HOUR + 20, 3 * HOUR + 20)
-        back += [returns(home, chats, 3 * HOUR + 25, "back again")]
-        quiet += checks(home, 3 * HOUR + 30, 4 * HOUR)
-    with then("each prompt counts as a return, and no check before four hours since the last sweep prints a prompt"):
-        assert back == [True, True] and quiet == []
-    with when("the check runs at 4:05, four hours after the last sweep and 40 minutes after the user came back"):
-        second = woken(home, chats, 4 * HOUR + 5)
-    with then("it wakes LOBBY again, though the user came back since, and its lines name the water plan"):
-        assert second is not None and STALE in second and 'GARDEN "water plan"' in second
-    with when("the user keeps taking breaks and comes back at 5:30 and 7:40"):
-        quiet = checks(home, 4 * HOUR + 10, 5 * HOUR + 25)
-        back = [returns(home, chats, 5 * HOUR + 30, "the beans are up")]
-        quiet += checks(home, 5 * HOUR + 35, 7 * HOUR + 35)
-        back += [returns(home, chats, 7 * HOUR + 40, "back from lunch")]
-        quiet += checks(home, 7 * HOUR + 45, 8 * HOUR)
-    with then("no check wakes LOBBY until the next four hours have passed"):
-        assert back == [True, True] and quiet == []
-    with and_("the check at 8:05 wakes LOBBY once more for the water plan"):
-        third = woken(home, chats, 8 * HOUR + 5)
-        assert third is not None and STALE in third and home.errors() == ""
-
-
-def test_an_overdue_sweep_waits_while_the_user_is_away_and_comes_when_they_are_back(home, chats):
-    with given("the water plan has not moved for 25 hours, and the check swept at 0:05 while the user was here"):
-        garden = start_chats(home, chats)
-        stalled(home, garden, 25)
-        typed(chats, "good morning")
-        assert woken(home, chats, 5) is not None
-    with when("the user types good night at 0:30, and the check runs every 15 minutes for ten hours"):
-        clock_at(home, 30)
-        typed(chats, "good night")
-        night = checks(home, 45, 10 * HOUR + 30, every=15)
-    with then("nothing wakes LOBBY while the user is away, though the sweep is six hours overdue"):
-        assert night == [] and away_status(home) != "not away"
-    with when("the user types good morning at 10:40"):
-        clock_at(home, 10 * HOUR + 40)
-        typed(chats, "good morning")
-        assert away_status(home) == "not away"
-    with then("the check at 10:45 wakes LOBBY at once, whose lines name the water plan as stalled"):
-        lines = woken(home, chats, 10 * HOUR + 45)
-        assert lines is not None and STALE in lines and 'GARDEN "water plan"' in lines
-    with and_("the checks in the next hour print nothing"):
-        assert checks(home, 10 * HOUR + 50, 11 * HOUR + 45) == [] and home.errors() == ""
+    with then("no check in the next four hours prints a prompt, since the return dialog just asked both questions"):
+        assert checks(home, 5 * HOUR + 15, 9 * HOUR + 5, every=30) == [] and home.errors() == ""
 
 
 def test_off_means_off(home, chats):
@@ -314,15 +221,17 @@ def test_off_means_off(home, chats):
         clock_at(home, 0)
     with when("the user switches the periodic check off"):
         home.step("off", "coordinator.task_sweep.periodic")
+        found = check(home)
     with then("the check still runs for upkeep, but it prints no prompt and leaves no sweep due"):
-        assert check(home) == {"coordinator": True, "prompt": None, "sends": []}
+        assert found["coordinator"] is True and found["prompt"] is None
         assert "due" not in periodic_state(home)
+    with and_("the water plan still goes to GARDEN as stalled work, since that has its own switch"):
+        assert [send["session"] for send in found["sends"]] == [garden.session]
+        assert '"water plan"' in found["sends"][0]["text"]
     with when("the user switches upkeep off too"):
         home.step("off", "coordinator.upkeep")
     with then("the check says this is no coordinator to check, and prints no prompt"):
-        assert check(home) == {"coordinator": False, "prompt": None}
-    with and_("the task sweep on a typed prompt works as before"):
-        assert STALE in typed(chats, "good morning") and home.errors() == ""
+        assert check(home) == {"coordinator": False, "prompt": None} and home.errors() == ""
 
 
 def test_a_sweep_that_fails_wakes_the_coordinator_once(home, chats):
@@ -406,17 +315,16 @@ def test_a_listed_question_that_starts_to_hold_up_work_wakes_the_coordinator(hom
 
 
 def test_with_away_guard_off_only_a_new_question_that_holds_up_work_wakes_the_coordinator(home, chats):
-    with given("away_guard is off, the water plan has not moved for 28 hours, and the seed order has waited five hours"):
+    with given("away_guard is off, and the seed order has waited five hours"):
         garden = start_chats(home, chats)
         home.step("off", "away_guard")
-        stalled(home, garden, 28)
         clock_at(home, -5 * HOUR)
         ask(home, garden, "seed order")
         clock_at(home, 0)
         typed(chats, "good morning")
     with when("the check runs every 30 minutes for nine hours"):
         quiet = checks(home, 5, 9 * HOUR, every=30)
-    with then("it never wakes LOBBY for the old question or the stalled task"):
+    with then("it never wakes LOBBY for the old question"):
         assert quiet == []
     with when("GARDEN asks about the frost cover, and its garden sensor job waits for that answer"):
         clock_at(home, 9 * HOUR + 1)

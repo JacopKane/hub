@@ -8,8 +8,9 @@ chats write their rows with `board task`. None of it is a terminal command.
     board show <chat> [--json] [--plain]
     board roadmap   (always every step; --all is still accepted and changes nothing)
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
-        [--after "<chat>: <row>" or none] ... [--waits-for <text> or none]   (add, later and ask)
+        [--after "<chat>: <row>" or none] ... (add, later and ask) [--waits-for <text> or none] (add, later, ask and now)
         [--sees <what the user gets> or none]   (now, add, later and ask)
+    board task checked <row> --why <reason> [--session <id> | --chat <name>]
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
     board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
@@ -32,6 +33,10 @@ rows under "chat ended", and --chat finds it by the name its rows kept.
 
 A row can wait. --after names a row before it and repeats, and --waits-for names one thing outside the board. "none"
 clears that kind and leaves the other. An approval needs exactly one yes option. `board roadmap` draws the waits.
+now with --waits-for puts the row in the queue with its wait, so the chat's other working rows stay as they are.
+
+checked says the chat looked at an open row that has not moved, and why. The board shows it as checked, not moved.
+It never counts as a move, and the row keeps the time it last moved. Any move clears it.
 
 --sees is a short noun phrase for what the user gets once the row is done, such as "the new seed order".
 The row keeps it until a new one replaces it or "none" clears it. done, drop and the other verbs ignore it.
@@ -65,7 +70,7 @@ from hub import board, files, needs_you, resolve, sessions  # noqa: E402
 
 PART = "chat_board"
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
-VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "list")
+VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "checked", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
 ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until")  # what a reopened row no longer carries
@@ -102,7 +107,12 @@ UNKNOWN_CHAT = "an unknown chat"  # who recorded an answer from a step that runs
 BAD_TIME = '--asked-at takes a local time such as "2026-01-02 10:15", so nothing changed.'
 BAD_UNTIL = '--until takes a later local date or time such as "2026-01-02" or "2026-01-02 10:15", so nothing changed.'
 AFTER_VERBS = ("add", "later", "ask")
-NO_AFTER = "--after and --waits-for take a value, and work with add, later and ask, so nothing changed."
+OUTSIDE_VERBS = AFTER_VERBS + ("now",)  # the verbs --waits-for works with
+NO_AFTER = ("--after and --waits-for take a value. --after works with add, later and ask, and --waits-for with those "
+            "and now, so nothing changed.")
+NEEDS_WHY = ("board task checked needs the row and --why with the reason, such as "
+             "board task checked \"fix login\" --why \"CI still runs\".")
+WHY_ONLY_CHECKED = "--why works only with checked, so nothing changed."
 NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
 NO_WAITS_LEFT = '"{name}" waits for nothing now.'
@@ -289,8 +299,14 @@ def open_row(tasks, words):
          and needs_you.same_name(task["text"], words)), None)
 
 
+def moved(task, **fields):
+    """Change a row of the chat's own copy of its ledger. A move ends the row's last check."""
+    task.pop("checked", None)
+    task.update(**fields)
+
+
 def end(task, state, at, **marks):
-    task.update(state=state, time=at, was=task["state"], **marks)
+    moved(task, state=state, time=at, was=task["state"], **marks)
 
 
 def put_sees(task, sees):
@@ -304,24 +320,32 @@ def put_sees(task, sees):
         task.pop("sees", None)
 
 
-def work(tasks, verb, words, at, sees=None):
+def work(tasks, verb, words, at, sees=None, others_stay=False):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
     later row, and leaves a row that is queued, working or waiting as it is. A given sees replaces the row's, except
-    on done, which ignores it."""
+    on done, which ignores it. now queues the chat's other working rows, unless others_stay, since a row that gets a
+    wait goes to the queue itself."""
     found = open_row(tasks, words)
-    if verb == "now":
+    if verb == "now" and not others_stay:
         for task in tasks:
             if task["state"] == "working" and task is not found:
-                task.update(state="queued", time=at)
+                moved(task, state="queued", time=at)
     if found is None:
         found = {"text": words, "state": STATE_OF[verb], "time": at, "from": "hub"}
         tasks.append(found)
     elif verb == "done":
         end(found, "done", at)
     elif verb != "add" or found["state"] == "later":
-        found.update(state=STATE_OF[verb], time=at)
+        moved(found, state=STATE_OF[verb], time=at)
     if verb != "done":
         put_sees(found, sees)
+
+
+def check(tasks, words, why, at):
+    """Mark the chat's open row of that name as checked, with the time and the reason. Its own time stays, so the
+    row still counts as not moved."""
+    found = open_row(tasks, words)
+    found["checked"] = {"at": at, "why": board.clean(why)}
 
 
 def asked_time(value, at):
@@ -388,10 +412,10 @@ def reopen(tasks, task, args, at):
     if state == "working":
         for other in tasks:
             if other["state"] == "working":
-                other.update(state="queued", time=at)
+                moved(other, state="queued", time=at)
     for key in ENDED_KEYS:
         task.pop(key, None)
-    task.update(state=state, time=at)
+    moved(task, state=state, time=at)
 
 
 def change_rows(targets, args, words, by):
@@ -413,7 +437,14 @@ def change_rows(targets, args, words, by):
             still_open = rows_where({home: ledgers[home]}, board.is_open)
             if args.verb == "done" and not named and still_open:
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
-            work(ledgers[home], args.verb, words, at, args.sees)
+            work(ledgers[home], args.verb, words, at, args.sees,
+                 others_stay=bool(args.waits_for) and not clears(args.waits_for))
+        elif args.verb == "checked":
+            named = open_row(ledgers[home], words)
+            if named is None:
+                raise not_found("checked", words, rows_where({home: ledgers[home]}, board.is_open))
+            words = named["text"]  # the row's own name, since the one typed can differ in case
+            check(ledgers[home], words, args.why, at)
         elif args.verb == "ask":
             ask(ledgers[home], args, words, at)
         elif args.verb == "drop":
@@ -484,8 +515,15 @@ def task_command(args):
               file=sys.stderr)
         return 2
     waits = [*(args.after or []), *([args.waits_for] if args.waits_for is not None else [])]
-    if waits and (args.verb not in AFTER_VERBS or not all(needs_you.plain(value) for value in waits)):
+    if waits and ((args.after and args.verb not in AFTER_VERBS) or args.verb not in OUTSIDE_VERBS
+                  or not all(needs_you.plain(value) for value in waits)):
         print(NO_AFTER, file=sys.stderr)
+        return 2
+    if args.why is not None and args.verb != "checked":
+        print(WHY_ONLY_CHECKED, file=sys.stderr)
+        return 2
+    if args.verb == "checked" and not board.clean(args.why):
+        print(NEEDS_WHY, file=sys.stderr)
         return 2
     try:
         targets = targets_of(args, own)
@@ -591,6 +629,7 @@ def task_parser():
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
     parser.add_argument("--until")
+    parser.add_argument("--why")
     parser.add_argument("--as", dest="as_state", choices=REOPEN_AS)
     return parser
 

@@ -194,7 +194,8 @@ def link_for(value, ledgers, names, ended, goal, at):
 
 def with_after(task, links, clear_links, outside, clear_outside, at):
     """The row with waits set or cleared, and the time of each clear. New links join the ones it has, and a new
-    outside wait takes the place of the old one. A running row goes back to the queue when it gets a wait."""
+    outside wait takes the place of the old one. A running row goes back to the queue when it gets a wait, and that
+    move ends its last check."""
     task = board.without_marks(task)
     before = task.get("after") or {"steps": []}
     links_set = bool(links) or clear_links
@@ -208,7 +209,8 @@ def with_after(task, links, clear_links, outside, clear_outside, at):
              "set": before.get("set", at), **({"outside": new_outside} if new_outside else {}),
              **({"broken": True} if before.get("broken") and not links_set else {})}
     queued = {"state": "queued", "time": at} if task["state"] == "working" and (links or outside) else {}
-    return {**task, **queued, "after": after}
+    kept_fields = {key: value for key, value in task.items() if not (queued and key == "checked")}
+    return {**kept_fields, **queued, "after": after}
 
 
 # the view: every open step as a plain sentence

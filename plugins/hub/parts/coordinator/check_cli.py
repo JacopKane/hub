@@ -5,12 +5,11 @@ hub's mod runs it every five minutes in the coordinator chat, idle or busy, and 
 that is not the coordinator, or with upkeep off, coordinator is false and the mod stops asking. The sweep below runs
 only while task_sweep.periodic is on too.
 
-It wakes the chat only for something new. While the user is here, that is a stalled task or a question that has
-waited every_hours, at most once per every_hours. That clock runs from the last sweep only, so a return does not
-push it back, and a sweep that fell due while the user was away comes at the first check after the return. A
-question the return already asked waits every_hours from that return. At any time, it is also a new question that
-holds up work, which no line has shown yet, once it is three minutes old. The wait lets the asking chat's own message
-come first.
+It wakes the chat only for something new. While the user is here, that is a question that has waited every_hours, at
+most once per every_hours. That clock runs from the last sweep or the user's last return, whichever is later, since a
+return already brings every waiting row. At any time, it is also a new question that holds up work, which no line has
+shown yet, once it is three minutes old. The wait lets the asking chat's own message come first. Stalled rows go to
+their own chats as due work (due_stalled.py), so no wake here is for them.
 
 A row that woke the chat comes back after every_hours, then after twice and four times as long. When the user comes
 back, that starts over. A wake while the user is here leaves a mark, and the next coordinator prompt takes it
@@ -103,15 +102,16 @@ def lost_mark(state, mark):
     return state["lost"] if isinstance(state.get("lost"), dict) else None
 
 
-def decide(state, now, here, came_back, questions, stale, period, busy=False):
+def decide(state, now, here, came_back, questions, period, busy=False):
     """The new state, and whether to wake the coordinator.
 
     questions holds one dict per waiting row, with key (for the wake record), row (the row's key in the handler),
-    holds (it holds up work), told (handler.row_told) and since (when it began to wait). stale holds the keys of the
-    stalled tasks. here says whether the user is at the desk, came_back is when they last came back, period is
-    every_hours in seconds, and busy says the coordinator chat is not idle, so no wake comes. A sweep left due while
-    busy is not woken yet, so the first idle check under the cap, while the user is here, wakes the chat for it."""
-    current = {question["key"] for question in questions} | set(stale)
+    holds (it holds up work), told (handler.row_told) and since (when it began to wait). Stalled rows are due work of
+    their own (due_stalled.py), so no wake here is for them. here says whether the user is at the desk, came_back is
+    when they last came back, period is every_hours in seconds, and busy says the coordinator chat is not idle, so no
+    wake comes. A sweep left due while busy is not woken yet, so the first idle check under the cap, while the user is
+    here, wakes the chat for it."""
+    current = {question["key"] for question in questions}
     woken = kept_woken(state, now, came_back, current)
     wakes = [at for at in state.get("wakes", []) if is_time(at) and now - at < KEEP_SECONDS] \
         if isinstance(state.get("wakes"), list) else []
@@ -130,19 +130,17 @@ def decide(state, now, here, came_back, questions, stale, period, busy=False):
     def eligible(key):
         return key not in woken or now - woken[key]["at"] >= backoff_seconds(woken[key], period)
 
-    sweep_time = here and now - last_sweep >= period
     ask_time = here and now - max(last_sweep, came_back) >= period
     urgent = [question for question in questions if question["holds"] and not question["told"]
               and now - question["since"] >= URGENT_SECONDS and question["key"] not in woken]
     asked = [question for question in questions
              if ask_time and now - question["since"] >= period and eligible(question["key"])]
-    stalled = [key for key in stale if sweep_time and eligible(key)]
-    keys = list(dict.fromkeys([question["key"] for question in ([] if busy else urgent) + asked] + stalled))
+    keys = list(dict.fromkeys(question["key"] for question in ([] if busy else urgent) + asked))
     if not keys:
         return kept, False
     woken_now = {key: {"at": now, "count": woken.get(key, {"count": 0})["count"] + 1} for key in keys}
-    sweep = {"due": {"at": now, "rows": [question["row"] for question in asked], "stale": bool(stalled),
-                     "woken": not busy}, "last_sweep": now} if here and (asked or stalled) else {}
+    sweep = {"due": {"at": now, "rows": [question["row"] for question in asked], "woken": not busy},
+             "last_sweep": now} if here and asked else {}
     if busy:
         return dict(kept, woken=dict(woken, **woken_now), **sweep), False
     return dict(kept, woken=dict(woken, **woken_now), wakes=wakes + [now], **sweep), True
@@ -172,7 +170,7 @@ def period_seconds(flags):
 
 def presence(flags):
     """Whether the user is here, and when they last came back (0 if never), as away_guard sees it. With away_guard off
-    the user never counts as here, so the sweeps for old questions and stalled tasks do not run."""
+    the user never counts as here, so the sweep for old questions does not run."""
     if not mail.runs(flags, "away_guard"):
         return False, 0
     away = loaded("hub_coordinator_check_away", os.path.join(files.PARTS_DIR, "away_guard", "away.py"))
@@ -196,11 +194,6 @@ def questions_now(at):
     return [question(row) for row in rows]
 
 
-def stale_now(at, flags):
-    return [json.dumps(["stale", session, task])
-            for _, session, task, _ in handler.due_tasks(at, handler.sweep_hours(flags))]
-
-
 def log_error(step, error):
     files.append_text(files.state_path("errors.log"), f"{resolve.now()} due work {step}: {error!r}\n")
 
@@ -214,11 +207,12 @@ def chat_of(session):
 
 
 def late_text(item, chat):
-    """The alarm's line, with the kind's plain name and what its result lacks, each from the kind's own text."""
+    """The alarm's line, with the kind's plain name and what its result lacks, each from the kind's own text. A kind
+    with late_to gives the result itself, naming each row with no result and the count of each result."""
     kind = due_work.kind_named(item["kind"])
+    result = item.get("result") or due_work.text_at(kind.result, name=item["name"])
     return handler.part_text("due_alarm.md", kind=due_work.text_at(kind.title), chat=chat["name"],
-                             since=clock.hour_minute(item["late_at"]), result=due_work.text_at(kind.result,
-                                                                                               name=item["name"]))
+                             since=clock.hour_minute(item["late_at"]), result=result)
 
 
 def raise_late(late, coordinator):
@@ -247,12 +241,12 @@ def check(session, busy=False):
     at = board.now()
     sweeps = mail.runs(flags, handler.PERIODIC)
     here, came_back = presence(flags)
-    questions, stale = (questions_now(at), stale_now(at, flags)) if sweeps else ([], [])
+    questions = questions_now(at) if sweeps else []
     path = files.state_path(handler.PERIODIC_STATE)
     looked = due_work.look(flags, read_dict(path), at)
     with files.locked(handler.PERIODIC_LOCK):
         saved = read_dict(path)
-        state, woke = decide(saved, at, here, came_back, questions, stale, period_seconds(flags), busy) \
+        state, woke = decide(saved, at, here, came_back, questions, period_seconds(flags), busy) \
             if sweeps else (saved, False)
         decided = due_work.decide(looked, state, at, busy, session, woke=woke,
                                   most_wakes=handler.PERIODIC_WAKES_A_DAY)
