@@ -28,6 +28,8 @@ KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work th
 STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because the background chat in it could not be "
              "stopped and may still use it. The files in that folder are your own code and stay.")
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
+STOP_IN_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, because the background chat {short} in it "
+                "could not be stopped and may still use it. The files in that folder are your own code and stay.")
 ENDED_KEPT = ("hub ended the background chat {short} and deleted its files, and kept the worktree it used, because "
               "{reason}. The files in that worktree are your own code and stay.")
 MOVED_KEPT = ("hub kept the worktree {path} as it is, because it is no longer on its branch {branch} in that place, "
@@ -1304,6 +1306,30 @@ def test_a_background_chat_whose_stop_fails_keeps_its_worktree_locked_with_its_b
     with and_("sam sees the line that names hedge, its branch and the failed stop, and not the uncommitted-work line"):
         assert STOP_KEPT.format(path=path, branch="worktree-hedge") in launcher_said(garden), launcher_said(garden)
         assert KEPT.format(path=path, branch="worktree-hedge") not in launcher_said(garden)
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_background_chat_that_cannot_be_stopped_below_the_top_of_the_launchers_worktree_keeps_that_worktree_locked_with_a_line(
+        home, launch):
+    with given("GARDEN, started with private-chat --worktree plot, with a folder rows in plot"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        plot = worktree_path(home, "plot")
+        os.makedirs(os.path.join(plot, "rows"))
+    with and_("a background chat started in plot/rows, which Claude Code then no longer knows, so its stop fails"):
+        forgotten = background_in(home, garden, os.path.join(plot, "rows"), "'hoe the rows'")
+        forget_background_chat(home, forgotten["short"])
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub tried the stop and never removed the chat"):
+        assert calls_for(home, forgotten["short"]) == [["stop", forgotten["short"]]], stop_and_remove_calls(home)
+    with and_("plot, which that chat may still use, stays with its branch and its lock"):
+        assert os.path.isdir(plot) and has_branch(home, "worktree-plot"), plot
+        assert any(line.startswith("locked") for line in worktree_blocks(home)[plot]), worktree_blocks(home)
+    with and_("sam sees a line that names plot and the chat, and not the uncommitted-work line"):
+        assert STOP_IN_KEPT.format(path=plot, branch="worktree-plot", short=forgotten["short"]) in \
+            launcher_said(garden), launcher_said(garden)
+        assert KEPT.format(path=plot, branch="worktree-plot") not in launcher_said(garden)
     with and_("GARDEN was still deleted"):
         assert_root_deleted(home, garden, planted)
 
