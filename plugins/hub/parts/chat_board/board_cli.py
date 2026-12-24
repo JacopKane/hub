@@ -701,7 +701,7 @@ def main(argv):
     if args.view == "roadmap":
         try:
             from hub import roadmap
-            drawn = roadmap.drawing(board.task_ledgers(), board.now())
+            drawn = roadmap.drawing(board.task_ledgers(), board.now(), every=args.all)
         except Exception as error:  # noqa: BLE001  the caller gets one line and exit code 1
             print(DRAW_FAILED.format(error=type(error).__name__), file=sys.stderr)
             return 1
