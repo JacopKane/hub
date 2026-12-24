@@ -266,7 +266,7 @@ class Scene(World):
         return os.path.join(self.home.state, "restart", "answers", SESSIONS[key] + ".json")
 
     def reload_runs(self):
-        listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
         roots = (self.home.root, os.path.realpath(self.home.root))
         return [line for line in listed.splitlines()
                 if "restart.py reload" in line and any(root in line for root in roots)]
