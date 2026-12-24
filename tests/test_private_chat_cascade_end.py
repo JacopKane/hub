@@ -22,9 +22,9 @@ import uuid
 
 import pytest
 from steps import and_, given, then, when
-from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
-                               look_alikes, pass_files, per_id_paths, plant, project_name, record_path, record_state,
-                               with_fake_claude)
+from test_private_chat import (SHED, SKIP_HISTORY, VARIABLE, assert_only_removed, background_log,  # noqa: F401
+                               chats, claude_folder, launch, look_alikes, pass_files, per_id_paths, plant,
+                               plant_the_day, project_name, record_path, record_state, snapshot, with_fake_claude)
 
 KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed, "
         "or a file such as a .env that git ignores. The private chat's text was not saved. The files in that folder "
@@ -1848,3 +1848,192 @@ def test_the_end_deletes_each_stopped_background_chats_own_files_keeps_look_alik
             kept_files_lines(home)
     with and_("GARDEN was deleted after them"):
         assert_root_deleted(home, garden, planted)
+
+
+# the sweep at the next chat start
+
+PORCH = "00000000-0000-4000-8000-00000000e005"
+
+
+def gone_pid():
+    """The pid of a process that ran and was reaped, so no process has it now."""
+    process = subprocess.Popen(["true"])
+    process.wait()
+    return process.pid
+
+
+def crashed_record(home, session, claude_dir=None, **extra):
+    """A running record whose chat process is gone, as a crash leaves it, with one file planted under its id in
+    its Claude folder. Returns that file."""
+    claude_dir = claude_dir or os.path.realpath(claude_folder(home))
+    home.write_json(record_path(home, session), {"id": session, "state": "running", "claude_dir": claude_dir,
+                                                 "pid": gone_pid(), "start": "us:1", **extra})
+    path = os.path.join(claude_dir, "session-env", session)
+    plant(path)
+    return path
+
+
+def kill_launcher_then_claude(garden):
+    """SIGKILL to GARDEN's launcher and then to its claude, so nothing sends an end or runs the launcher's end."""
+    os.kill(garden.process.pid, signal.SIGKILL)
+    garden.process.wait(timeout=30)
+    os.kill(garden.pid, signal.SIGKILL)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and process_runs(garden.pid):
+        time.sleep(0.2)
+    assert not process_runs(garden.pid)
+
+
+def test_the_next_chat_start_deletes_a_crashed_garden_and_its_recorded_large_output_skips_its_own_record_one_under_another_claude_folder_and_one_with_a_background_chat_or_worktree_drops_a_starting_record_with_its_files_kept_and_a_failed_listing_deletes_nothing(
+        home, chats, launch):
+    with given("GARDEN, started with private-chat, with one large output it recorded, and its day beside SHED's "
+               "files and look-alike names"):
+        garden, planted = start_garden(home, launch)
+        output = garden.tool("Bash", {"command": "cat seed-rows.csv"}, large=True)["path"]
+        assert output in root_record(home, garden).get("recorded", []), root_record(home, garden)
+        plant_the_day(home, garden.session)
+    with and_("a starting record whose launcher is gone, and crashed records with a background chat, with a "
+              "worktree and under another Claude folder, each with a file under its id"):
+        starting = str(uuid.uuid4())
+        home.write_json(record_path(home, starting), {"id": starting, "state": "starting",
+                                                      "claude_dir": os.path.realpath(claude_folder(home)),
+                                                      "launcher_pid": gone_pid(), "launcher_start": "us:1"})
+        starting_file = os.path.join(claude_folder(home), "session-env", starting)
+        plant(starting_file)
+        with_child, with_worktree, elsewhere = (str(uuid.uuid4()) for _ in range(3))
+        child_file = crashed_record(home, with_child, children=[{"id": str(uuid.uuid4()), "short": "frost1",
+                                                                 "cwd": home.work}])
+        worktree_file = crashed_record(home, with_worktree, worktree=worktree_path(home, "seed-order"))
+        elsewhere_file = crashed_record(home, elsewhere, os.path.realpath(os.path.join(home.root, "other-claude")))
+        before = snapshot(home)
+    with when("GARDEN's launcher and then its claude are killed with SIGKILL, so nothing sends an end"):
+        kill_launcher_then_claude(garden)
+    with and_("LOBBY starts while Claude Code's chat listing fails"):
+        chats.set_listing([], exit_code=1)
+        chats.start("LOBBY", title="LOBBY")
+    with then("nothing is deleted, GARDEN's record still says running, and the doctor names GARDEN and why"):
+        assert_only_removed(before, snapshot(home), [])
+        assert record_state(home, garden.session) == "running"
+        assert any(line.strip().partition(" ")[2].startswith(
+            f"hub kept the files of private chat {garden.session}, because the chat listing failed")
+            for line in kept_files_lines(home)), kept_files_lines(home)
+    with and_("the starting record is dropped, since its chat never became private, and its file stays"):
+        assert not os.path.exists(record_path(home, starting))
+        assert os.path.exists(starting_file)
+    with when("the listing works again and SHED starts"):
+        chats.set_listing([])
+        chats.start(SHED, title="SHED")
+    with then("GARDEN's per-id paths and its recorded output are gone with the output's folders, which it left "
+              "empty, and nothing else changed, SHED's files and the look-alike names included"):
+        output_folder = os.path.dirname(os.path.dirname(output))
+        assert_only_removed(before, snapshot(home), per_id_paths(home, garden.session) + [output_folder])
+        assert not os.path.exists(planted)
+    with and_("GARDEN's record is marked deleted"):
+        assert record_state(home, garden.session) == "deleted"
+    with and_("the crashed records with a background chat or a worktree keep their files and still say running, "
+              "since only their launcher's end may stop that chat or end that worktree"):
+        assert [os.path.exists(path) for path in (child_file, worktree_file)] == [True, True]
+        assert [record_state(home, session) for session in (with_child, with_worktree)] == ["running", "running"]
+    with and_("the record under another Claude folder keeps its file and still says running"):
+        assert os.path.exists(elsewhere_file) and record_state(home, elsewhere) == "running"
+    with when("PORCH, whose own record is crashed too, starts"):
+        porch_file = crashed_record(home, PORCH)
+        chats.start(PORCH, title="PORCH")
+    with then("GARDEN's deleted record is dropped"):
+        assert not os.path.exists(record_path(home, garden.session))
+    with and_("PORCH's own record and file stay, since a chat's start never deletes the chat itself"):
+        assert os.path.exists(porch_file) and record_state(home, PORCH) == "running"
+
+
+# The sweep of a chat start, with a background chat arming on the crashed record after the sweep planned to delete it
+# and before the delete takes the locks.
+ARMED_AFTER_PLAN = "\n".join([
+    "import sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "from hub import files, private_chats",
+    "session, child, cwd = sys.argv[2:5]",
+    "read_all = private_chats.read_all",
+    "def planned_then_armed():",
+    "    records = read_all()",
+    "    record = private_chats.read(session)",
+    "    files.write_json(private_chats.record_path(session),",
+    "                     dict(record, children=[{'id': child, 'short': 'frost1', 'cwd': cwd}]))",
+    "    return records",
+    "private_chats.read_all = planned_then_armed",
+    "private_chats.sweep(sys.argv[5])"])
+
+
+def test_a_crashed_record_that_gains_a_background_chat_after_the_sweep_planned_its_delete_keeps_its_files(home, chats):
+    with given("hub, a working chat listing and SHED's crashed record with no background chat"):
+        with_fake_claude(home)
+        chats.set_listing([])
+        shed_file = crashed_record(home, SHED)
+        child = str(uuid.uuid4())
+    with when("PORCH's start sweeps, and a background chat arms on SHED's record between the plan and the delete"):
+        subprocess.run([sys.executable, "-I", "-c", ARMED_AFTER_PLAN, os.path.join(home.plugin, "lib"), SHED, child,
+                        home.work, PORCH], env=home.env, capture_output=True, timeout=60, check=True)
+    with then("SHED's file stays, and its record still says running and lists the background chat"):
+        assert os.path.exists(shed_file)
+        assert record_state(home, SHED) == "running"
+        with open(record_path(home, SHED)) as handle:
+            assert [entry.get("id") for entry in json.load(handle).get("children", [])] == [child]
+
+
+def test_after_clear_a_crash_of_the_new_chat_and_the_launcher_keeps_the_new_chats_files_at_the_next_chat_start_and_the_doctor_names_gardens_record(
+        home, chats, launch):
+    with given("GARDEN, started with private-chat, and sam runs /clear in it"):
+        garden, _ = start_garden(home, launch)
+        new = garden.send(clear=True)["id"]
+    with and_("GARDEN's record says deleted and lists the new chat, whose files are there"):
+        assert record_state(home, garden.session) == "deleted"
+        assert [child.get("id") for child in root_record(home, garden).get("children", [])] == [new]
+        before = snapshot(home)
+        assert [path for path in before if new in os.path.basename(path)]
+    with when("the launcher and then the claude of the new chat are killed with SIGKILL, so nothing sends an end"):
+        kill_launcher_then_claude(garden)
+    with and_("SHED starts"):
+        chats.start(SHED, title="SHED")
+    with then("nothing is deleted, and GARDEN's record still says deleted and lists the new chat"):
+        assert_only_removed(before, snapshot(home), [])
+        assert record_state(home, garden.session) == "deleted"
+        assert [child.get("id") for child in root_record(home, garden).get("children", [])] == [new]
+    with when("sam runs hub doctor"):
+        doctor = home.step("doctor", check=False).stdout
+    with then("the doctor names GARDEN's record and says the files of the chats it lists may be left"):
+        line = (f"private chat {garden.session} is deleted, but its launcher is gone and "
+                f"{record_path(home, garden.session)} still lists the chat /clear made or background chats, so hub "
+                "did not delete their files. Some of them may still be left.")
+        assert line in doctor, doctor
+
+
+def test_a_garden_whose_claude_dies_while_its_launcher_is_stopped_and_a_chat_whose_process_stays_a_zombie_are_deleted_at_the_next_chat_start_and_the_launcher_then_exits(
+        home, chats, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    with and_("SHED's crashed record, which names a process that has exited and that nothing reaps, with its start"):
+        zombie = subprocess.Popen(["true"])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not process_stat(zombie.pid).startswith("Z"):
+            time.sleep(0.1)
+        assert process_stat(zombie.pid).startswith("Z"), process_stat(zombie.pid)
+        shed_file = crashed_record(home, SHED, pid=zombie.pid, start=process_start(home, zombie.pid))
+    with when("GARDEN's launcher is stopped with SIGSTOP and its claude killed with SIGKILL, so the launcher cannot "
+              "reap it"):
+        os.kill(garden.process.pid, signal.SIGSTOP)
+        os.kill(garden.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and process_stat(garden.pid)[:1] not in ("", "Z"):
+            time.sleep(0.1)
+        assert process_stat(garden.pid)[:1] in ("", "Z"), process_stat(garden.pid)  # macOS hides it, Linux shows Z
+    with and_("PORCH starts"):
+        chats.start(PORCH, title="PORCH")
+    with then("GARDEN is deleted, since its claude has exited and cannot write"):
+        assert_root_deleted(home, garden, planted)
+    with and_("SHED is deleted too, since a zombie has exited and cannot write"):
+        assert not os.path.exists(shed_file) and record_state(home, SHED) == "deleted"
+        zombie.wait()
+    with when("the launcher goes on with SIGCONT"):
+        os.kill(garden.process.pid, signal.SIGCONT)
+    with then("it exits with its claude's SIGKILL, and GARDEN's record stays deleted"):
+        assert garden.finish() == 128 + signal.SIGKILL
+        assert record_state(home, garden.session) == "deleted"

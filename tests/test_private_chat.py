@@ -42,11 +42,12 @@ PLUM_PAGE = "https://claude.ai/artifact/00000000"
 PLUM_SLUG = "00000000-0000-4000-8000-0000000a1e01"
 SHED_PAGE = "https://claude.ai/artifact/000000000"
 GUARDS = {"state_files", "setup_guard", "computer_control", "key_store", "knowledge_only"}
-# The one-line texts of a private chat and the values each one fills in. The clear check, the launcher and
-# uninstall print the last four once their steps land, so the texts can be reviewed first.
+# The one-line texts of a private chat and the values each one fills in. The clear check, the launcher, uninstall
+# and the doctor print the last five once their steps land, so the texts can be reviewed first.
 ONE_LINE_TEXTS = {"private_chat_refusal.md": set(), "private_chat_cleared.md": set(),
                   "private_chat_kept.md": set(), "private_chat_npm.md": set(),
-                  "private_chat_uninstall.md": {"id", "claude_dir", "temp_dir"}}
+                  "private_chat_uninstall.md": {"id", "claude_dir", "temp_dir"},
+                  "private_chat_cleared_left.md": {"id", "record"}}
 # Every command a private chat runs as a read: the cli's own reads and the views of board and tasks.
 READS = [["show"], ["screen", "--json"], ["screen", "--json", "--band"], ["doctor"], ["offers"], ["alarms"],
          ["board"], ["board", "chats"], ["board", "tasks"], ["board", "show", "SHED"], ["board", "roadmap"],
