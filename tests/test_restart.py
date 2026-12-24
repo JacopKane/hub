@@ -852,10 +852,12 @@ def test_an_answer_from_an_earlier_round_counts_for_nothing(world):
         with open(os.path.join(REPO, "plugins", "hub", "parts", "restart", "skill", "SKILL.md")) as handle:
             skill = handle.read()
         answers = skill.split("## When you are asked whether you may be restarted or shut down", 1)[1]
+        until = ("If you know when it will be safe, run `python3 <part>/restart.py hold --until <time> <why>`, such as "
+                 "`--until 18:00`, so the hold counts only until then.")
         assert ("If stopping now would lose something that you could not continue after the restart, run "
-                "`python3 <part>/restart.py hold <why>` instead. Anything else is no reason to hold. Files and other "
-                "apps stay as they are when you stop.") in ask
-        assert "started again after the restart" in ask
+                "`python3 <part>/restart.py hold <why>` instead. " + until + " Anything else is no reason to hold. "
+                "Files and other apps stay as they are when you stop.") in ask
+        assert "started again after the restart" in ask and until in answers
         assert "ready` when you or a later chat could continue everything after a stop." in answers
         assert ("hold <why>` only when a stop would lose something that you could not continue after the restart, or, "
                 "for a shutdown, that a later chat could not continue from your notes.") in answers

@@ -47,6 +47,14 @@ COORDINATOR = {
     "release_notice_coordinator_many.md": ("Claude Code 2.1.346 is installed, but 3 running chats still use an older "
                                            "version." + COORDINATOR_STEPS.format("them")),
 }
+# While the check moves the topic chats by itself, the coordinator restarts only itself, and only when it is older.
+SELF = {
+    "release_notice_coordinator_self.md": ("Claude Code 2.1.346 is installed, and this chat still uses an older "
+                                           "version. The other chats move by themselves. At your next safe point, "
+                                           "restart this chat alone with the restart skill, and start its run with "
+                                           "`--not-ordered`, without asking the user first. Then tell the user in one "
+                                           "line that this chat moved to 2.1.346. " + REFUSED),
+}
 DOCTOR = {
     "release_doctor.md": ("Claude Code 2.1.346 is on disk, from the cask install claude-code@latest. The release "
                           "watch last saw 2.1.345."),
@@ -65,6 +73,7 @@ FIELDS = {
     "release_doctor_off.md": ["why"], "release_note_body_coordinator_one.md": ["version"],
     "release_note_body_coordinator_many.md": ["count", "version"], "release_notice_coordinator_one.md": ["version"],
     "release_notice_coordinator_many.md": ["version", "count"],
+    "release_notice_coordinator_self.md": ["version", "version"],
 }
 # The title is a notification heading, so it alone ends without a period.
 NO_PERIOD = ("release_note_title.md",)
@@ -134,6 +143,25 @@ def test_with_a_coordinator_the_release_hands_it_the_restart_and_asks_the_user_f
     with then("each reads cleanly, and they read as the agreed lines"):
         assert all(reads_cleanly(name, line) for name, line in filled.items())
         assert filled == COORDINATOR
+
+
+def test_an_older_coordinator_restarts_only_itself_while_the_other_chats_move_by_themselves():
+    with given("the coordinator's line for when it is among the older chats"):
+        lines = {name: read(name) for name in SELF}
+    with then("it is one line that fills in only the version"):
+        for name, line in lines.items():
+            assert line.endswith("\n") and "\n" not in line[:-1], name
+            assert VALUE.findall(line) == FIELDS[name], name
+    with and_("it asks the user for nothing and hands the coordinator a restart of itself alone"):
+        for name, line in lines.items():
+            assert "restart all chats" not in line and "Say " not in line, name
+            assert "restart this chat alone with the restart skill" in line and "`--not-ordered`" in line, name
+            assert line.strip().endswith(REFUSED), name
+    with when("it is filled in"):
+        filled = {name: fill(name) for name in SELF}
+    with then("it reads cleanly, as the agreed line"):
+        assert all(reads_cleanly(name, line) for name, line in filled.items())
+        assert filled == SELF
 
 
 def test_the_doctor_says_which_install_the_watch_reads_or_why_it_stays_off():
