@@ -444,22 +444,45 @@ def why_child_kept(record, root, child, claude_dir, stopped):
     return why_open_elsewhere({}, child, claude_dir, None)
 
 
+JOB_NOT_NAMED = "its job folder is not named by its id"
+JOB_NOT_PLAIN = "its job folder is not a plain folder of its own"
+
+
 def job_folder(claude_dir, session, job):
     """([(root, parts)] of jobs/<job>, why it stays or None) for a stopped background chat that got no `claude rm`.
     Its state.json holds the chat's prompt. The name must be the one Claude Code builds from the chat's exact id,
-    and the path a folder right in the jobs folder, not a link and with no link above it."""
+    and the path a folder right in the jobs folder, not a link and with no link above it. Its state.json must be a
+    plain file whose sessionId is that exact id, since two ids can start with the same eight characters."""
     import stat
 
     if job is None:
         return [], None
     if not is_plain_name(job) or job != session[:8]:
-        return [], "its job folder is not named by its id"
+        return [], JOB_NOT_NAMED
     found, mode = locate(claude_dir, ["jobs", job])
     if found == "absent":
         return [], None
     if found == "linked" or not stat.S_ISDIR(mode):
-        return [], "its job folder is not a plain folder of its own"
+        return [], JOB_NOT_PLAIN
+    if job_state_id(claude_dir, job) != session:
+        return [], JOB_NOT_NAMED
     return [(claude_dir, ["jobs", job])], None
+
+
+def job_state_id(claude_dir, job):
+    """The sessionId in jobs/<job>/state.json when that is a plain file of JSON, else None."""
+    import json
+    import stat
+
+    found, mode = locate(claude_dir, ["jobs", job, "state.json"])
+    if found != "there" or not stat.S_ISREG(mode):
+        return None
+    try:
+        with open(os.path.join(claude_dir, "jobs", job, "state.json"), encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return state.get("sessionId") if isinstance(state, dict) else None
 
 
 def remove_and_look_again(record, session, job=None):
@@ -520,7 +543,8 @@ def delete(session, claude_dir, process, child=None, stopped=False, job=None):
                 reason = mark_deleted(session, record)
     named = session if child is None else child
     if reason is not None:
-        sessions.doctor_line(f"hub kept the files of private chat {named if is_safe_id(named) else '(no safe id)'}"
+        kept = "the job folder" if reason in (JOB_NOT_NAMED, JOB_NOT_PLAIN) else "the files"  # the rest went
+        sessions.doctor_line(f"hub kept {kept} of private chat {named if is_safe_id(named) else '(no safe id)'}"
                              f", because {reason}.")
     return reason is None
 
@@ -667,43 +691,60 @@ def arm_child(hook_input, environment):
 # The launcher's pid and start stay on a record /clear deleted, so its background chats stay private until it ends.
 CASCADE_KEYS = ("children", "start_tokens", "worktree", "branch", "repo", "launcher_pid", "launcher_start")
 WORKTREE_KEPT = ("hub kept the worktree {worktree} (branch {branch}) because it holds work that is not committed or "
-                 "not pushed. The private chat's text was not saved. The files in that folder are your own code and "
-                 "stay.")
-STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because the background chat in it could "
-                    "not be stopped and may still use it. The files in that folder are your own code and stay.")
+                 "not pushed, or a file such as a .env that git ignores. The private chat's text was not saved. The "
+                 "files in that folder are your own code and stay.")
+STOP_FAILED_KEPT = ("hub kept the worktree {worktree} (branch {branch}) locked, because the background chat in it "
+                    "could not be stopped and may still use it. The files in that folder are your own code and stay.")
 STOP_FAILED_IN_KEPT = ("hub kept the worktree {worktree} (branch {branch}) as it is, because the background chat "
                        "{short} in it could not be stopped and may still use it. The files in that folder are your own "
                        "code and stay.")
-MOVED_KEPT = ("hub kept the worktree {worktree} as it is, because it is no longer on its branch {branch} in that "
-              "place, so hub could not check it for work. The files in that folder are your own code and stay.")
+MOVED_KEPT = ("hub did not remove the worktree {worktree}, because it is gone or no longer on its branch {branch} in "
+              "that place, so hub could not check it for work. Any files left in that folder are your own code and "
+              "stay.")
 MOVED = "its worktree is no longer on its branch in that place"
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
 ENDED_KEPT = ("hub ended the background chat {short} and deleted its files, and kept the worktree it used, because "
               "{reason}. The files in that worktree are your own code and stay.")
 NOT_STOPPED = "it could not be stopped"
 RM_FAILED = "claude rm failed"
+REMOVED = "hub removed the worktree {worktree} (branch {branch}), because it held no work of its own."
+REMOVED_WITH = (REMOVED + " These folders in it went too, since git ignores them and a build makes them again: "
+                "{folders}.")
+REMOVE_FAILED = "hub could not remove the worktree {worktree} (branch {branch}).{said} The branch and its commits stay."
+
+
+def git_run(folder, *words):
+    """The finished git step in a folder, or None when git could not run."""
+    import subprocess
+
+    try:
+        return subprocess.run(["git", "-C", folder, *words], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def git(folder, *words):
     """git's output in a folder, or None when it fails."""
-    import subprocess
+    done = git_run(folder, *words)
+    return done.stdout if done is not None and done.returncode == 0 else None
 
-    try:
-        done = subprocess.run(["git", "-C", folder, *words], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
+
+def git_said(done):
+    """git's own reason for a step that failed, on one line, as " git said: <reason>." or "" when it gave none."""
+    reason = " ".join((done.stderr or "").split()).rstrip(".") if done is not None else ""
+    return f" git said: {reason}." if reason else ""
 
 
 def lock_reason(repo, worktree):
-    """The lock reason of a worktree, "" when it is not locked, or None when git cannot list it."""
+    """The lock reason of a worktree, "" when it is locked with no reason, or None when it is not locked or git
+    cannot list it."""
     listing = git(repo, "worktree", "list", "--porcelain")
     blocks = [block.splitlines() for block in (listing or "").split("\n\n") if block.strip()]
     found = [block for block in blocks if os.path.realpath(block[0].partition(" ")[2]) == worktree]
     if listing is None or not found:
         return None
-    return next((line.partition(" ")[2] for line in found[0] if line.split(" ")[0] == "locked"), "")
+    return next((line.partition(" ")[2] for line in found[0] if line.split(" ")[0] == "locked"), None)
 
 
 def worktree_shape(folder):
@@ -746,12 +787,28 @@ def is_rebuildable(ignored_path):
     return ignored_path.endswith("/") and ignored_path.rstrip("/").split("/")[-1] in REBUILDABLE_FOLDERS
 
 
+def ignored_paths(status):
+    """The git-ignored paths of `git status --porcelain -z --ignored=matching` output. Matching mode names each path
+    an ignore rule matches, so a folder that holds only ignored files is not named in their place."""
+    return [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
+
+
 def unrebuildable_ignored(status):
-    """The git-ignored paths of `git status --porcelain -z --ignored=matching` output that no build makes again,
-    such as a .env or a local config. Matching mode names each path an ignore rule matches, so a folder that holds
-    only ignored files is not named in their place."""
-    ignored = [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
-    return [path for path in ignored if not is_rebuildable(path)]
+    """The git-ignored paths that no build makes again, such as a .env or a local config."""
+    return [path for path in ignored_paths(status) if not is_rebuildable(path)]
+
+
+def build_folders(worktree):
+    """The git-ignored folders in a worktree that a build makes again, which a remove with no force flag takes with
+    it. [] when git cannot tell."""
+    status = git(worktree, "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal")
+    return [path for path in ignored_paths(status or "") if is_rebuildable(path)]
+
+
+def removed_line(entry, folders):
+    """The line for sam that hub removed a worktree, naming each ignored build folder that went with it."""
+    template = REMOVED_WITH if folders else REMOVED
+    return template.format(worktree=entry["worktree"], branch=entry["branch"], folders=", ".join(folders))
 
 
 def holds_own_work(entry):
@@ -768,9 +825,10 @@ def holds_own_work(entry):
 
 def end_worktree(entry):
     """Check a recorded worktree that still has its recorded shape for work of its own. When it holds none, unlock
-    it and remove it and its branch, with no force flag. One with work keeps its lock. A recorded worktree that lost
-    that shape, such as after `git switch` in it, cannot be checked for work, so it stays as it is. Returns the line
-    for sam when it stays, else None."""
+    it and remove it and its branch, with no force flag. One with work keeps its lock, and so does one whose remove
+    fails, which hub locks again as it was, with its old reason or with none. A recorded worktree that lost that shape, such as after `git
+    switch` in it, cannot be checked for work, so it stays as it is. Returns the line for sam: why it stays, or that
+    hub removed it, with the ignored build folders that went with it."""
     recorded = {key: entry.get(key) for key in ("worktree", "branch", "repo")}
     if not isinstance(recorded["worktree"], str):
         return None
@@ -778,11 +836,15 @@ def end_worktree(entry):
         return MOVED_KEPT.format(**recorded)
     if holds_own_work(recorded):
         return WORKTREE_KEPT.format(**recorded)
+    folders, lock = build_folders(recorded["worktree"]), lock_reason(recorded["repo"], recorded["worktree"])
     git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
-    if git(recorded["repo"], "worktree", "remove", recorded["worktree"]) is None:
-        return WORKTREE_KEPT.format(**recorded)
+    removed = git_run(recorded["repo"], "worktree", "remove", recorded["worktree"])
+    if removed is None or removed.returncode != 0:
+        if lock is not None:
+            git(recorded["repo"], "worktree", "lock", *(("--reason", lock) if lock else ()), recorded["worktree"])
+        return REMOVE_FAILED.format(**recorded, said=git_said(removed))
     git(recorded["repo"], "branch", "-d", recorded["branch"])
-    return None
+    return removed_line(recorded, folders)
 
 
 def kept_after_failed_stop(child, claude_dir):
@@ -909,7 +971,7 @@ def why_not_removed(child, stopped, held, claude_dir):
     if any(entry["worktree"] in (held or ()) for entry in worktrees):
         return "a background chat that could not be stopped still uses its worktree"
     if any(holds_own_work(entry) for entry in worktrees):
-        return "its worktree holds work that is not committed or not pushed"
+        return "its worktree holds work that is not committed or not pushed, or a file such as a .env that git ignores"
     return None
 
 
@@ -919,7 +981,8 @@ def end_cascade(record, root_kept):
     it. When hub cannot tell every worktree a chat that could not be stopped may use, no worktree is removed in this
     run, and sam gets a line for each. The chat's own worktree also stays, with a line, while root_kept() gives the
     reason the chat's own delete will keep it, such as the chat still being open in another process. Returns each
-    background chat with why it was kept or None, and the lines for sam."""
+    background chat with why it was kept or None, and the lines for sam, with one for each worktree that went, by
+    hub's own remove or by `claude rm`."""
     children = children_of(record)
     claude_dir = record.get("claude_dir")
     stopped = [stop_child(child) for child in children]
@@ -928,9 +991,16 @@ def end_cascade(record, root_kept):
     told = all(known for _, known in holds)
     reasons = [why_not_removed(child, done, held if told else None, claude_dir)
                for child, done in zip(children, stopped)]
+    # rm takes the worktree the job state names, with its ignored build folders, so hub reads them first.
+    named = [job_worktree(claude_dir, child) if reason is None and is_background(child) else None
+             for child, reason in zip(children, reasons)]
+    before_rm = [(entry, build_folders(entry["worktree"])) for entry in named if entry]
     reasons = [reason if reason is not None or not is_background(child) or run_claude("rm", child.get("short"))
                else RM_FAILED for child, reason in zip(children, reasons)]
-    skipped = held | {child.get("worktree") for child, reason in zip(children, reasons) if reason == RM_FAILED}
+    taken = {entry["worktree"]: removed_line(entry, folders) for entry, folders in before_rm
+             if not os.path.lexists(entry["worktree"])}
+    skipped = held | set(taken) | {child.get("worktree") for child, reason in zip(children, reasons)
+                                   if reason == RM_FAILED}
     own = record.get("worktree")
     own_kept = root_kept() if isinstance(own, str) and own not in skipped else None
     entries = [*children, record]
@@ -944,7 +1014,7 @@ def end_cascade(record, root_kept):
     ended = [end_worktree(entry) if told else HELD_UNKNOWN_KEPT.format(worktree=entry["worktree"],
                                                                        branch=entry.get("branch"))
              for entry in recorded]
-    return list(zip(children, reasons)), [line for line in (*failed_stop, *open_kept, *ended) if line]
+    return list(zip(children, reasons)), [line for line in (*failed_stop, *open_kept, *taken.values(), *ended) if line]
 
 
 def drop_cascade_keys(session, files_gone, kept_children):

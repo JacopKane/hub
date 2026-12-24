@@ -13,19 +13,22 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
 import uuid
 
+import pytest
 from steps import and_, given, then, when
 from test_private_chat import (SKIP_HISTORY, VARIABLE, background_log, chats, claude_folder, launch,  # noqa: F401
                                look_alikes, pass_files, per_id_paths, plant, project_name, record_path, record_state,
                                with_fake_claude)
 
-KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed. "
-        "The private chat's text was not saved. The files in that folder are your own code and stay.")
+KEPT = ("hub kept the worktree {path} (branch {branch}) because it holds work that is not committed or not pushed, "
+        "or a file such as a .env that git ignores. The private chat's text was not saved. The files in that folder "
+        "are your own code and stay.")
 STOP_KEPT = ("hub kept the worktree {path} (branch {branch}) locked, because the background chat in it could not be "
              "stopped and may still use it. The files in that folder are your own code and stay.")
 CHILD_KEPT = "hub did not fully end the background chat {short}, because {reason}."
@@ -33,13 +36,17 @@ STOP_IN_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, becaus
                 "could not be stopped and may still use it. The files in that folder are your own code and stay.")
 ENDED_KEPT = ("hub ended the background chat {short} and deleted its files, and kept the worktree it used, because "
               "{reason}. The files in that worktree are your own code and stay.")
-MOVED_KEPT = ("hub kept the worktree {path} as it is, because it is no longer on its branch {branch} in that place, "
-              "so hub could not check it for work. The files in that folder are your own code and stay.")
+OWN_WORK = "its worktree holds work that is not committed or not pushed, or a file such as a .env that git ignores"
+MOVED_KEPT = ("hub did not remove the worktree {path}, because it is gone or no longer on its branch {branch} in that "
+              "place, so hub could not check it for work. Any files left in that folder are your own code and stay.")
 UNKNOWN_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, because hub could not tell which worktree a "
                 "background chat that could not be stopped still uses. The files in that folder are your own code "
                 "and stay.")
 ROOT_KEPT = ("hub kept the worktree {path} (branch {branch}) as it is, and did not delete private chat {id} "
              "either, because {reason}. The files in that folder are your own code and stay.")
+REMOVED = "hub removed the worktree {path} (branch {branch}), because it held no work of its own."
+REMOVED_WITH = (REMOVED + " These folders in it went too, since git ignores them and a build makes them again: "
+                "{folders}.")
 FORCE_FLAGS = ("--discard-unpushed", "--force-remove-worktree")
 WATCH = '''#!{python} -I
 import json, os, sys
@@ -291,6 +298,14 @@ def assert_no_kept_line_for(garden, home, name):
     assert not any(worktree_path(home, name) in line for line in launcher_said(garden)), launcher_said(garden)
 
 
+def assert_removed_line(garden, path, branch, folders=()):
+    """sam got one line for a worktree hub removed, which names it and every ignored build folder that went with
+    it, and no other line names it."""
+    line = REMOVED_WITH.format(path=path, branch=branch, folders=", ".join(folders)) if folders \
+        else REMOVED.format(path=path, branch=branch)
+    assert [said for said in launcher_said(garden) if path in said] == [line], launcher_said(garden)
+
+
 def assert_stopped_then_removed_before_the_root_delete(home, children):
     for child in children:
         short = child["short"]
@@ -363,16 +378,17 @@ def test_a_clean_worktree_with_no_unique_commit_goes_and_an_untracked_file_a_loc
     with and_("the chats of untracked, local and ahead were stopped, but claude rm never ran for them"):
         for child in children[3:]:
             assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
-    with and_("tidy, merged and shipped are gone with their branches and entries, and sam hears nothing of them"):
+    with and_("tidy, merged and shipped are gone with their branches and entries, and sam sees one line for each "
+              "that hub removed it"):
         for name in ("tidy", "merged", "shipped"):
             assert_removed(home, name)
-            assert_no_kept_line_for(garden, home, name)
+            assert_removed_line(garden, worktree_path(home, name), f"worktree-{name}")
     with and_("untracked, local and ahead stay locked with their branches, each with its own line"):
         for name in ("untracked", "local", "ahead"):
             assert_kept(home, garden, name)
     with and_("each of their chats was ended with its job folder and has a line that its worktree stays, and no chat "
               "stays on GARDEN's record"):
-        reason = "its worktree holds work that is not committed or not pushed"
+        reason = OWN_WORK
         for child in children[3:]:
             assert not os.path.lexists(os.path.dirname(job_state_path(home, child))), child["short"]
             assert ENDED_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
@@ -415,9 +431,11 @@ def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_i
     with then("built's chat was stopped and removed before GARDEN's delete, with no force flag"):
         assert_stopped_then_removed_before_the_root_delete(home, children[:1])
         assert_no_force_flag(home)
-    with and_("built is gone with its branch and its rebuildable folders, and sam hears nothing of it"):
+    with and_("built is gone with its branch and its rebuildable folders, and sam sees a line that names built and "
+              "each folder that went with it"):
         assert_removed(home, "built")
-        assert_no_kept_line_for(garden, home, "built")
+        assert_removed_line(garden, built, "worktree-built",
+                            (".venv/", "dist/", "node_modules/", "src/__pycache__/", "web/.next/"))
     with and_("secrets, config, mixed, logged and scripted stay locked with their branches and their ignored files, "
               "each with its own line"):
         for name in names[1:]:
@@ -428,7 +446,7 @@ def test_a_worktree_with_only_rebuildable_ignored_folders_goes_and_one_with_an_i
         assert os.path.isfile(os.path.join(worktree_path(home, "scripted"), "tools", "build"))
     with and_("their chats were stopped and claude rm never ran for them, but each was ended with its job folder, "
               "with a line that its worktree stays"):
-        reason = "its worktree holds work that is not committed or not pushed"
+        reason = OWN_WORK
         for child in children[1:]:
             assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
             assert not os.path.lexists(os.path.dirname(job_state_path(home, child))), child["short"]
@@ -461,10 +479,11 @@ def test_an_ignored_file_inside_a_tracked_build_or_dist_folder_keeps_the_worktre
             assert git_ok(home, "status", "--porcelain", cwd=worktree_path(home, name)).stdout == "", name
     with when("GARDEN ends"):
         assert garden.end() == 0
-    with then("rebuilt's chat was stopped and removed, and rebuilt is gone with its branch, with no line"):
+    with then("rebuilt's chat was stopped and removed, and rebuilt is gone with its branch, with a line that names "
+              "its web/dist folder"):
         assert_stopped_then_removed_before_the_root_delete(home, children[:1])
         assert_removed(home, "rebuilt")
-        assert_no_kept_line_for(garden, home, "rebuilt")
+        assert_removed_line(garden, worktree_path(home, "rebuilt"), "worktree-rebuilt", ("web/dist/",))
     with and_("certs and envs stay locked with their branches and their files, and claude rm never ran for them"):
         for name, child, kept in zip(names[1:], children[1:], ("dist/cert.p12", "build/.env")):
             assert_kept(home, garden, name)
@@ -487,10 +506,10 @@ def test_a_worktree_whose_chat_switched_it_to_another_branch_is_kept_as_it_is_wi
         write_file(os.path.join(switched, "porch.txt"), "new porch boards")
     with when("GARDEN ends"):
         assert garden.end() == 0
-    with then("tidy's chat was stopped and removed, and tidy is gone with its branch, with no line"):
+    with then("tidy's chat was stopped and removed, and tidy is gone with its branch, with a line that hub removed it"):
         assert_stopped_then_removed_before_the_root_delete(home, children[:1])
         assert_removed(home, "tidy")
-        assert_no_kept_line_for(garden, home, "tidy")
+        assert_removed_line(garden, worktree_path(home, "tidy"), "worktree-tidy")
     with and_("switched's chat was stopped, but claude rm never ran for it"):
         short = children[1]["short"]
         assert calls_for(home, short) == [["stop", short]], stop_and_remove_calls(home)
@@ -535,6 +554,14 @@ def background_in(home, garden, folder, words):
 
 def job_state_path(home, child):
     return os.path.join(claude_folder(home), "jobs", child["short"], "state.json")
+
+
+JOB_FOLDER_KEPT = "hub kept the job folder of private chat {id}, because its job folder is not named by its id."
+
+
+def kept_job_folder_lines(home, child):
+    """The doctor lines that name a background chat's full id, without their time."""
+    return [line.strip().partition(" ")[2] for line in doctor_lines(home) if child["started"] in line]
 
 
 def test_a_background_chat_in_a_worktree_hub_did_not_record_gets_the_work_check_before_rm_and_one_whose_worktree_is_unknown_gets_no_rm(
@@ -582,25 +609,31 @@ def test_a_background_chat_in_a_worktree_hub_did_not_record_gets_the_work_check_
     with and_("loft keeps its .env and attic its new file"):
         assert os.path.isfile(os.path.join(loft, "beds", ".env")) and loft in worktree_blocks(home)
         assert os.path.isfile(os.path.join(attic, "attic.txt")) and attic in worktree_blocks(home)
-    with and_("each of the first three is still ended: its job folder, which holds its prompt, and its own files "
+    with and_("each of the first two is still ended: its job folder, which holds its prompt, and its own files "
               "went, while the look-alike names stay"):
-        for child in (in_loft, moved, unknown):
+        for child in (in_loft, moved):
             assert not os.path.lexists(os.path.dirname(job_state_path(home, child))), child["short"]
         assert not [path for path in own if os.path.lexists(path)], own
         assert all(os.path.exists(path) for path in others), others
-    with and_("sam sees for each that hub ended it and kept the worktree it used for its work, and none of them "
-              "stays on GARDEN's record"):
-        work = "its worktree holds work that is not committed or not pushed"
-        for child, reason in ((in_loft, work), (moved, work),
-                              (unknown, "hub could not tell which worktree it used")):
-            assert ENDED_KEPT.format(short=child["short"], reason=reason) in launcher_said(garden), \
+    with and_("sam sees for each of the two that hub ended it and kept the worktree it used for its work, and "
+              "neither stays on GARDEN's record"):
+        work = OWN_WORK
+        for child in (in_loft, moved):
+            assert ENDED_KEPT.format(short=child["short"], reason=work) in launcher_said(garden), \
                 launcher_said(garden)
-        assert listed_under(home, garden) == [linked["started"]], root_record(home, garden)
+        assert listed_under(home, garden) == [unknown["started"], linked["started"]], root_record(home, garden)
+    with and_("the unknown one keeps its job folder, because its state names no id, and sam sees why it stays"):
+        assert os.path.isfile(job_state_path(home, unknown)), unknown["short"]
+        assert CHILD_KEPT.format(short=unknown["short"], reason="hub could not tell which worktree it used") in \
+            launcher_said(garden), launcher_said(garden)
+        assert kept_job_folder_lines(home, unknown) == [JOB_FOLDER_KEPT.format(id=unknown["started"])]
     with and_("the linked job folder and the folder it leads to stay, and sam sees why that chat stays"):
         assert os.path.islink(job) and os.path.isfile(os.path.join(elsewhere, linked["short"], "state.json"))
         assert CHILD_KEPT.format(short=linked["short"], reason=work) in launcher_said(garden), launcher_said(garden)
-        assert any(f"kept the files of private chat {linked['started']}, because its job folder is not a plain "
-                   "folder of its own" in line for line in kept_files_lines(home)), kept_files_lines(home)
+        with open(os.path.join(home.state, "doctor.log")) as handle:
+            lines = [line.strip().partition(" ")[2] for line in handle if linked["started"] in line]
+        assert lines == [f"hub kept the job folder of private chat {linked['started']}, because its job folder is "
+                         "not a plain folder of its own."], lines
     with and_("GARDEN was deleted"):
         assert_root_deleted(home, garden, planted)
 
@@ -650,6 +683,31 @@ def test_a_background_chat_whose_job_state_names_a_worktree_moved_to_another_bra
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_clean_worktree_that_claude_rm_removes_because_the_job_state_names_it_gets_a_line_that_names_it_and_its_ignored_build_folders(
+        home, launch):
+    with given("GARDEN, started with private-chat, in a repo whose node_modules folders git ignores"):
+        garden, planted = start_garden(home, launch)
+        write_file(os.path.join(home.work, ".git", "info", "exclude"), "node_modules/\n")
+    with and_("sam's own worktree cellar, clean but for an ignored node_modules folder"):
+        cellar = own_worktree(home, "cellar", "jars")
+        write_file(os.path.join(cellar, "node_modules", "left-pad", "index.js"), "rebuilt on the next install")
+    with and_("GARDEN's shell starts a background chat whose job state names cellar on branch cellar"):
+        child = background_from_garden(home, garden, "'stack the jars'")
+        with open(job_state_path(home, child)) as handle:
+            job = json.load(handle)
+        write_file(job_state_path(home, child), json.dumps(dict(job, worktreePath=cellar, worktreeBranch="cellar")))
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the chat was stopped and removed before GARDEN's delete, with no force flag"):
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+    with and_("claude rm took cellar with its node_modules folder, and sam sees a line that names both"):
+        assert not os.path.exists(cellar) and cellar not in worktree_blocks(home), worktree_blocks(home)
+        assert_removed_line(garden, cellar, "cellar", ("node_modules/",))
+    with and_("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keeps_a_dirty_one_locked_with_the_line(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot"):
@@ -657,9 +715,9 @@ def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keep
         assert os.path.isdir(worktree_path(home, "plot"))
     with when("GARDEN ends with the worktree untouched"):
         assert garden.end() == 0
-    with then("plot is gone with its branch and entry, and GARDEN was deleted"):
+    with then("plot is gone with its branch and entry, sam sees a line that hub removed it, and GARDEN was deleted"):
         assert_removed(home, "plot")
-        assert_no_kept_line_for(garden, home, "plot")
+        assert_removed_line(garden, worktree_path(home, "plot"), "worktree-plot")
         assert_root_deleted(home, garden, planted)
     with when("sam starts a second private chat with --worktree bed and leaves a new file in it"):
         shed = launch("--worktree", "bed")
@@ -670,6 +728,45 @@ def test_the_launcher_takes_worktree_and_removes_its_own_clean_worktree_and_keep
         assert_kept(home, shed, "bed")
         assert_no_force_flag(home)
         assert record_state(home, shed.session) == "deleted"
+
+
+FAILING_GIT = '''#!/bin/sh
+case " $* " in
+  *" worktree remove "*) echo "fatal: the seed order is still open in it" >&2; exit 128;;
+esac
+exec {git} "$@"
+'''
+REMOVE_FAILED = ("hub could not remove the worktree {path} (branch {branch}). git said: {said}. The branch and its "
+                 "commits stay.")
+
+
+@pytest.mark.parametrize("lock_kind", ["claude's reason", "no reason"])
+def test_a_clean_launcher_worktree_whose_remove_fails_is_locked_again_as_before_with_its_reason_or_with_none_and_sam_sees_git_s_reason(
+        home, launch, lock_kind):
+    with given("a git first on PATH that fails only `git worktree remove`, with a reason"):
+        folder = os.path.join(home.root, "failing-git")
+        write_file(os.path.join(folder, "git"), FAILING_GIT.format(git=shutil.which("git")))
+        os.chmod(os.path.join(folder, "git"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+    with and_(f"GARDEN, started with private-chat --worktree plot, which leaves no work in it, locked with "
+              f"{lock_kind}"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        path, branch = worktree_path(home, "plot"), "worktree-plot"
+        if lock_kind == "no reason":
+            home.git("worktree", "unlock", path)
+            home.git("worktree", "lock", path)
+        lock = [line for line in worktree_blocks(home)[path] if line.startswith("locked")]
+        assert lock and (lock_kind != "no reason" or lock == ["locked"]), worktree_blocks(home)
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("plot stays with its branch, locked again as it was before the end"):
+        assert os.path.isdir(path) and has_branch(home, branch), path
+        assert [line for line in worktree_blocks(home)[path] if line.startswith("locked")] == lock, \
+            worktree_blocks(home)
+    with and_("sam sees one true line with git's reason, and not the line about work that is not committed"):
+        line = REMOVE_FAILED.format(path=path, branch=branch, said="fatal: the seed order is still open in it")
+        assert [said for said in launcher_said(garden) if path in said] == [line], launcher_said(garden)
+        assert_root_deleted(home, garden, planted)
 
 
 def test_a_clean_launcher_worktree_stays_locked_with_a_line_while_its_chat_is_still_open_in_another_process(
@@ -1456,13 +1553,15 @@ def test_a_background_chat_that_cannot_be_stopped_below_the_top_of_the_launchers
         assert_root_deleted(home, garden, planted)
 
 
-def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_worktree_locked_skip_rm_for_both_and_stay_on_the_record_with_a_line_each(
+def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_worktree_locked_skip_rm_for_both_end_the_stopped_one_and_keep_only_the_other_on_the_record_with_a_line_each(
         home, launch):
     with given("GARDEN, started with private-chat, with a background chat in the worktree hedge"):
         garden, planted = start_garden(home, launch)
         first = background_from_garden(home, garden, "--worktree hedge 'trim the hedge'")
         path = worktree_path(home, "hedge")
-    with and_("a second background chat started in hedge too"):
+    # hedge's lock names the first chat's process, so hub records hedge only with the first chat. The second chat
+    # runs in hedge with no worktree on its record, and its failed-stop line names hedge from its folder.
+    with and_("a second background chat started in hedge too, which hub does not record with hedge"):
         answer = garden.tool("Bash", {"command": f"cd '{path}' && claude --bg 'rake under the hedge'"}, run=True)
         second = started_entry(home, answer["response"]["stdout"])
         assert second["cwd"] == path == first["cwd"]
@@ -1474,10 +1573,12 @@ def test_two_background_chats_in_one_worktree_where_one_stop_fails_keep_the_work
         for child in (first, second):
             assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
         assert_no_force_flag(home)
-    with and_("hedge is still there with its branch and its lock, and sam sees the failed-stop line"):
+    with and_("hedge is still there with its branch and its lock, and sam sees the line that names hedge and the "
+              "chat that could not be stopped"):
         assert os.path.isdir(path) and has_branch(home, "worktree-hedge"), path
         assert any(line.startswith("locked") for line in worktree_blocks(home)[path]), worktree_blocks(home)
-        assert STOP_KEPT.format(path=path, branch="worktree-hedge") in launcher_said(garden), launcher_said(garden)
+        assert STOP_IN_KEPT.format(path=path, branch="worktree-hedge", short=second["short"]) in \
+            launcher_said(garden), launcher_said(garden)
     with and_("the stopped chat was ended with its job folder, and sam sees that hedge stays for the other one"):
         assert not os.path.lexists(os.path.dirname(job_state_path(home, first))), first["short"]
         assert ENDED_KEPT.format(short=first["short"], reason="a background chat that could not be stopped still "
@@ -1578,10 +1679,52 @@ def test_a_stopped_background_chat_whose_recorded_short_is_not_its_id_prefix_kee
         assert calls_for(home, "porch123") == [["stop", "porch123"]], stop_and_remove_calls(home)
     with and_("jobs/porch123 is still there with the other chat's state"):
         assert os.path.exists(other_job), other_job
-    with and_("the doctor names the chat and that its job folder is not named by its id"):
+    with and_("the doctor says hub kept the chat's job folder and why, and not that it kept all of its files"):
         with open(os.path.join(home.state, "doctor.log")) as handle:
             lines = [line.strip().partition(" ")[2] for line in handle if child["started"] in line]
-        assert any(line.endswith("because its job folder is not named by its id.") for line in lines), lines
+        assert lines == [f"hub kept the job folder of private chat {child['started']}, because its job folder is not "
+                         "named by its id."], lines
+    with and_("GARDEN was still deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_stopped_background_chat_whose_job_state_names_another_id_with_the_same_start_or_no_id_keeps_its_job_folder_with_a_doctor_line(
+        home, launch):
+    with given("GARDEN, started with private-chat, with a background chat in the worktree hedge and one in fence, "
+               "each with a new file"):
+        garden, planted = start_garden(home, launch)
+        twin = background_from_garden(home, garden, "--worktree hedge 'trim the hedge'")
+        nameless = background_from_garden(home, garden, "--worktree fence 'paint the fence'")
+        for name in ("hedge", "fence"):
+            write_file(os.path.join(worktree_path(home, name), "notes.txt"), "prune in spring\n")
+    with and_("hedge's job state names another chat whose id starts with the same eight characters, and fence's "
+              "names no chat at all"):
+        other = twin["short"] + "-0000-4000-8000-000000000000"
+        assert other != twin["started"]
+        states = {}
+        for child in (twin, nameless):
+            with open(job_state_path(home, child)) as handle:
+                job = {key: value for key, value in json.load(handle).items() if key != "sessionId"}
+            states[child["short"]] = dict(job, sessionId=other) if child is twin else job
+            write_file(job_state_path(home, child), json.dumps(states[child["short"]]))
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("hub stopped each chat and ran no claude rm, because each worktree holds work"):
+        for child in (twin, nameless):
+            assert calls_for(home, child["short"]) == [["stop", child["short"]]], stop_and_remove_calls(home)
+    with and_("both job folders stay with the state each held"):
+        for child in (twin, nameless):
+            with open(job_state_path(home, child)) as handle:
+                assert json.load(handle) == states[child["short"]], child["short"]
+    with and_("the doctor says for each that hub kept its job folder and why, sam sees that neither was fully "
+              "ended, and both stay on GARDEN's record"):
+        work = OWN_WORK
+        for child in (twin, nameless):
+            assert kept_job_folder_lines(home, child) == [JOB_FOLDER_KEPT.format(id=child["started"])], \
+                doctor_lines(home)
+            assert CHILD_KEPT.format(short=child["short"], reason=work) in launcher_said(garden), \
+                launcher_said(garden)
+        assert listed_under(home, garden) == [twin["started"], nameless["started"]], root_record(home, garden)
     with and_("GARDEN was still deleted"):
         assert_root_deleted(home, garden, planted)
 
