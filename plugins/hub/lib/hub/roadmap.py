@@ -24,7 +24,8 @@ yet. A step whose whole wait is a question shows only with that question.
 
 Under one day, the same line of rows with no `sees` shows once, with the number of steps it stands for. A running
 row, a row that needs a look and a held question never fold. "No date yet" also leaves out the rows put aside and
-counts them in one line, unless every asks for each of them in full.
+counts them in one line, unless every asks for each of them in full. A row put aside that needs a look is never
+counted there, so its line always shows.
 """
 import datetime
 import functools
@@ -615,7 +616,7 @@ def drawing(ledgers, at, every=False):
     from board.task_ledgers(). Needs you lists each question that counts now, ended chats' included. Every other
     open row of a live chat has a sentence under its due day, earliest first, or under No date yet, in the order of
     groups_of, with the same undescribed lines folded. No date yet counts the rows put aside in one line, unless
-    every shows each of them."""
+    every shows each of them. A row put aside that needs a look keeps its own line."""
     ended = ended_chats(ledgers)
     steps = view_steps(ledgers, ended)
     questions = asked_questions(ledgers, at)
@@ -639,7 +640,8 @@ def drawing(ledgers, at, every=False):
     drawn = [key for key in order if key not in asked_now and key not in only_there and key not in taken_over]
     lines = {key: step_sentence(view, key, steps[key][0]) for key in drawn}
     dues = {key: due_of(steps[key][0]) for key in drawn}
-    aside = [] if every else [key for key in drawn if dues[key] is None and steps[key][0]["state"] == "later"]
+    aside = [] if every else [key for key in drawn if dues[key] is None and steps[key][0]["state"] == "later"
+                              and key not in alerts]
     undated = [*folded_lines(view, [key for key in drawn if dues[key] is None and key not in aside], steps, lines,
                              alerts), aside_line(sum(1 for key in aside if lines[key]))]
     dated = [(date_head(day, at), folded_lines(view, [key for key in drawn if dues[key] == day], steps, lines, alerts))

@@ -832,6 +832,14 @@ def test_put_aside_steps_fold_on_the_map_and_show_in_full_on_show_all_steps(home
     with then("No date yet still shows, with only the count line"):
         assert NO_DATE in heads(shown), shown
         assert section(shown, NO_DATE) == [put_aside_one], shown
+    with when("SHED puts aside a step behind a step it then drops, and sam says show the map"):
+        task(home, shed, "add", "dig bed")
+        task(home, shed, "later", "sow bed", "--after", "SHED: dig bed", "--sees", "the sown bed")
+        task(home, shed, "drop", "dig bed")
+        shown = the_map(home)
+    with then("its look line shows on the map, and the count line still counts one step"):
+        assert section(shown, NO_DATE) == ["- An earlier step was dropped, so you do not see the sown bed yet.",
+                                           put_aside_one], shown
 
 
 def test_a_new_row_with_no_sees_gets_a_hint_with_a_command_that_keeps_its_state(home, chats):
