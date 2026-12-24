@@ -752,30 +752,58 @@ def test_with_the_launcher_gone_a_stop_that_takes_longer_than_the_session_end_ho
         assert not {"children", "launcher_pid", "worktree"} & set(root_record(home, garden)), root_record(home, garden)
 
 
-def test_with_the_launcher_gone_a_chat_process_that_outlives_the_wait_after_its_end_gets_a_doctor_line_and_nothing_is_stopped_removed_or_deleted(
+# The command GARDEN's SessionEnd starts on its own when the launcher is gone (private_chats.END_AFTER_EXIT).
+END_AFTER_EXIT = ("import sys; sys.path.insert(0, sys.argv[1]); from hub import private_chats; "
+                  "private_chats.end_after_exit(*sys.argv[2:])")
+
+
+def test_with_the_launcher_gone_the_end_waits_for_a_chat_process_that_lives_on_and_an_end_with_no_known_process_deletes_nothing_with_a_doctor_line(
         home, launch):
-    with given("the end waits 2 seconds for the chat's process, and GARDEN's process lives 8 seconds after its end"):
-        home.env["HUB_PRIVATE_CHAT_EXIT_WAIT"] = "2"
+    with given("GARDEN's process lives 8 seconds after its end"):
         home.env["HUB_FAKE_EXIT_DELAY"] = "8"
     with and_("GARDEN, started with private-chat, with a background chat in a clean worktree"):
         garden, planted = start_garden(home, launch)
         child = background_from_garden(home, garden, "--worktree porch 'sand the porch'")
     with when("only the launcher is killed with SIGKILL, and GARDEN then ends on its own with its SessionEnd"):
-        end_garden_without_its_launcher(garden)
-    with then("the doctor says GARDEN still ran after the wait, so hub stopped and deleted nothing"):
-        line = (f"private chat {garden.session} still ran 2 seconds after it ended, so hub stopped none of its "
-                "background chats and deleted none of its files.")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and not any(line in text for text in doctor_lines(home)):
-            time.sleep(0.2)
-        assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
-    with and_("claude stop and claude rm never ran, the worktree stays locked, and GARDEN's files and record stay"):
+        os.kill(garden.process.pid, signal.SIGKILL)
+        garden.process.wait(timeout=30)
+        garden.process.stdin.write(json.dumps({"exit": "prompt_input_exit"}) + "\n")
+        garden.process.stdin.flush()
+    with then("while GARDEN's process still runs, nothing is stopped or removed"):
+        time.sleep(3)
+        assert process_runs(garden.pid)
         assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
-        block = worktree_blocks(home).get(worktree_path(home, "porch"))
-        assert block is not None and any(line.startswith("locked") for line in block), worktree_blocks(home)
-        assert os.path.exists(planted), planted
-        assert record_state(home, garden.session) == "running"
-        assert listed_under(home, garden) == [child["started"]], root_record(home, garden)
+    with when("GARDEN's process exits"):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and process_runs(garden.pid):
+            time.sleep(0.2)
+        assert not process_runs(garden.pid)
+    with then("its end ran then: the background chat was stopped and removed, porch went and GARDEN was deleted"):
+        wait_for_the_end(home, garden)
+        assert_stopped_then_removed_before_the_root_delete(home, [child])
+        assert_no_force_flag(home)
+        assert_removed(home, "porch")
+        assert_root_deleted(home, garden, planted)
+    with given("SHED, a second private chat, with a background chat of its own"):
+        home.env.pop("HUB_FAKE_EXIT_DELAY")
+        shed = launch()
+        shed_child = background_from_garden(home, shed, "'paint the shed'")
+    with when("SHED's end runs on its own with no known chat process, as when hub could not tell it"):
+        subprocess.run([sys.executable, "-I", "-c", END_AFTER_EXIT, os.path.join(home.plugin, "lib"), shed.session,
+                        os.path.realpath(claude_folder(home)), "0", ""], env=home.env, capture_output=True, timeout=60, check=True)
+    with then("the doctor says hub stopped and deleted nothing for SHED"):
+        line = (f"private chat {shed.session} ended, but hub could not tell its process, so hub stopped none of its "
+                "background chats and deleted none of its files.")
+        assert any(line in text for text in doctor_lines(home)), doctor_lines(home)
+    with and_("SHED's background chat got no stop or rm, and SHED's record still lists it"):
+        assert calls_for(home, shed_child["short"]) == [], stop_and_remove_calls(home)
+        assert record_state(home, shed.session) == "running"
+        assert listed_under(home, shed) == [shed_child["started"]], root_record(home, shed)
+    with when("SHED then ends with its launcher"):
+        assert shed.end() == 0
+    with then("the launcher's end stops and removes SHED's background chat and deletes SHED"):
+        assert calls_for(home, shed_child["short"]) == [["stop", shed_child["short"]], ["rm", shed_child["short"]]]
+        assert record_state(home, shed.session) == "deleted"
 
 
 def doctor_lines(home):
