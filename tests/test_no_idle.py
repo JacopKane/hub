@@ -991,6 +991,118 @@ def test_dispose_asks_a_background_chat_and_stops_it_with_claude_stop_once_it_is
         world.close()
 
 
+# Background chats of the scenarios below, added to the shared table for one scenario at a time.
+QUESTION_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000f4",
+                     "SHED": "00000000-0000-4000-8000-0000000000f5",
+                     "PORCH": "00000000-0000-4000-8000-0000000000f6"}
+
+
+def background_world(home, tmp_path, monkeypatch, *names):
+    """HUB in a tmux pane gave work to each named background chat, and a restart waits 12 seconds for a chat."""
+    from test_restart import World
+    for name in names:
+        monkeypatch.setitem(SESSIONS, name, QUESTION_SESSIONS[name])
+    world = World(home, tmp_path)
+    start_idle(world, "HUB")
+    for name in names:
+        world.start(name, "background")
+        seed_transcript(home, SESSIONS[name], name)
+    hub_sends(home, *names)
+    home.step("set", "restart.wait_minutes", "0.2")
+    return world
+
+
+def shutdown_of(done):
+    """The folder of the shutdown that a dispose started, once its result is written, and its results."""
+    from test_restart import wait_for
+    assert done.returncode == 0, done.stderr
+    folder = os.path.dirname(done.stdout.split("Report: ", 1)[1].split()[0])
+    wait_for(lambda: os.path.exists(os.path.join(folder, "result.json")), "the shutdown to finish", seconds=60)
+    with open(os.path.join(folder, "result.json")) as handle:
+        return folder, json.load(handle)["results"]
+
+
+def test_a_background_chat_whose_last_reply_ends_with_a_question_closes_on_dispose_without_a_wait(
+        home, tmp_path, monkeypatch):
+    from test_restart import steps_of, wait_for
+
+    world = background_world(home, tmp_path, monkeypatch, "GARDEN")
+    try:
+        with given("HUB coordinates, GARDEN is its idle background chat, and GARDEN has an open needs-you row on "
+                   "the board"):
+            ledger = os.path.join(home.state, "board", "tasks", SESSIONS["GARDEN"] + ".json")
+            os.makedirs(os.path.dirname(ledger), exist_ok=True)
+            with open(ledger, "w") as handle:
+                json.dump({"session": SESSIONS["GARDEN"], "time": time.time(), "name": "GARDEN",
+                           "tasks": [{"text": "seed order", "state": "needs_you", "time": time.time(),
+                                      "from": "hub", "question": "Which seed order goes first?"}]}, handle)
+            with open(ledger) as handle:
+                board_row = handle.read()
+        with when("GARDEN's message reaches HUB, and HUB asks to dispose GARDEN"):
+            swept = hub_hook(home, "UserPromptSubmit", prompt=message_from("GARDEN"))
+            ask = dispose(home, SESSIONS["GARDEN"])
+        with then("the prompt names GARDEN, and dispose asks it first"):
+            assert sweep_line(home, "GARDEN") in swept.context
+            assert (ask.returncode, ask.stderr) == (0, "") and ask.stdout.strip() == asked_first(
+                home, "GARDEN", SESSIONS["GARDEN"], why="it is a background chat, whose screen hub can not read")
+        with when("GARDEN answers ready, is still busy with the turn that ran it, and dispose runs again"):
+            world.answer("GARDEN", "ready", "--for", "shutdown")
+            world.status("GARDEN", "busy")
+            wait_for(lambda: world.row("GARDEN").get("status") == "busy", "GARDEN's row to show busy")
+            started = time.time()
+            done = dispose(home, SESSIONS["GARDEN"])
+            log = os.path.join(os.path.dirname(done.stdout.split("Report: ", 1)[1].split()[0]), "restart.log")
+            wait_for(lambda: os.path.exists(log) and "GARDEN: waiting, busy" in open(log).read(),
+                     "the shutdown to wait on the busy GARDEN")
+        with and_("that turn ends with a question in its reply, so the listing shows GARDEN idle and blocked"):
+            world.status("GARDEN", "blocked", ".state")
+            world.status("GARDEN", "idle")
+            folder, results = shutdown_of(done)
+        with then("claude stop ends GARDEN, the log names no wait for an answer, and the board row is untouched"):
+            with open(os.path.join(folder, "restart.log")) as handle:
+                shutdown_log = handle.read()
+            assert "waits for an answer" not in shutdown_log
+            assert results["GARDEN"].startswith("stopped")
+            assert steps_of(world.events(started), {"GARDEN", "HUB"}) == [("stop", "GARDEN")]
+            assert not world.row("GARDEN") and world.row("HUB")
+            with open(ledger) as handle:
+                assert handle.read() == board_row
+            assert home.errors() == ""
+    finally:
+        world.close()
+
+
+def test_a_background_chat_that_really_waits_on_the_user_is_still_held_on_dispose(home, tmp_path, monkeypatch):
+    from test_restart import close_window, open_window, steps_of, wait_for
+
+    world = background_world(home, tmp_path, monkeypatch, "SHED", "PORCH")
+    window = None
+    try:
+        with given("SHED has an open question dialog, PORCH's reply ended with a question and the user has PORCH "
+                   "open in a window, and both answered ready"):
+            for name in ("SHED", "PORCH"):
+                world.answer(name, "ready", "--for", "shutdown")
+                world.status(name, "blocked", ".state")
+            world.status("SHED", "waiting")
+            wait_for(lambda: world.row("SHED").get("status") == "waiting", "SHED's row to show waiting")
+            wait_for(lambda: world.row("PORCH").get("state") == "blocked", "PORCH's row to show blocked")
+            window = open_window(world, "attach", "PORCH")
+        with when("one dispose names both"):
+            started = time.time()
+            _folder, results = shutdown_of(
+                home.step("chats", "dispose", SESSIONS["SHED"], SESSIONS["PORCH"], check=False))
+        with then("SHED is held for its dialog, PORCH because somebody has it open, and neither is stopped"):
+            assert results["SHED"].startswith("HELD") and "a question dialog is open" in results["SHED"]
+            assert results["PORCH"].startswith("HELD") and "somebody has it open" in results["PORCH"]
+            assert steps_of(world.events(started), {"SHED", "PORCH", "HUB"}) == []
+            assert world.row("SHED") and world.row("PORCH")
+            assert home.errors() == ""
+    finally:
+        if window:
+            close_window(window)
+        world.close()
+
+
 def test_chats_with_something_to_lose_or_no_coordinator_are_never_named(home, chats):
     with given("HUB coordinates with task_list on; POPUP has a dialog open, JOB has an open task, one chat is "
                "unnamed, and OWN is not HUB's"):

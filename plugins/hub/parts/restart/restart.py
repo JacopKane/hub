@@ -1471,19 +1471,19 @@ def background_why(now, jobs_may_stop):
     lives, and a state: working, blocked, done, failed or stopped. working
     means it drives work of its own, such as a loop or a wait on CI, so it
     stops only when it said that work may stop. A row that lacks either
-    field can not show the work is safe, so the chat is held.
+    field can not show the work is safe, so the chat is held. An idle chat
+    that is blocked has a question in its reply or a wait that no open prompt
+    shows, so it is safe too. A live prompt shows in the status, as waiting.
     """
     status, state = now.get("status"), now.get("state")
     if status is None:
         return "the chat listing gives no status for it, so its work could not be checked"
     if status != "idle":
         return f"the chat listing shows it {status}"
-    if state in ("done", "failed", "stopped"):
+    if state in ("done", "failed", "stopped", "blocked"):
         return None
     if state == "working":
         return None if jobs_may_stop else "it is still working, and it did not say its work may stop"
-    if state == "blocked":
-        return "it waits for an answer from the user"
     if state is None:
         return "the chat listing gives no state for it, so its work could not be checked"
     return f"the chat listing shows the state {state}, which a restart does not know"
