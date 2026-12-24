@@ -82,9 +82,22 @@ as Claude Code 2.1.346 does, and takes the chat's name in place of the id. It en
 deletes jobs/<id> in Claude Code's config folder and the chat's folder inside
 .claude/worktrees, with everything in them. The transcript stays.
 
-`claude attach <chat>` and `claude agents` stand for a window that has a background chat open. As Claude Code
-2.1.346 does, each keeps a file in daemon/attach-journal while it runs. SIGTERM closes the window and takes the
-file away, and SIGKILL leaves it.
+`claude attach <chat>` and `claude agents`, also after `--model x`, stand for a window that has a background chat
+open. Each puts its pid in $HUB_FAKE_TOOLS/processes, where the fake ps lists it, unless HUB_FAKE_UNLISTED=1.
+When the folder $HUB_TEST_PROC is there, it also writes its command line to <pid>/cmdline in it, as /proc has it.
+As Claude Code 2.1.355 does, attach keeps a file in daemon/attach-journal while it runs, and agents keeps one
+only while it shows a chat. SIGTERM closes the window and takes its files away, and SIGKILL leaves them. In a terminal the window
+draws what these files in status/ say, as Claude Code 2.1.355 lays it out, with made-up rows:
+
+    window.shows            the name of the chat it shows, with its input box. An attach window shows the chat it
+                            was opened for while this is missing
+    window.peek             the name of the chat whose peek is open over the list
+    window.typed            the text in the box or in the peek's reply input
+    window.header           the list's selected line is the Completed group header, not a chat
+    window.unnamed          the rule above a chat's box shows no name
+    window.screen           dialog or shell: a permission dialog, or the shell an agents window was suspended to
+
+With none of them, an agents window shows the list.
 
 A background chat and a window leave the test's terminal, so ending that does not end them. They end by
 themselves once the pytest run whose pid is in $HUB_FAKE_RUN is gone.
@@ -471,34 +484,99 @@ def remove_entry(words):
     return 0
 
 
-def window(surface):
-    """Runs until it is closed, with the file Claude Code keeps while a window shows a background chat."""
+WINDOW_RULE = "─" * 60
+LIST_FOOTER = "  enter to open · space to reply · hold space to speak · ctrl+x to remove · ? for shortcuts"
+
+
+def window_frame(attached_to):
+    """The lines a window shows now, from the window.* files in status/."""
+    chats = [row for row in rows() if row.get("kind") == "background"]
+    shown, peek, typed = read("window.shows") or attached_to, read("window.peek"), read("window.typed")
+    if read("window.screen") == "shell":
+        return ["$ claude agents", "", "[1]+  Stopped                 claude agents", "$ "]
+    if shown:
+        unnamed = os.path.exists(os.path.join(FOLDER, "status", "window.unnamed"))
+        rule = WINDOW_RULE if unnamed else "─" * (57 - len(shown)) + f" {shown} ─"
+        lines = [f"⏺ The work of {shown} so far", ""]
+        if read("window.screen") == "dialog":
+            return lines + [rule, "Do you want to proceed?", f"{PROMPT} 1. Yes", "  2. No",
+                            "Enter to select · Esc to cancel"]
+        footer = "  ⏵⏵ auto mode on (shift+tab to cycle)" + ("" if typed else " · ← 2 agents")
+        return lines + [rule, f"{PROMPT} {typed}", WINDOW_RULE, footer]
+    header = os.path.exists(os.path.join(FOLDER, "status", "window.header"))
+    lines = ["  Claude Code, a stand-in", f"  {len(chats)} completed", f"{PROMPT} Completed" if header else "  Completed"]
+    for row in chats:
+        selected = row["name"] == peek or (not peek and not header and row is chats[0])
+        lines.append(f"{PROMPT if selected and not header else ' '} ✻ {row['name']}  waits for the next task")
+    if not peek:
+        return lines + [WINDOW_RULE, f"{PROMPT} describe a task for a new session", WINDOW_RULE, LIST_FOOTER]
+    footer = "  enter to send · esc to close · ctrl+x to remove" if typed else \
+        "  enter to open · space to close · hold space to speak · ctrl+x to remove"
+    return lines + ["╭" + "─" * 58 + "╮", "│ " + "waits for the next task".ljust(57) + "│", "│" + " " * 58 + "│",
+                    "│ " + f"{PROMPT} {typed or 'reply'}".ljust(57) + "│", "╰" + "─" * 58 + "╯", footer]
+
+
+def window(surface, attached_to=""):
+    """Runs until it is closed, with the files Claude Code keeps while a window shows a background chat."""
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     folder = os.path.join(config, "daemon", "attach-journal")
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"{os.getpid()}.json")
+    unlisted = os.environ.get("HUB_FAKE_UNLISTED") == "1"
+    proc = os.environ.get("HUB_TEST_PROC") or ""
+    entry = os.path.join(proc, str(os.getpid())) if not unlisted and os.path.isdir(proc) else None
+    if entry:  # before the ps listing, which tests wait for
+        os.makedirs(entry)
+        with open(os.path.join(entry, "cmdline"), "wb") as handle:
+            handle.write(b"".join(word.encode() + b"\0" for word in [sys.executable, *sys.argv]))
+    listed = None
+    if not unlisted:
+        listed = os.path.join(os.environ["HUB_FAKE_TOOLS"], "processes", str(os.getpid()))
+        os.makedirs(os.path.dirname(listed), exist_ok=True)
+        open(listed, "w").close()
 
     def close(_signal, _frame):
-        os.unlink(path)
+        for done in (path, listed, entry and os.path.join(entry, "cmdline")):
+            if done and os.path.exists(done):
+                os.unlink(done)
+        if entry and os.path.isdir(entry):
+            os.rmdir(entry)
         os._exit(0)
 
+    def journal(keep):
+        if keep and not os.path.exists(path):
+            with open(path + ".tmp", "w") as handle:
+                json.dump({"surface": surface, "startedAtEpochMs": int(time.time() * 1000), "pid": os.getpid()},
+                          handle)
+            os.replace(path + ".tmp", path)
+        elif not keep and os.path.exists(path):
+            os.unlink(path)
+
     signal.signal(signal.SIGTERM, close)
-    with open(path + ".tmp", "w") as handle:
-        json.dump({"surface": surface, "startedAtEpochMs": int(time.time() * 1000), "pid": os.getpid()}, handle)
-    os.replace(path + ".tmp", path)
+    journal(True) if surface == "bg_cli" else None
+    shown = None
     while True:
         end_with_the_run()
-        time.sleep(1)
+        if surface == "fleet":
+            journal(bool(read("window.shows")))
+        if sys.stdout.isatty():
+            frame = "\x1b[2J\x1b[H" + "\r\n".join(window_frame(attached_to))
+            if frame != shown:
+                sys.stdout.write(frame)
+                sys.stdout.flush()
+                shown = frame
+        time.sleep(0.1)
 
 
 def main(words):
+    shown = words[2:] if words[:1] == ["--model"] else words  # `claude --model x agents` opens the same window
     if words == ["agents", "--json"]:
         if os.path.exists(os.path.join(FOLDER, "listing-fails")):
             print("claude agents: failed", file=sys.stderr)
             return 1
         print(json.dumps(rows()))
-    elif words == ["agents"] or words[:1] == ["attach"]:
-        window("fleet" if words == ["agents"] else "bg_cli")
+    elif shown == ["agents"] or shown[:1] == ["attach"]:
+        window("fleet" if shown == ["agents"] else "bg_cli", " ".join(shown[1:2]))
     elif words == ["--version"]:
         print(f"{read('../version', '2.1.319')} (Claude Code)")
     elif words == ["update"]:

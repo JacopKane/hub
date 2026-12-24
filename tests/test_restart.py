@@ -1963,11 +1963,59 @@ def test_a_chat_stopped_before_a_shutdown_error_is_reported_as_stopped_with_its_
 
 
 def open_window(world, *words):
-    """A window that has a background chat open, as (its process, the file Claude Code keeps while it is open)."""
-    process = subprocess.Popen(["claude", *words], env=world.home.env, stdin=subprocess.DEVNULL)
+    """A window with no terminal that has a background chat open, as (its process, the file Claude Code keeps while
+    it shows a chat). An agents window keeps that file only while it shows a chat, so the wait is for the process
+    listing instead."""
+    process = subprocess.Popen(["claude", *words], env=world.home.env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL)
     path = os.path.join(world.home.root, ".claude", "daemon", "attach-journal", f"{process.pid}.json")
-    wait_for(lambda: os.path.exists(path), f"the window of claude {' '.join(words)}")
+    listed = os.path.join(world.tools, "processes", str(process.pid))
+    wait_for(lambda: os.path.exists(listed if words == ("agents",) else path), f"the window of claude {' '.join(words)}")
     return process, path
+
+
+WINDOW_FILES = ("shows", "peek", "typed", "screen", "unnamed", "header")
+LIST_FOOTER = "? for shortcuts"
+PEEK_TYPED = "enter to send · esc to close"
+PEEK_EMPTY = "enter to open · space to close"
+WINDOW_UNREAD = "can not read all of it"
+WINDOW_TEXT = "a window shows it with text typed there"
+WINDOW_UNNAMED = "hub can not tell which chat"
+PROCESSES_UNREAD = "hub could not list the running processes"
+
+
+def window_in_pane(world, name="WINDOW", where="tmux", words="agents"):
+    """A window the user opened in a pane or an iTerm tab, with claude as the tab's own program. Returns its pid.
+
+    The pid is the one the window puts in the fake ps listing, not the pane's pid. On Linux tmux starts the pane's
+    shell as `sh -c sh`, so exec replaces the inner shell and the pane's pid stays the outer one."""
+    world.open_pane(name, where)
+    folder = os.path.join(world.tools, "processes")
+    before = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    world.type(name, f"exec claude {words}")
+    added = wait_for(lambda: os.path.isdir(folder) and sorted(set(os.listdir(folder)) - before),
+                     f"the window of claude {words}")
+    return int(added[0])
+
+
+def clear_window_files(world):
+    for part in WINDOW_FILES:
+        path = os.path.join(world.chats, "status", "window." + part)
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+def show_in_window(world, *expected, name="WINDOW", **files):
+    """The user moves the window to a view, which the fake draws from status/window.*. Waits until it shows."""
+    clear_window_files(world)
+    for part, value in files.items():
+        world.status("window." + part, "" if value is True else value)
+    wait_for(lambda: all(text in world.screen(name) for text in expected), f"the window to show {expected}")
+
+
+def journal_files(world):
+    folder = os.path.join(world.home.root, ".claude", "daemon", "attach-journal")
+    return os.listdir(folder) if os.path.isdir(folder) else []
 
 
 def close_window(window, kill=False):
@@ -1986,31 +2034,31 @@ def stop_in_background(world, *names):
     return results
 
 
-def test_a_background_chat_that_somebody_has_open_is_held_and_every_other_one_is_stopped(world):
-    with given("API, DOCS and LOBBY are idle in the background, and the user opened API by its name"):
+def test_a_window_hub_can_not_see_into_holds_every_background_chat_until_it_is_closed(world):
+    with given("API, DOCS and LOBBY are idle in the background, and the user opened API by its name in a window "
+               "with no terminal hub can read"):
         for name in ("API", "DOCS", "LOBBY"):
             world.status(name, "idle")
             world.start(name, "background")
         window = open_window(world, "attach", "api")
     with when("API and DOCS are ready and get closed"):
         results = stop_in_background(world, "API", "DOCS")
-    with then("API is held with the reason, and DOCS, which nobody has open, is stopped"):
-        assert results["API"].startswith("HELD") and "somebody has it open" in results["API"]
-        assert "text typed there but not sent" in results["API"]
-        assert results["DOCS"].startswith("stopped") and world.row("API") and not world.row("DOCS")
+    with then("both are held, since the window can go back to the list and show any chat"):
+        assert all(results[name].startswith("HELD") and WINDOW_UNREAD in results[name] for name in ("API", "DOCS"))
+        assert world.row("API") and world.row("DOCS")
     with when("the user closes that window and opens a chat from the list of claude agents, which names no chat"):
         close_window(window)
         window = open_window(world, "agents")
         results = stop_in_background(world, "API", "LOBBY")
-    with then("both are held, and the reason says that hub can not tell which chat is open"):
-        assert all(results[name].startswith("HELD") and "can not tell which one" in results[name]
+    with then("both are held, and the reason says that hub can not read that window"):
+        assert all(results[name].startswith("HELD") and WINDOW_UNREAD in results[name]
                    for name in ("API", "LOBBY"))
     with when("the user opens a chat that no longer has the name it was opened by"):
         close_window(window)
         window = open_window(world, "attach", "its-old-name")
         results = stop_in_background(world, "API")
     with then("API is held, since it may be that chat"):
-        assert results["API"].startswith("HELD") and "can not tell which one" in results["API"]
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
     with when("a window that was opened for LOBBY goes to the list and opens a chat from there"):
         close_window(window)
         window = open_window(world, "attach", "LOBBY")
@@ -2020,12 +2068,287 @@ def test_a_background_chat_that_somebody_has_open_is_held_and_every_other_one_is
             json.dump(dict(opened, surface="fleet"), handle)
         results = stop_in_background(world, "API")
     with then("API is held, since the window may show it now"):
-        assert results["API"].startswith("HELD") and "can not tell which one" in results["API"]
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
     with when("the window is closed and API is closed again"):
         close_window(window)
         results = stop_in_background(world, "API")
     with then("API is stopped, and LOBBY keeps running"):
         assert results["API"].startswith("stopped") and not world.row("API") and world.row("LOBBY")
+
+
+def test_an_agents_window_holds_the_chat_it_shows_only_for_typed_text_and_every_other_chat(world):
+    with given("API, DOCS and LOBBY are idle in the background, and the user has the agents list open in a pane"):
+        for name in ("API", "DOCS", "LOBBY"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window = window_in_pane(world)
+        show_in_window(world, LIST_FOOTER)
+    with when("API is closed while the window shows the list"):
+        results = stop_in_background(world, "API")
+    with then("API is held, since a closed peek on its row may keep a draft out of sight"):
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
+    with and_("the list leaves no file in the attach journal, so only the process listing found the window"):
+        assert journal_files(world) == []
+    with when("the window shows LOBBY with text in its box, and API and LOBBY are closed"):
+        show_in_window(world, "─ LOBBY ─", "❯ plan-for-sam", shows="LOBBY", typed="plan-for-sam")
+        results = stop_in_background(world, "API", "LOBBY")
+    with then("LOBBY is held for its text, and API for a draft the window may keep on its row"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_TEXT in results["LOBBY"]
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
+    with when("LOBBY is restarted with no upgrade"):
+        world.answer("LOBBY", "ready")
+        _started, _report, results = world.run_to_end("--only", "LOBBY", "--no-upgrade", "--wait", "0.1")
+    with then("LOBBY is still held, since the chat it comes back as would not have the text"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_TEXT in results["LOBBY"]
+    with when("the user opens a peek on LOBBY over the list and types there, and LOBBY and DOCS are closed"):
+        show_in_window(world, PEEK_TYPED, "│ ❯ plan-for-sam", peek="LOBBY", typed="plan-for-sam")
+        results = stop_in_background(world, "LOBBY", "DOCS")
+    with then("LOBBY is held for the text in its peek, and DOCS for a draft the window may keep on its row"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_TEXT in results["LOBBY"]
+        assert results["DOCS"].startswith("HELD") and WINDOW_UNREAD in results["DOCS"]
+        assert journal_files(world) == []
+    with when("the window shows DOCS with an empty box, and DOCS is closed"):
+        show_in_window(world, "─ DOCS ─", "← 2 agents", shows="DOCS")
+        results = stop_in_background(world, "DOCS")
+    with then("DOCS is stopped, since nothing typed there could be lost"):
+        assert results["DOCS"].startswith("stopped") and not world.row("DOCS")
+    with when("the user types the word reply in LOBBY's peek, and LOBBY is closed"):
+        show_in_window(world, PEEK_TYPED, "│ ❯ reply", peek="LOBBY", typed="reply")
+        results = stop_in_background(world, "LOBBY")
+    with then("LOBBY is held, since the peek's footer shows that the word was typed and is no placeholder"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_TEXT in results["LOBBY"]
+    with when("the window shows an empty peek on LOBBY, and LOBBY is closed"):
+        show_in_window(world, PEEK_EMPTY, "│ ❯ reply", peek="LOBBY")
+        results = stop_in_background(world, "LOBBY")
+    with then("LOBBY is stopped, since the grey reply placeholder is not text"):
+        assert results["LOBBY"].startswith("stopped") and not world.row("LOBBY")
+    with when("the user closes the window, and API is closed"):
+        os.kill(window, signal.SIGTERM)
+        wait_for(lambda: not os.listdir(os.path.join(world.tools, "processes")), "the window to end")
+        results = stop_in_background(world, "API")
+    with then("API is stopped"):
+        assert results["API"].startswith("stopped") and not world.row("API")
+
+
+def test_a_window_hub_can_not_read_or_name_holds_every_background_chat(world):
+    with given("API and DOCS are idle in the background, and the user has the agents list open in a pane"):
+        for name in ("API", "DOCS"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window = window_in_pane(world)
+    for view, expected, files in (
+            ("a permission dialog", ("Enter to select",), {"shows": "API", "screen": "dialog"}),
+            ("the shell the window was suspended to", ("Stopped",), {"screen": "shell"}),
+            ("a peek with text whose selected line is the Completed header",
+             ("❯ Completed", PEEK_TYPED), {"peek": "API", "header": True, "typed": "plan-for-sam"})):
+        with when(f"the window shows {view}, and API and DOCS are closed"):
+            show_in_window(world, *expected, **files)
+            results = stop_in_background(world, "API", "DOCS")
+        with then("both are held, since hub can not read which chat the window shows"):
+            assert all(results[name].startswith("HELD") and WINDOW_UNREAD in results[name] for name in ("API", "DOCS"))
+    with when("the window shows a chat with text whose rule names no chat, and API and DOCS are closed"):
+        show_in_window(world, "❯ plan-for-sam", shows="API", unnamed=True, typed="plan-for-sam")
+        results = stop_in_background(world, "API", "DOCS")
+    with then("both are held, and the reason says hub can not tell which chat has the text"):
+        assert all(results[name].startswith("HELD") and WINDOW_UNNAMED in results[name] for name in ("API", "DOCS"))
+    with when("restart.terminal is plain, so hub looks in no terminal, and the window shows API with an empty box"):
+        world.home.step("set", "restart.terminal", "plain")
+        show_in_window(world, "─ API ─", "← 2 agents", shows="API")
+        results = stop_in_background(world, "API")
+    with then("API is held, since hub may not read the window"):
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
+    with when("hub looks in every terminal again, and the user swaps the list for a window opened for API, which "
+              "shows a chat with text whose rule names no chat"):
+        world.home.step("set", "restart.terminal", "auto")
+        os.kill(window, signal.SIGTERM)
+        window_in_pane(world, "ATTACHED", words="attach API")
+        show_in_window(world, "❯ plan-for-sam", name="ATTACHED", unnamed=True, typed="plan-for-sam")
+        results = stop_in_background(world, "API", "DOCS")
+    with then("both are held, since the window can go back to the list and show any chat"):
+        assert all(results[name].startswith("HELD") and WINDOW_UNNAMED in results[name] for name in ("API", "DOCS"))
+    with when("the window's rule names API again, and API and DOCS are closed"):
+        show_in_window(world, "─ API ─", "❯ plan-for-sam", name="ATTACHED", typed="plan-for-sam")
+        results = stop_in_background(world, "API", "DOCS")
+    with then("only API is held for its text, since that window shows only the chat it was opened for"):
+        assert results["API"].startswith("HELD") and WINDOW_TEXT in results["API"]
+        assert results["DOCS"].startswith("stopped") and not world.row("DOCS")
+
+
+def test_an_attach_window_whose_name_fits_two_chats_holds_both_of_them(world, monkeypatch):
+    with given("GARDEN, GARDEN-2 and DOCS are idle in the background, and the user opened GARD in a pane, a part "
+               "of a name that fits both GARDEN chats"):
+        for name, session in (("GARDEN", "00000000-0000-4000-8000-0000000000d7"),
+                              ("GARDEN-2", "00000000-0000-4000-8000-0000000000d8")):
+            monkeypatch.setitem(SESSIONS, name, session)
+        for name in ("GARDEN", "GARDEN-2", "DOCS"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window_in_pane(world, "ATTACHED", words="attach GARD")
+    with when("the window shows GARDEN with an empty box, and all three are closed"):
+        show_in_window(world, "─ GARDEN ─", "← 2 agents", name="ATTACHED", shows="GARDEN")
+        results = stop_in_background(world, "DOCS", "GARDEN", "GARDEN-2")
+    with then("neither GARDEN chat is stopped, since the window was opened for both of them"):
+        assert all(results[name].startswith("HELD") and WINDOW_UNREAD in results[name]
+                   for name in ("GARDEN", "GARDEN-2"))
+        assert world.row("GARDEN") and world.row("GARDEN-2")
+    with and_("DOCS, which the window was not opened for, is stopped"):
+        assert results["DOCS"].startswith("stopped") and not world.row("DOCS")
+    with when("the user types in GARDEN's box, and both are closed"):
+        show_in_window(world, "─ GARDEN ─", "❯ plan-for-sam", name="ATTACHED", shows="GARDEN", typed="plan-for-sam")
+        results = stop_in_background(world, "GARDEN", "GARDEN-2")
+    with then("GARDEN is held for its text, and GARDEN-2 as a chat the window can show"):
+        assert results["GARDEN"].startswith("HELD") and WINDOW_TEXT in results["GARDEN"]
+        assert results["GARDEN-2"].startswith("HELD") and WINDOW_UNREAD in results["GARDEN-2"]
+
+
+def test_an_agents_window_in_an_iterm_tab_is_read_too_and_tests_never_see_the_machine_s_windows(world):
+    with given("API and LOBBY are idle in the background, and an iTerm tab shows LOBBY with text in its box"):
+        for name in ("API", "LOBBY"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        window = window_in_pane(world, where="iterm")
+        show_in_window(world, "─ LOBBY ─", "❯ plan-for-sam", shows="LOBBY", typed="plan-for-sam")
+    with when("LOBBY is closed"):
+        results = stop_in_background(world, "LOBBY")
+    with then("it is held for its text, read through iTerm"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_TEXT in results["LOBBY"]
+    with when("restart.terminal is tmux, so hub does not look in iTerm, and LOBBY is closed"):
+        world.home.step("set", "restart.terminal", "tmux")
+        results = stop_in_background(world, "LOBBY")
+    with then("it is held, since hub can not read the window"):
+        assert results["LOBBY"].startswith("HELD") and WINDOW_UNREAD in results["LOBBY"]
+    with when("the tab is closed, an agents window that the fake ps does not list runs, and API is closed"):
+        os.kill(window, signal.SIGTERM)
+        clear_window_files(world)
+        unlisted = subprocess.Popen(["claude", "agents"], env={**world.home.env, "HUB_FAKE_UNLISTED": "1"},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            results = stop_in_background(world, "API")
+        finally:
+            unlisted.terminate()
+            unlisted.wait(timeout=10)
+    with then("API is stopped, since hub lists the machine's processes through the test's ps only"):
+        assert results["API"].startswith("stopped") and not world.row("API")
+        with open(os.path.join(world.tools, "calls.jsonl")) as handle:
+            calls = [json.loads(line) for line in handle]
+        assert {"tool": "ps", "args": ["-A", "-ww", "-o", "pid=,args="], "stdin": ""} in calls
+
+
+def test_a_window_only_the_process_listing_shows_holds_background_chats_and_a_failed_listing_holds_them_all(world):
+    with given("API, DOCS and LOBBY are idle in the background, no window is open, and the process listing fails"):
+        for name in ("API", "DOCS", "LOBBY"):
+            world.status(name, "idle")
+            world.start(name, "background")
+        fails = os.path.join(world.tools, "ps-fails")
+        open(fails, "w").close()
+    with when("API is closed"):
+        results = stop_in_background(world, "API")
+    with then("API is held, and the report says hub could not list the running processes"):
+        assert results["API"].startswith("HELD") and PROCESSES_UNREAD in results["API"]
+        assert WINDOW_UNREAD not in results["API"]
+    with when("the machine has no ps but has /proc, as on a small Linux host, the user opens the agents list, and "
+              "API is closed"):
+        os.unlink(fails)
+        has_ps = world.home.env["HUB_TEST_PROCESSES"]
+        world.home.env["HUB_TEST_PROCESSES"] = os.path.join(world.tools, "no-ps-here")
+        proc = world.home.env["HUB_TEST_PROC"]
+        os.makedirs(proc)
+        window = window_in_pane(world)
+        show_in_window(world, LIST_FOOTER)
+        results = stop_in_background(world, "API")
+    with then("API is held for the window that hub found in /proc, not for a listing that failed"):
+        assert os.listdir(proc) == [str(window)]
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
+        assert PROCESSES_UNREAD not in results["API"]
+    with when("ps is back, /proc is gone, the user opens the agents list with a model flag first, and API is "
+              "closed"):
+        os.kill(window, signal.SIGTERM)
+        clear_window_files(world)
+        wait_for(lambda: not os.listdir(proc), "the closed window to leave /proc")
+        os.rmdir(proc)
+        world.home.env["HUB_TEST_PROCESSES"] = has_ps
+        window = window_in_pane(world, words="--model opus agents")
+        show_in_window(world, LIST_FOOTER)
+        results = stop_in_background(world, "API")
+    with then("API is held, since the window is found by the first word that belongs to no flag"):
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
+    with when("the user swaps it for a window opened for API, which left no file in the attach journal, and API and "
+              "DOCS are closed"):
+        os.kill(window, signal.SIGTERM)
+        clear_window_files(world)
+        window_in_pane(world, "ATTACHED", words="attach API")
+        wait_for(lambda: journal_files(world), "the attach window's file")
+        os.unlink(os.path.join(world.home.root, ".claude", "daemon", "attach-journal", journal_files(world)[0]))
+        show_in_window(world, "─ API ─", name="ATTACHED")
+        results = stop_in_background(world, "API", "DOCS")
+    with then("DOCS is held, since that window can show any chat, and API, which it shows with an empty box, is "
+              "stopped"):
+        assert results["DOCS"].startswith("HELD") and WINDOW_UNREAD in results["DOCS"]
+        assert results["API"].startswith("stopped") and not world.row("API") and world.row("LOBBY")
+
+
+WINDOW_ROWS = [{"kind": "background", "name": "Garden", "id": "ab12cd34", "sessionId": "ab12cd34-0000"},
+               {"kind": "background", "name": "Orchard", "id": "ef56ab78", "sessionId": "ef56ab78-0000"},
+               {"kind": "background", "name": "orchard", "id": "99aa88bb", "sessionId": "99aa88bb-0000"}]
+WIDE = "─" * 70
+LIST_HEAD = ["  Claude Code v9.9.9", "  New sessions: a model · medium effort", "  /work/garden", "  2 completed",
+             "  Completed"]
+LIST_BOX = [WIDE, "❯ describe a task for a new session", WIDE,
+            "  enter to open · space to reply · hold space to speak · ctrl+x to remove · ? for shortcuts"]
+
+
+def peek(selected, typed):
+    return [*LIST_HEAD[:-1], "  Completed", selected, "  ✻ Orchard  sorts the seeds   9s", "╭" + "─" * 68 + "╮",
+            "│ waits for the next task" + " " * 45 + "│", "│" + " " * 68 + "│", f"│ ❯ {typed}".ljust(69) + "│",
+            "╰" + "─" * 68 + "╯", "  enter to send · esc to close · ctrl+x to remove" if typed != "reply"
+            else "  enter to open · space to close · hold space to speak · ctrl+x to remove"]
+
+
+def chat(rule, typed, footer="  ⏵⏵ auto mode on (shift+tab to cycle)", above=("⏺ The garden plan is done",)):
+    return [*above, "", rule, f"❯ {typed}".rstrip(), WIDE, footer]
+
+
+@pytest.mark.parametrize("what, lines, view", [
+    ("the list with its full header", [*LIST_HEAD, "❯ ✻ Garden  waits   9s", *LIST_BOX], ("list", None, "", False)),
+    ("the list with a short header", ["  2 completed", "❯ ✻ Garden  waits   9s", *LIST_BOX], ("list", None, "", False)),
+    ("the list whose row quotes Needs input", [*LIST_HEAD, "❯ ✻ Garden  Needs input on the plan", *LIST_BOX],
+     ("list", None, "", False)),
+    ("the list after the shown chat exited", [*LIST_HEAD, "❯ ∙ Garden  waits", WIDE, "❯ describe a task", WIDE,
+                                              "  That session exited · enter to resume it"], ("list", None, "", False)),
+    ("a chat whose line 1 prints the list's header", chat("─" * 60 + " Garden ─", "plan", above=LIST_HEAD),
+     ("chat", "ab12cd34-0000", "plan", True)),
+    ("a chat whose footer offers the agents", chat("─" * 60 + " Garden ─", "plan", "  ⏵⏵ auto · ← 2 agents · ↓ to manage"),
+     ("chat", "ab12cd34-0000", "plan", True)),
+    ("a chat that says press left again", chat("─" * 60 + " Garden ─", "", "  Press ← again to go back to agents"),
+     ("chat", "ab12cd34-0000", "", True)),
+    ("a chat whose body quotes the peek's frame", chat("─" * 60 + " Garden ─", "plan", above=("╰" + "─" * 20 + "╯",)),
+     ("chat", "ab12cd34-0000", "plan", True)),
+    ("a chat with an empty box", chat("─" * 60 + " garden ─", ""), ("chat", "ab12cd34-0000", "", True)),
+    ("a chat named by its id", chat("─" * 60 + " ab12cd ─", "plan"), ("chat", "ab12cd34-0000", "plan", True)),
+    ("a chat whose name two chats share", chat("─" * 60 + " Orchard ─", "plan"), ("chat", None, "plan", True)),
+    ("a chat whose name no chat has", chat("─" * 60 + " Reply with the… ─", "plan"), ("chat", None, "plan", True)),
+    ("a chat whose rule shows no name", chat("─" * 70, "plan"), ("chat", None, "plan", False)),
+    ("an empty peek", peek("❯ ✻ Garden  waits   9s", "reply"), ("peek", "ab12cd34-0000", "", True)),
+    ("a peek whose draft is the word reply", [*peek("❯ ✻ Garden  waits   9s", "reply")[:-1],
+                                              "  enter to send · esc to close · ctrl+x to remove"],
+     ("peek", "ab12cd34-0000", "reply", True)),
+    ("a peek whose footer is cut short", [*peek("❯ ✻ Garden  waits   9s", "reply")[:-1],
+                                          "  enter to open · space to cl…"], ("peek", "ab12cd34-0000", "reply", True)),
+    ("a peek with text over the list", peek("❯ ✻ Garden  waits   9s", "plan-for-sam"),
+     ("peek", "ab12cd34-0000", "plan-for-sam", True)),
+    ("a peek whose selected line is the Completed header", [line.replace("  Completed", "❯ Completed") for line in
+                                                           peek("  ✻ Garden  waits   9s", "plan")], None),
+    ("a dialog under the box", [*chat("─" * 60 + " Garden ─", "")[:-1], "Do you want to proceed?",
+                                "❯ 1. Yes", "Enter to select · Esc to cancel"], None),
+    ("a dialog that took the box's place", ["⏺ Bash(ls)", "Do you want to proceed?", "❯ 1. Yes", "  2. No",
+                                            "Enter to select · Esc to cancel"], None),
+    ("a shell prompt", ["$ claude agents", "[1]+  Stopped                 claude agents", "$"], None),
+    ("an unknown layout", ["some program", "that is not claude"], None),
+    ("an empty screen", [], None),
+    ("a screen cut short", ["  ⏵⏵ auto mode on (shift+tab to cycle)"], None),
+])
+def test_window_view_tells_the_list_a_peek_and_a_chat_apart_by_fixed_marks_only(what, lines, view):
+    assert load_restart().window_view("\n".join(lines), WINDOW_ROWS) == view, what
 
 
 def test_files_that_closed_windows_left_behind_hold_no_background_chat(world):
@@ -2046,12 +2369,14 @@ def test_files_that_closed_windows_left_behind_hold_no_background_chat(world):
         results = stop_in_background(world, "API")
     with then("it is stopped"):
         assert results["API"].startswith("stopped")
-    with when("a later claude got the pid of a window that was opened an hour ago, and DOCS is closed"):
-        _process, path = open_window(world, "agents")
+    with when("a later claude, the background chat LOBBY, got the pid of a window that was opened an hour ago, and "
+              "DOCS is closed"):
+        path = window[1]
         with open(path) as handle:
             opened = json.load(handle)
         with open(path, "w") as handle:
-            json.dump(dict(opened, startedAtEpochMs=opened["startedAtEpochMs"] - 3600 * 1000), handle)
+            json.dump(dict(opened, pid=world.row("LOBBY")["pid"],
+                           startedAtEpochMs=opened["startedAtEpochMs"] - 3600 * 1000), handle)
         results = stop_in_background(world, "DOCS")
     with then("DOCS is stopped"):
         assert results["DOCS"].startswith("stopped")
@@ -2074,7 +2399,7 @@ def test_a_restart_holds_an_open_background_chat_but_still_restarts_the_one_it_w
     with when("the user asks HUB to restart every chat"):
         started, _report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--no-upgrade", "--wait", "0.1")
     with then("API is held with the reason, and HUB comes back, since the user asked for it there"):
-        assert results["API"].startswith("HELD") and "somebody has it open" in results["API"]
+        assert results["API"].startswith("HELD") and WINDOW_UNREAD in results["API"]
         assert world.row("API")["pid"] == api_pid and results["HUB"].endswith(": back")
         assert steps_of(world.events(started), {"HUB", "API"}) == [("stop", "HUB"), ("resume", "HUB")]
 

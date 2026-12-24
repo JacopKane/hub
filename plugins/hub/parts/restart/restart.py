@@ -49,9 +49,12 @@ A chat that was not asked is checked again before its stop. If one of
 these came up after the plan, or the user typed or a message came, it is
 held at once. A chat is stopped only when it is idle with nothing to
 lose: no open question or dialog, no text in its input box, no background
-work it did not release, and the same process and tab the plan saw. hub can
-not read the input box of a background chat, so one that somebody has open in
-a window is held too (held_open). The calling chat is not. /exit
+work it did not release, and the same process and tab the plan saw. A
+background chat has no box of its own, so hub reads each window that shows
+background chats (held_open). The chat a window shows is held when text is
+typed there. An agents window holds every other background chat too, since a
+closed peek keeps its draft out of sight, and so does a window hub can not
+read or whose chat it can not name. The calling chat is not. /exit
 is typed without Return first, and Return comes only when the box holds
 exactly /exit; anything else is taken back. The listing says busy for a chat
 whose own shell still runs, also after its turn. Such a chat in a terminal is
@@ -273,9 +276,6 @@ NO_ANSWER = ("its tab did not answer when the resume line was typed, so the line
              "it is not running first")
 NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not tell whether it already runs again, and "
                "started nothing. Check that it is not running first")
-CHAT_OPEN = "somebody has it open, and a stop would lose text typed there but not sent"
-MAYBE_OPEN = "somebody has a background chat open and hub can not tell which one, and a stop would lose text " \
-             "typed there but not sent"
 WINDOW_UNREAD = ("a window that can show any background chat is open, and hub can not read all of it, so a stop "
                  "could lose text typed there")
 WINDOW_UNNAMED = "a window shows a background chat with text typed there, and hub can not tell which chat"
@@ -304,8 +304,8 @@ SCREEN_REASONS = {"busy": "it is at work on its screen", "dialog": DIALOG_SCREEN
 OUTSIDE_TOOL = re.compile(rb'"name":\s*"mcp__')  # a tool call's name in a chat's log, as Claude Code writes it
 LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, and whether it found an outside tool
 RELAY = None  # the permission relay's store, once loaded
-AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, CHAT_OPEN, MAYBE_OPEN, USER_TYPED, REFUSED, ASKED_AGAIN,
-           CLOSE_REFUSED)
+AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, WINDOW_UNREAD, WINDOW_UNNAMED, WINDOW_TEXT, PROCESSES_UNREAD,
+           USER_TYPED, REFUSED, ASKED_AGAIN, CLOSE_REFUSED)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -366,6 +366,12 @@ COMPACT_FLOOR = 100000  # Claude Code takes auto or a window of at least this ma
 TO_DO = ("restart", "stop")  # the plan actions that stop a chat: restart in a run, stop in a shutdown
 RULE_START = "─"
 PROMPT = "❯"
+# The marks of a window on background chats, as Claude Code 2.1.355 draws them (window_view).
+PEEK_TOP, PEEK_BOTTOM, PEEK_REPLY, PEEK_PLACEHOLDER = "╭", "╰", "│ " + PROMPT, "reply"
+PEEK_EMPTY = "space to close"  # the footer of a peek with nothing typed in its reply input
+PEEK_SELECTED = re.compile(PROMPT + r" \S (\S.*?)(?:\s{2,}|$)")  # the list's selected line: mark, status, name
+LIST_ENDS = ("? for shortcuts", "enter to resume it")  # the list's footer, also once the chat it showed exited
+WINDOW_NAME = re.compile(r"─+ (.+?) ─$")  # the chat's name at the right end of the rule above its box
 DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
@@ -503,8 +509,11 @@ def input_text(screen):
     """The text in the chat's input box, which a stop would lose."""
     lines = tail(screen)
     start = box_start(lines)
-    if start is None:
-        return ""
+    return "" if start is None else box_text(lines, start)
+
+
+def box_text(lines, start):
+    """The text in the input box whose rule is lines[start]."""
     text = [lines[start + 1][len(PROMPT):].strip()]
     for line in lines[start + 2:]:
         if is_rule(line):
@@ -671,20 +680,40 @@ def split_flags(args):
         index += 1
         if len(word) < 2 or not word.startswith("-"):
             continue
-        name, joined, _ = word.partition("=")
-        if not joined and name in VALUE_FLAGS | START_VALUE_FLAGS:
-            index += 1
-        elif not joined and name in MANY_VALUE_FLAGS | START_MANY_VALUE_FLAGS:
-            index += 1
-            while index < len(words) and not is_flag(words[index]):
-                index += 1
-        elif not joined and name in OPTIONAL_VALUE_FLAGS | START_OPTIONAL_VALUE_FLAGS:
-            index += index < len(words) and not is_flag(words[index])
+        name = word.partition("=")[0]
+        index = past_values(words, index, word)
         if name not in KNOWN_FLAGS:
             unknown.append(name)
         elif name not in START_FLAGS:
             keep += words[start:index]
     return keep, unknown
+
+
+def past_values(words, index, flag):
+    """The index of the first word after the values of flag, whose values start at index, read as Claude Code
+    reads them. A flag hub does not know takes no value."""
+    name, joined, _ = flag.partition("=")
+    if joined:
+        return index
+    if name in VALUE_FLAGS | START_VALUE_FLAGS:
+        return index + 1
+    if name in MANY_VALUE_FLAGS | START_MANY_VALUE_FLAGS:
+        return next((place for place in range(index + 1, len(words)) if is_flag(words[place])), len(words))
+    if name in OPTIONAL_VALUE_FLAGS | START_OPTIONAL_VALUE_FLAGS:
+        return index + (index < len(words) and not is_flag(words[index]))
+    return index
+
+
+def command_word(args):
+    """The first word of a command line, the program left out, that belongs to no flag, such as "agents" in
+    `claude --model x agents`, or None when there is none before --."""
+    index = 0
+    while index < len(args) and args[index] != "--":
+        word = args[index]
+        if not is_flag(word):
+            return word
+        index = past_values(args, index + 1, word)
+    return None
 
 
 def is_flag(word):
@@ -1495,20 +1524,38 @@ def background_why(now, jobs_may_stop):
     return f"the chat listing shows the state {state}, which a restart does not know"
 
 
-def windows_on_background_chats():
-    """The chat each open window was started for with `claude attach`, or "" for a window that can show any chat.
+def claude_words(words):
+    """The words after the program in a command line that runs_claude accepts, such as ["agents"]."""
+    return words[1:] if os.path.basename(words[0]) == "claude" else words[2:]
 
-    Claude Code 2.1.346 keeps a file in daemon/attach-journal, in its config folder, while a window shows a
+
+def agents_windows():
+    """The pids of the `claude agents` and `claude attach` windows on the machine, or None when the process listing
+    failed. Each is found by its first word that belongs to no flag. `claude agents --json` is a listing, not a
+    window."""
+    processes = terminal.machine_processes()
+    return None if processes is None else \
+        [pid for pid, words in processes if runs_claude(words)
+         and command_word(claude_words(words)) in ("agents", "attach") and "--json" not in words]
+
+
+def windows_on_background_chats():
+    """(target, pid) of each open window: the chat it was started for with `claude attach <id|name>`, or "" for a
+    window that can show any chat, and its process.
+
+    Claude Code 2.1.355 keeps a file in daemon/attach-journal, in its config folder, while a window shows a
     background chat. It names the window's process and when the chat was opened, but not the chat. The folder is
-    not documented, so when it is missing or its files look different, no window is found. A window that was
+    not documented, so when it is missing or its files look different, no window is found there. A window that was
     killed leaves its file behind, and another program may get its pid, so a program that is not Claude Code, or
     that started over a minute after the chat was opened, does not count. The minute allows for a corrected clock.
+    The list of `claude agents` and its peek keep no such file, so the agents and attach windows the process
+    listing shows count too, each pid once, as windows that can show any chat. None when that listing failed.
     """
     folder = os.path.join(links.claude_dir(), "daemon", "attach-journal")
     try:
         names = sorted(os.listdir(folder))
     except OSError:
-        return []
+        names = []
     found = []
     for name in names:
         try:
@@ -1519,32 +1566,135 @@ def windows_on_background_chats():
         words = process["args"] if process else []
         started = sessions.start_epoch(process["start"]) if process else None
         if runs_claude(words) and started is not None and started <= opened_at + 60:
-            words = words[1:] if os.path.basename(words[0]) == "claude" else words[2:]
+            words = claude_words(words)
             attached = opened.get("surface") == "bg_cli" and words[:1] == ["attach"]
-            found.append(" ".join(word for word in words[1:] if not word.startswith("-")) if attached else "")
-    return found
+            target = " ".join(word for word in words[1:] if not word.startswith("-")) if attached else ""
+            found.append((target, opened["pid"]))
+    listed, known = agents_windows(), {pid for _target, pid in found}
+    return None if listed is None else found + [("", pid) for pid in dict.fromkeys(listed) if pid not in known]
 
 
-def held_open(row, listed):
-    """CHAT_OPEN or MAYBE_OPEN when somebody has this background chat open in a window, or may have, else None.
+def window_screen(pid, kinds, server):
+    """The text the window of process pid shows, or None when its terminal is not one of kinds or can not be read."""
+    tty = (sessions.process_info(pid) or {}).get("tty")
+    location = terminal.locate({"tty": tty}, server, kinds) if tty else None
+    return terminal.screen(location) if location else None
 
-    `claude attach` takes a chat's id, its session, or a part of its name. Every other window, such as the list of
-    `claude agents`, can show any chat, so it holds each background chat. So does an attach that fits no chat,
-    since a chat can get another name while it is open.
+
+def shown_session(name, rows):
+    """The session of the one listed chat named name (case ignored) or whose id or session starts with it, or None
+    when no chat or more than one fits."""
+    def is_it(chat):
+        ids = (str(chat.get("id") or ""), str(chat.get("sessionId") or ""))
+        return str(chat.get("name") or "").casefold() == name.casefold() or \
+            any(known.startswith(name) for known in ids if known)
+
+    found = {chat.get("sessionId") for chat in rows if isinstance(chat, dict) and is_it(chat)}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def peek_view(lines, rows):
+    """("peek", session, text, True) for a peek drawn over the list, or None when its chat can not be named.
+
+    The peek shows no name, so the one line above it that starts with the prompt mark, the list's selected line,
+    names it. That line can be a group header such as `❯ Completed`, which names no chat. The grey placeholder
+    `reply` in an empty reply input is not text. The screen shows no colour, so the footer tells it from the typed
+    word, since only an empty peek offers space to close.
     """
-    def fits(chat):
+    top = max((index for index, line in enumerate(lines[:-2]) if line.startswith(PEEK_TOP)), default=None)
+    if top is None:
+        return None
+    selected = [line for line in lines[:top] if line.startswith(PROMPT + " ")]
+    found = PEEK_SELECTED.match(selected[0]) if len(selected) == 1 else None
+    reply = next((index for index in range(top + 1, len(lines) - 2) if lines[index].startswith(PEEK_REPLY)), None)
+    if found is None or reply is None:
+        return None
+    parts = [lines[reply][len(PEEK_REPLY):], *lines[reply + 1:len(lines) - 2]]
+    text = " ".join(part for part in (part.strip().strip("│").strip() for part in parts) if part)
+    empty = text == PEEK_PLACEHOLDER and PEEK_EMPTY in lines[-1]
+    return "peek", shown_session(found.group(1), rows), "" if empty else text, True
+
+
+def chat_view(lines, rows):
+    """("chat", session, text, named) for a chat with its input box, or None when a dialog is open or no box is
+    drawn. The chat's name sits at the right end of the rule above the box."""
+    start = box_start(lines)
+    if start is None or any(DIALOG.search(line) or EXIT_DIALOG in line for line in lines[start:]):
+        return None
+    found = WINDOW_NAME.match(lines[start].strip())
+    return "chat", shown_session(found.group(1), rows) if found else None, box_text(lines, start), found is not None
+
+
+def window_view(screen, rows):
+    """(view, session, text, named) for the screen of a window on background chats, or None when hub can not tell
+    what it shows.
+
+    view is "list", "peek" or "chat". session is the chat the screen names, or None. text is what is typed in the
+    peek's reply input or the chat's box. named says whether the screen shows a name at all. Each view is told
+    apart only by a mark in a fixed spot. The peek comes first, since it is drawn over the list, and its mark is
+    its bottom frame just above the footer. Then the list, by its footer hint, and then a chat, by a drawn input
+    box with no dialog under it.
+    """
+    lines = tail(screen, 200)
+    if len(lines) < 2:
+        return None
+    if lines[-2].startswith(PEEK_BOTTOM):
+        return peek_view(lines, rows)
+    if lines[-1].endswith(LIST_ENDS):
+        return "list", None, "", False
+    return chat_view(lines, rows)
+
+
+def window_reason(row, own, view):
+    """Why one window holds this background chat, or None.
+
+    own lists the chats an attach window fits, and is empty for a window that can show any chat. An attach window
+    that shows one of its own chats by name holds only that chat, and only for text typed there. When it fits
+    more than one chat, it holds each of them, and the one it shows for its text. Any other window can show any
+    chat, and so can an attach window, since it can go back to the list. A closed peek keeps its draft out of
+    sight on its row, so such a window holds every chat but the one it shows, and that one for its text. A screen
+    hub can not read, or one that names no chat, holds every chat.
+    """
+    if view is None:
+        return WINDOW_UNREAD
+    kind, session, text, _named = view
+    if own and kind == "chat" and session in own:
+        if text and row["session"] == session:
+            return WINDOW_TEXT
+        return WINDOW_UNREAD if len(set(own)) > 1 and row["session"] in own else None
+    if kind == "list" or (session is not None and session != row["session"]):
+        return WINDOW_UNREAD
+    if session is None:
+        return WINDOW_UNNAMED if text else WINDOW_UNREAD
+    return WINDOW_TEXT if text else None
+
+
+def held_open(row, listed, kinds, server):
+    """The reason a window that shows background chats holds this one, or None.
+
+    Each window's screen is read fresh in the terminals of kinds, since the user can switch chats there.
+    `claude attach <id|name>` takes a chat's id or a part of its name, and fits takes its session id too. An attach
+    that fits no chat, since a chat can get another name while it is open, is read as a window that can show any
+    chat. With several windows, the reason that names the chat most closely wins. When the process listing
+    failed, hub can not tell which windows are open, so every chat is held.
+    """
+    def fits(chat, target):
         ids = (str(chat.get("id") or ""), str(chat.get("sessionId") or ""))
         return any(known.startswith(target) for known in ids) or \
             target.casefold() in str(chat.get("name") or "").casefold()
 
-    maybe = False
-    for target in windows_on_background_chats():
-        chats = [chat.get("sessionId") for chat in listed
-                 if isinstance(chat, dict) and chat.get("kind") == "background" and fits(chat)] if target else []
-        if row["session"] in chats:
-            return CHAT_OPEN
-        maybe = maybe or not chats
-    return MAYBE_OPEN if maybe else None
+    background = [chat for chat in listed if isinstance(chat, dict) and chat.get("kind") == "background"]
+
+    def reason(target, pid):
+        own = [chat["sessionId"] for chat in background if chat.get("sessionId") and fits(chat, target)] \
+            if target else []
+        return window_reason(row, own, window_view(window_screen(pid, kinds, server), listed))
+
+    windows = windows_on_background_chats()
+    if windows is None:
+        return PROCESSES_UNREAD
+    found = {reason(target, pid) for target, pid in windows}
+    return next((why for why in (WINDOW_TEXT, WINDOW_UNNAMED, WINDOW_UNREAD) if why in found), None)
 
 
 def runs(pid):
@@ -1725,7 +1875,8 @@ class Run:
         if row["kind"] == "background":
             rows = [] if row["caller"] else sessions.listing(max_age=0)
             return background_why(now, row["jobs_may_stop"]) or (NO_LISTING if rows is None else None) or \
-                (None if row["caller"] else held_open(row, rows))
+                (None if row["caller"] else
+                 held_open(row, rows, kinds_for(self.values.get(f"{PART}.terminal")), self.server))
         if self.needs_its_shell(row):
             return NOT_SHELL
         found = self.where_now(row)

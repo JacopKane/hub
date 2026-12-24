@@ -186,6 +186,13 @@ class Home:
         for name in ("launchctl", "systemctl", "caffeinate", "osascript", "security", "secret-tool"):
             shutil.copy(os.path.join(REPO, "tests", "fakes", "os_tools.py"), os.path.join(replay, name))
             os.chmod(os.path.join(replay, name), 0o755)
+        # hub's listing of every process on the machine is the fake ps too, kept off PATH, so no test sees the
+        # `claude agents` windows of the machine it runs on. A folder that is missing until a test makes it stands
+        # in for /proc, so hub reads that ps on Linux as well.
+        fake_ps = os.path.join(root, "fake-ps")
+        os.makedirs(fake_ps)
+        shutil.copy(os.path.join(REPO, "tests", "fakes", "os_tools.py"), os.path.join(fake_ps, "ps"))
+        os.chmod(os.path.join(fake_ps, "ps"), 0o755)
         os.makedirs(os.path.join(root, "fake-tools"))
         os.makedirs(os.path.join(root, "run"), mode=0o700)
         with open(os.path.join(root, ".gitconfig"), "w") as handle:
@@ -200,6 +207,8 @@ class Home:
             "HUB_FAKE_TOOLS": os.path.join(root, "fake-tools"),
             "HUB_FAKE_KEYCHAIN": root + "-keychain",
             "HUB_FAKE_RUN": str(os.getpid()),
+            "HUB_TEST_PROCESSES": os.path.join(fake_ps, "ps"),
+            "HUB_TEST_PROC": os.path.join(root, "fake-proc"),
             "XDG_RUNTIME_DIR": os.path.join(root, "run"),
             **{name: os.path.join(root, folder) for name, folder in XDG_FOLDERS.items()},
             # tmux sockets stay where tmux_servers looks for them
