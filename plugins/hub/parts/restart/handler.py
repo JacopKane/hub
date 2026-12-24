@@ -28,6 +28,13 @@ So a refused close never comes back by another route.
 Any tool call that auto mode refuses with a real verdict, in the chat or one
 of its agents, puts the time in the record as refused_call_at. A restart asks
 that chat until its next prompt, even after the relay drops its record.
+When the refused call is a `restart.py run` or `reload`, each chat it names
+gets the same time: each running chat an --only name matches, or with no
+--only every live chat but those --skip names.
+
+Each prompt and start of the chat itself also records hub_version, the
+version of the copy that runs the hook, and hub_version_at. A hook after a
+reload runs from the new copy, so the record moving proves the reload took.
 
 With restart.gap_steps on, a prompt in a chat that an armed gap step waits
 for gets one line saying so: once per arm, then at most every 30 minutes
@@ -47,18 +54,19 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import prompts, sessions, step_calls  # noqa: E402
+from hub import files, newest, prompts, sessions, step_calls  # noqa: E402
 from hub.auto_mode import no_verdict  # noqa: E402
 
 SCRIPT = "restart.py"
 KINDS = ("restart", "shutdown")
+RUN_VERBS = ("run", "reload")  # the verbs that restart or reload other chats, so a refused one marks them
 
 
 def handle(event, hook_input, flags, answer):
     if event == "PermissionDenied":
         # Each mark runs on its own, so one that fails to write never skips the others. The first error still shows.
         errors = []
-        for mark in (mark_refused_close, mark_refused_ready, mark_refused_call):
+        for mark in (mark_refused_close, mark_refused_restart, mark_refused_ready, mark_refused_call):
             try:
                 mark(hook_input)
             except Exception as error:  # noqa: BLE001  raised below, once every mark had its turn
@@ -71,10 +79,10 @@ def handle(event, hook_input, flags, answer):
     log = {"transcript_path": hook_input["transcript_path"]} if isinstance(hook_input.get("transcript_path"), str) \
         else {}
     if event == "SessionStart" and hook_input.get("session_id") and not hook_input.get("agent_id"):
-        sessions.update(hook_input["session_id"], marks_refusals=True, **log)
+        sessions.update(hook_input["session_id"], marks_refusals=True, **log, **running_version())
     if event == "UserPromptSubmit" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         now = time.time()
-        sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True, **log,
+        sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True, **log, **running_version(),
                         **({"user_prompted": now} if prompts.from_user(hook_input) else {}))
     if event == "UserPromptSubmit" and flags.runs("restart.gap_steps") and hook_input.get("session_id"):
         for line in gap_reminders(hook_input["session_id"]):
@@ -98,12 +106,19 @@ def refused_kinds(command, session):
     return list(dict.fromkeys(found))
 
 
-def option_values(words):
-    """{option: value} of the words, as --name value or --name=value."""
+def running_version():
+    """hub_version and hub_version_at for the copy that runs this hook. A hook after a reload runs from the new
+    copy, so the record moving is the proof that the new version runs."""
+    version = newest.manifest_version(files.PLUGIN_ROOT)
+    return {"hub_version": version, "hub_version_at": time.time()} if version else {}
+
+
+def option_values(words, names=("--for", "--session")):
+    """{option: value} of the words for each of the names, as --name value or --name=value."""
     values = {}
     for index, word in enumerate(words):
         name, joined, value = word.partition("=")
-        if name in ("--for", "--session"):
+        if name in names:
             if joined:
                 values[name] = value
             elif index + 1 < len(words):
@@ -188,6 +203,49 @@ def mark_refused_close(hook_input):
     now = time.time()
     for session in dict.fromkeys(session for chat in chats for session in chat_sessions(chat, rows)):
         sessions.update(session, close_refused=now)
+
+
+def comma_names(text):
+    """The names of an --only or --skip value, split on commas as restart.names splits them."""
+    return [name.strip() for name in (text or "").split(",") if name.strip()]
+
+
+def restart_runs(command):
+    """The --only and --skip values of each restart.py run or reload in the command."""
+    return [option_values(words[1:], ("--only", "--skip")) for words in step_calls.step_args(command, script=SCRIPT)
+            if words[:1] and words[0] in RUN_VERBS]
+
+
+def live_chats(rows):
+    """(session, name) of every running chat. Without a listing, the live records count, with their titles."""
+    if rows is None:
+        return [(data["session"], data.get("title")) for data in sessions.records()
+                if isinstance(data["session"], str) and sessions.is_alive(data)]
+    return [(row["sessionId"], row.get("name")) for row in rows
+            if row.get("pid") and isinstance(row.get("sessionId"), str)]
+
+
+def run_sessions(values, rows):
+    """The chats one run names: each running chat with an --only name, else every live chat but those --skip names."""
+    if "--only" in values:
+        return [session for chat in comma_names(values["--only"]) for session in chat_sessions(chat, rows)]
+    skipped = comma_names(values.get("--skip"))
+    return [session for session, name in live_chats(rows) if not any(named(chat, session, name) for chat in skipped)]
+
+
+def mark_refused_restart(hook_input):
+    """Keep the time auto mode refused a restart.py run or reload of the chat or one of its agents, as
+    refused_call_at, in each chat it names. So no reload is typed into that chat, and a restart asks it first, until
+    its next prompt."""
+    command = refused_command(hook_input, with_agents=True)
+    runs = restart_runs(command) if command else []
+    if not runs:
+        return
+    rows = sessions.listing()
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+    now = time.time()
+    for session in dict.fromkeys(session for values in runs for session in run_sessions(values, rows)):
+        sessions.update(session, refused_call_at=now)
 
 
 def release_lines(flags, hook_input):
