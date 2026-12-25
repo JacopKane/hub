@@ -38,6 +38,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
 if LIB not in sys.path:
@@ -288,7 +289,7 @@ def check(session, busy=False):
         state, woke = decide(saved, at, here, came_back, questions, period_seconds(flags), busy) \
             if sweeps else (saved, False)
         decided = due_work.decide(looked, state, at, busy, session, woke=woke,
-                                  most_wakes=handler.PERIODIC_WAKES_A_DAY)
+                                  most_wakes=handler.PERIODIC_WAKES_A_DAY, handed_at=time.time())
         for chat, text in decided.lines:  # before the save, so a lost save repeats a line and never drops it
             chat_notices.leave(chat, text)
         board.write(path, decided.state)

@@ -57,7 +57,9 @@ class Kind:
     item's keep_until, so the kind's found can still read it.
     follows makes an open record take its item's route, text, values, result and late_hours at each check. It keeps
     its first out_at, so one record keeps one alarm while its item moves between routes. A done record of such a kind
-    goes out at once when its item comes back."""
+    goes out at once when its item comes back.
+    A kind's module may have again(record, now), which says when an open ask in the next turn goes out again. It is
+    asked only for a kind with follows, and only while the record's item is still found."""
     name: str
     part: str
     functions: str
@@ -76,11 +78,13 @@ class Kind:
 class Looked:
     """What look found for one kind. found holds its items by id, or None when found failed, so its records stay as
     they are. done holds the ids of its open records that done says are done. lates holds, for a kind with late_to,
-    each other open record's late line, result and whether its chat has closed."""
+    each other open record's late line, result and whether its chat has closed. again holds the ids of its open asks
+    in the next turn that its module's again says go out again."""
     kind: Kind
     found: dict
     done: frozenset
     lates: dict = dataclasses.field(default_factory=dict)
+    again: frozenset = frozenset()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,7 +196,11 @@ def looked_kind(kind, records, now):
     done = frozenset(key for key, record in open_records.items() if functions.done(record, now))
     lates = {key: late_of(kind, functions, record, now) for key, record in open_records.items()
              if kind.late_to and key not in done}
-    return Looked(kind, found, done, lates)
+    asks = getattr(functions, "again", None)
+    again = frozenset(key for key, record in open_records.items()
+                      if asks and key not in done and record["state"] == OUT and record["route"] == NEXT_TURN
+                      and asks(record, now))
+    return Looked(kind, found, done, lates, again)
 
 
 def log_failure(kind, error):
@@ -231,14 +239,15 @@ def start_entry(record, item_key, attempt):
             "verb": record.get("values", {}).get("verb", "reload"), "name": record.get("name", record["key"])}
 
 
-def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False):
+def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False, handed_at=None):
     """Returns (record, sends, lines, due mark or None, wants a wake, start entry or None) for the record once handed
     out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock. A record that went
     late to the coordinator is a line for the coordinator, whichever chat it names. A start record sends nothing and
-    stays OUT, and gives a start entry unless its values hold wait."""
+    stays OUT, and gives a start entry unless its values hold wait.
+    handed_at is the real time of this hand-out, which a kind's again compares with its chats' own times."""
     attempt = record["attempt"] + 1
     out_at = record["out_at"] if keep_out_at else (record["since"] if fresh and record["route"] == MARK else now)
-    handed = dict(record, attempt=attempt, out_at=out_at, state=OUT)
+    handed = dict(record, attempt=attempt, out_at=out_at, state=OUT, handed_at=now if handed_at is None else handed_at)
     if record["route"] == MARK:
         values = record.get("values", {})
         due = None if fresh else {"at": now, "rows": values.get("rows", [])}
@@ -258,13 +267,14 @@ def with_late(record, late):
     return dict(record, text=late["text"], result=late["result"]) if late else record
 
 
-def next_step(kind, item_key, record, item, done, now, late=None):
+def next_step(kind, item_key, record, item, done, now, late=None, again_ids=frozenset()):
     """What one record does this run, before any hand-out, as (step, record, keep_out_at). step is "keep", "drop" (with
     no record), "clear" for a record whose alarm ends, "late", or "out" for a hand-out. keep_out_at is True for a
     record handed out again, whose clock goes on from its first hand-out. late is look's entry for a kind with late_to: such a
     record goes to the coordinator first, at once when its chat has closed, and is late only after that.
     A sending, refused or out record of a kind with follows takes its found item's fields first. So it is late by the
-    item's late_hours, is sent again on the item's route, and goes out again when that route changed."""
+    item's late_hours, is sent again on the item's route, and goes out again when that route changed. An ask in the
+    next turn whose kind's again says yes goes out again."""
     status = record["state"]
     follows = kind.follows and item is not None and status in (SENDING, REFUSED, OUT)
     moved = follows and item.get("route", kind.route) != record["route"]
@@ -300,6 +310,8 @@ def next_step(kind, item_key, record, item, done, now, late=None):
         return "out", record, True
     if record["route"] == START and item is not None and not item.get("values", {}).get("wait"):
         return "out", current(kind, record, item), True  # handed out again at each check, from its first out_at
+    if follows and record["route"] == NEXT_TURN and item_key in again_ids:
+        return "out", record, True  # the kind says the ask comes again, still from its first out_at
     return "keep", record, False
 
 
@@ -321,24 +333,26 @@ def joined_mark(current, mark, woken):
     return dict(current, rows=rows + [row for row in mark["rows"] if row not in rows], woken=woken)
 
 
-def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10):
+def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10, handed_at=None):
     """The new state and what to hand out. kinds_items is look's list, state the periodic check's saved state, busy
     says the coordinator chat is not idle, coordinator is its session, woke says the sweep already woke it this run,
-    and most_wakes is the cap on wakes a day."""
+    and most_wakes is the cap on wakes a day. handed_at is the real time, for a check whose clock is a stand-in."""
     state = state if isinstance(state, dict) else {}
     records = records_in(state)
     looked = {entry.kind.name: entry for entry in kinds_items if entry.found is not None}
     steps = {key: ((looked[record["kind"]].kind, next_step(looked[record["kind"]].kind, key, record,
                                                            looked[record["kind"]].found.get(key),
                                                            looked[record["kind"]].done, now,
-                                                           looked[record["kind"]].lates.get(key)))
+                                                           looked[record["kind"]].lates.get(key),
+                                                           looked[record["kind"]].again))
                    if record["kind"] in looked else (None, ("keep", record, False)))
              for key, record in records.items()}
     fresh = [(entry.kind, key, new_record(entry.kind, item, now))
              for entry in looked.values() for key, item in entry.found.items() if key not in records]
-    handed = {key: hand_out(step[1], key, coordinator, now, False, keep_out_at=step[2])
+    handed = {key: hand_out(step[1], key, coordinator, now, False, keep_out_at=step[2], handed_at=handed_at)
               for key, (_, step) in steps.items() if step[0] == "out"}
-    handed.update({key: hand_out(record, key, coordinator, now, True) for _, key, record in fresh})
+    handed.update({key: hand_out(record, key, coordinator, now, True, handed_at=handed_at)
+                   for _, key, record in fresh})
     kept = {key: step[1] for key, (_, step) in steps.items() if step[0] in ("keep", "clear", "late")}
     kept.update({key: result[0] for key, result in handed.items()})
     marks = [result[3] for result in handed.values() if result[3]]

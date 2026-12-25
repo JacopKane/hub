@@ -23,6 +23,10 @@ left the chat with a reason no later run gets past (BY_HAND) gives a by-hand ite
 result says what holds the restart: the last run that held it, the jobs the chat started that still run, or no
 answer since the item began.
 
+An ask in the next turn can go out again once the chat took a turn after it. It does when a hold --until time passed,
+a shell it held for ended, a run used its ready, its ready ran out, or 30 minutes passed with no answer. It keeps its
+first hand-out time, so its alarm still counts from the first ask.
+
 A check's run that leaves a chat NOT BACK gives a start item that holds wait, is late after 36 seconds and says
 how to resume the chat. The chat's record stays open while a check's run has the chat down.
 
@@ -99,6 +103,7 @@ BY_HAND_OUTCOME = "BY_HAND"
 HELD_WORDS = "the last try at {moment} held it, because {why}"
 WAITS_WORDS = "it waits for {jobs}"
 SILENT_WORDS = "it has had no answer since {moment}"
+NO_ANSWER_SECONDS = 30 * 60  # an ask with no answer comes again this long after it went out
 
 
 # the pure core
@@ -387,6 +392,54 @@ def cases(rows, records, installed, coordinator_name, coordinator_sessions, sinc
 
 
 # the edges
+
+def running_ids(task_list, session):
+    """The ids of the shells, monitors and agents the chat started that still run."""
+    return frozenset(task["id"] for task in task_list
+                     if task.get("kind") in JOB_KINDS and task.get("state") == "running"
+                     and isinstance(task.get("owner"), dict) and task["owner"].get("session") == session
+                     and isinstance(task.get("id"), str))
+
+
+def again_times(handed, chat_record, answer, running, answer_seconds, now):
+    """The moments that bring the ask back: a hold's --until time that passed, a hold whose shell has ended (at the
+    hold's time, since the end of a job is not read), a run that used the chat's ready, a ready that ran out, and 30
+    minutes with no answer."""
+    answer = answer if isinstance(answer, dict) else {}
+    answered_at, held_at = number(answer.get("time")), number(chat_record.get("held_at"))
+    held_until, run_at = number(chat_record.get("held_until")), number(last_restart(chat_record).get("at"))
+    jobs = answer.get("jobs")
+    shell_ended = answer.get("answer") == "hold" and isinstance(jobs, list) and running is not None \
+        and any(job not in running for job in jobs)
+    ran_out = answered_at + answer_seconds if answer.get("answer") == "ready" and answered_at is not None else None
+    silent = all(moment is None or moment <= handed for moment in (answered_at, held_at, run_at))
+    found = [held_until if held_until is not None and held_until <= now else None,
+             answered_at if shell_ended else None,
+             run_at,
+             ran_out if ran_out is not None and ran_out <= now else None,
+             handed + NO_ANSWER_SECONDS if silent and handed + NO_ANSWER_SECONDS <= now else None]
+    return [moment for moment in found if moment is not None]
+
+
+def asks_again(handed, chat_record, answer, running, answer_seconds, now):
+    """The ask comes again after the chat took a turn since the last hand-out and something has brought it back since
+    then, so each moment gives one copy."""
+    return handed is not None and (number(chat_record.get("prompted")) or 0) > handed and any(
+        handed < moment <= now for moment in again_times(handed, chat_record, answer, running, answer_seconds, now))
+
+
+def again(record, now):
+    """Whether the chat's open restart ask goes out again. now is the check's clock and is not used, since every
+    time here is real, as in found."""
+    if record["key"] != f"{RESTART_KEY} {record['chat']}":
+        return False
+    chat_record = sessions.record(record["chat"]) or {}
+    answer = restart_answers.stored(restart_answers.read_if_good).get(record["chat"])
+    flags = resolve.current()["tools"]["claude_code"]["flags"]
+    running = running_ids(moment_now(flags)["tasks"], record["chat"]) if mail.runs(flags, "task_list") else None
+    return asks_again(number(record.get("handed_at")), chat_record, answer, running,
+                      load_restart().ANSWER_SECONDS, time.time())
+
 
 def moment_now(flags):
     """{tasks, now}: the task list, read only while it runs, and leniently, since it only words the ask, and the real

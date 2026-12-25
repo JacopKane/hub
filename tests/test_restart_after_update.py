@@ -25,8 +25,8 @@ from test_due_work import sent as sent_report
 from test_due_work_texts import RESTART, due_restart, fill
 from test_release_watch import native_file
 from conftest import load_fixture
-from test_restart import (FAKES, World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
-                          touched, user_types, wait_for, write_answer)
+from test_restart import (FAKES, World, change_answer, change_record, clock_in, load_restart, prompt_input, read_plan,
+                          ready_command, refuse, restart_lines, touched, user_types, wait_for, write_answer)
 from test_when_to_ask import START, clock_at
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
@@ -1414,6 +1414,173 @@ def test_a_restart_the_user_ordered_that_held_two_chats_is_tried_again_by_the_ch
         scene.check(DAY + 600)
     with then("no alarm names SHED"):
         assert alarm_rows(scene, "SHED") == []
+
+
+def chats_with_shells(scene, with_shell, without_shell=()):
+    """The task list is on, each chat in with_shell runs a shell its footer shows, every chat had a prompt just now,
+    hub 1.4.0 is installed and a newer Claude Code lands. An idle chat is asked before a restart."""
+    scene.home.step("on", "task_list")
+    scene.home.step("set", "restart.wait_minutes", "0.2")
+    scene.home.step("set", "restart.idle_without_answer", "never")
+    for key in with_shell:
+        own_job(scene, key, "shell-" + key.lower(), "shell", "water the beds", time.time())
+        scene.set(key, "1 shell", ".jobs")
+    for key in (*with_shell, *without_shell):
+        scene.start(key)
+        scene.prompt(key)
+    scene.install("1.4.0")
+    land_claude(scene, "2.1.1")
+
+
+def restart_record(scene, key):
+    return due_records(scene)[f"restart {SESSIONS[key]}"]
+
+
+def asked_back(scene, key, minutes):
+    """The restart asks that wait for the chat after the check ran at each of these minutes."""
+    for minute in minutes:
+        scene.check(minute)
+    return restart_asks(scene, key)
+
+
+def hand_out_earlier(scene, key, seconds):
+    """Moves the hand-out of the chat's restart ask that many seconds into the past, in real time."""
+    path = os.path.join(scene.home.state, "coordinator_periodic.json")
+    data = read_json(path)
+    for record in data["items"].values():
+        if record["key"] == f"restart {SESSIONS[key]}":
+            record["handed_at"] = time.time() - seconds
+    write_json(path, data)
+
+
+def test_a_held_chat_is_asked_again_once_its_shell_ends_or_its_time_passes_and_restarts_after_that_turn(scene):
+    with given("GARDEN runs a shell and SHED runs none, both had a prompt, and a newer Claude Code lands"):
+        chats_with_shells(scene, ["GARDEN"], ["SHED"])
+    with when("HUB's check runs"):
+        scene.check(5)
+    with then("each is asked once in its next turn, and nothing is started"):
+        for key in ("GARDEN", "SHED"):
+            assert len(restart_asks(scene, key)) == 1, key
+            record = restart_record(scene, key)
+            assert (record["route"], record["out_at"]) == ("next_turn", START + 300), record
+        assert scene.due_folders() == []
+
+    with when("each takes the ask in its next turn and holds for two hours, and the check runs twice"):
+        until, _ = clock_in(2 * 3600)
+        for key, why in (("GARDEN", "the export still runs"), ("SHED", "the seed order is open")):
+            scene.prompt(key)
+            scene.answer(key, "hold", "--until", until, why)
+    with then("neither is asked again, and no run starts"):
+        assert [asked_back(scene, key, minutes) for key, minutes in (("GARDEN", (10,)), ("SHED", (15,)))] == [[], []]
+        assert scene.due_folders() == []
+
+    with when("GARDEN's shell ends, and the check runs"):
+        own_job(scene, "GARDEN", "shell-garden", "shell", "water the beds", time.time(), state="done")
+        scene.unset("GARDEN", ".jobs")
+        scene.check(20)
+    with then("the ask comes again in GARDEN's next turn, from its first time out, and SHED gets nothing"):
+        assert len(restart_asks(scene, "GARDEN")) == 1
+        record = restart_record(scene, "GARDEN")
+        assert (record["route"], record["out_at"], record["attempt"]) == ("next_turn", START + 300, 2), record
+        assert restart_asks(scene, "SHED") == []
+    with and_("no copy comes at the next check, nor after GARDEN's next prompt, since its hold came before this ask"):
+        assert len(asked_back(scene, "GARDEN", (25,))) == 1
+        scene.prompt("GARDEN")
+        assert asked_back(scene, "GARDEN", (30,)) == []
+
+    with when("SHED's hold time passes, and the check runs"):
+        change_record(scene, "SHED", lambda data: data.update(held_until=time.time() - 1))
+        change_answer(scene, "SHED", lambda data: dict(data, until=time.time() - 1))
+        scene.check(35)
+    with then("SHED is asked once more, from its first time out, and not again at the next check"):
+        assert len(restart_asks(scene, "SHED")) == 1
+        assert restart_record(scene, "SHED")["out_at"] == START + 300
+        assert len(asked_back(scene, "SHED", (40,))) == 1
+
+    with when("GARDEN takes the ask and answers ready, and the check runs"):
+        scene.prompt("GARDEN")
+        scene.answer("GARDEN", "ready")
+        scene.check(45, wait=True)
+    with then("GARDEN restarts after that turn"):
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert len(scene.due_folders()) == 1
+        scene.check(50)
+        assert restart_record(scene, "GARDEN")["state"] == "done"
+        assert scene.home.errors() == ""
+
+
+def test_a_ready_that_runs_out_while_another_run_holds_the_lock_brings_the_ask_back_once_and_the_alarm_counts_from_the_first_ask(  # noqa: E501
+        scene):
+    lock = os.path.join(scene.home.state, "restart", "lock")
+    with given("DOCS and PORCH each run a shell, both had a prompt, and a newer Claude Code lands"):
+        chats_with_shells(scene, ["DOCS", "PORCH"])
+    with when("HUB's check runs"):
+        scene.check(5)
+    with then("each is asked once, in its next turn"):
+        for key in ("DOCS", "PORCH"):
+            assert len(restart_asks(scene, key)) == 1, key
+            assert restart_record(scene, key)["out_at"] == START + 300
+
+    os.makedirs(os.path.dirname(lock), exist_ok=True)
+    holder = open(lock, "a")
+    try:
+        with when("DOCS takes the ask and answers ready while another run holds the restart lock, and the check "
+                  "runs"):
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            scene.prompt("DOCS")
+            scene.answer("DOCS", "ready", "--jobs-may-stop")
+            scene.check(10)
+        with then("the check's run starts DOCS but ends with nothing done, and no new ask waits"):
+            assert restart_record(scene, "DOCS")["route"] == "start"
+            assert touched(scene, "DOCS") == [] and restart_asks(scene, "DOCS") == []
+
+        with when("the ready is older than 15 minutes, and the check runs every 5 minutes for an hour"):
+            change_answer(scene, "DOCS", lambda data: dict(data, time=time.time() - 16 * 60))
+            asks = asked_back(scene, "DOCS", range(15, 66, 5))
+        with then("the next turn carries the ask again once, from its first time out"):
+            assert len(asks) == 1, asks
+            assert restart_record(scene, "DOCS")["out_at"] == START + 300
+    finally:
+        holder.close()
+
+    with when("30 minutes pass while DOCS has not taken that ask yet"):
+        scene.keep_notices("DOCS")
+        change_record(scene, "DOCS", lambda data: data.update(prompted=time.time() - 32 * 60))
+        hand_out_earlier(scene, "DOCS", 31 * 60)
+        scene.check(70)
+    with then("no copy comes, since DOCS has not seen the ask"):
+        assert len(restart_asks(scene, "DOCS")) == 1
+    with when("DOCS takes it in its next turn and gives no answer for 30 minutes"):
+        scene.prompt("DOCS")
+        hand_out_earlier(scene, "DOCS", 31 * 60)
+        scene.check(75)
+    with then("it is asked once more, and not again at the next check"):
+        assert len(restart_asks(scene, "DOCS")) == 1
+        assert len(asked_back(scene, "DOCS", (80,))) == 1
+
+    with when("PORCH answers ready in its next turn, and the user orders a restart of PORCH while it is busy"):
+        scene.prompt("PORCH")
+        scene.answer("PORCH", "ready")
+        scene.set("PORCH", "busy")
+        wait_for(lambda: scene.row("PORCH")["status"] == "busy", "PORCH to be busy")
+        scene.restart_script("run", "--only", "PORCH", "--wait", "0.1")
+        scene.settle()
+        scene.set("PORCH", "idle")
+        scene.check(85)
+    with then("the run held PORCH and used its ready, so the ask comes again once, from its first time out"):
+        assert (scene.record_file("PORCH").get("restart") or {}).get("outcome") == "HELD"
+        assert len(restart_asks(scene, "PORCH")) == 1
+        assert restart_record(scene, "PORCH")["out_at"] == START + 300
+        assert len(asked_back(scene, "PORCH", (90,))) == 1
+
+    with when("a day passes from the first ask"):
+        scene.check(DAY + 4)
+        before = alarm_rows(scene, "DOCS")
+        scene.check(DAY + 5)
+    with then("one alarm comes for each chat, a day after its first ask, not a day after the last copy"):
+        assert before == []
+        assert [len(alarm_rows(scene, key)) for key in ("DOCS", "PORCH")] == [1, 1], block(scene.home)["rows"]
+        assert scene.home.errors() == ""
 
 
 def write_run(scene, folder, stopped, results):

@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 import pytest
 
@@ -67,6 +68,10 @@ def found(now):
 
 def done(record, now):
     return record["key"] in read("frost_looked.json", [])
+
+
+def again(record, now):
+    return read("frost_again.json", {}).get(record["key"], 0) > record.get("handed_at", 0)
 '''
 
 
@@ -748,6 +753,75 @@ def test_a_record_that_follows_its_item_takes_its_route_text_and_late_time_from_
     with then("one alarm comes an hour after the first time out, and it names the item's result"):
         [alarm] = frost_alarms(home, "rose bed")
         assert "the rose bed is still bare" in json.dumps(alarm)
+        assert home.errors() == ""
+
+
+def says_again(home, *names):
+    """The frost check says the ask for each bed comes again, from this real moment."""
+    write_state(home, "frost_again.json", {name: time.time() for name in names})
+
+
+def garden_lines(home, name):
+    """The frost lines for a bed that wait for GARDEN's next prompt."""
+    path = os.path.join(home.state, "chat_notices", GARDEN + ".jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        return [text for text in (json.loads(row)["text"] for row in handle if row.strip()) if text == line(name)]
+
+
+def test_an_ask_in_the_next_turn_goes_out_again_once_for_each_time_its_kind_says_so_and_keeps_its_first_time_out(
+        home, chats):
+    with given("GARDEN and LOBBY run, and the frost check is on with records that follow their items"):
+        start_chats(home, chats)
+        frost_kind(home, follows=True)
+    with when("the frost check finds the rose bed for GARDEN's next turn"):
+        due(home, bed("rose bed", GARDEN, 0, route="next_turn"))
+        check(home, 0)
+    with then("one rose line waits for GARDEN, and the record keeps the real time it was handed out"):
+        assert len(garden_lines(home, "rose bed")) == 1
+        record = record_of(home, "rose bed")
+        assert record["out_at"] == START and record["handed_at"] > time.time() - 60, record
+
+    with when("the kind says the ask comes back, and the check runs three times"):
+        says_again(home, "rose bed")
+        for minute in (5, 10, 15):
+            check(home, minute)
+    with then("one more rose line waits, not one for each check, and the record keeps its first time out"):
+        assert len(garden_lines(home, "rose bed")) == 2
+        record = record_of(home, "rose bed")
+        assert (record["attempt"], record["out_at"]) == (2, START), record
+
+    with when("the kind says so a second time"):
+        says_again(home, "rose bed")
+        check(home, 20)
+    with then("a third line waits, still from the first time out"):
+        assert len(garden_lines(home, "rose bed")) == 3
+        assert record_of(home, "rose bed")["out_at"] == START
+
+    with when("two hours pass from the first ask"):
+        before = check(home, 115)
+        assert frost_alarms(home, "rose bed") == [], before
+        check(home, 120)
+    with then("one alarm comes two hours after the first ask, not two hours after the last copy"):
+        assert len(frost_alarms(home, "rose bed")) == 1
+
+    with when("the bed is done while the kind still says the ask comes again"):
+        looked(home, "rose bed")
+        says_again(home, "rose bed")
+        check(home, 125)
+    with then("no line goes out, and the record is done: done comes first"):
+        assert len(garden_lines(home, "rose bed")) == 3
+        assert record_of(home, "rose bed")["state"] == "done"
+
+    with when("a bed that goes out as a message is sent, and the kind says it comes again"):
+        due(home, bed("herb bed", GARDEN, 130))
+        [send] = check(home, 130)["sends"]
+        sent(home, send)
+        says_again(home, "herb bed")
+        again = check(home, 135)
+    with then("it is not sent a second time, since only an ask in the next turn comes again"):
+        assert not again.get("sends"), again
         assert home.errors() == ""
 
 
