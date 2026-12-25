@@ -479,17 +479,27 @@ def test_hub_asked_while_the_user_types_waits_for_its_hold_and_its_empty_box(sce
     with when("HUB answers hold --until, the hold passes, the user sends a prompt and HUB's turn ends"):
         until = time.strftime("%H:%M", time.localtime(time.time() + 3600))
         scene.restart_script("hold", "the user is typing", "--until", until, "--session", SESSIONS["HUB"])
-        write_json(scene.answer_file("HUB"), {**read_json(scene.answer_file("HUB")), "until": time.time() - 60})
+        # the hold's time passes after the ask went out and before now, as a real --until time does
+        asked_at = due_records(scene)[f"restart {SESSIONS['HUB']}"]["handed_at"]
+        passed = asked_at + (time.time() - asked_at) / 2
+        write_json(scene.answer_file("HUB"), {**read_json(scene.answer_file("HUB")), "until": passed})
         record = os.path.join(scene.home.state, "sessions", SESSIONS["HUB"] + ".json")
-        write_json(record, {**read_json(record), "held_until": time.time() - 60})
+        write_json(record, {**read_json(record), "held_until": passed})
         scene.prompt("HUB")
         scene.take_turn("HUB")
         scene.check(550)
     with then("the ask comes again"):
         assert restart_asks(scene, "HUB"), scene.notices("HUB")
-    with when("HUB answers ready with an empty box, and the check runs"):
+    with when("HUB answers ready, and the check runs while the user types again"):
         write_answer(scene.home, SESSIONS["HUB"], "ready")
-        scene.check(555)
+        clock_at(scene.home, 555)
+        scene.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json", "--busy", "--typed")
+        scene.settle()
+    with then("HUB's start waits and no run starts"):
+        assert due_records(scene)[f"restart {SESSIONS['HUB']}"]["values"].get("wait") is True
+        assert scene.due_folders() == [] and touched(scene, "HUB") == []
+    with when("the box is empty, and the check runs"):
+        scene.check(560)
     with then("the run starts and HUB comes back"):
         assert touched(scene, "HUB") == ["stop", "resume"]
 

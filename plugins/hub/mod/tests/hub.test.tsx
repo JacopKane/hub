@@ -3026,8 +3026,9 @@ function checkCalls(calls: string[][]) {
 }
 
 const CHECK_BUSY = `${CHECK} --busy`
+const CHECK_TYPED = `${CHECK} --busy --typed`
 
-test('the periodic check runs every five minutes, with --busy while the coordinator is not idle, and one prompt waits at a time', async ($, on) => {
+test('the periodic check runs every five minutes, with --busy while the coordinator is not idle, --typed while its box has text, and one prompt waits at a time', async ($, on) => {
   const { fake, answer } = scheduleFake()
   chatsThatReceive(on)
   const submitted = promptsThatWait(on)
@@ -3043,35 +3044,36 @@ test('the periodic check runs every five minutes, with --busy while the coordina
   expect(checkCalls(calls)).toEqual([])
   expect(scheduleCalls(calls)).toEqual([])
 
-  // A draft in the prompt box makes the check busy, and so does a main turn. A busy check submits no prompt.
+  // A draft in the prompt box makes the check busy and typed, and a main turn makes it busy. A busy check submits
+  // no prompt.
   await clock.advance(SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED])
   box.draft = ''
   await $.turn.start({ turnId: 't2', prompt: 'go' } as never)
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED, CHECK_BUSY])
   expect(submitted).toEqual([])
 
   await $.turn.complete(TURN)
   await clock.settle()
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED, CHECK_BUSY, CHECK])
   expect(submitted.map(one => [one.text, one.asUser])).toEqual([[PERIODIC_PROMPT, undefined]])
 
   // While that prompt waits to enter, the check runs busy and nothing more is submitted.
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED, CHECK_BUSY, CHECK, CHECK_BUSY])
   expect(submitted).toHaveLength(1)
 
   submitted[0].enter()
   await clock.settle()
   await clock.advance(10 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK])
   expect(submitted).toHaveLength(2)
 
   // A check that says this is no coordinator stops the timer, since the schedule's mark is off too.
@@ -3081,7 +3083,7 @@ test('the periodic check runs every five minutes, with --busy while the coordina
   await clock.settle()
   await clock.advance(20 * SCHEDULE_TICK)
   await clock.settle()
-  expect(checkCalls(calls)).toEqual([CHECK_BUSY, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK, CHECK])
+  expect(checkCalls(calls)).toEqual([CHECK_TYPED, CHECK_BUSY, CHECK, CHECK_BUSY, CHECK, CHECK])
   expect(submitted).toHaveLength(2)
 })
 

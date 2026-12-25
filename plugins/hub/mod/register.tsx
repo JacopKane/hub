@@ -1313,7 +1313,8 @@ function stopWhenBothOff() {
 }
 
 // Runs idle or busy, so due work never waits for an idle moment that may not come. While the chat is not idle, or
-// an earlier periodic prompt still waits to enter, the check runs with --busy and prints no prompt.
+// an earlier periodic prompt still waits to enter, the check runs with --busy and prints no prompt. With text in the
+// prompt box it also runs with --typed, so no run of the check stops this chat while the user types.
 // The prompt goes through submitted(), never asUser, so the coordinator reads it as hub's and not as the user's.
 async function checkPeriodic($: EngineInterface) {
   if (checking) {
@@ -1322,7 +1323,8 @@ async function checkPeriodic($: EngineInterface) {
   checking = true
   try {
     const busy = periodicWaiting || !(await idle($))
-    const answer = await periodicCheck($, await $.session.id(), busy)
+    const typed = busy && (await $.prompt.read()).text !== ''
+    const answer = await periodicCheck($, await $.session.id(), busy, typed)
     if (answer === null) {
       return
     }
@@ -1351,9 +1353,15 @@ async function checkPeriodic($: EngineInterface) {
 }
 
 // A check that fails or prints something unexpected submits nothing, and the next one runs as usual.
-async function periodicCheck($: EngineInterface, session: string, busy: boolean): Promise<HubPeriodicCheck | null> {
+async function periodicCheck(
+  $: EngineInterface,
+  session: string,
+  busy: boolean,
+  typed: boolean,
+): Promise<HubPeriodicCheck | null> {
   try {
-    const done = await runStep($, ['check', '--session', session, '--json', ...(busy ? ['--busy'] : [])])
+    const flags = [...(busy ? ['--busy'] : []), ...(typed ? ['--typed'] : [])]
+    const done = await runStep($, ['check', '--session', session, '--json', ...flags])
     return done.exitCode === 0 ? (JSON.parse(done.stdout) as HubPeriodicCheck) : null
   } catch {
     return null

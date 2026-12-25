@@ -25,6 +25,10 @@ while busy wakes the chat at the first idle check under the cap while the user i
 While the user is away, it does not hold back the wake for a new question that holds up work, and that wake's prompt
 takes the mark, so the left sweep runs with it. Skip on its alarm drops it.
 
+The mod also adds --typed while the user has text in the coordinator's prompt box. Then a start item for the
+coordinator itself, such as its own restart, holds wait, so no run stops the chat while the user types. The item
+goes out as usual at the next check with an empty box.
+
 The check also hands out due work (hub.due_work). It looks before the lock and decides under it. Just before the save,
 it leaves each line for a chat as a chat notice. The mod sends each message in "sends" and reports it with
 `check sent <id> <attempt> delivered|refused`. When a due item is late, the check raises an alarm after the lock, and
@@ -33,6 +37,7 @@ the alarm's buttons run `check decide <id> run|skip`.
 The state is in coordinator_periodic.json, under coordinator_periodic.lock. decide holds the rules and is pure.
 """
 import argparse
+import dataclasses
 import importlib.util
 import json
 import os
@@ -276,7 +281,20 @@ def start_runs(starts, session):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def check(session, busy=False):
+def waits_while_typed(item, session):
+    """The item, holding wait when it is a start item for the coordinator chat itself."""
+    if item.get("route") != due_work.START or item.get("chat") != session:
+        return item
+    return dict(item, values={**item.get("values", {}), "wait": True})
+
+
+def typed_waits(looked, session):
+    """look's list, with the coordinator's own start items holding wait while the user types in its box."""
+    return [dataclasses.replace(each, found={key: waits_while_typed(item, session) for key, item in each.found.items()})
+            if each.found is not None else each for each in looked]
+
+
+def check(session, busy=False, typed=False):
     flags = current_flags()
     if not is_coordinator(session, flags):
         return NOT_COORDINATOR
@@ -285,7 +303,8 @@ def check(session, busy=False):
     here, came_back = presence(flags)
     questions = questions_now(at) if sweeps else []
     path = files.state_path(handler.PERIODIC_STATE)
-    looked = due_work.look(flags, read_dict(path), at)
+    found = due_work.look(flags, read_dict(path), at)
+    looked = typed_waits(found, session) if typed else found
     with files.locked(handler.PERIODIC_LOCK):
         saved = read_dict(path)
         state, woke = decide(saved, at, here, came_back, questions, period_seconds(flags), busy) \
@@ -349,8 +368,9 @@ def main(argv):
     parser.add_argument("--session", required=True)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--busy", action="store_true")
+    parser.add_argument("--typed", action="store_true")
     args = parser.parse_args(argv)
-    found = check(args.session, args.busy)
+    found = check(args.session, args.busy, args.typed)
     if args.json:
         print(json.dumps(found))
     elif found["prompt"]:
