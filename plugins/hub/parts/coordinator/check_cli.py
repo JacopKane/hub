@@ -250,9 +250,9 @@ def verb_to_start(starts, last):
 
 def start_runs(starts, session):
     """Start one restart run for the start entries, as its own process, while no restart or reload runs: a
-    restart.py reload, or a restart.py run --due that the calling chat stays out of. With entries of both verbs,
-    they take turns from check to check. A name that two live chats share by now is left out, since --only
-    matches names."""
+    restart.py reload, or a restart.py run --due that the calling chat stays out of, unless a run entry is for the
+    calling chat itself, which the run then stops last. With entries of both verbs, they take turns from check to
+    check. A name that two live chats share by now is left out, since --only matches names."""
     if verb_to_start(starts, None) is None:
         return
     restart = loaded("hub_coordinator_check_restart", RESTART_SCRIPT)
@@ -268,8 +268,10 @@ def start_runs(starts, session):
     own = [name for name in wanted if len([row for row in live if sessions.same_name(row.get("name"), name)]) < 2]
     if own:  # one argument with =, so a name that starts with - can not read as an option; no shell, so O'NEIL is whole
         only = f"--only={','.join(own)}"
+        own_run = any(entry.get("verb") == "run" and entry.get("session") == session and entry["name"] in own
+                      for entry in starts)
         words = ["reload", only, "--caller", session] if verb == "reload" else \
-            ["run", "--due", only, "--caller", session, "--leave-caller"]
+            ["run", "--due", only, "--caller", session, *([] if own_run else ["--leave-caller"])]
         subprocess.Popen([sys.executable, "-I", RESTART_SCRIPT, *words], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 

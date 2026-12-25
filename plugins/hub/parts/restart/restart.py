@@ -3183,11 +3183,22 @@ class Run:
         self.progress_end()
 
     def stop_caller(self, row, note):
+        """Stops the calling chat last and brings it back. It sets row["held"] and row["ended"], as go() does for the
+        other chats, so outcome_of can give a check's run its outcome. held is the why when the chat is held, else
+        None, also when it exited but did not come back, since alert_not_back names that."""
+        row["held"] = None
+        try:
+            self.caller_steps(row, note)
+        finally:
+            row["ended"] = time.time()
+
+    def caller_steps(self, row, note):
         name = self.key(row)
         if runs(row["pid"]):
             if self.problems:
                 why = (f"an earlier step failed ({', '.join(self.problems)}), "
                        "so this chat stays up to deal with it")
+                row["held"] = why
                 self.results[name] = f"HELD, not {self.verb}: {why}"
                 self.held_alert(row)
                 self.held_notice(row, why)
@@ -3204,6 +3215,7 @@ class Run:
                 why = None if not runs(row["pid"]) else why
             if why and runs(row["pid"]):
                 why = "it left the chat listing, so it could not be checked" if why == "gone" else why
+                row["held"] = why  # with its type, so TYPED stays UntilPrompt and NOT_SHELL stays ByHand
                 self.results[name] = f"HELD, not {self.verb}: {why}"
                 self.held_alert(row)
                 self.held_notice(row, why)
@@ -3535,21 +3547,23 @@ def release_lock(descriptor):
         os.close(descriptor)
 
 
-def outcome_of(row):
+def outcome_of(row, due=False):
     """What a run did to a chat it selected, for the chat's record. The outcome is RESTARTED, HELD, or BY_HAND for a
-    reason no later run can get past. None for the calling chat, a chat the run left out and one it never reached."""
-    if row["caller"] or row["why"] == NOT_SELECTED or "ended" not in row:
+    reason no later run can get past. None for a chat the run left out and one it never reached. The calling chat
+    gets one only from a check's run (due) that selected it, so the due check reads its holds as a topic chat's."""
+    caller_left = row["caller"] and (not due or row["why"] in CALLER_CHOSE)
+    if caller_left or row["why"] == NOT_SELECTED or "ended" not in row:
         return None
     why = row["held"] or ""
     outcome = "BY_HAND" if isinstance(why, ByHand) else "HELD" if why else "RESTARTED"
     return {"outcome": outcome, "why": why, "at": row["ended"], "until_prompt": isinstance(why, UntilPrompt)}
 
 
-def record_outcomes(rows):
+def record_outcomes(rows, due=False):
     """Write each outcome to the chat's record, so the due check knows what the last run did. A chat with no record
     gets none, since sessions.update writes only a record that exists."""
     for row in rows:
-        if (outcome := outcome_of(row)) is None:
+        if (outcome := outcome_of(row, due)) is None:
             continue
         try:
             sessions.update(row["session"], restart=outcome)
@@ -3594,14 +3608,17 @@ def run(options, values, rows):
         for session in callers:
             clear_pending(session)
         if not shutdown:
-            record_outcomes(rows)
+            record_outcomes(rows, due)
         clear_answers(picked)
         release_lock(lock)
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})
-    stopped_none = not any((outcome_of(row) or {}).get("outcome") == "RESTARTED" for row in rows)
-    if due and not restart.problems and stopped_none:
+    outcomes = [(row, (outcome_of(row, due) or {}).get("outcome")) for row in rows]
+    stopped_none = not any(outcome == "RESTARTED" for row, outcome in outcomes)
+    # A held calling chat got a notice that points at the report and the exit dialog's screen, so they stay
+    caller_held = any(row["caller"] and outcome in ("HELD", "BY_HAND") for row, outcome in outcomes)
+    if due and not restart.problems and stopped_none and not caller_held:
         shutil.rmtree(run_folder, ignore_errors=True)  # a check's run that stopped no chat leaves no folder behind
     return 0
 
