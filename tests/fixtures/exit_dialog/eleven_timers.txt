@@ -1,0 +1,20 @@
+  Background work is running
+  The following will stop when you exit:
+
+  scheduled task · runs once in 7h · frost check one
+  scheduled task · runs once in 7h · frost check two
+  scheduled task · runs once in 7h · water the tomatoes
+  scheduled task · runs once in 7h · Long reminder for the garden sensor job: check th…
+  scheduled task · runs once in 7h · Emoji row: water 🌱 trays and 🌱 pots in the shed…
+  scheduled task · runs once in 7h · Accent row: café for sam, résumé for alex, then c…
+  scheduled task · runs once in 7h · Combining row: café for sam, résumé for alex, the…
+  scheduled task · runs once in 7h · Wide row: label 花 trays and 草 pots in the shed,…
+  scheduled task · runs once in 7h · seed order
+  scheduled task · runs once in 7h · check the shed door hinge
+  scheduled task · runs once in 7h · porch light timer
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel
