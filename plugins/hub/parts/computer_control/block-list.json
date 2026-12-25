@@ -37,6 +37,10 @@
   },
   {
    "name": "VS Code",
+   "names": [
+    "VS Code",
+    "Visual Studio Code"
+   ],
    "bundle_id": "com.microsoft.VSCode",
    "reason": "Claude Code runs in its terminal and extension, so typing here could answer Claude Code's own permission and trust windows."
   }

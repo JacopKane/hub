@@ -1,1 +1,1 @@
-The computer apps are hub's default list again: {apps}. The list's log and hub's history keep who reset it and when. To take it back, undo the change, or take an app off with computer remove.
+The block list holds only hub's own rows again, and none of the user's blocks. The log and hub's history keep who reset it and when. To take it back, undo the change.

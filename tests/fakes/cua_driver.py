@@ -59,6 +59,8 @@ These settings change its answers, as a broken or changed driver would:
   FAKE_CUA_SHA_FROM      which daemon of one launcher, counted from 1, is the first to print
                          FAKE_CUA_STATUS_SHA (1 by default), so a restarted daemon can name another
   FAKE_CUA_EXPIRE_AFTER  after this many calls to one daemon, each call answers that its time ran out
+  FAKE_CUA_EXPIRED_BY    "manifest" makes that answer say the capability manifest expired, as a newer
+                         driver does, in place of the authorization context
   FAKE_CUA_TEXTEDIT      the TextEdit reads to give, in order, repeating the last one: read (default),
                          save_sheet, made_up_rows, query, apple_menu_open, secure_field or placeholder_field,
                          such as "made_up_rows,query"

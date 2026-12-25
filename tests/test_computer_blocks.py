@@ -3,8 +3,8 @@
 The switch step maps a sentence such as "block send buttons" to computer_control.blocks.send_buttons. The launcher
 reads the blocks at each call, so a block turned on or off reaches a running chat at its next call. The user's own
 words, such as Delete, block rows and menu items that say them, and an empty list blocks nothing. The Bash refusal
-of cua-driver and the user's words for adding an app are blocks too, and every change to the app list goes into
-hub's history, so undo takes it back.
+of cua-driver and the user's words for unblocking an app are blocks too, and every change to the block list goes
+into hub's history, so undo takes it back.
 
 These scenarios talk to the launcher as Claude Code does, through the fake cua-driver of
 tests/test_computer_control.py and TextEdit's made-up rows. The fake refuses kill_app on an app it did not launch
@@ -17,9 +17,10 @@ import sys
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_computer_apps import (BLOCKED_LINE, SAFE_ROW, SEEDS, SEEDS_ID, SEEDS_PID, SENSOR, TERMINAL_PID, WATER,
-                                WATER_ID, WATER_PID, add, app, apps_folder, command_line, in_chat, last_manifest, listed,
-                                log, manifest_entries, one_chat, refused, run_in_chat, serves, window)
+from test_computer_apps import (BLOCKED_FILE, BLOCKED_LINE, BLOCKS_ACTION, SAFE_ROW, SEEDS, SEEDS_ID, SEEDS_PID,
+                                SENSOR, TERMINAL_PID, UNDO_BLOCKS_ACTION, WATER, WATER_ID, WATER_PID, app, apps_folder,
+                                block, blocked_names, blocks_log, command_line, in_chat, last_manifest,
+                                manifest_entries, one_chat, refused, run_in_chat, serves, unblock, user_blocks, window)
 from test_computer_control import (ALLOWED, NOT_AROUND, PART, TEXTEDIT, apps_state, assert_nothing_left,
                                    assert_refused, fake_driver, made_up_app, never_state, records, started_launcher,
                                    text)
@@ -199,7 +200,7 @@ def test_the_users_own_words_block_rows_and_menu_items_in_any_case_and_a_cleared
         assert launcher.end() == 0
 
 
-def test_bash_and_app_adds_at_their_defaults_log_the_chat_and_with_their_blocks_on_need_the_users_words(
+def test_bash_and_app_blocks_at_their_defaults_log_the_chat_and_with_their_blocks_on_an_unblock_needs_the_users_words(
         home, chats):  # noqa: F811
     with given("hub is installed with the computer part on and the made-up apps"):
         one_chat(home, chats)
@@ -207,46 +208,52 @@ def test_bash_and_app_adds_at_their_defaults_log_the_chat_and_with_their_blocks_
         bash = home.hook("claude_code", "PreToolUse", "cua-driver click '{}'")
     with then("it goes through, since driver_in_bash is off"):
         assert bash.ran, bash.reason
-    with when("a chat adds Seed Planner with no words of the user's"):
-        added = add(chats, words=None)
-    with then("it is added, and the list's log and hub's history keep the chat's id and by model"):
-        assert added.returncode == 0, added.stderr
-        assert SEEDS in listed(home)
-        entry = log(home)[-1]
+    with when("a chat blocks Seed Planner, which needs no words of the user's"):
+        blocked = block(chats, SEEDS)
+    with then("it is blocked, and the file's log and hub's history keep the chat's id and by model"):
+        assert blocked.returncode == 0, blocked.stderr
+        assert blocked_names(home) == [SEEDS]
+        entry = blocks_log(home)[-1]
         assert entry["chat"] == SESSIONS["LOBBY"] and entry["by"] == "model" and entry["time"]
-        line = [line for line in home.history() if line.get("action") == "computer_apps"][-1]
+        line = [line for line in home.history() if line.get("action") == BLOCKS_ACTION][-1]
         assert line["chat"] == SESSIONS["LOBBY"] and line["by"] == "model"
-        assert SEEDS_ID in json.dumps(line["apps_after"]) and SEEDS_ID not in json.dumps(line["apps_before"])
-    with when("the user's never list names Water Plan, and a chat adds it"):
+        assert SEEDS_ID in json.dumps(line["blocked_after"]) and SEEDS_ID not in json.dumps(line["blocked_before"])
+    with when("the user's never list names Water Plan, and a chat unblocks it"):
         never_state(home, [app(WATER, WATER_ID)])
-        barred = add(chats, words=None, name=WATER)
-    with then("the never list still refuses it"):
-        refused(barred, WATER)
+        barred = unblock(chats, WATER)
+    with then("it is refused with the never list named, and nothing changes"):
+        refused(barred, WATER, "computer-never.json")
+        assert blocked_names(home) == [SEEDS]
         never_state(home, [])
-    with when("the user turns on only the Bash block, and a chat runs cua-driver in Bash and adds Garden Sensor"):
+    with when("the user turns on only the Bash block, and a chat runs cua-driver in Bash and blocks and unblocks "
+              "Garden Sensor"):
         home.step("on", DRIVER_IN_BASH)
         bash = home.hook("claude_code", "PreToolUse", "cua-driver click '{}'")
-        sensor = add(chats, words=None, name=SENSOR)
-    with then("Bash is refused and pointed to the tools, with no other block on, and the add still needs no words"):
+        sensor_on, sensor_off = block(chats, SENSOR), unblock(chats, SENSOR)
+    with then("Bash is refused and pointed to the tools, with no other block on, and the unblock needs no words"):
         assert bash.refused and DRIVER_IN_BASH in bash.reason and NOT_AROUND in bash.reason
-        assert sensor.returncode == 0, sensor.stderr
-        assert SENSOR in listed(home)
-    with when("the user turns the Bash block off and only app_words on, and a chat runs cua-driver and adds Water Plan"):
+        assert sensor_on.returncode == 0 and sensor_off.returncode == 0, (sensor_on, sensor_off)
+        assert blocked_names(home) == [SEEDS]
+    with when("the user turns the Bash block off and only app_words on, and a chat runs cua-driver, blocks Water Plan "
+              "and unblocks it with no words"):
         home.step("off", DRIVER_IN_BASH)
         home.step("on", APP_WORDS)
         bash = home.hook("claude_code", "PreToolUse", "cua-driver click '{}'")
-        bare = add(chats, words=None, name=WATER)
-    with then("Bash goes through again, and the add needs the user's words as before, with no other block on"):
+        water = block(chats, WATER)
+        bare = unblock(chats, WATER)
+    with then("Bash goes through again, the block needs no words, and the unblock needs the user's words, with no "
+              "other block on"):
         assert bash.ran, bash.reason
+        assert water.returncode == 0, water.stderr
         refused(bare)
-        assert WATER not in listed(home)
-    with when("the settings file stops parsing, and a chat adds an app"):
+        assert blocked_names(home) == [SEEDS, WATER]
+    with when("the settings file stops parsing, and a chat unblocks an app"):
         with open(home.user_file, "w") as handle:
             handle.write("{")
-        unreadable = run_in_chat(home, command_line(home, "add", WATER), SESSIONS["LOBBY"])
-    with then("the add is refused, names the settings file that does not parse as the cause, and adds nothing"):
+        unreadable = run_in_chat(home, command_line(home, "unblock", WATER), SESSIONS["LOBBY"])
+    with then("the unblock is refused, names the settings file that does not parse as the cause, and changes nothing"):
         refused(unreadable, home.user_file, "not valid JSON")
-        assert WATER not in listed(home)
+        assert blocked_names(home) == [SEEDS, WATER]
 
 
 def test_the_macos_rule_follows_the_shortcut_block_in_a_running_chat(home):
@@ -268,54 +275,55 @@ def test_the_macos_rule_follows_the_shortcut_block_in_a_running_chat(home):
         assert launcher.end() == 0
 
 
-def test_undo_takes_back_an_app_add_and_a_reset_refuses_after_a_change_and_skips_the_never_list(
+def test_undo_takes_back_a_block_and_a_reset_refuses_after_a_hand_edit_and_a_chats_undo_that_gives_an_app_back(
         home, chats):  # noqa: F811
-    with given("a chat added Seed Planner with app_words off"):
+    with given("a chat blocked Seed Planner with app_words off"):
         one_chat(home, chats)
-        assert add(chats, words=None).returncode == 0
+        assert block(chats, SEEDS).returncode == 0
     with when("the user says \"undo that\""):
         home.step("undo")
-    with then("Seed Planner is off the list, an undo line is written, and history and the screen show both"):
-        assert SEEDS not in listed(home)
+    with then("Seed Planner is not blocked, an undo line is written, and history and the screen show both"):
+        assert blocked_names(home) == []
         assert [line["action"] for line in home.history() if line.get("action")][-2:] == [
-            "computer_apps", "undo_computer_apps"]
+            BLOCKS_ACTION, UNDO_BLOCKS_ACTION]
         shown = home.step("history").stdout
-        assert shown.strip()
+        assert "Seed Planner" in shown, shown
         home.step("show")
         home.step("screen")
-    with when("a chat adds Seed Planner, resets the list, and the user undoes the reset"):
-        assert add(chats, words=None).returncode == 0
+    with when("a chat blocks Seed Planner, resets the block list, and the user undoes the reset"):
+        assert block(chats, SEEDS).returncode == 0
         assert in_chat(chats, ["reset"]).returncode == 0
+        assert blocked_names(home) == []
         home.step("undo")
-    with then("Seed Planner is back"):
-        assert SEEDS in listed(home)
-    with when("the list changes by hand after a chat's add of Water Plan, and the user undoes"):
-        assert add(chats, words=None, name=WATER).returncode == 0
-        apps_state(home, [app("Calculator", "com.apple.calculator")])
+    with then("Seed Planner is blocked again"):
+        assert blocked_names(home) == [SEEDS]
+    with when("a chat blocks Water Plan, the file is edited by hand, and the user undoes"):
+        assert block(chats, WATER).returncode == 0
+        edited = dict(user_blocks(home), blocked=[app(SEEDS, SEEDS_ID)])
+        home.write_json(os.path.join(home.state, BLOCKED_FILE), edited)
         changed = home.step("undo", check=False)
-    with then("undo refuses and changes nothing"):
-        assert changed.returncode != 0
-        assert listed(home) == ["Calculator"]
-    with when("a chat removes Calculator, the never list names it, and the user undoes the remove"):
-        assert in_chat(chats, ["add", SEEDS]).returncode == 0
-        assert in_chat(chats, ["remove", "Calculator"]).returncode == 0
-        never_state(home, [app("Calculator", "com.apple.calculator")])
-        home.step("undo")
-    with then("undo skips Calculator"):
-        assert "Calculator" not in listed(home)
-        never_state(home, [])
-    with when("app_words is on, a chat removes Seed Planner, and the same chat undoes it"):
+    with then("undo refuses, names the fingerprint and changes nothing"):
+        assert changed.returncode != 0 and "fingerprint" in changed.stdout + changed.stderr, changed
+        assert user_blocks(home) == edited
+    with when("the user resets the broken file, and then undoes the reset"):
+        assert home.step("computer", "reset").returncode == 0
+        undone = home.step("undo", check=False)
+    with then("the reset goes through, and its undo refuses, since nothing could be read before it"):
+        assert blocked_names(home) == [] and blocks_log(home)[-1]["change"] == "reset"
+        assert undone.returncode != 0 and blocked_names(home) == [], undone
+    with when("app_words is on, a chat blocks Seed Planner, and the same chat undoes it"):
         home.step("on", APP_WORDS)
-        assert in_chat(chats, ["remove", SEEDS]).returncode == 0
+        assert block(chats, SEEDS).returncode == 0
         chat_undo = run_in_chat(home, switch_line(home, "undo"), SESSIONS["LOBBY"])
-    with then("the chat's undo is refused and points to computer add with the user's words"):
-        assert chat_undo.returncode != 0 and "computer add" in chat_undo.stderr + chat_undo.stdout
-        assert SEEDS not in listed(home)
+    with then("the chat's undo is refused and points to computer unblock with the user's words"):
+        said = chat_undo.stderr + chat_undo.stdout
+        assert chat_undo.returncode != 0 and "computer unblock 'Seed Planner'" in said and "--words" in said, said
+        assert blocked_names(home) == [SEEDS]
     with when("the user clicks Undo on the strip"):
         home.step_from_mod("undo")
     with then("it goes through and is logged as the user's"):
-        assert SEEDS in listed(home)
-        assert [line for line in home.history() if line.get("action") == "undo_computer_apps"][-1]["by"] == "user"
+        assert blocked_names(home) == []
+        assert [line for line in home.history() if line.get("action") == UNDO_BLOCKS_ACTION][-1]["by"] == "user"
 
 
 def binary_of(folder, name):

@@ -390,8 +390,8 @@ def take_offer(part_id, door=history.STEP_DOOR, notes=None):
     return line
 
 
-def computer_apps_module():
-    """The computer part's commands, which undo a change to its app list. Loaded by path, as parts are."""
+def computer_cli_module():
+    """The computer part's commands, which undo a change to its block list. Loaded by path, as parts are."""
     import importlib.util
     path = os.path.join(files.PARTS_DIR, "computer_control", "computer_cli.py")
     spec = importlib.util.spec_from_file_location("hub_part_computer_control_computer_cli", path)
@@ -443,9 +443,9 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
             history.add_action("undo_take_offer", door, undoes=line["id"], part=line["part"])
             apply.run()
         return line
-    if line.get("action") == "computer_apps":
+    if line.get("action") == "computer_blocks":
         with files.locked():
-            computer_cli = computer_apps_module()
+            computer_cli = computer_cli_module()
             try:
                 computer_cli.undo_change(line)
             except computer_cli.Refused as error:

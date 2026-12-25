@@ -1,37 +1,39 @@
 ---
 name: hub-computer-control
-description: Mac apps through hub's computer tools. Use before the first call, after a refusal, to edit the app list or to block steps.
+description: Mac apps through hub's computer tools. Use before the first call, after a refusal, to block or unblock an app, or to block steps.
 ---
 
 # Work in a Mac app through the computer tools
 
-hub's computer tools (`mcp__plugin_hub_computer__*`) reach only the apps on the user's list. They block a step only when the user turned on a block for it.
+hub's computer tools (`mcp__plugin_hub_computer__*`) reach every app in the Mac's app folders except the blocked ones. For a Mac app, use them first, not the computer-use tool, whose approval card needs a click at the Mac. They block a step only when the user turned on a block for it.
 
 ## Do a task in an app
 
 1. Start the app with `launch_app`, and keep the `pid` from its answer.
 2. Find its window with `list_windows` and that `pid`, then read the window with `get_window_state`, the `pid` and the `window_id`. A call without a `pid`, such as `list_windows` by app name, reads the whole screen, so it is refused.
-3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from.
+3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from. A token holds only for the read it came from, so after the app shows another chat, page or window, read the window again before the next step.
 4. Read it again to check the result.
+
+To close an app, use `invoke_menu` on its Quit item, such as `["TextEdit", "Quit TextEdit"]`, so it can ask to save its work first. `kill_app` force quits.
 
 When `launch_app` opens a file in Downloads, Documents or Desktop, macOS may first ask the user to let the driver read that folder. `launch_app` waits for that answer and fails after 30 seconds, so tell the user to answer the prompt on their screen, then try once more.
 
 ## When a step is refused
 
-The step hit a block the user turned on, the app list, or a check that keeps the tools working. Tell the user what was refused and why, and stop there. Never try it another way, such as through Claude Desktop, Bash, osascript, another app or a click by position.
+The step hit a block the user turned on, the block list, or a check that keeps the tools working. Tell the user what was refused and why, and stop there. Never try it another way, such as through Claude Desktop, Bash, osascript, another app or a click by position.
 
-## List, remove or add apps
+## Block or unblock an app
 
 ```sh
 {{step}} computer list
-{{step}} computer add "Seed Planner"
-{{step}} computer remove "Seed Planner"
+{{step}} computer block "Seed Planner"
+{{step}} computer unblock "Seed Planner" --words "Unblock Seed Planner"
 {{step}} computer reset
 ```
 
-remove only narrows what a chat reaches. reset puts back hub's default list. Each change goes into hub's history with the chat that made it, so `{{step}} undo` takes it back. A chat's computer tools pick up the new list at their next call. An app on the user's own never list, `~/.local/state/claude-hub/computer-never.json`, is never added.
+hub blocks common terminals, such as Terminal and iTerm2, and VS Code. Claude Code often runs there, and typing there could answer its own permission and trust windows. `computer list` names every blocked app and why. A block needs no words, since it only narrows what a chat reaches. reset drops the user's own blocks and puts back all of hub's. Each change goes into hub's history with the chat that made it, so `{{step}} undo` takes it back. A chat's computer tools follow a change at their next call. An app on the user's own never list, `~/.local/state/claude-hub/computer-never.json`, stays blocked until the user edits that file.
 
-While the user blocks adding apps without their words (`app_words`), an add from a chat needs a whole sentence of the user's newest message that asks for it, after `--words`, such as `--words "Add Seed Planner"`. So does a reset that gives back an app. Only the chat that speaks for the user runs it: the coordinator, or the chat the user types in while no coordinator runs. When another chat needs an app, the coordinator asks the user in its question dialog, with "Add <App name>" as an answer to pick. A chat's undo that gives back an app is refused too. The user can click Undo on the strip, or the chat runs add with their words.
+A chat lifts one of hub's blocks only with a whole sentence of the user's newest message that asks for it, after `--words`, such as `--words "Unblock Terminal"`. While the user blocks unblocking apps without their words (`app_words`), the same goes for the user's own blocks and for a reset that drops one. Only the chat that speaks for the user runs it. That is the coordinator, or the chat the user types in while no coordinator runs. A chat's undo that would lift one of hub's blocks is refused, since an undo cannot carry the user's words. While app_words is on, so is an undo that would drop one of the user's own blocks. The user can click Undo on the strip, or the chat runs unblock with their words.
 
 ## Block steps
 
@@ -49,6 +51,6 @@ When the user asks to block a kind of step, turn its block on, such as `{{step}}
 | `web_links` | `launch_app` with a link that is not a file |
 | `force_quit` | `kill_app` on an app the tools did not open |
 | `driver_in_bash` | cua-driver from Bash, beyond its read-only commands |
-| `app_words` | Adding apps without the user's words |
+| `app_words` | Unblocking apps without the user's words |
 
 The user's own words, such as Delete, block every row and menu item that says one. Run `{{step}} show` to read the words already there, then `{{step}} set computer_control.blocks.words` with every word, old and new, such as `Delete Archive`. To clear the list, run `{{step}} set computer_control.blocks.words ""`.

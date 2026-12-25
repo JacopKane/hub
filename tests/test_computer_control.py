@@ -242,7 +242,8 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
     with then("it lists the tested tools from the schemas it ships, and has not started a daemon yet"):
         assert {tool["name"] for tool in tools} == ALLOWED
         assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
-        assert "Calculator" in started["instructions"] and "TextEdit" in started["instructions"]
+        assert "app folders" in started["instructions"] and "Terminal" in started["instructions"]
+        assert "Calculator" not in started["instructions"]  # the start text names only the blocked apps
         assert records(home, "serve.jsonl") == []
     with when("the chat reads Calculator and presses 2 + 3 ="):
         before = launcher.call("get_window_state", **CALCULATOR)
@@ -444,7 +445,7 @@ def test_hub_bars_the_terminals_and_the_user_bars_their_own(home):
     with then("the chat gets the tools, Mail goes through, and Terminal, on hub's block list, is refused before it "
               "reaches the daemon"):
         assert {tool["name"] for tool in tools} == ALLOWED
-        assert "Mail" in started["instructions"]
+        assert "Terminal" in started["instructions"] and "Mail" not in started["instructions"]
         assert not opened[0].get("isError"), text(opened[0])
         assert_refused(opened[1], "Terminal")
         launched = [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")
@@ -486,7 +487,7 @@ def test_hub_bars_the_terminals_and_the_user_bars_their_own(home):
         started = launcher.start()
     with then("the chat keeps the tools for Calculator, and TextEdit is refused with the never list named"):
         assert {tool["name"] for tool in launcher.tools()} == ALLOWED
-        assert "TextEdit" not in started["instructions"]
+        assert "TextEdit" in started["instructions"]  # named among the blocked apps
         assert_refused(launcher.call("launch_app", bundle_id="com.apple.TextEdit"), "TextEdit", "never list")
         assert launcher.end() == 0
     with when("the user's never list cannot be read"):

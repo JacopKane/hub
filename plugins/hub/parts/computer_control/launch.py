@@ -5,7 +5,7 @@
 
 It lists the tools from the schemas in tested-driver.json, so no daemon runs
 until a chat makes its first real call. Then it starts its own cua-driver
-daemon, bounded to the app list, on a socket in a private folder, with
+daemon, bounded to the apps it may reach, on a socket in a private folder, with
 telemetry off. Before the first call goes through, it checks the daemon's
 status. The status must show bounded mode, a valid manifest approved at
 start, and the fingerprint of the manifest hub wrote. The driver builds that
@@ -14,10 +14,10 @@ call passes step_check first. When the chat ends, it stops the daemon and its
 whole process group and removes the folder, even when the driver hangs.
 
 The chat gets no tools when the part is off, on a machine that is not a Mac,
-without cua-driver, with a version hub has not tested, with a never list it
-cannot read, or when no app is reachable. The server still answers, so Claude
-Code reports no failed server. The last two cases tell the chat why in the
-server's instructions.
+without cua-driver, with a version hub has not tested, with a block list or a
+never list it cannot read, or when no app is reachable. The server still
+answers, so Claude Code reports no failed server. The last three cases tell
+the chat why in the server's instructions.
 
 Every step check is a block the user turns on, and all start off. The server
 reads the blocks at each call, so a block turned on or off reaches a running
@@ -33,10 +33,12 @@ app's executable, also gets an entry by executable, so a wrapper that links
 into a terminal gets none. The scan runs at every call, so an app copied in or
 deleted counts from the next call.
 
-The blocked apps come from block-list.json here, which names the terminals
-where Claude Code runs, and from the user's own computer-never.json in hub's
-state folder. A launch_app of a blocked app is refused too, by bundle id or by
-name.
+The block list is hub's block-list.json here, which names the terminals where
+Claude Code runs, minus the rows the user lifted, plus the user's own blocks.
+Both live in computer-blocked.json in hub's state folder, which the computer
+block, unblock and reset commands write with a fingerprint. The user's own
+computer-never.json blocks apps too. A launch_app of a blocked app is refused,
+by bundle id or by name.
 """
 import atexit
 import contextlib
@@ -47,6 +49,7 @@ import platform
 import plistlib
 import queue
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -68,6 +71,7 @@ DRIVER_PATHS = ("/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
                 "~/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
 STATE_LIST = "computer-apps.json"
 STATE_NEVER = "computer-never.json"
+STATE_BLOCKED = "computer-blocked.json"
 APP_FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 QUIET_ENV = {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false", "DO_NOT_TRACK": "1",
              "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
@@ -96,15 +100,13 @@ def read_json(name):
         return json.load(handle)
 
 
-def default_apps():
-    """The apps in default-list.yaml, which holds only `- name:` and `bundle_id:` lines under apps."""
-    with open(os.path.join(HERE, "default-list.yaml"), encoding="utf-8") as handle:
-        pairs = re.findall(r"-\s*name:\s*(.+)\n\s+bundle_id:\s*(\S+)", handle.read())
-    return [{"name": name.strip(), "bundle_id": bundle} for name, bundle in pairs]
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def fingerprint(apps):
-    return hashlib.sha256(json.dumps(apps, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def valid_rows(rows):
+    return isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("bundle_id"), str)
+                                          and re.fullmatch(r"[A-Za-z0-9.-]+", row["bundle_id"]) for row in rows)
 
 
 def listed_apps(path):
@@ -113,46 +115,75 @@ def listed_apps(path):
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
         apps = data["apps"]
-        valid = isinstance(apps, list) and all(isinstance(app, dict) and isinstance(app.get("bundle_id"), str)
-                                               and re.fullmatch(r"[A-Za-z0-9.-]+", app["bundle_id"])
-                                               for app in apps)
+        valid = valid_rows(apps)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
         valid = False
     return (data, apps) if valid else (None, None)
 
 
-def never_list(state_folder):
-    """({bundle id in lower case: name}, why not) from the shipped never list and the user's own."""
-    never = {app["bundle_id"].lower(): app["name"] for app in read_json("block-list.json")["apps"]}
+def shipped_rows():
+    """hub's own block list, read from the plugin at each call, so a row a later version ships reaches every user."""
+    return read_json("block-list.json")["apps"]
+
+
+def blocks_fingerprint(blocked, lifted):
+    return fingerprint({"blocked": blocked, "lifted": lifted})
+
+
+def user_blocks(state_folder):
+    """(blocked, lifted, why not) of the user's computer-blocked.json: their own blocks, and the shipped rows they
+    lifted. Both are empty while the file is not there."""
+    path = os.path.join(state_folder, STATE_BLOCKED)
+    if not os.path.lexists(path):
+        return [], [], None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        blocked, lifted = data["blocked"], data["lifted"]
+        valid = valid_rows(blocked) and valid_rows(lifted)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
+        valid = False
+    if not valid:
+        return None, None, f"The block list in {path} cannot be read, so the computer tools stay off until it can."
+    if data.get("fingerprint") != blocks_fingerprint(blocked, lifted):
+        return None, None, (f"The block list in {path} does not match its fingerprint, so it was changed by hand or "
+                            "broken. The computer tools stay off until the blocks and the fingerprint in that file "
+                            "match, or the user runs computer reset.")
+    return blocked, lifted, None
+
+
+def own_never_list(state_folder):
+    """({bundle id in lower case: name}, why not) from the user's own computer-never.json."""
     path = os.path.join(state_folder, STATE_NEVER)
     if not os.path.lexists(path):
-        return never, None
+        return {}, None
     _, apps = listed_apps(path)
     if apps is None:
         return None, f"The never list in {path} cannot be read, so the computer tools stay off until it can."
-    return {**never, **{app["bundle_id"].lower(): app.get("name") or app["bundle_id"] for app in apps}}, None
+    return {app["bundle_id"].lower(): app.get("name") or app["bundle_id"] for app in apps}, None
 
 
-def app_list(state_folder):
-    """(apps, never list, why not) from the user's own list, or from the default list when there is none."""
-    path = os.path.join(state_folder, STATE_LIST)
-    if os.path.exists(path):
-        data, apps = listed_apps(path)
-        if apps is None:
-            return None, None, f"The app list in {path} cannot be read."
-        if data.get("fingerprint") != fingerprint(apps):
-            return None, None, (f"The app list in {path} does not match its fingerprint, so it was changed by hand "
-                                "or broken. The computer tools stay off until the apps and the fingerprint in that "
-                                "file match.")
-    else:
-        apps = default_apps()
-    never, why = never_list(state_folder)
-    if never is None:
-        return None, None, why
-    barred = [app.get("name") or never[app["bundle_id"].lower()] for app in apps if app["bundle_id"].lower() in never]
-    if barred:
-        return None, None, f"The app list names {barred[0]}, which is on the never list."
-    return apps, never, None
+def never_list(state_folder):
+    """({bundle id in lower case: name}, why not) of every blocked app: hub's shipped rows but the ones the user
+    lifted, the user's own blocks, and their never list."""
+    blocked, lifted, why = user_blocks(state_folder)
+    if why:
+        return None, why
+    own, why = own_never_list(state_folder)
+    if own is None:
+        return None, why
+    gone = {row["bundle_id"].lower() for row in lifted}
+    never = {row["bundle_id"].lower(): row["name"] for row in shipped_rows() if row["bundle_id"].lower() not in gone}
+    never.update({row["bundle_id"].lower(): row.get("name") or row["bundle_id"] for row in blocked})
+    return {**never, **own}, None
+
+
+def blocked_refusal(name, state_folder):
+    """The refusal of a launch of a blocked app, which says how the block comes off."""
+    own, _ = own_never_list(state_folder)
+    if own and name in own.values():
+        return read_text("never_listed.md").format(name=name, path=os.path.join(state_folder, STATE_NEVER))
+    return read_text("app_blocked.md").format(name=name, command=f"computer unblock {shlex.quote(name)}")
 
 
 def never_named(never, arguments):
@@ -594,7 +625,8 @@ class Server:
 
     def instructions(self):
         if self.driver:
-            return read_text("instructions.md").format(apps=", ".join(app["name"] for app in self.apps))
+            names = list(dict.fromkeys(str(name) for name in self.never.values()))
+            return read_text("instructions.md").format(blocked=", ".join(names) or "none")
         return f"The computer tools are off. {self.why_not}" if self.why_not else None
 
     def answer(self, message):
@@ -629,7 +661,7 @@ class Server:
             arguments = resolved_launch(arguments, installed)
         barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
-            return refused(f"{barred} is on the never list.")
+            return refused(blocked_refusal(barred, state_folder()))
         result, why = self.relay(name, step_check.with_elements(name, arguments, self.windows))
         if why:
             return refused(why)
