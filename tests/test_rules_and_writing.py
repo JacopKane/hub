@@ -238,6 +238,99 @@ def test_the_rule_to_add_no_unordered_limit_loads_by_default_asks_first_with_its
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
+def test_a_run_on_the_users_own_plan_is_not_spending_and_only_real_new_money_still_waits_for_a_yes(home):
+    flag = "working_rules.judgement.own_plan_is_not_spending"
+    with given("working_rules is on, and the user never switched its judgement rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        judgement = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "judgement")
+        ids = [child["id"] for child in judgement["children"]]
+        assert "own_plan_is_not_spending" in ids, "the rule sits under working_rules.judgement"
+        assert ids.index("own_plan_is_not_spending") == ids.index("no_unordered_limits") + 1, \
+            "it follows the rule against limits nobody ordered"
+        rule = judgement["children"][ids.index("own_plan_is_not_spending")]
+        assert rule["default"] == "on"
+        own_plan = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".judgement." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule under the judgement heading, with the other judgement rules"):
+        assert before.count(own_plan) == 1
+        assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(own_plan)
+        assert all(text in before for text in other_rules)
+    with and_("model runs, agents, evals and tokens on the user's own plan never get a cap, a budget question "
+              "or a yes of their own"):
+        assert "the user's own plan or subscription" in own_plan
+        assert all(work in own_plan for work in ("model runs", "agents", "evals", "tokens"))
+        assert "is not spending" in own_plan
+        assert "never gets a cap, a budget question or a yes of its own" in own_plan
+    with and_("only real new money is spending, and it still needs the user's yes"):
+        assert "real new money" in own_plan
+        assert all(money in own_plan for money in ("a purchase", "a top-up", "a new paid service",
+                                                  "a run billed per use to an API key or a cloud account"))
+        assert "still needs the user's yes" in own_plan
+    with and_("the rule is one or two plain sentences"):
+        assert DASH not in own_plan and ":" not in own_plan
+        assert len(re.findall(r"[.!?](\s|$)", own_plan.strip())) <= 2
+    with and_("the coordinator's rule on orders that spend money points to it and does not repeat it"):
+        coordinator = read(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md"))
+        orders = coordinator.split("<!-- hub:section coordinator.instructions.owed_orders -->\n")[1]
+        money = next(line for line in orders.split("<!-- hub:end -->")[0].splitlines() if "spends money" in line)
+        assert "the user's own plan" in money and "working rule" in money
+        assert "budget question" not in coordinator and "top-up" not in coordinator
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("the rule is gone and every other judgement rule stays"):
+        assert own_plan not in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
+def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_the_rule_switches_off_alone(home):
+    flag = "working_rules.judgement.settle_harmless_steps"
+    with given("working_rules is on, and the user never switched its judgement rules one by one"):
+        home.install()
+        home.step("on", "working_rules")
+        judgement = next(behavior for behavior in manifest(home, "working_rules")["children"]
+                         if behavior["id"] == "judgement")
+        ids = [child["id"] for child in judgement["children"]]
+        assert "settle_harmless_steps" in ids, "the rule sits under working_rules.judgement"
+        assert ids.index("settle_harmless_steps") == ids.index("own_plan_is_not_spending") + 1, \
+            "it follows the rule on work that spends no money"
+        rule = judgement["children"][ids.index("settle_harmless_steps")]
+        assert rule["default"] == "on"
+        harmless = text_of(home, "working_rules", os.path.basename(rule["text"]))
+        other_rules = [text for name, text in rule_texts(home)
+                       if ".judgement." in name and name != flag]
+    with when("a chat starts"):
+        before, _ = session_start(home)
+    with then("its instructions hold the rule once under the judgement heading, with the other judgement rules"):
+        assert before.count(harmless) == 1
+        assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(harmless)
+        assert all(text in before for text in other_rules)
+    with and_("a harmless local step never reaches the user as their choice or as a mistake, and the rule says why"):
+        assert "Settle a harmless local step yourself" in harmless
+        assert "as their choice" in harmless and "as a mistake that needs them" in harmless
+        assert "costs their attention and decides nothing" in harmless
+    with and_("a step that can be undone and touches only the session's scratch folder gets at most one line"):
+        assert "can be undone" in harmless and "touches only the session's scratch folder" in harmless
+        assert "no question and no warning" in harmless and "at most one short line in the report" in harmless
+    with and_("agents get the rule, it says nothing about Claude Code's own windows, and it is plain text"):
+        assert "every agent brief" in harmless
+        assert "permission" not in harmless.casefold() and "trust" not in harmless.casefold()
+        assert DASH not in harmless and ":" not in harmless
+    with when("the user turns that one rule off and the next chat starts"):
+        home.step("off", flag)
+        after, _ = session_start(home)
+    with then("the rule is gone and every other judgement rule stays"):
+        assert harmless not in after
+        assert all(text in after for text in other_rules)
+        assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
     flag = "working_rules.writing.save_reply_drafts"
     with given("working_rules is on by default, and the user never switched its writing rules one by one"):
