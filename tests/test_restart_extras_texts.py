@@ -10,9 +10,13 @@ the logic.
 """
 import os
 import re
+import sys
 
 from conftest import DASH, PLUGIN
 from steps import and_, given, then, when
+
+sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+from hub import prompts  # noqa: E402
 
 TEXT = os.path.join(PLUGIN, "parts", "restart", "text")
 REPORT = "restart/20261206-061500/report.md"
@@ -61,7 +65,15 @@ FIELDS = {
     "gap_failed.md": ["id", "why"], "gap_not_back.md": ["groups", "command"], "gap_reminder.md": ["id"],
     "gap_refused.md": ["id", "why"], "lost_sends.md": ["senders"],
     "private_left_open_one.md": [], "private_left_open_many.md": ["count"],
+    "held_line.md": [], "exit_meets.md": ["items"], "resume_timer_passed.md": ["words"],
+    "resume_caller.md": ["note", "timers", "report"],
 }
+# The calling chat's own restart: the line typed into its box when it is held, the reason the exit dialog gives, a
+# one-time reminder that came due while it was down, and the prompt it comes back to.
+ITEMS = "a reminder \"check the frost\" at 05:00 and a /loop \"water plan\""
+PASSED = "\"remind sam about the seed order\" at 17:00"
+NOTE = "; its tab was closed"
+TIMER = "\"check the CI of the garden page\" every 10 minutes"
 # The report's line for private chats. hub's listing hides them, so no run stops or resumes one.
 PRIVATE = {
     "private_left_open_one.md": ("1 private chat left open, because hub never stops or restarts a private chat. It "
@@ -83,6 +95,10 @@ def read(name):
 def fill(name, **values):
     """As restart.py's text() fills a line: one line, single spaces, values put in."""
     return " ".join(read(name).split()).format(**{**VALUES, **values})
+
+
+# The timers line as the restart puts it into the caller's resume prompt, after a space.
+TIMERS_LINE = " " + fill("resume_timers.md", timers=TIMER)
 
 
 def reads_cleanly(name, line):
@@ -167,6 +183,49 @@ def test_a_chat_back_from_its_restart_hears_who_sent_it_a_message_that_was_lost(
         assert reads_cleanly("lost_sends.md", filled)
         assert filled == ("While this chat was down for its restart, GARDEN and SHED sent it a message that did not "
                           "arrive. Ask each to send it again.")
+
+
+def no_empty_place(line):
+    """Every value is put in, and no empty value left a double space, a lone period or a comma before a period."""
+    return "{" not in line and "}" not in line and "  " not in line and ".." not in line and " ." not in line \
+        and ",." not in line
+
+
+def test_a_calling_chat_that_is_held_hears_why_and_one_that_comes_back_hears_a_passed_reminder_apart():
+    with given("the held line, the exit dialog reason, the passed reminder line and the caller's resume prompt"):
+        lines = {name: read(name) for name in ("held_line.md", "exit_meets.md", "resume_timer_passed.md",
+                                                "resume_caller.md")}
+    with then("each is one line that fills in only what the logic knows"):
+        for name, line in lines.items():
+            assert line.endswith("\n") and "\n" not in line[:-1], name
+            assert VALUE.findall(line) == FIELDS[name], name
+    with and_("the held line opens as hub's own prompts do, so it never counts as the user's, and holds no digit"):
+        held = " ".join(lines["held_line.md"].split())
+        assert held == ("From hub-restart, not typed by the user: your restart was held, and the notice below says "
+                        "why.")
+        assert not prompts.typed(held)
+        assert not re.search(r"\d", held)
+    with when("the exit dialog reason is filled and given as why in the notice a held caller keeps"):
+        why = fill("exit_meets.md", items=ITEMS)
+        notice = fill("held_notice.md", why=why)
+    with then("the reason is a lower-case part of a sentence that the notice ends with a period"):
+        assert why == ("the exit dialog listed a reminder \"check the frost\" at 05:00 and a /loop \"water plan\", "
+                       "which hub can not set again, so it pressed Esc")
+        assert no_empty_place(notice) and reads_cleanly("held_notice.md", notice)
+        assert notice.startswith(f"WEB is HELD, not restarted, because {why}. ")
+    with when("a one-time reminder came due while the chat was down"):
+        passed = fill("resume_timer_passed.md", words=PASSED)
+    with then("it names the reminder and asks the chat to decide, not to set it again"):
+        assert no_empty_place(passed) and reads_cleanly("resume_timer_passed.md", passed)
+        assert passed == ("This one-time reminder came due while this chat was down, so decide whether it still "
+                          "matters: \"remind sam about the seed order\" at 17:00.")
+    with when("the caller's resume prompt is filled with a note and a lost timer"):
+        full = fill("resume_caller.md", note=NOTE, timers=TIMERS_LINE)
+    with then("it leaves no empty place and names the report"):
+        assert no_empty_place(full) and reads_cleanly("resume_caller.md", full)
+        assert full == (f"From hub-restart, not typed by the user: the restart run is done{NOTE}.{TIMERS_LINE} Read the "
+                        f"report {REPORT}, check each chat it names, start again any waiter or watcher you had, then "
+                        "carry on. If your last reply left a question open, ask it again now.")
 
 
 def test_no_restart_extras_text_has_a_dash_a_private_path_or_a_chat_name():
