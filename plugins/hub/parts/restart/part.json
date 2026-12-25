@@ -9,7 +9,9 @@
     "SessionStart": {"tools": []},
     "UserPromptSubmit": {"tools": []},
     "SessionEnd": {"tools": []},
-    "PermissionDenied": {"tools": []}
+    "PermissionDenied": {"tools": []},
+    "PostToolUse": {"tools": ["SendMessage"]},
+    "PostToolUseFailure": {"tools": ["SendMessage"]}
   },
   "does": "Restarts the running chats, each in its own terminal under its own name, and the calling chat last.",
   "children": [

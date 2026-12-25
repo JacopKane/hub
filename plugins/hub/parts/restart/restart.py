@@ -2237,7 +2237,8 @@ class Run:
         """Stop a chat that was just found safe. None when it exited, else why it was held."""
         log(f"{row['name']}: stopping")
         # Its record is gone once it exits, and remove_entry needs the folder its shell was last in.
-        row["last_folder"] = (sessions.record(row["session"]) or {}).get("cwd")
+        record = sessions.record(row["session"]) or {}
+        row["last_folder"] = record.get("cwd")
         self.stopped[row["session"]] = row
         self.journal()
         if row["kind"] == "background":
@@ -2247,7 +2248,20 @@ class Run:
             held = self.type_exit(row)
             if held:
                 return held
-        return self.wait_exit(row)
+        held = self.wait_exit(row)
+        if held is None and not self.shutdown:
+            self.mark_down(row, record)
+        return held
+
+    def mark_down(self, row, record):
+        """Mark the chat down until it starts again, so a message sent to it meanwhile is noted for it."""
+        path = files.state_path(os.path.join(FOLDER, "down", row["session"] + ".json"))
+        mark = {"session": row["session"], "name": row["name"], "address": record.get("address"),
+                "pid": row.get("pid"), "start": record.get("start"), "at": time.time()}
+        try:
+            files.write_json(path, mark)
+        except OSError as error:
+            log(f"{row['name']}: the down mark was not written, {error!r}")
 
     def type_exit(self, row):
         return self.type_command(row, "/exit")
