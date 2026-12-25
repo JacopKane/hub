@@ -344,6 +344,9 @@ LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, an
 RELAY = None  # the permission relay's store, once loaded
 AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, WINDOW_UNREAD, WINDOW_UNNAMED, WINDOW_TEXT, PROCESSES_UNREAD,
            USER_TYPED, REFUSED, ASKED_AGAIN, CLOSE_REFUSED)
+ANSWERED_HOLD = "it answered hold: "
+# Reasons that end a check's wait for its caller at once, since waiting longer can not make them go.
+CALLER_AT_ONCE = (USER_TYPED, REFUSED, ASKED_AGAIN)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -495,6 +498,11 @@ def answers(kind="restart"):
             if still_counts(data) and counts_for(data, kind)}
 
 
+def answered_hold(answer):
+    """Why a chat that answered hold is left."""
+    return ANSWERED_HOLD + (answer.get("why") or "no reason given")
+
+
 def still_counts(data):
     """A hold with --until counts until its time. Every other answer counts for ANSWER_SECONDS."""
     until = restart_answers.number(data.get("until"))
@@ -522,17 +530,27 @@ def fresh(answered_at):
     return 0 <= age <= ANSWER_SECONDS
 
 
-def clear_answers(picked=None):
-    """Use up the answers: every one, or with picked only the answers of those sessions."""
+def clear_answers(picked=None, started=None):
+    """Use up the answers: every one, or with picked only the answers of those sessions. With started, the time the
+    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited."""
     folder = files.state_path(ANSWERS)
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         if picked is not None and name.removesuffix(".json") not in picked:
             continue
+        if started is not None and given_after(os.path.join(folder, name), started):
+            continue
         try:
             os.unlink(os.path.join(folder, name))
         except OSError:
             pass
+
+
+def given_after(path, moment):
+    """Whether the answer in this file was given after the moment. An answer that can not be read was not."""
+    answer = restart_answers.read_if_good(path)
+    given = restart_answers.number(answer.get("time")) if isinstance(answer, dict) else None
+    return given is not None and given > moment
 
 
 def picked_sessions(options, rows):
@@ -1330,6 +1348,7 @@ def plan(options, values, rows):
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
     shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
+    due = getattr(options, "due", False)
     run_kind = "shutdown" if shutdown else "restart"
     given = answers(run_kind)
     kinds = kinds_for(values.get(f"{PART}.terminal"))
@@ -1369,7 +1388,10 @@ def plan(options, values, rows):
         answered = given.get(session)
         if restart_answers.beaten(data, run_kind, answered):
             answered = None  # a refusal of a later ready of this kind took it back
-        refused = not entry["caller"] and restart_answers.refused_at(data, run_kind, answered) is not None
+        # A check's run (--due) that selects its caller treats it like any chat. A refusal holds it, and only a
+        # ready of its own lets the run stop it.
+        exempt = entry["caller"] and not due
+        refused = not exempt and restart_answers.refused_at(data, run_kind, answered) is not None
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["answered_jobs"] = answered.get("jobs") if answered else None
@@ -1392,14 +1414,16 @@ def plan(options, values, rows):
         elif data and not asking and not (isinstance(data.get("transcript_path"), str) and data["transcript_path"]):
             entry["action"], entry["why"] = "leave", NO_SAVED_PATH
         elif answered and answered["answer"] == "hold":
-            entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
+            entry["action"], entry["why"] = "leave", answered_hold(answered)
         elif refused:
             entry["action"], entry["why"] = "leave", REFUSED
         elif shutdown and not entry["caller"] and restart_answers.close_refused_at(data) is not None:
             entry["action"], entry["why"] = "leave", CLOSE_REFUSED
-        elif not entry["caller"] and not answered and restart_answers.asked_again(data, run_kind, answered):
+        elif not exempt and not answered and restart_answers.asked_again(data, run_kind, answered):
             # The user typed in it after the refusal. It is asked again, and only its own ready may stop it.
             entry["action"], entry["why"] = "leave", ASKED_AGAIN
+        elif entry["caller"] and due and not answered:
+            entry["action"], entry["why"] = "leave", NOT_ANSWERED
         elif asking and (reason := why_ask(entry) if without_question else "") is not None \
                 and (given or options.verb in ("run", "shutdown")):
             # A plan before any answer shows who will be asked; a run never stops a chat that did not answer, unless
@@ -2009,8 +2033,9 @@ class Run:
     def refused_since(self, row):
         """REFUSED when auto mode refused the chat's ready for this kind of run after the ready the plan counted.
         CLOSE_REFUSED in a shutdown when auto mode refused the coordinator's close of it, even after the plan.
-        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Each holds the chat."""
-        if row["caller"]:
+        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Each holds the chat. A check's
+        run (--due) holds its caller for these too."""
+        if row["caller"] and not self.due():
             return None
         kind = "shutdown" if self.shutdown else "restart"
         answered = {"answer": "ready", "for": kind, "time": row.get("answered_at")} \
@@ -3326,7 +3351,7 @@ class Run:
                     # busy a moment later or a dialog that opened, is waited on like any other.
                     if tried_stop and (why is None or row["session"] in self.stopped or not why.endswith("taken back")):
                         return why
-                if why == "gone" or why.startswith(FINAL):
+                if why == "gone" or why.startswith(FINAL) or why in CALLER_AT_ONCE or why.startswith(ANSWERED_HOLD):
                     return why
                 if why == JOBS_RUN:
                     named = jobs_named(terminal.screen(row["location"]))
@@ -3426,9 +3451,14 @@ class Run:
         if terminal.notify(ALERT_TITLE, text("held_alert.md", name=row["name"], verb=self.verb)):
             log(f"{row['name']}: HELD notification shown")
 
+    def due(self):
+        """Whether the due work check started this run (--due). Namespaces built by other callers may lack it."""
+        return bool(getattr(self.options, "due", False))
+
     def not_ordered(self):
-        """Whether nobody ordered this round. Namespaces built by other callers may lack the option."""
-        return bool(getattr(self.options, "not_ordered", False))
+        """Whether nobody ordered this round. Namespaces built by other callers may lack the option. A check's run
+        (--due) is never ordered."""
+        return bool(getattr(self.options, "not_ordered", False)) or self.due()
 
     def held_notice(self, row, why):
         """In a round nobody ordered, tell the calling chat why it was not stopped, so it can tell the user.
@@ -3451,8 +3481,20 @@ class Run:
         return bool(row.get("kept_text")) and (row.get("box_text") or [None])[0] == row["kept_text"]
 
     def caller_why(self, row):
-        why = self.why_not_safe(row)
+        why = self.newer_than_ready(row) or self.why_not_safe(row)
         return KEPT if why in (None, TYPED) and self.kept(row) else why
+
+    def newer_than_ready(self, row):
+        """In a check's run (--due), why the calling chat is held when the user prompted it or it answered hold
+        after the ready the plan counted, else None. Only the user's own prompt counts, since the calling chat gets
+        replies of other chats while the run goes on."""
+        if not self.due() or not row.get("answered_at"):
+            return None
+        answer = restart_answers.stored(restart_answers.read_if_good).get(row["session"]) or {}
+        if answer.get("answer") == "hold" and (restart_answers.number(answer.get("time")) or 0) > row["answered_at"]:
+            return answered_hold(answer)
+        prompted = restart_answers.number((sessions.record(row["session"]) or {}).get("user_prompted"))
+        return USER_TYPED if prompted is not None and prompted > row["answered_at"] else None
 
     def settle(self, row, forcing=False):
         """None when the calling chat stays safe for SETTLE seconds after a turn end, else why not now.
@@ -3609,7 +3651,7 @@ def run(options, values, rows):
             clear_pending(session)
         if not shutdown:
             record_outcomes(rows, due)
-        clear_answers(picked)
+        clear_answers(picked, restart.started)  # an answer given while the run went on is kept for the next one
         release_lock(lock)
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
