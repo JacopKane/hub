@@ -463,7 +463,7 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
         scene.start("GARDEN")
         wait_for(lambda: scene.row("GARDEN")["status"] == "busy", "GARDEN to be busy")
     with when("hub 1.5.0 is installed and HUB's check runs three times"):
-        scene.install("1.5.0")
+        copy = scene.install("1.5.0")
         for minute in (5, 10, 15):
             scene.check(minute)
     with then("SHED, with no recorded version, counts as older and reloads"):
@@ -500,6 +500,20 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
     with and_("each GARDEN gets the by-hand line once, for the name they share"):
         for key in ("GARDEN", "GARDEN twin"):
             assert one_line_of(scene.by_hand(key), CASE.SHARED_NAME, "1.5.0"), (key, scene.by_hand(key))
+    with when("the user restarts O'NEIL twin by hand, so its next hook runs 1.5.0, and the check runs"):
+        scene.hook_from(copy, "O'NEIL twin")
+        scene.check(30)
+    with then("its by-hand record is done"):
+        assert due_records(scene)["by hand " + SESSIONS["O'NEIL twin"]]["state"] == "done"
+    with when("hub 1.6.0 lands and the check runs"):
+        before = len(scene.by_hand("O'NEIL twin"))
+        scene.install("1.6.0")
+        scene.check(40)
+    with then("the shared name brings the by-hand line back at once, not a day later"):
+        why, fix = CASE.SHARED_NAME
+        line = fill(RESTART, "restart_by_hand.md", new="hub 1.6.0", old="hub 1.5.0", why=why, fix=fix)
+        lines = scene.by_hand("O'NEIL twin")[before:]
+        assert len(lines) == 1 and line in lines[0], lines
 
 
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
