@@ -22,7 +22,8 @@ from conftest import PLUGIN
 from dialogs import _send
 from steps import and_, given, then, when
 from test_due_work_texts import RESTART, due_restart, fill
-from test_restart import load_restart, ready_command, refuse, touched, wait_for, write_answer
+from test_restart import (load_restart, ready_command, refuse, touched, wait_for, write_answer,
+                          write_private_record)
 from test_restart_after_update import (CASE, NAMES, due_records, land_claude, read_json, restart_asks,  # noqa: F401
                                        scene, write_json)
 from test_when_to_ask import clock_at
@@ -274,6 +275,34 @@ def timer_named(entry, shown=None):
     return words + (f', whose words start "{shown}"' if shown else "")
 
 
+def test_a_one_time_timer_that_came_due_while_hub_was_down_is_named_apart_for_hub_to_decide(home, restart):
+    dawn = cron("5eed0006", "0 7 * * *", "frost check at dawn")
+    new_year = cron("5eed0007", "0 9 2 1 *", "order the seed catalogue")
+    with given("HUB's note holds the try's five timers and two one-time ones the dialog does not list, one at dawn "
+               "and one on 2 January, and Return was pressed on the try's exit dialog at 20:05 on 25 December"):
+        note(home, SESSIONS["HUB"], [*FIVE, dawn, new_year])
+        stopped = restart.caller_exit_answer(screen_of(BASE), SESSIONS["HUB"], False)[2]
+        shown = {row["id"]: row["words"] for row in stopped}
+        named = {entry["id"]: timer_named(entry, shown.get(entry["id"])) for entry in [*FIVE, dawn, new_year]}
+    with when("HUB comes back at 20:25, after the first two reminders were due at 20:10 and 20:20"):
+        resumed = restart.resume_timers(SESSIONS["HUB"], stopped, at(25, 20, 5), at(25, 20, 25))
+    with then("those two are named apart, each in its own sentence that asks HUB to decide whether it still "
+              "matters, and the rest are to be set again"):
+        waiting = [named[identifier] for identifier in ("5eed0003", "5eed0004", "5eed0005", "5eed0006", "5eed0007")]
+        assert resumed == " " + " ".join([
+            fill(RESTART, "resume_timers.md", timers=", ".join(waiting[:-1]) + " and " + waiting[-1]),
+            fill(RESTART, "resume_timer_passed.md", words=named["5eed0001"]),
+            fill(RESTART, "resume_timer_passed.md", words=named["5eed0002"])]), resumed
+    with when("HUB comes back only at 08:00 the next day"):
+        late = restart.resume_timers(SESSIONS["HUB"], stopped, at(25, 20, 5), at(26, 8, 0))
+    with then("every one-time timer of 25 December came due, the dawn one on its daily schedule too, and only the "
+              "repeating one and the one due next year are to be set again"):
+        assert late == " " + " ".join([
+            fill(RESTART, "resume_timers.md", timers=named["5eed0005"] + " and " + named["5eed0007"]),
+            *[fill(RESTART, "resume_timer_passed.md", words=named[identifier])
+              for identifier in ("5eed0001", "5eed0002", "5eed0003", "5eed0004", "5eed0006")]]), late
+
+
 def test_a_dialog_hub_could_not_read_still_names_each_timer_of_its_note_and_asks_hub_to_check_its_timers(
         home, restart):
     cursor_on_two = with_rows(OPTIONS, "    1. Exit and stop tasks", "  ❯ 2. Move to background and exit",
@@ -357,6 +386,13 @@ def test_the_schedule_note_keeps_a_digest_of_the_shown_words_and_never_the_words
     with then("read keeps it, and it never matches a row"):
         assert "01d00001" in scheduled_prompts.read(path)
         assert scheduled_prompts.matches(session, [("scheduled task", ONCE, "porch light timer")]) is None
+    with when("a chat that is private now ends a turn with a timer listed"):
+        private = session_for(601)
+        write_private_record(home, private, os.getpid())
+        note(home, private, [cron("6e000012", "0 9 * * *", "water the tomatoes")])
+    with then("hub keeps no schedule note for it"):
+        assert not os.path.exists(scheduled_prompts.path_for(private))
+        assert os.path.exists(path)
 
 
 # The flows: HUB in tmux, its check run as the mod runs it, and the fake Claude Code.
