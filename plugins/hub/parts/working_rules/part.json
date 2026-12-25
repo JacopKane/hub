@@ -392,6 +392,14 @@
           "does": "Counts work on the user's own plan as no spending, and asks only before real new money."
         },
         {
+          "id": "settle_harmless_steps",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_settle_harmless_steps.md",
+          "cost": "start text",
+          "does": "Settles harmless local steps itself, with no question or warning to the user."
+        },
+        {
           "id": "do_local_steps",
           "kind": "instruction",
           "default": "on",

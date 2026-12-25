@@ -1,0 +1,1 @@
+- Settle a harmless local step yourself. Never bring it to the user as their choice or as a mistake that needs them, because such a question costs their attention and decides nothing. A local step that can be undone and touches only the session's scratch folder gets no question and no warning, at most one short line in the report. Put this rule in every agent brief.
