@@ -825,6 +825,28 @@ def test_a_long_job_survives_the_timeout_once(home):
         assert_nothing_left(home)
 
 
+def test_a_long_job_survives_the_expired_manifest_once(home):
+    with given("hub is installed with cua-driver, and each daemon's capability manifest expires after one call"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_EXPIRE_AFTER="1", FAKE_CUA_EXPIRED_BY="manifest")
+    with when("the chat reads Calculator twice"):
+        first = launcher.call("get_window_state", **CALCULATOR)
+        second = launcher.call("get_window_state", **CALCULATOR)
+    with then("the second call starts the daemon again, with the same checks, and goes through"):
+        assert not first.get("isError") and not second.get("isError"), text(second)
+        serves = records(home, "serve.jsonl")
+        assert len(serves) == 2 and all(args_bounded(serve) for serve in serves)
+        assert not alive(serves[0]["pid"])
+    with when("the manifest expires again within a minute"):
+        third = launcher.call("get_window_state", **CALCULATOR)
+    with then("the call is refused with why, and no third daemon starts"):
+        assert_refused(third, "ran out")
+        assert len(records(home, "serve.jsonl")) == 2
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
 def args_bounded(serve):
     args = serve["args"]
     return args[args.index("--permission-mode") + 1] == "bounded" and "--approve-capability-manifest" in args

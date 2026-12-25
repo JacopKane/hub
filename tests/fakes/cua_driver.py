@@ -64,6 +64,9 @@ INPUTS = {"click", "double_click", "right_click", "drag", "scroll", "move_cursor
           "bring_to_front", "set_window_frame"}
 EXPIRED = {"content": [{"type": "text", "text": "Permission denied: authorization context expired"}],
            "isError": True, "structuredContent": {"code": "tool_invocation_failed", "exit_code": 1}}
+# The answer once the capability manifest's expires_after has passed (session_manifest.rs, validate_for_mode).
+MANIFEST_EXPIRED = {"content": [{"type": "text", "text": "Policy loading error: capability manifest expired"}],
+                    "isError": True, "structuredContent": {"code": "tool_invocation_failed", "exit_code": 1}}
 
 
 def record(name, data):
@@ -253,7 +256,7 @@ class Windows:
         self.calls += 1
         limit = os.environ.get("FAKE_CUA_EXPIRE_AFTER")
         if limit and self.calls > int(limit):
-            return EXPIRED
+            return MANIFEST_EXPIRED if os.environ.get("FAKE_CUA_EXPIRED_BY") == "manifest" else EXPIRED
         allowed = {PIDS[bundle] for bundle in listed_bundles(self.data["manifest"]) if bundle in PIDS}
         target = arguments.get("target")
         if isinstance(target, dict) and target.get("kind") == "window" and (
