@@ -40,7 +40,8 @@ CHANGE_REFUSAL_LINE = (
     "the user types in while no coordinator chat runs, and only with the user's own words, typed there or picked in its question "
     "dialog. To allow a file, it runs hub's `allow-file` command with --words copied exactly from the user, and those"
     " words name project/findings.md in full. To turn the guard off or undo a change to it, the user's newest message"
-    " there must name the state files guard. If this is the coordinator, or a main chat the user types in while none runs, ask the user"
+    " there must name the state files guard and hold no word that could take it back, such as no, keep or undo."
+    " If this is the coordinator, or a main chat the user types in while none runs, ask the user"
     " about the change, and run it again once those words are there. Any other chat or agent sends the change to that"
     " chat. The user can also run hub's command outside a chat.")
 NO_PATH = CHANGE_REFUSAL_LINE.replace("project/findings.md", "the file's path")  # a refusal with no path to name
@@ -69,14 +70,22 @@ def said(text):
 
 def dialog(number, question, answer):
     """A question dialog and the answer the user picked in it."""
+    return dialog_of(number, (question, answer))
+
+
+def dialog_of(number, *picks):
+    """A question dialog of one or more questions, each a (question, answer) pair. Claude Code writes the answers
+    the user picked to all of them in one tool result."""
     tool_id = f"toolu_dialog_{number}"
     asked = {"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": tool_id, "name": "AskUserQuestion",
-         "input": {"questions": [{"question": question, "options": [{"label": answer}, {"label": "No"}]}]}}]}}
+         "input": {"questions": [{"question": question, "options": [{"label": answer}, {"label": "No"}]}
+                                 for question, answer in picks]}}]}}
+    answered = ", ".join(f'"{question}"="{answer}"' for question, answer in picks)
     picked = {"type": "user", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": tool_id,
-         "content": f'Your questions have been answered: "{question}"="{answer}".'}]},
-        "toolUseResult": {"questions": [{"question": question}], "answers": {question: answer}, "annotations": {}}}
+        {"type": "tool_result", "tool_use_id": tool_id, "content": f"Your questions have been answered: {answered}."}]},
+        "toolUseResult": {"questions": [{"question": question} for question, _ in picks],
+                          "answers": dict(picks), "annotations": {}}}
     return [asked, picked]
 
 
@@ -421,7 +430,8 @@ def test_no_topic_chat_no_agent_and_no_coordinator_without_the_users_words_turns
         reason = topic["off"].reason
         assert NO_PATH in reason and "{" not in reason
         assert "Any other chat or agent sends the change to that chat." in reason
-        assert "the user's newest message there must name the state files guard" in reason
+        assert ("the user's newest message there must name the state files guard and hold no word that could take it "
+                "back, such as no, keep or undo.") in reason
         assert all(call.reason == reason for calls in (topic, agent, hub) for call in calls.values())
     with when("the topic chat runs a plain undo while the newest change is tier_rule, and turns the guard on"):
         other_undo = chats.tool("WEB", "Bash", switch("undo"))
@@ -462,17 +472,58 @@ def test_the_coordinator_lowers_the_guard_with_the_users_newest_words_and_the_us
         home.step_from_mod("on", "state_files")
         guard_on = change_id(home, "state_files", "on")
         transcript(chats, "HUB", [typed("Please turn off the state files guard for today."),
-                                  *dialog(1, "What should happen to it?", "Undo the state files guard change")])
+                                  *dialog(1, "What should happen to it?", "Turn the state files guard off again")])
     with when("the coordinator undoes that change by its id"):
         undo = chats.tool("HUB", "Bash", switch("undo", guard_on))
     with then("the call passes"):
         assert undo.ran
+    with when("the answer the user picked has a word that may take the change back, such as undo or keep, and the "
+              "coordinator undoes the change"):
+        undone = []
+        for answer in ("Undo the state files guard change", "Keep the state files guard on"):
+            transcript(chats, "HUB", [*dialog(1, "What should happen to it?", answer)])
+            undone.append(chats.tool("HUB", "Bash", switch("undo", guard_on)))
+    with then("each call is refused, as a key's removal is refused with such a word"):
+        assert all(call.refused for call in undone), undone
     with when("the user sets the guard off with hub's set command, typed outside a chat"):
         home.step_from_mod("on", "state_files")
         home.step_from_mod("set", "state_files", "off")
     with then("the guard is off, and hub's history keeps the change as the user's"):
         assert chats.tool("WEB", "Write", findings).ran
         assert home.history()[-1]["new"] == "off" and home.history()[-1]["by"] == "user"
+
+
+def test_every_answer_of_the_newest_dialog_lowers_the_guard_but_an_older_dialog_or_one_before_a_typed_message_does_not(
+        home, chats):
+    guard, today = ("What should happen to the guard?", "Turn off the state files guard"), ("For today only?", "Yes")
+    keep = ("What should happen to the guard?", "Keep the state files guard on")
+    no_frost_check = ("Run the frost check after that?", "No")
+    picked = {"as the first of two answers": [guard, today], "as the second of two answers": [today, guard],
+              "as the one answer of a dialog of one question": [guard]}
+    nobody_asked = {
+        "beside a no in another answer": [*dialog_of(1, guard, no_frost_check)],
+        "after a no in another answer": [*dialog_of(1, no_frost_check, guard)],
+        "in an older dialog": [*dialog_of(1, guard, today), *dialog_of(2, ("Run the tests now?", "Yes"))],
+        "in a dialog the user then typed after": [*dialog_of(1, guard, today), typed("check the tests")],
+        "in a question of the newest dialog": [*dialog_of(1, ("May I turn off the state files guard?", "Yes"), today)],
+        "in an answer that keeps it on": [*dialog_of(1, keep, today)],
+        "in a typed message that keeps it on": [typed("Keep the state files guard on")],
+    }
+    with given("state_files is on and the coordinator HUB runs"):
+        guarded(home)
+        start_coordinator(chats)
+    for place, picks in picked.items():
+        with when(f"the user picks to turn the guard off {place} in HUB's question dialog, and HUB turns it off"):
+            transcript(chats, "HUB", [typed("check the tests"), *dialog_of(1, *picks)])
+            lowered = chats.tool("HUB", "Bash", switch("off", "state_files"))
+        with then("the call passes"):
+            assert lowered.ran
+    for place, records in nobody_asked.items():
+        with when(f"the words that name the guard stand {place}, and HUB turns it off"):
+            transcript(chats, "HUB", [typed("check the tests"), *records])
+            lowered = chats.tool("HUB", "Bash", switch("off", "state_files"))
+        with then("the call is refused"):
+            assert lowered.refused
 
 
 def test_with_no_coordinator_chat_the_users_one_chat_lowers_the_guard_and_adds_a_path_with_their_words(home, chats):

@@ -79,11 +79,12 @@ def check_words(name, quoted):
                             "removes one key. That chat is the coordinator, or a chat the user types in while no "
                             "coordinator runs, and never an agent.")
     try:
-        newest = " ".join(user_words.user_texts(transcript)[-1:])
+        newest = user_words.newest_with(transcript, quoted)
     except OSError:
         newest = ""
-    if not quoted.strip() or " ".join(quoted.split()) not in " ".join(newest.split()):
-        raise KeyStoreError(f"The words after --words are not in the user's newest message here, so nothing was removed. {ask}")
+    if not newest:
+        raise KeyStoreError(f"The words after --words are not in the user's newest message here, or another answer of "
+                            f"that dialog may take them back, so nothing was removed. {ask}")
     listed = key_items.stored_names()
     if name not in asked_keys(newest, {*listed, name}, name not in listed or key_items.may_lack_names()):
         raise KeyStoreError(f"The user's newest message does not plainly ask to remove {name} and nothing else, so nothing "

@@ -16,8 +16,8 @@ from steps import and_, given, then, when
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_store import NAME, Terminal, home, items, keychain_is, program  # noqa: F401
 from test_scheduled_prompts import listed as scheduled
-from test_state_files import (CHAT_TOOL_CALL, allow_file, chats, dialog, project, said, start_coordinator,  # noqa: F401
-                              switch, transcript, typed)
+from test_state_files import (CHAT_TOOL_CALL, allow_file, chats, dialog, dialog_of, project, said,  # noqa: F401
+                              start_coordinator, switch, transcript, typed)
 
 KEYS = [NAME, "MAPS_API_KEY", "MAPS_TOKEN"]
 WORDS = "remove the weather key"
@@ -194,6 +194,39 @@ def test_only_words_the_user_gave_in_the_newest_message_remove_a_key(home, chats
         answers = [remove(chats, words) for words in (None, "", "please remove the weather key")]
     with then("nothing is removed, though the user did ask"):
         assert [answer.returncode for answer in answers] == [1] * 3 and left(home) == sorted(KEYS)
+
+
+def test_every_answer_of_the_newest_dialog_removes_a_key_but_an_older_dialog_or_one_before_a_typed_message_does_not(
+        home, chats):  # noqa: F811
+    which_key, store_new = ("Which key goes?", f"Remove {NAME}"), ("Store a new one after that?", "Yes, store one")
+    not_yet = ("Remove it now?", "No, wait until the deploy")
+    picked = {"as the first of two answers": [which_key, store_new],
+              "as the second of two answers": [store_new, which_key],
+              "as the one answer of a dialog of one question": [which_key]}
+    nobody_asked = {
+        "beside a no in another answer": [*dialog_of(1, which_key, not_yet)],
+        "after a no in another answer": [*dialog_of(1, not_yet, which_key)],
+        "in an older dialog": [*dialog_of(1, which_key, store_new), *dialog_of(2, ("Run the tests now?", "Yes"))],
+        "in a dialog the user then typed after": [*dialog_of(1, which_key, store_new), typed("check the tests")],
+        "in a question of the newest dialog": [*dialog_of(1, (f"May I {WORDS}?", "Yes"), store_new)],
+    }
+    with given("three stored keys, and the user's one chat"):
+        one_chat(home, chats)
+    for place, picks in picked.items():
+        with when(f"the user picks the removal {place} in the chat's question dialog"):
+            hold_keys(home)
+            transcript(chats, "WEB", [typed("check the tests"), *dialog_of(1, *picks)])
+            answer = remove(chats, f"Remove {NAME}")
+        with then("the key goes"):
+            assert answer.returncode == 0 and NAME not in left(home), answer
+    for place, records in nobody_asked.items():
+        with when(f"the words stand {place}"):
+            hold_keys(home)
+            transcript(chats, "WEB", [typed("check the tests"), *records])
+            answers = [remove(chats, words) for words in (f"Remove {NAME}", WORDS)]
+        with then("nothing is removed"):
+            assert all(answer.returncode == 1 and answer.stderr.strip().endswith(ASK) for answer in answers), answers
+            assert left(home) == sorted(KEYS)
 
 
 INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")

@@ -36,7 +36,9 @@ hub's off or set to off on a state_files flag, or an undo that would turn one
 off or put a path back on the allowed list, is refused. The coordinator chat,
 or an interactive main chat while no coordinator chat runs, may run it when
 the user's newest message there, typed or picked in its dialog, names the
-state files guard. An agent may not, and neither may a background chat that
+state files guard and holds no word that could take it back, such as no,
+keep or undo. A word like that in another answer of the same dialog refuses
+it too. An agent may not, and neither may a background chat that
 is not the coordinator. An on passes. The user's own off, set or undo, typed
 outside a chat, fires no hook.
 
@@ -53,7 +55,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import files  # noqa: E402
-from hub.user_words import coordinator, loaded, speaks_for_user, user_texts  # noqa: E402
+from hub.user_words import any_takes_back, coordinator, loaded, newest_texts, speaks_for_user, user_texts  # noqa: E402
 
 PART = "state_files"
 CHECK = f"{PART}.check"
@@ -208,15 +210,17 @@ def undo_lowers(line_id):
 
 
 def lower_refusal(hook_input, flags):
-    """The chat that speaks for the user lowers the guard when the user's newest message there names it."""
+    """The chat that speaks for the user lowers the guard when a text of the user's newest message there names it
+    and no text of that message may take it back, as "Keep the state files guard on" does, or a "No" picked for
+    another question of the same dialog."""
     if not speaks_for_user(hook_input, flags):
         return change_text(flags)
     transcript = hook_input.get("transcript_path")
     try:
-        texts = user_texts(transcript) if isinstance(transcript, str) else []
+        texts = newest_texts(transcript) if isinstance(transcript, str) else []
     except OSError:
         texts = []
-    if texts and NAMES_GUARD.search(texts[-1]):
+    if any(NAMES_GUARD.search(text) for text in texts) and not any_takes_back(texts):
         return None
     return change_text(flags)
 

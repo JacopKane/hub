@@ -19,7 +19,8 @@ from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
-from test_state_files import CHAT_TOOL_CALL, chats, dialog, said, start_coordinator, transcript, typed  # noqa: F401
+from test_state_files import (CHAT_TOOL_CALL, chats, dialog, dialog_of, said, start_coordinator,  # noqa: F401
+                              transcript, typed)
 
 SEEDS, SEEDS_ID = "Seed Planner", "com.example.seedplanner"
 WATER, WATER_ID = "Water Plan", "com.example.waterplan"
@@ -221,6 +222,61 @@ def test_only_the_users_words_add_an_app_and_the_next_start_of_the_tools_uses_it
     with then("the command does not run"):
         refused(answer, f"{PART} is off")
         assert listed(home) == [*DEFAULT, SEEDS, WATER, SENSOR]
+
+
+WHICH_APP = ("Which app should the computer tools reach?", f"Add {SEEDS}")
+TEST_IT = ("Download it and test it?", "Yes, download and test")
+NOT_NOW = ("Run the frost check after that?", "No, not now")
+
+
+def test_every_answer_of_the_newest_dialog_adds_an_app_but_an_older_dialog_or_one_before_a_typed_message_does_not(
+        home, chats):  # noqa: F811
+    picked = {"as the first of two answers": [WHICH_APP, TEST_IT], "as the second of two answers": [TEST_IT, WHICH_APP],
+              "as the one answer of a dialog of one question": [WHICH_APP]}
+    nobody_asked = {
+        "beside a no in another answer": [*dialog_of(1, WHICH_APP, NOT_NOW)],
+        "after a no in another answer": [*dialog_of(1, NOT_NOW, WHICH_APP)],
+        "in an older dialog": [*dialog_of(1, WHICH_APP, TEST_IT), *dialog_of(2, ("Run the tests now?", "Yes"))],
+        "in a dialog the user then typed after": [*dialog_of(1, WHICH_APP, TEST_IT), typed("check the tests")],
+        "split over two answers": [*dialog_of(1, ("Which app?", "Add Seed"), ("What else?", "Planner"))],
+        "in a question of the newest dialog": [*dialog_of(1, (f"May I {WORDS}?", "Yes"), TEST_IT)],
+    }
+    with given("hub is installed with cua-driver on a Mac, a folder of apps, and the user's one chat"):
+        one_chat(home, chats)
+    for place, picks in picked.items():
+        with when(f"the user picks the add {place} in the chat's question dialog"):
+            transcript(chats, "LOBBY", [typed("check the tests"), *dialog_of(1, *picks), said("I add it now.")])
+            answer = add(chats, f"Add {SEEDS}")
+        with then("the app is on the list, and the log holds the answer the user picked"):
+            assert answer.returncode == 0 and f"Added {SEEDS} ({SEEDS_ID})" in answer.stdout, answer
+            assert listed(home) == [*DEFAULT, SEEDS] and log(home)[-1]["words"] == f"Add {SEEDS}"
+            assert home.step("computer", "remove", SEEDS).returncode == 0 and listed(home) == DEFAULT
+    for place, records_there in nobody_asked.items():
+        with when(f"the words stand {place}"):
+            transcript(chats, "LOBBY", [typed("check the tests"), *records_there])
+            answers = [add(chats, words) for words in (f"Add {SEEDS}", WORDS, "Add Seed")]
+        with then("nothing is added"):
+            assert all(answer.returncode == 1 and answer.stderr.strip().endswith(ASK) for answer in answers), answers
+            assert listed(home) == DEFAULT
+
+
+def test_a_reset_that_gives_back_an_app_counts_the_first_of_two_answers_of_the_newest_dialog(home, chats):  # noqa: F811
+    which_list = ("What should happen to the app list?", RESET_WORDS)
+    with given("the user took TextEdit off the list, so a reset gives it back"):
+        one_chat(home, chats)
+        assert home.step("computer", "remove", "TextEdit").returncode == 0 and listed(home) == ["Calculator"]
+    with when("the reset words stand in an older dialog, and the chat resets the list"):
+        transcript(chats, "LOBBY", [*dialog_of(1, which_list, TEST_IT), *dialog_of(2, ("Run the tests now?", "Yes"))])
+        older = reset(chats, RESET_WORDS)
+    with then("it is refused, and TextEdit stays off"):
+        refused(older)
+        assert older.stderr.strip().endswith(RESET_ASK) and listed(home) == ["Calculator"], older
+    with when("the user picks the reset as the first of two answers in the newest dialog, and the chat resets the list"):
+        transcript(chats, "LOBBY", [typed("check the tests"), *dialog_of(1, which_list, TEST_IT)])
+        answer = reset(chats, RESET_WORDS)
+    with then("hub's default list is back, and the log holds the answer the user picked"):
+        assert answer.returncode == 0 and listed(home) == DEFAULT, answer
+        assert log(home)[-1]["change"] == "reset" and log(home)[-1]["words"] == RESET_WORDS
 
 
 def test_remove_needs_no_words_and_a_running_chat_gets_the_new_list_at_its_next_call(home, chats):  # noqa: F811
