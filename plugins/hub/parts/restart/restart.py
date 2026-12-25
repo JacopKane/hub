@@ -281,8 +281,8 @@ class ByHand(str):
 
 
 class UntilPrompt(str):
-    """A reason that may leave text or a command in the chat's input box, so no run tries again before its next
-    prompt."""
+    """A reason the chat's next prompt can clear, such as text or a command left in its input box, so no run tries
+    again before that prompt."""
 
 
 TYPED = UntilPrompt("text is typed in its input box")
