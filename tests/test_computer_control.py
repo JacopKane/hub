@@ -105,8 +105,9 @@ class Launcher:
     def tools(self):
         return self.ask("tools/list")["result"]["tools"]
 
-    def call(self, name, **arguments):
-        return self.ask("tools/call", {"name": name, "arguments": arguments})["result"]
+    def call(self, tool, /, **arguments):
+        """The tool name is positional only, so a tool argument called name, as launch_app has, can be passed."""
+        return self.ask("tools/call", {"name": tool, "arguments": arguments})["result"]
 
     def end(self):
         """Claude Code closes stdin when the chat ends. Returns the exit code."""

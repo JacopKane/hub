@@ -24,7 +24,8 @@ import pytest
 from chats import FAKES, Chats
 from conftest import DASH, PLUGIN, REPO
 from steps import and_, given, then, when
-from test_computer_apps import apps_folder, command_line as computer_command
+from test_computer_apps import (APP_WORDS as UNBLOCK_NEEDS_WORDS, BLOCKED_FILE, apps_folder, blocked_names,
+                                blocks_log, command_line as computer_command)
 from test_computer_control import fake_driver
 from test_key_remove import ASK, NAME, WORDS as KEY_WORDS, command_line as key_command, hold_keys
 from test_state_files import CHAT_TOOL_CALL, project, transcript, typed
@@ -58,8 +59,9 @@ ONE_LINE_TEXTS = {"private_chat_refusal.md": set(), "private_chat_cleared.md": s
 READS = [["show"], ["screen", "--json"], ["screen", "--json", "--band"], ["doctor"], ["offers"], ["alarms"],
          ["board"], ["board", "chats"], ["board", "tasks"], ["board", "show", "SHED"], ["board", "roadmap"],
          ["board", "--json"], ["board", "tasks", "--json"], ["board", "--all"], ["tasks"], ["tasks", "--json"]]
-APP_WORDS = {GARDEN: ("Seed Planner", "please add Seed Planner to the computer apps"),
-             SHED: ("Water Plan", "please add Water Plan to the computer apps")}
+APP_WORDS = {GARDEN: ("Water Plan", "please unblock Water Plan for the computer tools"),
+             SHED: ("Seed Planner", "please unblock Seed Planner for the computer tools")}
+DRIVER_IN_BASH = "computer_control.blocks.driver_in_bash"  # with it on, cua-driver in the shell is refused
 
 
 @pytest.fixture
@@ -291,6 +293,7 @@ def test_a_private_day_beside_a_normal_chat_keeps_nothing_of_the_private_one(hom
 def test_guards_act_the_same_in_a_private_chat_and_keep_nothing_of_a_refusal(home, chats):
     with given("hub with cua-driver, a folder of apps and three stored keys, SHED as always and GARDEN private"):
         home.install()
+        home.switch_on(DRIVER_IN_BASH)
         fake_driver(home)
         apps_folder(home)
         hold_keys(home)
@@ -321,22 +324,27 @@ def test_guards_act_the_same_in_a_private_chat_and_keep_nothing_of_a_refusal(hom
         else:
             with then("SHED's refusals are logged as signals, as always"):
                 assert len(home.signals()) > signals_before
+    with given("sam blocked both apps, and every unblock needs the user's words"):
+        for session in (SHED, GARDEN):
+            blocked = home.step("computer", "block", APP_WORDS[session][0], check=False)
+            assert blocked.returncode == 0, blocked
+        home.switch_on(UNBLOCK_NEEDS_WORDS)
     for session in (SHED, GARDEN):
         app, words = APP_WORDS[session]
-        with when(f"sam's own words in {session} ask to remove the key and to add {app}"):
+        with when(f"sam's own words in {session} ask to remove the key and to unblock {app}"):
             hold_keys(home)
             transcript(chats, session, [typed(KEY_WORDS)])
             assert chats.tool(session, "Bash", {"command": key_command(home, NAME, KEY_WORDS)}).ran
             removal = run_in_chat(home, key_command(home, NAME, KEY_WORDS), session)
             transcript(chats, session, [typed(words)])
-            add = computer_command(home, "add", app, "--words", words)
-            assert chats.tool(session, "Bash", {"command": add}).ran
-            added = run_in_chat(home, add, session)
+            unblock = computer_command(home, "unblock", app, "--words", words)
+            assert chats.tool(session, "Bash", {"command": unblock}).ran
+            unblocked = run_in_chat(home, unblock, session)
         with then(f"both work in {session}, although GARDEN's row is hidden from hub's listing"):
             assert removal.returncode == 0, removal
             assert NAME not in home.state_file("key-names.json")["keys"]
-            assert added.returncode == 0, added
-            assert app in [entry["name"] for entry in home.state_file("computer-apps.json")["apps"]]
+            assert unblocked.returncode == 0, unblocked
+            assert app not in blocked_names(home)
         notes = os.path.join(project(home), f"{app.lower().replace(' ', '-')}-notes.md")
         allow_words = f"allow {notes} for the {app.lower()} notes"
         with when(f"sam's own words in {session} name a notes file to allow"):
@@ -348,18 +356,18 @@ def test_guards_act_the_same_in_a_private_chat_and_keep_nothing_of_a_refusal(hom
             assert allowed.returncode == 0, allowed
             history = [line for line in home.history() if line.get("flag") == "state_files.allowed"]
             assert notes in history[-1]["new"]
-        with open(os.path.join(home.state, "computer-apps.json")) as handle:
-            app_list = handle.read()
+        with open(os.path.join(home.state, BLOCKED_FILE)) as handle:
+            block_file = handle.read()
         if session == GARDEN:
-            with and_("the app list's log and hub's history keep the change but not GARDEN's words or its id"):
-                assert app_list.count(app) >= 2 and json.loads(app_list)["log"][-1]["change"] == "added"
-                assert words not in app_list and GARDEN not in app_list, app_list
+            with and_("the block file's log and hub's history keep the change but not GARDEN's words or its id"):
+                assert blocks_log(home)[-1]["change"] == "unblocked" and blocks_log(home)[-1]["name"] == app
+                assert words not in block_file and GARDEN not in block_file, block_file
                 assert "reason" in history[-1] and history[-1]["reason"] == "", history[-1]
                 assert files_that_name(home, [words.encode(), allow_words.encode(), GARDEN.encode()],
                                        allowed={record_path(home, GARDEN)}) == []
         else:
-            with and_("SHED's words go to the app list's log and hub's history, as always"):
-                assert json.loads(app_list)["log"][-1]["words"] == words
+            with and_("SHED's words go to the block file's log and hub's history, as always"):
+                assert blocks_log(home)[-1]["words"] == words
                 assert history[-1]["reason"] == allow_words
 
 

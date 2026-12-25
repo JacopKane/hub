@@ -17,10 +17,12 @@ import sys
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_computer_apps import (SEEDS, SEEDS_ID, SENSOR, WATER, WATER_ID, add, app, apps_folder, command_line,
-                                in_chat, listed, log, one_chat, refused, run_in_chat)
-from test_computer_control import (ALLOWED, NOT_AROUND, TEXTEDIT, apps_state, assert_refused, fake_driver,
-                                   never_state, records, started_launcher, text)
+from test_computer_apps import (BLOCKED_LINE, SAFE_ROW, SEEDS, SEEDS_ID, SEEDS_PID, SENSOR, TERMINAL_PID, WATER,
+                                WATER_ID, WATER_PID, add, app, apps_folder, command_line, in_chat, last_manifest, listed,
+                                log, manifest_entries, one_chat, refused, run_in_chat, serves, window)
+from test_computer_control import (ALLOWED, NOT_AROUND, PART, TEXTEDIT, apps_state, assert_nothing_left,
+                                   assert_refused, fake_driver, made_up_app, never_state, records, started_launcher,
+                                   text)
 from test_state_files import chats  # noqa: F401
 
 BLOCKS = "computer_control.blocks."
@@ -314,3 +316,187 @@ def test_undo_takes_back_an_app_add_and_a_reset_refuses_after_a_change_and_skips
     with then("it goes through and is logged as the user's"):
         assert SEEDS in listed(home)
         assert [line for line in home.history() if line.get("action") == "undo_computer_apps"][-1]["by"] == "user"
+
+
+def binary_of(folder, name):
+    """The real path of a made-up app's executable, as the OS would attest it for its process."""
+    return os.path.realpath(os.path.join(folder, name + ".app", "Contents", "MacOS", name))
+
+
+def entries_with(manifest, key, value):
+    return [entry for entry in manifest_entries(manifest) if entry.get(key) == value]
+
+
+def test_the_start_text_says_every_app_works_but_the_blocked_ones_and_a_block_mid_chat_reaches_the_next_call(home):
+    skill = os.path.join(home.root, ".claude", "skills", f"hub-{PART}", "SKILL.md")
+    with given("hub is installed with cua-driver and a folder of apps with Terminal, which hub's block list names"):
+        home.install()
+        fake_driver(home)
+        apps_folder(home)
+    with when("a chat starts the part's server"):
+        launcher = started_launcher(home)
+        said = launcher.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                           "clientInfo": {"name": "claude-code", "version": "2.1.0"}})
+        words = said["result"]["instructions"]
+    with then("the start text says every app in the app folders works but the blocked ones, names Terminal as "
+              "blocked, says a block or unblock reaches the tools at their next call, and puts hub's tools before "
+              "the computer-use tool, whose approval card needs a click at the Mac"):
+        assert "app folders" in words and "blocked" in words, words
+        assert "Terminal" in words, words
+        assert "computer block" in words and "computer unblock" in words and "next call" in words, words
+        assert "computer-use" in words and "approval" in words, words
+    with when("the chat launches Seed Planner, and the user blocks it mid-chat"):
+        went_through(launcher.call("launch_app", name=SEEDS))
+        assert home.step("computer", "block", SEEDS).returncode == 0
+        again = launcher.call("launch_app", name=SEEDS)
+    with then("the next launch is refused with the block list named, in the same launcher"):
+        assert_refused(again, *BLOCKED_LINE)
+        assert launcher.process.poll() is None
+    with when("the user turns on the force-quit block mid-chat"):
+        before = serves(home)
+        home.step("on", FORCE_QUIT)
+        went_through(launcher.call("get_window_state", **TEXTEDIT))
+    with then("a new daemon starts with driver_launched in its manifest"):
+        assert serves(home) == before + 1 and "terminate: driver_launched" in last_manifest(home)
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+    with and_("the skill asks no \"Add <App name>\" question, and says a token holds only for the read it came "
+              "from, so the chat reads the window again after the app shows another chat, page or window"):
+        with open(skill) as handle:
+            guide = handle.read()
+        assert "Add <App name>" not in guide and '"Add ' not in guide
+        assert "read it came from" in guide, guide
+        assert "reads the window again" in guide or "read the window again" in guide, guide
+
+
+def test_keys_and_a_click_by_position_in_the_foreground_reach_the_driver_with_only_the_default_blocks(home):
+    with given("hub is installed with only the default blocks, and a chat that read TextEdit"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home)
+        went_through(launcher.call("get_window_state", **TEXTEDIT))
+    with when("the chat sends press_key and hotkey in the foreground, and a click by position in the foreground, "
+              "to TextEdit's pid"):
+        steps = [launcher.call("press_key", key="return", delivery_mode="foreground", **TEXTEDIT),
+                 launcher.call("hotkey", keys=["cmd", "s"], delivery_mode="foreground", **TEXTEDIT),
+                 launcher.call("click", x=120, y=200, delivery_mode="foreground", **TEXTEDIT)]
+    with then("hub passes each one to the driver, which is the gap: a terminal window on top would get them"):
+        went_through(*steps)
+        sent = records(home, "calls.jsonl")[-3:]
+        assert [call["name"] for call in sent] == ["press_key", "hotkey", "click"]
+        assert all(call["arguments"].get("delivery_mode") == "foreground" for call in sent), sent
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_chat_ends_the_app_it_opened_by_its_executable_and_after_a_new_daemon_quits_it_by_its_menu(home):
+    with given("hub is installed with cua-driver, a folder of apps, and Rain Gauge, whose Info.plist names no "
+               "executable"):
+        home.install()
+        fake_driver(home)
+        folder = apps_folder(home)
+        made_up_app(home, folder, "Rain Gauge", "com.example.raingauge", pid=61210, executable=None)
+        seeds_binary = binary_of(folder, SEEDS)
+        launcher = started_launcher(home)
+    with when("the chat opens Seed Planner, reads its window and ends it with kill_app"):
+        opened = launcher.call("launch_app", name=SEEDS)
+        read = launcher.call("get_window_state", **window(SEEDS_PID))
+        killed = launcher.call("kill_app", pid=SEEDS_PID)
+    with then("all three go through, and the manifest lists Seed Planner by bundle id and by its executable"):
+        went_through(opened, read, killed)
+        assert entries_with(last_manifest(home), "bundle_id", SEEDS_ID), last_manifest(home)
+        assert entries_with(last_manifest(home), "executable", seeds_binary), last_manifest(home)
+    with when("the chat ends Terminal's pid, and opens, reads and ends Rain Gauge"):
+        terminal = launcher.call("kill_app", pid=TERMINAL_PID)
+        rain = [launcher.call("launch_app", name="Rain Gauge"), launcher.call("get_window_state", **window(61210))]
+        rain_killed = launcher.call("kill_app", pid=61210)
+    with then("Terminal is refused, and Rain Gauge works but cannot be ended, since it has only a bundle entry"):
+        assert_refused(terminal)
+        went_through(*rain)
+        assert_refused(rain_killed, "process pid 61210 is outside the capability manifest")
+        rows = entries_with(last_manifest(home), "bundle_id", "com.example.raingauge")
+        assert rows and not any(row.get("executable") for row in rows), rows
+
+    with when("the user turns on the force-quit block, and the chat opens Seed Planner under the session garden"):
+        home.step("on", FORCE_QUIT)
+        went_through(launcher.call("launch_app", name=SEEDS, session="garden"))
+        other_session = launcher.call("kill_app", pid=SEEDS_PID, session="porch")
+        users_app = launcher.call("kill_app", pid=WATER_PID, session="garden")
+        second = started_launcher(home)
+        second_chat = second.call("kill_app", pid=SEEDS_PID)
+    with then("a kill under another session, from a second chat, or of an app the user opened is refused with the "
+              "force-quit block named"):
+        for result in (other_session, users_app, second_chat):
+            assert_refused(result, FORCE_QUIT)
+        assert second.end() == 0
+    with when("the chat ends Seed Planner under garden, and opens and ends it again with no session"):
+        same_session = launcher.call("kill_app", pid=SEEDS_PID, session="garden")
+        went_through(launcher.call("launch_app", name=SEEDS))
+        implicit = launcher.call("kill_app", pid=SEEDS_PID)
+    with then("both go through, the second under the connection's own session"):
+        went_through(same_session, implicit)
+
+    with when("the chat opens Seed Planner, and the daemon starts again because an app was copied into the folder"):
+        went_through(launcher.call("launch_app", name=SEEDS))
+        before = serves(home)
+        made_up_app(home, folder, "Moon Garden", "com.example.moongarden", pid=61206)
+        went_through(launcher.call("get_window_state", **window(SEEDS_PID)))
+        stale = launcher.call("kill_app", pid=SEEDS_PID)
+    with then("the kill is refused with a line that points to the app's Quit menu item, and invoke_menu Quit closes "
+              "it"):
+        assert serves(home) == before + 1
+        assert_refused(stale, "Quit", "invoke_menu")
+        went_through(launcher.call("invoke_menu", path=[SEEDS, f"Quit {SEEDS}"], **window(SEEDS_PID)))
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_wrapper_into_terminal_gets_no_path_entry_and_the_manifest_holds_each_identity_once(home):
+    with given("a folder of apps with Porch Shell, whose binary links into Terminal's, Hose Timer, whose binary "
+               "is outside its .app, Frost Check on the user's never list with a binary that links to Water Plan's, "
+               "a second copy of Seed Planner in another folder, and the old list's Calculator and TextEdit"):
+        home.install()
+        fake_driver(home)
+        folder = apps_folder(home)
+        terminal_binary, water_binary = binary_of(folder, "Terminal"), binary_of(folder, WATER)
+        made_up_app(home, folder, "Porch Shell", "com.example.porchshell", pid=61211, link_to=terminal_binary)
+        outside = os.path.join(home.root, "tools", "hose-timer")
+        os.makedirs(os.path.dirname(outside), exist_ok=True)
+        with open(outside, "w") as handle:
+            handle.write("#!/bin/sh\nexit 0\n")
+        os.chmod(outside, 0o755)
+        made_up_app(home, folder, "Hose Timer", "com.example.hosetimer", link_to=outside)
+        made_up_app(home, folder, "Frost Check", "com.example.frostcheck", link_to=water_binary)
+        never_state(home, [app("Frost Check", "com.example.frostcheck")])
+        elsewhere = os.path.join(home.root, "Elsewhere")
+        made_up_app(home, elsewhere, SEEDS, SEEDS_ID)
+        apps_state(home, [app("Calculator", "com.apple.calculator"), app("TextEdit", "com.apple.TextEdit")])
+        launcher = started_launcher(home)
+    with when("a chat launches Porch Shell, and reads, clicks and presses a key on Terminal's pid"):
+        porch = launcher.call("launch_app", bundle_id="com.example.porchshell")
+        read = launcher.call("get_window_state", **window(TERMINAL_PID))
+        click = launcher.call("click", element_token=SAFE_ROW, **window(TERMINAL_PID))
+        key = launcher.call("press_key", key="return", **window(TERMINAL_PID))
+    with then("Porch Shell opens, its manifest entry is by bundle id only, and Terminal's pid stays refused"):
+        went_through(porch)
+        manifest = last_manifest(home)
+        assert entries_with(manifest, "bundle_id", "com.example.porchshell"), manifest
+        assert not entries_with(manifest, "executable", terminal_binary), manifest
+        assert_refused(read, "outside the capability manifest")
+        assert_refused(click)
+        assert_refused(key)
+    with and_("Hose Timer has no path entry, and Frost Check's link took Water Plan's path entry away"):
+        assert entries_with(manifest, "bundle_id", "com.example.hosetimer"), manifest
+        assert not entries_with(manifest, "executable", os.path.realpath(outside)), manifest
+        assert not entries_with(manifest, "bundle_id", "com.example.frostcheck"), manifest
+        assert entries_with(manifest, "bundle_id", WATER_ID), manifest
+        assert not entries_with(manifest, "executable", water_binary), manifest
+    with and_("each bundle id and each executable path is in the manifest once, both Seed Planner copies too, so "
+              "the daemon started"):
+        bundles = [entry["bundle_id"] for entry in manifest_entries(manifest) if entry.get("bundle_id")]
+        paths = [entry["executable"] for entry in manifest_entries(manifest) if entry.get("executable")]
+        assert len(bundles) == len(set(bundles)) and len(paths) == len(set(paths)), manifest
+        assert bundles.count(SEEDS_ID) == 1 and "com.apple.calculator" in bundles and "com.apple.TextEdit" in bundles
+        assert {binary_of(folder, SEEDS), binary_of(elsewhere, SEEDS)} <= set(paths), manifest
+        assert launcher.end() == 0
+        assert_nothing_left(home)
