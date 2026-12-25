@@ -416,6 +416,13 @@ RELOADED_LINE = "Reloaded:"  # how the line under that echo starts when the relo
 DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
+# The exit dialog of Claude Code 2.1.358, from its header down to its footer, which is matched in any case.
+EXIT_HEADER = [EXIT_DIALOG, "The following will stop when you exit:"]
+EXIT_OPTION_WORDS = ["Exit and stop tasks", "Move to background and exit", "Stay"]
+EXIT_OPTIONS = [f"{PROMPT} 1. {EXIT_OPTION_WORDS[0]}", f"2. {EXIT_OPTION_WORDS[1]}", f"3. {EXIT_OPTION_WORDS[2]}"]
+EXIT_OPTION_MARKS = re.compile(rf"^(?:{PROMPT}\s*)?\d+\.\s+")
+EXIT_FOOTER = "enter to confirm · esc to cancel"
+EXIT_ROW_SPLIT = " · "  # a row is kind · when · words, and only the words may hold the mark again
 # A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
 JOBS = re.compile(r"(?<!← )\b\d+ (background )?(shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
 # The marks that open a message, a reply, a tool call or the line about the turn. A quote of one in a reply is indented.
@@ -550,7 +557,9 @@ def own_session():
 # a chat's screen
 
 def tail(screen, count=40):
-    return [line.rstrip() for line in (screen or "").splitlines() if line.strip()][-count:]
+    """The screen's last count rows that are not blank, right-stripped, or all of them when count is None."""
+    lines = [line.rstrip() for line in (screen or "").splitlines() if line.strip()]
+    return lines if count is None else lines[-count:]
 
 
 def is_rule(line):
@@ -563,6 +572,33 @@ def box_start(lines):
         if lines[index].startswith(PROMPT) and is_rule(lines[index - 1]):
             return index - 1
     return None
+
+
+def exit_dialog_items(screen):
+    """The rows of the exit dialog at the bottom of the screen, as (kind, when, words) in screen order, or None when
+    the screen does not end in an exit dialog read in full: its footer, the three options with the cursor on the
+    first, one or more rows of three parts, its two header lines."""
+    lines = [line.strip() for line in tail(screen, None)]
+    if len(lines) < 7 or lines[-1].lower() != EXIT_FOOTER or lines[-4:-1] != EXIT_OPTIONS:
+        return None
+    items = []
+    for index in range(len(lines) - 5, 0, -1):
+        if lines[index - 1:index + 1] == EXIT_HEADER:
+            return items[::-1] or None
+        parts = tuple(part.strip() for part in lines[index].split(EXIT_ROW_SPLIT, 2))
+        if len(parts) != 3 or not all(parts):
+            return None
+        items.append(parts)
+    return None
+
+
+def exit_options_above_footer(lines):
+    """Whether the three rows above the footer are the exit dialog's options, with the cursor mark and the numbers
+    taken off, so the dialog can only be the exit dialog even when its other rows can not be read."""
+    lines = [line.strip() for line in lines if line.strip()]
+    if len(lines) < 4 or lines[-1].lower() != EXIT_FOOTER:
+        return False
+    return [EXIT_OPTION_MARKS.sub("", line) for line in lines[-4:-1]] == EXIT_OPTION_WORDS
 
 
 def input_text(screen):
