@@ -1230,3 +1230,174 @@ def test_a_restart_the_user_ordered_that_held_two_chats_is_tried_again_by_the_ch
         for chat in ("GARDEN", "PORCH"):
             assert touched(scene, chat) == ["stop", "resume"], chat
         assert len(scene.due_folders()) == 1
+
+
+def write_run(scene, folder, stopped, results):
+    """A restart run's folder with its stopped.json and result.json, as a run leaves them."""
+    path = os.path.join(scene.home.state, "restart", folder)
+    write_json(os.path.join(path, "stopped.json"), stopped)
+    write_json(os.path.join(path, "result.json"), {"results": results})
+    return path
+
+
+def run_results(folder):
+    return read_json(os.path.join(folder, "result.json"))["results"]
+
+
+def drop_listing(scene):
+    """Delete the cached chat listing, so the next check lists the chats again."""
+    path = os.path.join(scene.home.state, "sessions", "listing.json")
+    if os.path.exists(path):
+        os.unlink(path)
+
+
+def alarm_rows(scene, name):
+    return [row for row in block(scene.home)["rows"] if name in row["text"]]
+
+
+def down_lines(scene):
+    return [line for line in restart_lines(scene) if "did not bring" in line]
+
+
+def test_a_chat_the_check_left_not_back_raises_an_alarm_at_the_next_check_and_the_doctor_names_where_it_resumes(scene):
+    key = f"restart {SESSIONS['PORCH']}"
+    with given("hub 1.4.0 is installed, PORCH and SHED run, PORCH is busy, SHED is idle, both resumes will fail, and "
+               "an old check's run left DOCS not back"):
+        scene.home.env.update(HUB_RESTART_RESUME_WAIT="6", HUB_RESTART_RESUME_IDLE_WAIT="3",
+                              HUB_RESTART_CLOSE_SETTLE="0.5")
+        docs = f"cd /srv && claude --resume {SESSIONS['DOCS']} -n DOCS"
+        old = write_run(scene, "20200101-000000-4242-due", {"DOCS": docs},
+                        {"DOCS": f"NOT BACK, it did not come back. Resume it by hand: {docs}"})
+        for chat in ("SHED", "PORCH"):
+            scene.start(chat)
+        scene.prompt("PORCH")
+        scene.set("PORCH", "busy")
+        wait_for(lambda: scene.row("PORCH")["status"] == "busy", "PORCH to be busy")
+        for chat in ("SHED", "PORCH"):
+            scene.set(chat, "", ".resume-fails")
+        scene.install("1.4.0")
+        land_claude(scene, "2.1.1")
+    with when("the user orders a restart of SHED from HUB"):
+        ordered = scene.restart_script("run", "--only=SHED", "--caller", SESSIONS["HUB"], "--leave-caller")
+        scene.settle()
+    with then("SHED did not come back, and that run is not one the check started"):
+        stamp = "[0-9]" * 8 + "-" + "[0-9]" * 6 + "-*"
+        [folder] = [path for path in glob.glob(os.path.join(scene.home.state, "restart", stamp)) if path != old]
+        assert not folder.endswith("-due") and run_results(folder)["SHED"].startswith("NOT BACK"), ordered.stdout
+    with when("HUB's check runs at 10:00"):
+        scene.check(600)
+    with then("PORCH is asked in its next turn"):
+        assert len(restart_asks(scene, "PORCH")) == 1
+        record = due_records(scene)[key]
+        assert (record["route"], record["out_at"]) == ("next_turn", START + 600 * 60), record
+    with when("PORCH goes idle and says ready, and the check runs at 10:10 without waiting for the run it starts"):
+        scene.set("PORCH", "idle")
+        scene.keep_notices("PORCH")
+        write_answer(scene.home, SESSIONS["PORCH"], "ready")
+        scene.check(610, wait=False)
+    with then("while that run goes, the doctor says a restart runs now, with the report of the check's run"):
+        wait_for(lambda: [line for line in restart_lines(scene) if "runs now" in line and "-due" in line],
+                 "the doctor to name the check's run", 30)
+    with and_("a check while the run has PORCH down keeps PORCH's first ask open"):
+        wait_for(lambda: touched(scene, "PORCH") == ["stop"] and not scene.row("PORCH"), "PORCH to stop", 30)
+        drop_listing(scene)
+        scene.check(610, wait=False)
+        assert scene.unfinished_runs(), "the run ended before the check, so the check did not see PORCH down"
+        record = due_records(scene)[key]
+        assert (record["state"], record["route"], record["out_at"]) == ("out", "start", START + 600 * 60), record
+        scene.settle()
+    with then("the run left PORCH not back in a check's run folder"):
+        [due] = [path for path in scene.due_folders() if path != old]
+        line = run_results(due)["PORCH"]
+        assert line.startswith("NOT BACK"), line
+        assert touched(scene, "PORCH") == ["stop"] and not scene.row("PORCH")
+        notices = scene.notices("PORCH")
+    with when("the check runs at 10:11"):
+        scene.check(611)
+    with then("PORCH's first ask is late now, with one alarm that says PORCH did not come back, and nothing was "
+              "typed or started"):
+        record = due_records(scene)[key]
+        assert (record["state"], record["route"], record["out_at"], record["late_hours"]) == \
+            ("late", "start", START + 600 * 60, 0.01), record
+        assert record["values"]["wait"] is True and {"why", "jobs", "script"} <= record["values"].keys(), record
+        assert "{" not in record["text"], record["text"]
+        stopped = os.path.join(due, "stopped.json")
+        command = read_json(stopped)["PORCH"]
+        assert f"--resume {SESSIONS['PORCH']}" in command and f"by hand: {command}; its tab" in line, line
+        assert record["result"] == fill(RESTART, "due_restart_not_back_result.md", name="PORCH", command=command)
+        [row] = alarm_rows(scene, "PORCH")
+        shown = row["text"][row["text"].index("⚠ ") + 2:]
+        assert shown.split(", ", 1)[1].startswith("PORCH did not come back after a restart."), shown
+        assert touched(scene, "PORCH") == ["stop"] and scene.due_folders() == [old, due], scene.due_folders()
+        assert not scene.unfinished_runs() and scene.notices("PORCH") == notices
+    with and_("an old check's run and an ordered run raise no alarm"):
+        for chat in ("DOCS", "SHED"):
+            assert f"restart {SESSIONS[chat]}" not in due_records(scene), chat
+            assert alarm_rows(scene, chat) == [], chat
+    with and_("the doctor names PORCH and the file that holds its resume command in full"):
+        [down] = down_lines(scene)
+        assert "stopped PORCH and" in down and "SHED" not in down and stopped in down, down
+    with when("PORCH runs again and the check runs at 10:15"):
+        scene.unset("PORCH", ".resume-fails")
+        scene.start("PORCH")
+        drop_listing(scene)
+        scene.check(615)
+    with then("PORCH's record is done, its alarm is gone, and the doctor no longer names it"):
+        assert due_records(scene)[key]["state"] == "done", due_records(scene)[key]
+        assert alarm_rows(scene, "PORCH") == []
+        assert [line for line in down_lines(scene) if "PORCH" in line] == []
+    with when("a later check's run brings back every chat it stopped"):
+        later = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() + 2)) + "-4343-due"
+        write_run(scene, later, {}, {"GARDEN": "back in its tmux pane"})
+    with then("the doctor still reads the last run that left a chat not back"):
+        lines = restart_lines(scene)
+        assert [line for line in lines if os.path.join(due, "report.md") in line], lines
+        assert [line for line in lines if later in line] == [], lines
+
+
+def test_a_chat_that_exits_late_counts_as_restarted_and_one_left_not_back_after_a_late_exit_raises_the_alarm(scene):
+    key = f"restart {SESSIONS['PORCH']}"
+    with given("hub 1.4.0 is installed, a run waits 3 s for a chat to exit, GARDEN and PORCH each exit 4.5 s after "
+               "/exit, GARDEN is idle with nothing to lose, PORCH is busy, and PORCH's resume will fail"):
+        scene.home.env.update(HUB_RESTART_EXIT_WAIT="3", HUB_RESTART_RESUME_WAIT="6", HUB_RESTART_RESUME_IDLE_WAIT="3",
+                              HUB_RESTART_CLOSE_SETTLE="0.5")
+        for chat in ("GARDEN", "PORCH"):
+            scene.start(chat)
+            scene.prompt(chat)
+            scene.set(chat, "4.5", ".exit-lag")
+        scene.set("PORCH", "busy")
+        wait_for(lambda: scene.row("PORCH")["status"] == "busy", "PORCH to be busy")
+        scene.set("PORCH", "", ".resume-fails")
+        scene.install("1.4.0")
+    with when("Claude Code 2.1.1 lands, and the check runs at 9:05"):
+        land_claude(scene, "2.1.1")
+        scene.check(545)
+    with then("the check's run brought GARDEN back after its late exit, recorded it as restarted, and kept its folder"):
+        [garden_due] = scene.due_folders()
+        assert run_results(garden_due)["GARDEN"].startswith("exited late, back"), run_results(garden_due)
+        assert touched(scene, "GARDEN") == ["stop", "resume"]
+        assert scene.record_file("GARDEN")["restart"]["outcome"] == "RESTARTED", scene.record_file("GARDEN")
+    with when("PORCH goes idle and says ready, and the check runs at 9:10"):
+        scene.set("PORCH", "idle")
+        scene.keep_notices("PORCH")
+        write_answer(scene.home, SESSIONS["PORCH"], "ready")
+        scene.check(550)
+    with then("that run left PORCH not back after its late exit, and kept its folder too"):
+        [due] = [path for path in scene.due_folders() if path != garden_due]
+        line = run_results(due)["PORCH"]
+        assert "exited late, NOT BACK" in line, line
+        assert touched(scene, "PORCH") == ["stop"] and not scene.row("PORCH")
+    with when("the check runs at 9:11"):
+        scene.check(551)
+    with then("PORCH's ask is late, with one alarm that says PORCH did not come back"):
+        record = due_records(scene)[key]
+        stopped = os.path.join(due, "stopped.json")
+        command = read_json(stopped)["PORCH"]
+        assert (record["state"], record["result"]) == \
+            ("late", fill(RESTART, "due_restart_not_back_result.md", name="PORCH", command=command)), record
+        [row] = alarm_rows(scene, "PORCH")
+        shown = row["text"][row["text"].index("⚠ ") + 2:]
+        assert shown.split(", ", 1)[1].startswith("PORCH did not come back after a restart."), shown
+    with and_("the doctor names PORCH and the file that holds its resume command"):
+        [down] = down_lines(scene)
+        assert "stopped PORCH and" in down and stopped in down, down

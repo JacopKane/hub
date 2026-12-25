@@ -22,6 +22,9 @@ left the chat with a reason no later run gets past (BY_HAND) gives a by-hand ite
 result says what holds the restart: the last run that held it, the jobs the chat started that still run, or no
 answer since the item began.
 
+A check's run that leaves a chat NOT BACK gives a start item that holds wait, is late after 36 seconds and says
+how to resume the chat. The chat's record stays open while a check's run has the chat down.
+
 found and done share one pure function, case, that gives a chat's item now: a start item, a restart item, a by-hand
 item or nothing. So a start item is done once case gives the chat no start item, and the two can never loop.
 """
@@ -204,6 +207,62 @@ def jobs_of(task_list, session, now):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
+NOT_BACK_RESULT = "parts/restart/text/due_restart_not_back_result.md"
+NOT_BACK_HOURS = 0.01  # 36 s, so the first check after the run raises the alarm
+RUNS = "restart"  # restart.py's FOLDER, which holds a folder for each run
+DUE_SUFFIX = "-due"  # the end of the folder name of a run the check started
+
+
+def session_of(command):
+    """The session a resume command names, the word after --resume, or None."""
+    try:
+        words = shlex.split(command) if isinstance(command, str) else []
+    except ValueError:
+        return None
+    return words[words.index("--resume") + 1] if "--resume" in words[:-1] else None
+
+
+def command_of(line, stopped_command):
+    """The command a NOT BACK line gives after "by hand: ", or the place that keeps it when the chat's flags hold a
+    key, without the "; " note a run may add about the chat's tab or entry. The line holds the command from
+    stopped.json word for word, unless it names that place instead."""
+    tail = line.rsplit("by hand: ", 1)[-1]
+    if isinstance(stopped_command, str) and tail.startswith(stopped_command):
+        return stopped_command
+    return tail.split("; ", 1)[0]
+
+
+def name_of(key, session):
+    """The chat's name in a run's key, without the -<start of the session> a run adds when two chats share it."""
+    tail = f"-{session[:8]}"
+    return key[:-len(tail)] if key.endswith(tail) and len(key) > len(tail) else key
+
+
+def down_sessions(runs, live):
+    """The sessions that the runs stopped and that do not run now."""
+    stopped_sessions = (session_of(command) for _, stopped in runs for command in stopped.values())
+    return frozenset(session for session in stopped_sessions if session is not None) - frozenset(live)
+
+
+def not_back_item(session, name, command, claude):
+    """A start item that holds wait, so the check starts nothing for it, and that is late after NOT_BACK_HOURS with
+    a result that says how to resume the chat. restart_due.md is filled but never sent, since a start item sends
+    nothing. jobs is NO_JOBS, since the chat's jobs stopped with it."""
+    return {"key": f"{RESTART_KEY} {session}", "chat": session, "name": name, "since": claude["changed"],
+            "late_hours": NOT_BACK_HOURS, "route": due_work.START, "text_file": RESTART_TEXT,
+            "result": due_work.text_at(NOT_BACK_RESULT, name=name, command=command),
+            "values": {"why": CLAUDE_WHY, "jobs": NO_JOBS, "script": SCRIPT, "verb": "run", "wait": True}}
+
+
+def not_back_items(runs, live, claude):
+    """{session: item} for each chat that a check's run left NOT BACK and that does not run now. A later run wins."""
+    left = ((session_of(stopped.get(key)), key, command_of(line, stopped.get(key)))
+            for results, stopped in runs for key, line in results.items()
+            if isinstance(line, str) and "NOT BACK" in line)
+    return {session: not_back_item(session, name_of(key, session), command, claude)
+            for session, key, command in left if session is not None and session not in live}
+
+
 def claude_item(row, record, claude, why_fix=None, start=False):
     """The chat's restart item for a newer Claude Code, or its by-hand item with that (why, fix). The restart item
     asks the chat, waits for its next turn, and is a message when the chat had no prompt for a day. With start, it is
@@ -312,6 +371,40 @@ def claude_now(flags):
     return {"changed": os.stat(program).st_ctime, "tasks": task_list, "now": time.time()}
 
 
+def started_at(name):
+    """When a run began, in whole seconds from its folder name, or None for another name."""
+    try:
+        return time.mktime(time.strptime(name[:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        return None
+
+
+def dict_in(path, field=None):
+    """The dict in a run's JSON file, or in its field, and {} when the file is missing, cut off or holds something
+    else."""
+    try:
+        data = files.read_json(path)
+    except (OSError, ValueError):
+        return {}
+    data = data.get(field) if field and isinstance(data, dict) else data
+    return data if isinstance(data, dict) else {}
+
+
+def due_runs(since):
+    """(results, stopped) of each run the check started at since or later, the oldest first. The folder name has
+    whole seconds, so a run that began in the second the install changed counts."""
+    folder = files.state_path(RUNS)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    return [(dict_in(os.path.join(folder, name, "result.json"), "results"),
+             dict_in(os.path.join(folder, name, "stopped.json")))
+            for name in names if name.endswith(DUE_SUFFIX) and (started_at(name) or -1) >= int(since)]
+
+
+def live_sessions(rows):
+    """The sessions of the live chats, the same rows that cases names."""
+    return frozenset(row["sessionId"] for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row))
+
+
 @functools.lru_cache(maxsize=None)
 def load_restart():
     """restart.py, beside this file, by its path, for its answers and its reasons to ask. It is loaded here at the
@@ -367,8 +460,11 @@ def now_cases(now):
     claude = claude_now(flags)
     if claude is not None:  # a failure here raises too, so the kind is skipped this check
         claude = {**claude, "startable": startable(rows, records, claude)}
-    return cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows),
-                 os.stat(copy).st_mtime, claude)
+    found_now = cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows),
+                      os.stat(copy).st_mtime, claude)
+    if claude is None:
+        return found_now
+    return {**not_back_items(due_runs(claude["changed"]), live_sessions(rows), claude), **found_now}
 
 
 def found(now):
@@ -379,8 +475,12 @@ def done(record, now):
     """A start record ends as start_done says, and a hub by-hand record, whose values name a version, as
     by_hand_done says. Any other record ends when the chat has no item now or an item with another key. A start
     record whose item keeps its key on another route does not end. That happens when a run holds a restart and the
-    item becomes the ask again. The record moves to that route, and its alarm still counts from its first hand-out."""
+    item becomes the ask again. The record moves to that route, and its alarm still counts from its first hand-out.
+    No record ends while a check's run has its chat down, so the first ask's alarm is kept."""
     item = now_cases(now).get(record["chat"])
+    listed = [row for row in sessions.listing() or [] if isinstance(row, dict)]  # now_cases has just listed them
+    if record["chat"] in down_sessions(due_runs(record["since"]), live_sessions(listed)):
+        return False
     if record.get("route") == due_work.START:
         return start_done(item) and (item is None or item["key"] != record["key"])
     if "version" in record.get("values", {}):

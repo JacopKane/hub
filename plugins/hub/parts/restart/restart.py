@@ -3603,18 +3603,36 @@ def running_verb():
     return wrote.get("verb") if isinstance(wrote, dict) else None
 
 
+def left_nobody_down(path):
+    """A run the check started that ended with no chat NOT BACK. The doctor leaves it out, so a NOT BACK of an
+    earlier run still shows. A check's run with a NOT BACK still shows, since its alarm may cut off the resume command."""
+    if not path.endswith("-due"):
+        return False
+    try:
+        ended = files.read_json(os.path.join(path, "result.json"))
+    except ValueError:
+        return False
+    results = ended.get("results") if isinstance(ended, dict) else None
+    return isinstance(results, dict) and not any(
+        isinstance(line, str) and "NOT BACK" in line for line in results.values())
+
+
 def last_run_lines(rows):
+    """The doctor's line about the run that runs now, or else the last run that left_nobody_down does not skip."""
     folder = files.state_path(FOLDER)
     pid = running_now()
     if pid and running_verb() == "reload":  # its folder is under reload/, so the newest restart folder is not its own
         return [("note", f"a reload runs now (pid {pid}), so a restart started now would end at once.")]
     run_folders = [name for name in sorted(os.listdir(folder)) if name[:1].isdigit()] if os.path.isdir(folder) else []
-    if not run_folders:
-        return []
-    newest = os.path.join(folder, run_folders[-1])
-    kind = "shutdown" if newest.endswith("-shutdown") else "restart"
-    if pid:
+    if pid and run_folders:
+        newest = os.path.join(folder, run_folders[-1])
+        kind = "shutdown" if newest.endswith("-shutdown") else "restart"
         return [("note", f"a {kind} runs now (pid {pid}). Its report goes to {os.path.join(newest, 'report.md')}.")]
+    shown = [name for name in run_folders if not left_nobody_down(os.path.join(folder, name))]
+    if not shown:
+        return []
+    newest = os.path.join(folder, shown[-1])
+    kind = "shutdown" if newest.endswith("-shutdown") else "restart"
     if kind == "shutdown":  # a shutdown leaves its chats down on purpose
         ended = "ended" if os.path.exists(os.path.join(newest, "result.json")) else "was cut off before its end"
         return [("note", f"the last shutdown {ended}. Its report is {os.path.join(newest, 'report.md')}.")]
