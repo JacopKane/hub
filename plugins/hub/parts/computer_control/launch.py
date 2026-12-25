@@ -65,7 +65,8 @@ STOP_WAIT = 5  # seconds for the stop command, and for each signal after it
 MANIFEST_VERSION = 3
 CALL_WAIT = 120  # seconds for one call
 EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
-EXPIRED = "authorization context expired"
+# What the daemon answers once its authorization context or its manifest's expires_after ran out.
+EXPIRED = ("authorization context expired", "capability manifest expired")
 NOT_AROUND = ("hub's checks refuse this on purpose. Do not try it another way, such as with Bash, "
               "osascript, another app or a click by position. Tell the user what was refused and why.")
 
@@ -481,7 +482,7 @@ class Server:
         if result is None:
             self.stop()
             return None, "The cua-driver daemon stopped answering, so it was stopped."
-        if not (result.get("isError") and EXPIRED in json.dumps(result)):
+        if not (result.get("isError") and any(reply in json.dumps(result) for reply in EXPIRED)):
             return result, None
         now = time.monotonic()
         if self.last_expiry is not None and now - self.last_expiry < EXPIRY_GAP:
