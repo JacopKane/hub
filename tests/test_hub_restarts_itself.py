@@ -124,8 +124,8 @@ def terminal_cut(prompt, columns=49):
 
 def returned(crons, rows):
     """stopped_timers of a Return, each dialog row with the note entry it matched."""
-    return [{"id": entry["id"], "once": not entry["recurring"], "schedule": entry["schedule"], "words": row[2]}
-            for entry, row in zip(crons, rows)]
+    return [{"id": entry["id"], "once": not entry["recurring"], "schedule": entry["schedule"], "when": row[1],
+             "words": row[2]} for entry, row in zip(crons, rows)]
 
 
 def note(home, session, crons):

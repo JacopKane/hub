@@ -204,6 +204,7 @@ if LIB not in sys.path:
 
 from hub import (chat_notices, closed_chats, files, idle_chats, links, mail, newest, private_chats,  # noqa: E402
                  resolve, restart_answers, scheduled_prompts, sessions, tasks)
+from hub import schedule as cron_schedule  # noqa: E402 - many functions here take a schedule string by that name
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -630,8 +631,12 @@ def exit_dialog_shown(screen):
 
 def named_rows(rows):
     """The dialog rows as exit_meets.md lists them, such as: the scheduled task "frost check" (runs once in 7h)."""
-    named = [f'the {kind} "{words}" ({when})' for kind, when, words in rows]
-    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+    return listed([f'the {kind} "{words}" ({when})' for kind, when, words in rows])
+
+
+def listed(words):
+    """The words as one list in a sentence, such as: a, b and c."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
 def caller_exit_answer(screen, session, jobs_may_stop):
@@ -648,8 +653,8 @@ def caller_exit_answer(screen, session, jobs_may_stop):
         return ("enter", None, EXIT_UNREAD) if jobs_may_stop else ("esc", EXIT_UNREAD, [])
     found = scheduled_prompts.matches(session, items)
     if found is not None:
-        return "enter", None, [{"id": note_id, "once": once, "schedule": schedule, "words": words}
-                               for (note_id, once, schedule), (_kind, _when, words) in zip(found, items)]
+        return "enter", None, [{"id": note_id, "once": once, "schedule": schedule, "when": when, "words": words}
+                               for (note_id, once, schedule), (_kind, when, words) in zip(found, items)]
     if jobs_may_stop:
         return "enter", None, [{"kind": kind, "when": when, "words": words} for kind, when, words in items]
     # The rows that fail alone, or every row when each passes alone, such as two rows that take one entry.
@@ -1224,6 +1229,61 @@ def timers_line(session):
         return " " + text("resume_timers.md", timers=joined)
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentence
         log(f"the timers of {session} could not be read: {error}")
+        return ""
+
+
+ONCE_IN = re.compile(r"runs once in (\d+)([smhd])")
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+TIME_NOT_READ = "time not read"
+
+
+def due_time(once, schedule, when, after):
+    """When a one-time timer comes due, in epoch seconds: the first slot of its schedule after `after`, else `after`
+    plus the dialog's "runs once in" time, which the dialog rounds down. None for a repeating timer or one with
+    neither, and TIME_NOT_READ when the one it has can not be read."""
+    if not once:
+        return None
+    if schedule:
+        try:
+            return cron_schedule.next_slots(cron_schedule.parse_cron(schedule), after, 1)[0]
+        except ValueError:
+            return TIME_NOT_READ
+    if when is None:
+        return None
+    found = ONCE_IN.fullmatch(when.strip())
+    return after + int(found[1]) * UNIT_SECONDS[found[2]] if found else TIME_NOT_READ
+
+
+def caller_timer_words(note_id, once, schedule, shown, due):
+    """One timer as the calling chat's resume names it, such as: a one-time timer on the schedule `10 20 25 12 *`,
+    id 5eed0001, whose words start "frost check". The id lets the chat find the whole prompt it set."""
+    words = f"{timer_words(once, schedule)}, id {note_id}"
+    words += f', whose words start "{shown["words"]}"' if shown else ""
+    return words + (f", {TIME_NOT_READ}" if due == TIME_NOT_READ else "")
+
+
+def resume_timers(session, stopped, dialog_time, now):
+    """The calling chat's resume sentences about its timers. Each live timer of its note is named, with its note id,
+    and with the words the exit dialog showed when a row matched it. A one-time timer that came due while the chat was
+    down gets a resume_timer_passed.md sentence of its own, and the rest go in resume_timers.md, followed by the rows
+    the dialog showed that are no timer of the note. It starts with a space, is "" when there is nothing to name, and
+    never raises, so a resume never fails on it."""
+    try:
+        rows = stopped if isinstance(stopped, list) else []  # a dialog that could not be read matched no timer
+        shown = {row["id"]: row for row in rows if "id" in row}
+        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due), due)
+                 for note_id, once, schedule in scheduled_prompts.live_timers(session)
+                 for due in [due_time(once, schedule, (shown.get(note_id) or {}).get("when"), dialog_time)]]
+        came_due = lambda due: isinstance(due, (int, float)) and due <= now  # noqa: E731
+        passed = [words for words, due in named if came_due(due)]
+        waiting = [words for words, due in named if not came_due(due)]
+        unknown = [(row["kind"], row["when"], row["words"]) for row in rows if "kind" in row]
+        listing = waiting + ([named_rows(unknown)] if unknown else [])
+        sentences = ([text("resume_timers.md", timers=listed(listing))] if listing else []) + \
+            [text("resume_timer_passed.md", words=words) for words in passed]
+        return " " + " ".join(sentences) if sentences else ""
+    except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentences
+        log(f"the timers of {session} could not be named: {error}")
         return ""
 
 
@@ -2767,12 +2827,22 @@ class Run:
         return None
 
     def prompt(self, row, note):
-        # timers is "" or " " + text("resume_timers.md", timers=...), since text() drops a file's leading space.
-        timers = timers_line(row.get("session"))
+        # timers is "" or starts with a space, since text() drops a file's leading space.
         if row["caller"]:
+            timers = resume_timers(row.get("session"), row.get("stopped_timers") or [], self.dialog_time(row),
+                                   time.time())
             return text("resume_caller.md", note=note, report=self.path("report.md"), timers=timers)
+        timers = timers_line(row.get("session"))
         return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""),
                     timers=timers)
+
+    def dialog_time(self, row):
+        """When the chat's exit dialog was saved, else when it stopped, so a one-time timer's due time counts from
+        the moment the chat went down. Real time, as the file's own time is."""
+        try:
+            return os.path.getmtime(self.path(f"{row['name']}-exit-dialog.txt"))
+        except OSError:
+            return row.get("ended") or time.time()
 
     def resume(self, row, note):
         """The chat's result. It never raises, so one chat's failure leaves the next chat's resume to run."""
@@ -3216,7 +3286,7 @@ class Run:
         try:
             self.caller_steps(row, note)
         finally:
-            row["ended"] = time.time()
+            row.setdefault("ended", time.time())  # caller_steps sets it once the chat is down
 
     def caller_steps(self, row, note):
         name = self.key(row)
@@ -3246,6 +3316,7 @@ class Run:
                 self.held_notice(row, why)
                 self.held_alert(row)
                 return
+        row["ended"] = time.time()  # the chat is down from here, and its resume counts its timers from this time
         if self.shutdown:
             self.caller_down(row)
             return

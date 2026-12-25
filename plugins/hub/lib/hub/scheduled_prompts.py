@@ -178,13 +178,20 @@ def entry_shown(live, row):
     return (key, entry["once"], entry.get("schedule")) if fits else None
 
 
-def timers(session):
-    """(once, schedule) for each prompt still on the chat's schedule at its last reply end, in the order of their ids.
-    The schedule is None in an entry an older hub wrote. A file that can not be read gives []."""
+def live_timers(session):
+    """(note id, once, schedule) for each prompt still on the chat's schedule at its last reply end, in the order of
+    their ids. The schedule is None in an entry an older hub wrote. A file that can not be read gives []."""
+    path = path_for(session)
     with contextlib.suppress(OSError):
-        return [(entry["once"], entry.get("schedule") if isinstance(entry.get("schedule"), str) else None)
-                for entry in noted_for(session) if entry["left"] is None and not entry.get("came")]
+        return [(key, entry["once"], entry.get("schedule") if isinstance(entry.get("schedule"), str) else None)
+                for key, entry in (read(path) if path else {}).items()
+                if entry["left"] is None and not entry.get("came")]
     return []
+
+
+def timers(session):
+    """(once, schedule) for each timer live_timers names."""
+    return [(once, schedule) for _key, once, schedule in live_timers(session)]
 
 
 def is_any(noted, prompt):
