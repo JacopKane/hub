@@ -11,17 +11,39 @@ pid, permission mode and the fingerprint of its manifest, which status prints.
 The fingerprint matches the real driver's, the sha256 of
 "cua-driver-capability-manifest-v<version>\0" followed by the file's bytes.
 
+serve refuses to start on a manifest whose app entries repeat a pair of
+bundle id and executable, in the real driver's words (cua-driver-core
+session_manifest.rs, 1323-1326 at cua-driver-rs-v0.79.3).
+
+The made-up processes it knows are in the JSON file $FAKE_CUA_APPS, a table of
+pid to the bundle id and the executable path the OS would attest for it. It is
+read at each call, so an app a scenario adds mid-chat is known at once. Without
+it, only Calculator and TextEdit run, at the pids of the real reads.
+
 mcp --socket S answers MCP calls on stdin from the real window reads in
-tests/fixtures/computer_control, and records each call in calls.jsonl. A call
-outside the manifest the daemon was started with is refused the way the real
-daemon refuses it. Like the real driver, it reads a window_id written as a
-string of ASCII digits as that number at any depth, but a pid only at the top
-level, and it refuses a window target whose pid is not a number. It refuses
-an input call, such as a click, that names no pid or window_id at the top
-level as desktop-wide input, as the real daemon does under a manifest with
-display: false, even when the call has an element_token. While the manifest
-says terminate: driver_launched, it refuses kill_app on an app that its own
-launch_app did not start.
+tests/fixtures/computer_control, and records each call in calls.jsonl, keys and
+clicks in the foreground included. A call outside the manifest the daemon was
+started with is refused the way the real daemon refuses it, following the
+driver's source at cua-driver-rs-v0.79.3:
+- launch_app by bundle_id needs an entry with that bundle id and launch: true.
+  By name or path it needs an entry whose executable is that same absolute path,
+  so a launch by an app's name is always refused (session_manifest.rs 180-240).
+- A read, a click or a key on a pid goes through when an entry's bundle id is
+  the pid's, or an entry's executable is the pid's executable path. A window
+  needs an entry with windows: all, the default (394-397, 411-417, 426-455).
+- kill_app matches only an entry by executable, or a pid the manifest lists
+  under processes: terminate. Under terminate: any it goes through, and under
+  driver_launched only when the same session label launched that pid (325-359,
+  0793_tool.rs 2397-2404 and 4013-4017). The record of launches is kept per
+  session label within one connection, and a call that names no session uses
+  the connection's own implicit session (tested-driver.json, start_session).
+Like the real driver, it reads a window_id written as a string of ASCII digits
+as that number at any depth, but a pid only at the top level, and it refuses a
+window target whose pid is not a number. It refuses an input call, such as a
+click, that names no pid or window_id at the top level as desktop-wide input,
+as the real daemon does under a manifest with display: false, even when the
+call has an element_token. A made-up app's window read is the TextEdit read
+with that app's pid and window_id.
 
 The reads were taken with the default tree_format "markdown", so they hold the
 tree only. A read asked for with tree_format "both" or "elements", or with
@@ -59,7 +81,8 @@ import time
 FIXTURES = os.environ["FAKE_CUA_FIXTURES"]
 RECORDS = os.environ["FAKE_CUA_DIR"]
 CALCULATOR_PID, TEXTEDIT_PID = 49167, 59418
-PIDS = {"com.apple.calculator": CALCULATOR_PID, "com.apple.TextEdit": TEXTEDIT_PID}
+RECORDED_APPS = {CALCULATOR_PID: {"bundle_id": "com.apple.calculator", "executable": None},
+                 TEXTEDIT_PID: {"bundle_id": "com.apple.TextEdit", "executable": None}}
 # The tools the real driver checks as desktop input (cua-driver-core authorization.rs, DESKTOP_INPUT_OPERATIONS).
 INPUTS = {"click", "double_click", "right_click", "drag", "scroll", "move_cursor", "mouse_button_down",
           "mouse_button_up", "mouse_drag", "parallel_mouse_drag", "type_text", "press_key", "hotkey", "set_value",
@@ -152,13 +175,7 @@ def fixture(name):
 def desktop_input_refused():
     """The refusal of input that names no window by a top-level pid or window_id. hub's manifest has display: false,
     and the driver builds the input resource from those two fields before it reads an element_token."""
-    answer = fixture("outside_manifest")
-    detail = "desktop-wide input is outside the capability manifest"
-    old = answer["structuredContent"]["refusal"]["message"].split(": ", 1)[1]
-    answer["content"][0]["text"] = answer["content"][0]["text"].replace(old, detail)
-    answer["structuredContent"]["refusal"]["message"] = answer["structuredContent"]["refusal"]["message"].replace(
-        old, detail)
-    return answer
+    return refusal("desktop-wide input is outside the capability manifest")
 
 
 def manifest_sha(manifest):
@@ -167,6 +184,46 @@ def manifest_sha(manifest):
         data = handle.read()
     version = re.search(rb"^version:\s*(\d+)", data, re.MULTILINE).group(1)
     return hashlib.sha256(b"cua-driver-capability-manifest-v" + version + b"\0" + data).hexdigest()
+
+
+def yaml_scalar(value):
+    """A plain, single-quoted or double-quoted YAML scalar as its text."""
+    if value[:1] == '"':
+        return json.loads(value)
+    if value[:1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def manifest_apps(text):
+    """The app entries under resources: apps:, each a dict of its keys, such as bundle_id, executable, launch,
+    windows and terminate."""
+    section = re.search(r"^  apps:\n((?:    .*\n|[ \t]*\n)*)", text, re.MULTILINE)
+    entries = re.split(r"^    - ", section.group(1), flags=re.MULTILINE)[1:] if section else []
+    return [{key: yaml_scalar(value) for key, value in re.findall(r"^\s*(\w+):[ \t]*(.*?)[ \t]*$", entry,
+                                                                   re.MULTILINE)}
+            for entry in entries]
+
+
+def terminable_pids(text):
+    """The pids under resources: processes: terminate:, as a flow list or one item per line."""
+    section = re.search(r"^  processes:\n    terminate:[ \t]*(\[.*?\]|\n(?:      - .*\n)*)", text, re.MULTILINE)
+    return {int(number) for number in re.findall(r"\d+", section.group(1))} if section else set()
+
+
+def repeated_identity(apps):
+    """Whether two app entries share a pair of bundle id and executable, which the real driver refuses."""
+    identities = [(app.get("bundle_id"), app.get("executable")) for app in apps]
+    return len(identities) != len(set(identities))
+
+
+def running_apps():
+    """{pid: {"bundle_id", "executable"}} of the made-up processes, read from $FAKE_CUA_APPS at each call."""
+    path = os.environ.get("FAKE_CUA_APPS")
+    if not path or not os.path.exists(path):
+        return RECORDED_APPS
+    with open(path) as handle:
+        return {int(pid): app for pid, app in json.load(handle).items()}
 
 
 def serve(args):
@@ -183,6 +240,9 @@ def serve(args):
                            "outer": int(os.environ.get("FAKE_CUA_OUTER") or os.getpid()),
                            "env": {key: os.environ.get(key) for key in keys},
                            "manifest": open(manifest).read() if manifest else None})
+    if manifest and repeated_identity(manifest_apps(open(manifest).read())):
+        print("application resources repeat an identity", file=sys.stderr)
+        return 1
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(socket_path)
     listener.listen(1)
@@ -240,25 +300,70 @@ def stop(args):
     return 0
 
 
-def listed_bundles(manifest):
+def manifest_text(manifest):
     with open(manifest) as handle:
-        return re.findall(r"bundle_id:\s*(\S+)", handle.read())
+        return handle.read()
 
 
-def only_launched_end(manifest):
-    """Whether the manifest lets kill_app end only the apps this daemon launched."""
-    with open(manifest) as handle:
-        return "terminate: driver_launched" in handle.read()
+def launch_granted(apps, field, value):
+    """Whether a launch_app field may open value: a bundle_id by an entry's bundle id, a name or path only by an
+    entry's executable, as an absolute path (session_manifest.rs, authorize_launch)."""
+    if field == "bundle_id":
+        return any(app.get("launch") == "true" and app.get("bundle_id") == value for app in apps)
+    return os.path.isabs(value) and any(app.get("launch") == "true" and app.get("executable") == value
+                                        for app in apps)
 
 
-def terminate_refused(pid):
-    """The refusal of kill_app on an app the daemon did not launch, in the shape of the driver's other refusals.
-    The real driver's words for it are not recorded yet."""
-    message = ("protected resource is outside the capability manifest: "
-               f"terminate pid {pid} was not launched by cua-driver")
-    return {"content": [{"type": "text", "text": message}], "isError": True,
-            "structuredContent": {"status": "refused",
-                                  "refusal": {"code": "bounded_resource_outside_manifest", "message": message}}}
+def pid_granted(apps, process, whole_window):
+    """Whether an entry grants this process by its bundle id or its executable path
+    (session_manifest.rs, resource_matches_application). A window needs an entry with windows: all."""
+    return bool(process) and any(
+        (not whole_window or app.get("windows", "all") == "all")
+        and ((app.get("bundle_id") is not None and app.get("bundle_id") == process.get("bundle_id"))
+             or (app.get("executable") is not None and app.get("executable") == process.get("executable")))
+        for app in apps)
+
+
+def kill_granted(apps, process, driver_owned):
+    """Whether an entry by executable lets kill_app end this process (session_manifest.rs, process_control)."""
+    grants = {"deny": False, "driver_launched": driver_owned, "any": True}
+    return bool(process) and any(app.get("executable") is not None
+                                 and app.get("executable") == process.get("executable")
+                                 and grants.get(app.get("terminate"), False) for app in apps)
+
+
+def refusal(detail):
+    """A refusal of the bounded daemon, in the shape and words of outside_manifest.json, with its own detail."""
+    answer = fixture("outside_manifest")
+    old = answer["structuredContent"]["refusal"]["message"].split(": ", 1)[1]
+    answer["content"][0]["text"] = answer["content"][0]["text"].replace(old, detail)
+    answer["structuredContent"]["refusal"]["message"] = answer["structuredContent"]["refusal"]["message"].replace(
+        old, detail)
+    return answer
+
+
+def launch_refused(field, value):
+    answer = fixture("launch_refused")
+    answer["content"][0]["text"] = f"Permission denied: launch_app {field} '{value}' is outside the capability manifest"
+    return answer
+
+
+def launched_answer(pid, process):
+    """The answer to a launch, the recorded TextEdit launch with the pid and bundle id of the app it opened."""
+    answer = fixture("launch_textedit")
+    if pid is None or pid == TEXTEDIT_PID:
+        return answer
+    bundle = process["bundle_id"]
+    answer["content"][0]["text"] = answer["content"][0]["text"].replace(str(TEXTEDIT_PID), str(pid))
+    answer["structuredContent"] = {**answer["structuredContent"], "pid": pid, "bundle_id": bundle}
+    return answer
+
+
+def made_up_read(answer, pid, window_id):
+    """A read of a made-up app's window: the TextEdit read with that app's pid and window_id."""
+    content = answer["structuredContent"]
+    return {**answer, "structuredContent": {**content, "pid": pid,
+                                            "window_id": window_id if window_id is not None else content["window_id"]}}
 
 
 class Windows:
@@ -268,15 +373,41 @@ class Windows:
         self.data = data
         self.calls = 0
         self.pressed = []
-        self.launched = set()
+        self.launched = {}  # session label, or None for the connection's implicit session: the pids it launched
         self.textedit_reads = os.environ.get("FAKE_CUA_TEXTEDIT", "read").split(",")
+
+    def launch(self, apps, running, arguments):
+        """launch_app as the bounded daemon checks it, recording the pid under the call's session label."""
+        fields = [field for field in ("bundle_id", "aumid", "name", "path", "launch_path")
+                  if arguments.get(field) is not None]
+        if not fields:
+            return {"content": [{"type": "text", "text": "Permission denied: bounded launch requires a bundle_id or "
+                                                         "an absolute application path"}], "isError": True}
+        for field in fields:
+            value = str(arguments[field]).strip()
+            if not launch_granted(apps, "bundle_id" if field in ("bundle_id", "aumid") else field, value):
+                return launch_refused(field, value)
+        named = {arguments.get(field) for field in fields}
+        pid = next((pid for pid, process in running.items()
+                    if process.get("bundle_id") in named or process.get("executable") in named), None)
+        session = arguments.get("session")
+        self.launched = {**self.launched, session: self.launched.get(session, frozenset()) | {pid}}
+        return launched_answer(pid, running.get(pid))
+
+    def kill(self, apps, manifest, running, pid, session):
+        """kill_app as the bounded daemon checks it: by an entry's executable, or a pid the manifest lists."""
+        owned = pid in self.launched.get(session, frozenset())
+        if pid in terminable_pids(manifest) or kill_granted(apps, running.get(pid), owned):
+            return {"content": [{"type": "text", "text": "kill_app done"}]}
+        return refusal(f"process pid {pid} is outside the capability manifest")
 
     def answer(self, name, arguments):
         self.calls += 1
         limit = os.environ.get("FAKE_CUA_EXPIRE_AFTER")
         if limit and self.calls > int(limit):
             return MANIFEST_EXPIRED if os.environ.get("FAKE_CUA_EXPIRED_BY") == "manifest" else EXPIRED
-        allowed = {PIDS[bundle] for bundle in listed_bundles(self.data["manifest"]) if bundle in PIDS}
+        manifest = manifest_text(self.data["manifest"])
+        apps, running = manifest_apps(manifest), running_apps()
         target = arguments.get("target")
         if isinstance(target, dict) and target.get("kind") == "window" and (
                 not isinstance(target.get("pid"), int) or isinstance(target.get("pid"), bool)):
@@ -284,14 +415,10 @@ class Windows:
                     "isError": True, "structuredContent": {"code": "invalid_action_target"}}
         pid = arguments.get("pid")
         if name == "launch_app":
-            bundle = arguments.get("bundle_id", "")
-            if bundle not in listed_bundles(self.data["manifest"]):
-                answer = fixture("launch_refused")
-                answer["content"][0]["text"] = answer["content"][0]["text"].replace("com.apple.Notes", bundle)
-                return answer
-            self.launched.add(PIDS.get(bundle))
-            return fixture("launch_textedit")
-        if pid is not None and pid not in allowed:
+            return self.launch(apps, running, arguments)
+        if name == "kill_app":
+            return self.kill(apps, manifest, running, pid, arguments.get("session"))
+        if pid is not None and not pid_granted(apps, running.get(pid), arguments.get("window_id") is not None):
             return fixture("outside_manifest")
         if name in INPUTS and pid is None and arguments.get("window_id") is None:
             return desktop_input_refused()
@@ -300,7 +427,8 @@ class Windows:
                 return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
                                            else "calculator_read"), arguments)
             read = self.textedit_reads.pop(0) if len(self.textedit_reads) > 1 else self.textedit_reads[0]
-            return shaped_read(fixture("textedit_" + read), arguments)
+            answer = shaped_read(fixture("textedit_" + read), arguments)
+            return answer if pid in (None, TEXTEDIT_PID) else made_up_read(answer, pid, arguments.get("window_id"))
         if name == "click":
             row = (arguments.get("element_token") or ":").split(":")[1]
             self.pressed.append({"23": "Two", "25": "Add", "24": "Three", "29": "Equals"}.get(row, row))
@@ -309,8 +437,6 @@ class Windows:
             return fixture("type_text")
         if name in ("hotkey", "press_key"):
             return fixture("hotkey")
-        if name == "kill_app" and pid not in self.launched and only_launched_end(self.data["manifest"]):
-            return terminate_refused(pid)
         return {"content": [{"type": "text", "text": f"{name} done"}]}
 
 

@@ -2,11 +2,10 @@
 
 An add runs the two halves as Claude Code runs them: the real hook call for the command, and then the command in
 a shell with the marks of a chat. The user's words come from a real transcript file. The apps are folders with
-an Info.plist in a test folder, so no app starts. Every app here but Calculator, TextEdit and Mail is made up.
+an Info.plist in a test folder, so no app starts. Every app here but Calculator, TextEdit and Terminal is made up.
 The computer tools run against the fake cua-driver of tests/test_computer_control.py.
 """
 import os
-import plistlib
 import shlex
 import subprocess
 import sys
@@ -15,7 +14,7 @@ import types
 from chats import SESSIONS
 from steps import and_, given, then, when
 from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_nothing_left, assert_refused, fake_driver,
-                                   never_state, records, started_launcher, text)
+                                   made_up_app, never_state, records, started_launcher, text)
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
@@ -25,6 +24,8 @@ from test_state_files import (CHAT_TOOL_CALL, chats, dialog, dialog_of, said, st
 SEEDS, SEEDS_ID = "Seed Planner", "com.example.seedplanner"
 WATER, WATER_ID = "Water Plan", "com.example.waterplan"
 SENSOR, SENSOR_ID = "Garden Sensor", "com.example.gardensensor"
+TERMINAL_ID = "com.apple.Terminal"
+SEEDS_PID, WATER_PID, SENSOR_PID, TERMINAL_PID = 61201, 61202, 61203, 61204  # made-up pids in the fake's table
 DEFAULT = ["Calculator", "TextEdit"]
 WORDS = "please add Seed Planner to the computer apps"
 ASK = f'Ask the user in the question dialog, with "Add {SEEDS}" as an answer to pick.'
@@ -37,14 +38,14 @@ APP_WORDS = "computer_control.blocks.app_words"  # the user's words for an add o
 
 
 def apps_folder(home):
-    """A folder of made-up apps, and Mail, each with only the Info.plist that names its bundle id."""
+    """A folder of made-up apps, and Terminal, each running with an executable, added after the app folders that
+    are already set, such as the fake driver's folder with Calculator and TextEdit."""
     folder = os.path.join(home.root, "Applications")
-    for name, bundle in ((SEEDS, SEEDS_ID), (WATER, WATER_ID), (SENSOR, SENSOR_ID), ("Mail", "com.apple.mail")):
-        contents = os.path.join(folder, name + ".app", "Contents")
-        os.makedirs(contents, exist_ok=True)
-        with open(os.path.join(contents, "Info.plist"), "wb") as handle:
-            plistlib.dump({"CFBundleIdentifier": bundle, "CFBundleName": name}, handle)
-    home.env["HUB_TEST_APP_FOLDERS"] = os.pathsep.join([os.path.join(home.root, "Elsewhere"), folder])
+    for name, bundle, pid in ((SEEDS, SEEDS_ID, SEEDS_PID), (WATER, WATER_ID, WATER_PID), (SENSOR, SENSOR_ID, SENSOR_PID),
+                              ("Terminal", TERMINAL_ID, TERMINAL_PID)):
+        made_up_app(home, folder, name, bundle, pid=pid)
+    earlier = [path for path in home.env.get("HUB_TEST_APP_FOLDERS", "").split(os.pathsep) if path]
+    home.env["HUB_TEST_APP_FOLDERS"] = os.pathsep.join([*earlier, os.path.join(home.root, "Elsewhere"), folder])
     return folder
 
 

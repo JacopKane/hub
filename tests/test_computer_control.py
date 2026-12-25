@@ -28,6 +28,7 @@ cua-driver.
 import hashlib
 import json
 import os
+import plistlib
 import queue
 import shutil
 import subprocess
@@ -117,16 +118,55 @@ def text(result):
     return "\n".join(item.get("text", "") for item in result.get("content", []))
 
 
+def made_up_app(home, folder, name, bundle_id, pid=None, executable="", link_to=None):
+    """One made-up app, folder/name.app, whose Info.plist names bundle_id (no bundle id when it is None) and an
+    executable in Contents/MacOS: the app's own name when executable is "", none when it is None, and a symlink to
+    link_to when that is given. With a pid, the app runs: the fake driver's table gets that pid with the bundle id
+    and the real path of the executable, as the OS would attest them. Returns the executable's path, or None."""
+    contents = os.path.join(folder, name + ".app", "Contents")
+    os.makedirs(os.path.join(contents, "MacOS"), exist_ok=True)
+    info = {"CFBundleName": name}
+    if bundle_id is not None:
+        info["CFBundleIdentifier"] = bundle_id
+    binary = None
+    if executable is not None:
+        info["CFBundleExecutable"] = executable or name
+        binary = os.path.join(contents, "MacOS", info["CFBundleExecutable"])
+        if link_to:
+            os.symlink(link_to, binary)
+        else:
+            with open(binary, "w") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(binary, 0o755)
+    with open(os.path.join(contents, "Info.plist"), "wb") as handle:
+        plistlib.dump(info, handle)
+    if pid is not None:
+        table_path = home.env["FAKE_CUA_APPS"]
+        table = {}
+        if os.path.exists(table_path):
+            with open(table_path) as handle:
+                table = json.load(handle)
+        table[str(pid)] = {"bundle_id": bundle_id, "executable": os.path.realpath(binary) if binary else None}
+        home.write_json(table_path, table)
+    return binary
+
+
 def fake_driver(home):
-    """The fake cua-driver, and the settings that point the launcher and the fake at their folders."""
+    """The fake cua-driver, and the settings that point the launcher and the fake at their folders. The only app
+    folder is a test folder with Calculator and TextEdit, running at the pids of the real reads, so no scenario
+    reads this Mac's own app folders."""
     folder = os.path.join(home.root, "cua-bin")
     os.makedirs(folder, exist_ok=True)
     driver = os.path.join(folder, "cua-driver")
     shutil.copy(os.path.join(REPO, "tests", "fakes", "cua_driver.py"), driver)
     os.chmod(driver, 0o755)
+    apps = os.path.join(home.root, "Apps")
     home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin", HUB_TEST_MACOS_VERSION="15.1",
                     FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
-                    FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"))
+                    FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"),
+                    FAKE_CUA_APPS=os.path.join(home.root, "fake-cua-apps.json"), HUB_TEST_APP_FOLDERS=apps)
+    made_up_app(home, apps, "Calculator", "com.apple.calculator", pid=CALCULATOR["pid"])
+    made_up_app(home, apps, "TextEdit", "com.apple.TextEdit", pid=TEXTEDIT["pid"])
     return driver
 
 
