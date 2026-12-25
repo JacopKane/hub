@@ -307,6 +307,22 @@ def test_a_resumed_chat_hears_which_timers_to_set_again_and_reads_as_before_with
                        "carry on. If your last reply left a question open, ask it again now.")
 
 
+def test_a_chat_asked_again_after_a_held_restart_hears_when_and_why_it_was_held():
+    with given("the line that tells a chat its last restart was held"):
+        text = read(RESTART, "restart_held.md")
+    with then("it is one line that fills in only the time and the reason"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["time", "why"]
+    with when("it is filled for a chat whose exit dialog listed a reminder hub can not set again"):
+        why = fill(RESTART, "exit_meets.md", items="a reminder \"check the frost\" at 05:00")
+        line = fill(RESTART, "restart_held.md", time="14:05", why=why)
+    with then("it reads plainly, leaves no empty place and points at a hold that ends at a time"):
+        assert plain(line) and ".." not in line and " ." not in line
+        assert line == ("Your last restart was held at 14:05 because the exit dialog listed a reminder \"check the "
+                        "frost\" at 05:00, which hub can not set again, so it pressed Esc. If that work still needs "
+                        "time, answer with `hold --until`.")
+
+
 def test_a_chat_hub_can_not_type_in_hears_what_to_ask_the_user_at_a_safe_point():
     with given("the line for a chat that still runs an old version and that hub can not type in"):
         text = read(RESTART, "restart_by_hand.md")
@@ -414,7 +430,8 @@ def test_no_new_text_names_who_gets_it_or_a_chat_of_its_own():
                          (RESTART, "restart_ask.md"),
                          (RESTART, "resume_timers.md"), (RESTART, "restart_by_hand.md"),
                          (RESTART, "due_restart_title.md"), (RESTART, "due_restart_result.md"),
-                         (RESTART, "restart_due.md"), (RESTART, "due_restart_by_hand_result.md"),
+                         (RESTART, "restart_due.md"), (RESTART, "restart_held.md"),
+                         (RESTART, "due_restart_by_hand_result.md"),
                          (RESTART, "due_restart_due_result.md"), (RESTART, "due_restart_not_back_result.md")):
         text = read(folder, name)
         with then(f"{name} has no em dash and no private path, so a push of it passes the scan"):
