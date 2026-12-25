@@ -1,0 +1,1 @@
+- Work on the user's own plan or subscription, such as model runs, agents, evals and tokens, is not spending, so it never gets a cap, a budget question or a yes of its own. Only real new money is spending, such as a purchase, a top-up, a new paid service or a run billed per use to an API key or a cloud account like Bedrock or Vertex, and that still needs the user's yes.

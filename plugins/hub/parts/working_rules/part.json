@@ -384,6 +384,14 @@
           "does": "Adds no block, guard or limit the user did not order, and asks first with its reason when one would help."
         },
         {
+          "id": "own_plan_is_not_spending",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_own_plan_is_not_spending.md",
+          "cost": "start text",
+          "does": "Counts work on the user's own plan as no spending, and asks only before real new money."
+        },
+        {
           "id": "do_local_steps",
           "kind": "instruction",
           "default": "on",
