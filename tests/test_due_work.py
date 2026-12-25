@@ -691,6 +691,13 @@ def test_the_rules_hand_out_each_item_once_and_bring_it_back_only_when_asked():
         assert herb in a_day.cleared and a_day.state["items"][herb]["state"] == "skipped"
         assert a_day.lines == [] and a_day.sends == []
 
+    with when("a start item for GARDEN that went late to the coordinator is handed out"):
+        tray = dict(item("seed tray", GARDEN, 0, route=due_work.START), attempt=1, out_at=0, state="out",
+                    late_to=due_work.COORDINATOR, values={"bed": "seed tray", "verb": "cover"})
+        _, sends, lines, _, wakes, start = due_work.hand_out(tray, "seed tray", "LOBBY-SESSION", 3 * hour, False)
+    with then("it is a line for the coordinator that wakes it, and starts no run"):
+        assert (sends, lines, wakes, start) == ([], [("LOBBY-SESSION", line("seed tray"))], True, None)
+
 
 def tarp(name):
     return TARP_TEXT.format(bed=name)

@@ -253,7 +253,7 @@ def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False, hande
         values = record.get("values", {})
         due = None if fresh else {"at": now, "rows": values.get("rows", [])}
         return handed, [], [], due, due is not None, None
-    if record["route"] == START:  # also the coordinator's own, so its restart run starts
+    if record["route"] == START and record.get("late_to") != COORDINATOR:  # the coordinator's own too
         return handed, [], [], None, False, start_entry(record, item_key, attempt)
     if record["chat"] in (COORDINATOR, coordinator) or record.get("late_to") == COORDINATOR:
         # An ask in the coordinator's next turn waits for that turn, so only a message or a late line wakes it

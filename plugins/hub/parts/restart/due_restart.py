@@ -1,10 +1,11 @@
-"""The restart kind of due work: a hub update that a topic chat has not loaded yet.
+"""The restart kind of due work: a hub update that a chat has not loaded yet.
 
-found takes each live topic chat whose recorded hub_version is older than the version Claude Code installed
-(newest.installed_version), and no recorded version counts as older. The coordinator chat is left out. A chat hub
-can reload gets a start item, and the check starts restart.py reload for it. A chat hub can not reload gets
-restart_by_hand.md in its next turn, filled with one reason and one fix below. A failed reload, a reload that did
-not take and a chat in the background get the restart item below instead, since a restart loads the new hub.
+found takes each live chat whose recorded hub_version is older than the version Claude Code installed
+(newest.installed_version), and no recorded version counts as older. hub never reloads the coordinator chat, so it
+gets the restart item, or a by-hand line that says to restart it by hand. A chat hub can reload gets a start item,
+and the check starts restart.py reload for it. A chat hub can not reload gets restart_by_hand.md in its next turn,
+filled with one reason and one fix below. A failed reload, a reload that did not take and a chat in the background
+get the restart item below instead, since a restart loads the new hub.
 
 A start item holds wait while the last reload outcome waits for the chat's next prompt (until_prompt), and while
 auto mode refused a call of the chat after its last prompt (refused_call_at >= prompted, as restart.why_ask reads
@@ -70,6 +71,9 @@ NO_RECORD = ("hub has no record of its terminal", RELOAD_BY_HAND)
 FAILED = ("no Reloaded line came after /reload-plugins", RELOAD_BY_HAND)
 REFUSED = ("auto mode refused its restart", RELOAD_BY_HAND)
 CASES = (BACKGROUND, DID_NOT_TAKE, PLAIN_TERMINAL, SHARED_NAME, COMMA, NO_RECORD, FAILED, REFUSED)
+# The reason in the coordinator's restart item for an older hub, since hub never reloads the coordinator chat
+COORDINATOR_CHAT = ("it is the coordinator chat, which hub never reloads", RESTART_BY_HAND)
+HELD_TEXT = "parts/restart/text/restart_held.md"
 
 # The outcomes a reload run writes to the chat's record, as reload {version, outcome, why, at, until_prompt}.
 RELOADED, HELD, FAILED_OUTCOME, REFUSED_OUTCOME = "RELOADED", "HELD", "FAILED", "REFUSED"
@@ -99,7 +103,7 @@ JOB_WORDS = {"shell": "a shell", "monitor": "a monitor", "agent": "an agent"}
 NO_JOBS = "no shell, agent or monitor"
 # What holds a restart, for the alarm's result. A restart run writes restart {outcome, why, at, until_prompt}, and a
 # BY_HAND outcome names a reason no later run gets past.
-BY_HAND_OUTCOME = "BY_HAND"
+BY_HAND_OUTCOME, RESTARTED_OUTCOME = "BY_HAND", "RESTARTED"
 HELD_WORDS = "the last try at {moment} held it, because {why}"
 WAITS_WORDS = "it waits for {jobs}"
 SILENT_WORDS = "it has had no answer since {moment}"
@@ -160,22 +164,27 @@ def reload_case(record, installed):
     return OUTCOME_CASES.get(outcome)
 
 
-def waits(record, last):
+def waits(record, last, coordinator=False):
     """Whether the chat's next run waits for its next prompt: after the last outcome, a reload's or a restart's, held
-    it with until_prompt, or after a refused call. A missing prompted reads as 0."""
-    prompted = number(record.get("prompted")) or 0
+    it with until_prompt, or after a refused call. A missing prompted reads as 0. The coordinator's next prompt is
+    the user's own (user_prompted), since topic chats' messages and reminders reach it as prompts too, and a refusal
+    still stands until the user answers it."""
+    prompted = number(record.get("user_prompted" if coordinator else "prompted")) or 0
     held = bool(last.get("until_prompt")) and prompted <= (number(last.get("at")) or 0)
     refused = number(record.get("refused_call_at"))
     return held or (refused is not None and refused >= prompted)
 
 
 def older_claude(row, record, claude):
-    """Whether the chat started before the installed Claude Code changed. A chat with no known start counts as older,
-    and no readable install (claude is None) as none."""
+    """Whether the chat started before the installed Claude Code changed. A chat with no known start counts as older
+    until a restart run restarted it after the change, and no readable install (claude is None) as none."""
     if claude is None:
         return False
     started = RELEASE_WATCH.started_at(row, record)
-    return started is None or started < claude["changed"]
+    if started is not None:
+        return started < claude["changed"]
+    last = last_restart(record)
+    return not (last.get("outcome") == RESTARTED_OUTCOME and (number(last.get("at")) or 0) >= claude["changed"])
 
 
 def job_words(task, now):
@@ -256,40 +265,53 @@ def down_sessions(runs, live):
     return frozenset(session for session in stopped_sessions if session is not None) - frozenset(live)
 
 
-def not_back_item(session, name, command, since, why):
+def held_words(record, since, now):
+    """restart_held.md and a space when the last restart run held the chat after the item began, else "", for the
+    {held} place of restart_due.md."""
+    last = last_restart(record)
+    at = number(last.get("at"))
+    if last.get("outcome") != HELD or at is None or at <= since:
+        return ""
+    return due_work.text_at(HELD_TEXT, time=moment_words(at, now), why=last.get("why")) + " "
+
+
+def not_back_item(session, name, command, since, why, record, now):
     """A start item that holds wait, so the check starts nothing for it, and that is late after NOT_BACK_HOURS with
     a result that says how to resume the chat. restart_due.md is filled but never sent, since a start item sends
-    nothing. jobs is NO_JOBS, since the chat's jobs stopped with it."""
+    nothing. jobs is NO_JOBS, since the chat's jobs stopped with it, and held comes from the chat's record as for
+    restart_item."""
     return {"key": f"{RESTART_KEY} {session}", "chat": session, "name": name, "since": since,
             "late_hours": NOT_BACK_HOURS, "route": due_work.START, "text_file": RESTART_TEXT,
             "result": due_work.text_at(NOT_BACK_RESULT, name=name, command=command),
-            "values": {"why": why, "jobs": NO_JOBS, "script": SCRIPT, "verb": "run", "wait": True}}
+            "values": {"why": why, "jobs": NO_JOBS, "script": SCRIPT, "verb": "run", "wait": True,
+                       "held": held_words(record, since, now)}}
 
 
-def not_back_items(runs, live, since, why):
+def not_back_items(runs, live, since, why, now):
     """{session: item} for each chat that a check's run left NOT BACK and that does not run now, dated since the
-    install the runs came after. A later run wins."""
+    install the runs came after. A later run wins. now is the real time."""
     left = ((session_of(stopped.get(key)), key, command_of(line, stopped.get(key)))
             for results, stopped in runs for key, line in results.items()
             if isinstance(line, str) and "NOT BACK" in line)
-    return {session: not_back_item(session, name_of(key, session), command, since, why)
+    return {session: not_back_item(session, name_of(key, session), command, since, why, sessions.record(session),
+                                   now)
             for session, key, command in left if session is not None and session not in live}
 
 
-def restart_item(row, record, why, since, moment):
+def restart_item(row, record, why, since, moment, coordinator=False):
     """The chat's restart item, for a newer Claude Code or a hub that a reload can not load. It asks the chat, waits
     for its next turn, and is a message when the chat had no prompt for a day. A chat in moment["startable"] gets a
-    start item for a restart.py run instead, which waits while the last run held the chat until its next prompt.
-    Both prompted and moment["now"] are real time."""
+    start item for a restart.py run instead, which waits while the last run held the chat until its next prompt,
+    for the coordinator the user's own. Both prompted and moment["now"] are real time."""
     session, name = row["sessionId"], row["name"]
     jobs = jobs_of(moment["tasks"], session, moment["now"])
-    values = {"why": why, "jobs": jobs, "script": SCRIPT}
+    values = {"why": why, "jobs": jobs, "script": SCRIPT, "held": held_words(record, since, moment["now"])}
     asked = {"key": f"{RESTART_KEY} {session}", "chat": session, "name": name, "since": since,
              "late_hours": due_work.kind_named(KIND).late_hours, "text_file": RESTART_TEXT,
              "result": due_work.text_at(RESTART_RESULT, name=name, why=why,
                                         holds=holds_of(record, jobs, since, moment["now"]))}
     if session in moment["startable"]:
-        wait = {"wait": True} if waits(record, last_restart(record)) else {}
+        wait = {"wait": True} if waits(record, last_restart(record), coordinator) else {}
         return {**asked, "route": due_work.START, "values": {**values, "verb": "run", **wait}}
     prompted = number((record or {}).get("prompted"))
     quiet = prompted is None or moment["now"] - prompted > due_work.DAY_SECONDS
@@ -305,10 +327,16 @@ def run_by_hand(record):
     return (last.get("why") or "the last restart run could not restart it", RESTART_BY_HAND)
 
 
-def claude_item(row, record, claude, why_fix=None):
+def by_hand_fix(why_fix, coordinator):
+    """The case's (why, fix), with the fix a restart by hand for the coordinator, which hub never reloads."""
+    return (why_fix[0], RESTART_BY_HAND) if coordinator and why_fix is not None else why_fix
+
+
+def claude_item(row, record, claude, why_fix=None, coordinator=False):
     """The chat's restart item for a newer Claude Code, or its by-hand item with that (why, fix)."""
     if why_fix is None:
-        return restart_item(row, record, CLAUDE_WHY, claude["changed"], claude)
+        return restart_item(row, record, CLAUDE_WHY, claude["changed"], claude, coordinator)
+    why_fix = by_hand_fix(why_fix, coordinator)
     session, name = row["sessionId"], row["name"]
     kind = due_work.kind_named(KIND)
     why, fix = why_fix
@@ -318,18 +346,18 @@ def claude_item(row, record, claude, why_fix=None):
             "values": {"new": NEWER_CLAUDE, "old": OLDER_CLAUDE, "why": why, "fix": fix}}
 
 
-def claude_case(row, record, shares_name, claude):
+def claude_case(row, record, shares_name, claude, coordinator=False):
     """The item of a chat on an older Claude Code. A background chat gets the restart ask too, since the ask is
     words for the chat and not typed keys."""
     if record is None:
-        return claude_item(row, record, claude, NO_RECORD)
+        return claude_item(row, record, claude, NO_RECORD, coordinator)
     if shares_name:
-        return claude_item(row, record, claude, SHARED_NAME)
+        return claude_item(row, record, claude, SHARED_NAME, coordinator)
     if "," in row["name"]:
-        return claude_item(row, record, claude, COMMA)
+        return claude_item(row, record, claude, COMMA, coordinator)
     if restart_answers.refused_at(record, "restart") is not None or restart_answers.asked_again(record, "restart"):
-        return claude_item(row, record, claude, REFUSED)
-    return claude_item(row, record, claude, run_by_hand(record))
+        return claude_item(row, record, claude, REFUSED, coordinator)
+    return claude_item(row, record, claude, run_by_hand(record), coordinator)
 
 
 def restarts(why_fix):
@@ -338,25 +366,47 @@ def restarts(why_fix):
     return why_fix == FAILED or why_fix[1] == RESTART_BY_HAND
 
 
-def hub_restart(row, record, installed, since, moment, why_fix):
+def hub_restart(row, record, installed, since, moment, why_fix, coordinator=False):
     """The restart item for a hub that a reload can not load, with the by-hand case's reason, or the by-hand item
     when the last restart run could not restart the chat."""
     by_hand = run_by_hand(record)
     if by_hand is not None:
         return item_for(row, record, installed, since, by_hand)
-    return restart_item(row, record, HUB_WHY.format(installed=installed, reason=why_fix[0]), since, moment)
+    return restart_item(row, record, HUB_WHY.format(installed=installed, reason=why_fix[0]), since, moment,
+                        coordinator)
 
 
-def case(row, record, installed, shares_name, since, claude=None, moment=None):
+def coordinator_case(row, record, installed, shares_name, since, moment):
+    """The coordinator's item for an older hub. hub never reloads it, so it gets the restart item, or the by-hand
+    item that says to restart it by hand."""
+    if record is None:
+        return item_for(row, record, installed, since, by_hand_fix(NO_RECORD, True))
+    if shares_name:
+        return item_for(row, record, installed, since, by_hand_fix(SHARED_NAME, True))
+    if "," in row["name"]:
+        return item_for(row, record, installed, since, by_hand_fix(COMMA, True))
+    if restart_answers.refused_at(record, "restart") is not None or restart_answers.asked_again(record, "restart"):
+        return item_for(row, record, installed, since, by_hand_fix(REFUSED, True))
+    by_hand = BACKGROUND if row.get("kind") == "background" else reload_case(record, installed)
+    if by_hand == "done":
+        return None
+    reason = by_hand if by_hand is not None and restarts(by_hand) else COORDINATOR_CHAT
+    return hub_restart(row, record, installed, since, moment, reason, coordinator=True)
+
+
+def case(row, record, installed, shares_name, since, claude=None, moment=None, coordinator=False):
     """The chat's item now: a restart item or a by-hand item for an older Claude Code first, else a start item, a
     restart item, a by-hand item, or None when it runs the installed hub or nothing is due. since is when the
     installed hub copy changed, moment is {tasks, now, startable}: the task list, the real time now and the chats
-    the check may restart now, and claude is None or moment with changed, when the installed Claude Code changed."""
+    the check may restart now, and claude is None or moment with changed, when the installed Claude Code changed.
+    The coordinator never gets the reload's start item, and each by-hand item tells it to restart by hand."""
     moment = moment or {"tasks": [], "now": since, "startable": frozenset()}
     if older_claude(row, record, claude):
-        return claude_case(row, record, shares_name, claude)
+        return claude_case(row, record, shares_name, claude, coordinator)
     if record is not None and at_least(record.get("hub_version"), installed):
         return None
+    if coordinator:
+        return coordinator_case(row, record, installed, shares_name, since, moment)
     if row.get("kind") == "background":
         return hub_restart(row, record, installed, since, moment, BACKGROUND)
     if record is None:
@@ -378,16 +428,16 @@ def case(row, record, installed, shares_name, since, claude=None, moment=None):
 
 
 def cases(rows, records, installed, coordinator_name, coordinator_sessions, since, claude=None, moment=None):
-    """{session: item} for each live topic chat. A name two live chats share is shared, the coordinator's too."""
+    """{session: item} for each live chat, the coordinator too. A name two live chats share is shared, the
+    coordinator's too."""
     live = [row for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row)]
 
     def shares_name(row):
         return any(other["sessionId"] != row["sessionId"] and sessions.same_name(other["name"], row["name"])
                    for other in live)
-    topic = [row for row in live if not idle_chats.is_coordinator_row(row, coordinator_name, coordinator_sessions)]
     found = {row["sessionId"]: case(row, records.get(row["sessionId"]), installed, shares_name(row), since, claude,
-                                    moment)
-             for row in topic}
+                                    moment, idle_chats.is_coordinator_row(row, coordinator_name, coordinator_sessions))
+             for row in live}
     return {session: item for session, item in found.items() if item is not None}
 
 
@@ -500,10 +550,11 @@ def load_restart():
     return module
 
 
-def startable(rows, records, candidates):
+def startable(rows, records, candidates, coordinators=frozenset()):
     """The sessions among candidates, the live chats with a restart item, that the check may restart now, as
     restart.py run decides it: a ready that still counts and that no later refusal took back, or, when the restart part may stop
-    a chat with no answer, a chat that is idle with nothing to lose (why_ask gives no reason to ask it)."""
+    a chat with no answer, a chat that is idle with nothing to lose (why_ask gives no reason to ask it). The
+    coordinators, the sessions of the coordinator's rows, count only with a ready."""
     restart = load_restart()
     values = restart.flag_values(os.getcwd())
     answered = restart.answers("restart")
@@ -524,7 +575,8 @@ def startable(rows, records, candidates):
     live = [row for row in sessions.one_row_per_chat(rows) if idle_chats.usable(row)]
     return frozenset(row["sessionId"] for row in live
                      if (record := records.get(row["sessionId"])) is not None and row["sessionId"] in candidates
-                     and (ready(row["sessionId"], record) or (unasked and nothing_to_lose(row, record))))
+                     and (ready(row["sessionId"], record)
+                          or (unasked and row["sessionId"] not in coordinators and nothing_to_lose(row, record))))
 
 
 def now_cases(now, max_age=sessions.LISTING_SECONDS):
@@ -543,19 +595,24 @@ def now_cases(now, max_age=sessions.LISTING_SECONDS):
     records = {row["sessionId"]: sessions.record(row["sessionId"]) for row in rows
                if isinstance(row.get("sessionId"), str)}
     moment, claude, since = moment_now(flags), claude_now(), os.stat(copy).st_mtime
+    coordinator_name, coordinator_sessions = mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows)
+    coordinators = frozenset(row.get("sessionId") for row in rows
+                             if idle_chats.is_coordinator_row(row, coordinator_name, coordinator_sessions))
 
     def cases_with(startable_now):
         at = {**moment, "startable": startable_now}
-        return cases(rows, records, installed, mail.coordinator_name(flags), mail.coordinator_sessions(flags, rows),
+        return cases(rows, records, installed, coordinator_name, coordinator_sessions,
                      since, None if claude is None else {**at, **claude}, at)
     # the first pass finds the restart items, and only those chats are read for the second, which sets their routes
     first = cases_with(frozenset())
     candidates = frozenset(session for session, item in first.items() if item["key"] == f"{RESTART_KEY} {session}")
-    found_now = cases_with(startable(rows, records, candidates)) if candidates else first  # a failure raises too
+    # a failure raises too
+    found_now = cases_with(startable(rows, records, candidates, coordinators)) if candidates else first
     live = live_sessions(rows)
-    down = not_back_items(due_runs(since), live, since, HUB_INSTALLED.format(installed=installed))
+    down = not_back_items(due_runs(since), live, since, HUB_INSTALLED.format(installed=installed), moment["now"])
     if claude is not None:
-        down = {**down, **not_back_items(due_runs(claude["changed"]), live, claude["changed"], CLAUDE_WHY)}
+        down = {**down, **not_back_items(due_runs(claude["changed"]), live, claude["changed"], CLAUDE_WHY,
+                                         moment["now"])}
     return {**down, **found_now}
 
 

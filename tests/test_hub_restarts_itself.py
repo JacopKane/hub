@@ -20,7 +20,7 @@ from chats import SESSIONS
 from conftest import PLUGIN
 from dialogs import _send
 from steps import and_, given, then, when
-from test_due_work_texts import RESTART, fill
+from test_due_work_texts import RESTART, due_restart, fill
 from test_restart import load_restart, ready_command, refuse, touched, wait_for, write_answer
 from test_restart_after_update import (CASE, NAMES, due_records, land_claude, read_json, restart_asks,  # noqa: F401
                                        scene, write_json)
@@ -329,10 +329,17 @@ def exit_dialog_on(scene, rows):
     scene.set("HUB", screen_of(rows), ".exit-dialog")
 
 
+def claude_lands(scene):
+    """Claude Code 2.1.1 lands, with hub 1.4.0, the version HUB runs, installed beside it, since the check finds
+    no item without an installed hub copy."""
+    scene.install("1.4.0")
+    land_claude(scene, "2.1.1")
+
+
 def asked_to_restart(scene, minute=545):
     """Claude Code 2.1.1 lands after HUB's last prompt, and HUB's check runs."""
     scene.prompt("HUB")
-    land_claude(scene, "2.1.1")
+    claude_lands(scene)
     return json.loads(scene.check(minute).stdout)
 
 
@@ -370,11 +377,16 @@ def test_hub_restarts_itself_after_a_newer_claude_code_and_gets_its_timers_back(
                "in HUB shows the try's exit dialog"):
         note(scene.home, SESSIONS["HUB"], [*FIVE, sixth])
         exit_dialog_on(scene, BASE)
-    with when("Claude Code 2.1.1 lands, and HUB's check runs"):
-        first = asked_to_restart(scene)
+    with when("Claude Code 2.1.1 lands after HUB's last prompt, and HUB's check runs while HUB is not busy"):
+        scene.prompt("HUB")
+        claude_lands(scene)
+        clock_at(scene.home, 545)
+        first = json.loads(scene.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json").stdout)
+        scene.settle()
     with then("the check leaves restart <HUB> as a line with no wake, and starts nothing"):
         assert f"restart {SESSIONS['HUB']}" in due_records(scene), sorted(due_records(scene))
         assert first["prompt"] is None, first
+        assert read_json(os.path.join(scene.home.state, "coordinator_periodic.json")).get("wakes", []) == []
         assert scene.due_folders() == [] and touched(scene, "HUB") == []
     with when("HUB answers ready, and the check runs"):
         write_answer(scene.home, SESSIONS["HUB"], "ready")
@@ -393,6 +405,28 @@ def test_hub_restarts_itself_after_a_newer_claude_code_and_gets_its_timers_back(
         for entry, (_kind, _when, shown) in zip(FIVE, items_of(BASE)):
             assert entry["id"] in prompt and entry["schedule"] in prompt and shown in prompt, (entry, prompt)
         assert sixth["id"] in prompt and sixth["schedule"] in prompt, prompt
+    with when("hub's check reads a chat on hub 1.4.0 with no start in its row or its record, whose last restart "
+              "is the one HUB's record has now"):
+        changed = os.stat(os.path.join(scene.home.root, "replay-bin", "claude")).st_ctime
+        restarted = scene.record_file("HUB")["restart"]
+        found = no_start_items(changed, restarted)
+    with then("hub restarted it after Claude Code changed, so it gets no restart item"):
+        assert restarted["outcome"] == "RESTARTED" and restarted["at"] >= changed, (restarted, changed)
+        assert f"restart {SESSIONS['GARDEN']}" not in found, found
+    with and_("held by its last run, or restarted before Claude Code changed, it still gets one"):
+        assert f"restart {SESSIONS['GARDEN']}" in no_start_items(changed, {**restarted, "outcome": "HELD"})
+        assert f"restart {SESSIONS['GARDEN']}" in no_start_items(changed, {**restarted, "at": changed - 1})
+
+
+def no_start_items(changed, last_restart):
+    """The keys of the restart check's items for a GARDEN row with no startedAt, whose record has no start, runs
+    hub 1.4.0 as installed, and holds this last restart."""
+    claude = {"tasks": [], "now": changed + 60, "startable": frozenset(), "changed": changed}
+    row = {"sessionId": SESSIONS["GARDEN"], "name": "GARDEN", "pid": 4242, "kind": "interactive", "status": "idle"}
+    record = {"hub_version": "1.4.0", "restart": last_restart}
+    found = due_restart().cases([row], {SESSIONS["GARDEN"]: record}, "1.4.0", "HUB", frozenset({SESSIONS["HUB"]}),
+                                changed, claude, claude)
+    return [item["key"] for item in found.values()]
 
 
 def test_an_exit_dialog_with_an_unknown_reminder_presses_esc_holds_hub_and_says_why(scene):
@@ -434,7 +468,7 @@ def test_an_exit_dialog_with_an_unknown_reminder_presses_esc_holds_hub_and_says_
 def test_hub_asked_while_the_user_types_waits_for_its_hold_and_its_empty_box(scene):
     with given("Claude Code 2.1.1 lands after HUB's last prompt"):
         scene.prompt("HUB")
-        land_claude(scene, "2.1.1")
+        claude_lands(scene)
     with when("HUB's check runs while the user types in HUB's box"):
         clock_at(scene.home, 545)
         scene.home.step_from_mod("check", "--session", SESSIONS["HUB"], "--json", "--busy", "--typed")
@@ -489,7 +523,7 @@ def test_a_refusal_still_stands_for_hub_and_only_a_prompt_the_user_typed_frees_i
     with given("auto mode refused HUB's ready"):
         refuse(scene.home, "HUB", ready_command(scene.home))
     with when("Claude Code 2.1.1 lands, and HUB's check runs"):
-        land_claude(scene, "2.1.1")
+        claude_lands(scene)
         scene.check(545)
     with then("HUB gets the by-hand line for a refusal once, as a topic chat does, and is not touched"):
         lines = scene.by_hand("HUB")
@@ -497,7 +531,8 @@ def test_a_refusal_still_stands_for_hub_and_only_a_prompt_the_user_typed_frees_i
         assert touched(scene, "HUB") == []
     with when("the user types in HUB, HUB answers ready, auto mode refuses HUB's restart run, and the check runs"):
         scene.prompt("HUB")
-        write_answer(scene.home, SESSIONS["HUB"], "ready")
+        # restart.py ready itself, since it also takes back the refusal of the ready before it
+        scene.answer("HUB", "ready")
         refuse(scene.home, "HUB", f"python3 -I {script} run --due --only=HUB --caller {SESSIONS['HUB']}")
         scene.check(550)
     with then("HUB's record keeps the refusal, and restart <HUB> waits for the user's next prompt"):
@@ -511,7 +546,7 @@ def test_a_refusal_still_stands_for_hub_and_only_a_prompt_the_user_typed_frees_i
         assert touched(scene, "HUB") == []
     with when("the user types in HUB, and the check runs"):
         scene.prompt("HUB")
-        write_answer(scene.home, SESSIONS["HUB"], "ready")
+        scene.answer("HUB", "ready")
         scene.check(560)
     with then("HUB restarts"):
         assert touched(scene, "HUB") == ["stop", "resume"]

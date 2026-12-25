@@ -974,8 +974,9 @@ def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a
     past = time.localtime(PAST_START)
     garden_jobs = (f"a monitor \"garden sensor job\" at {past.tm_mday} {time.strftime('%b %H:%M', past)} and "
                    f"a shell \"water the beds\" at {time.strftime('%H:%M', time.localtime(today))}")
-    garden_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs=garden_jobs, script=script)
-    shed_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+    garden_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs=garden_jobs, script=script)
+    shed_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs="no shell, agent or monitor",
+                    script=script)
     o_neil_line = fill(RESTART, "restart_by_hand.md", new="a newer Claude Code", old="an older Claude Code",
                        why=CASE.SHARED_NAME[0], fix=CASE.SHARED_NAME[1])
     with given("the task list is on, GARDEN is idle with a monitor and a shell it started, SHED is in a long turn and "
@@ -1101,7 +1102,8 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
                                         old="an older Claude Code", why=not_shell, fix=CASE.RESTART_BY_HAND) in lines[0]
         assert touched(scene, "LOBBY") == []
     with and_("DOCS, whose refused call came after its prompt, is asked in its next turn and not restarted"):
-        docs_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+        docs_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs="no shell, agent or monitor",
+                        script=script)
         assert restart_asks(scene, "DOCS") == [docs_ask]
         assert touched(scene, "DOCS") == []
     with and_("GARDEN was restarted by one run of the check, and that run kept its folder"):
@@ -1118,7 +1120,7 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
         held = f"the last try at {CASE.moment_words(porch['at'], time.time())} held it, because {porch['why']}"
         assert porch_record["result"] == due_result("PORCH", held)
     with and_("SHED and O'NEIL, in their turns, are asked once, and SHED's record says it has had no answer"):
-        assert restart_asks(scene, "SHED") == [fill(RESTART, "restart_due.md", why=NEWER_CLAUDE,
+        assert restart_asks(scene, "SHED") == [fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="",
                                                     jobs="no shell, agent or monitor", script=script)]
         assert len(restart_asks(scene, "O'NEIL")) == 1
         silent = f"it has had no answer since {CASE.moment_words(changed, time.time())}"
