@@ -27,6 +27,9 @@ from hub import files, newest  # noqa: E402
 STATE = os.path.join("restart", "release.json")
 LOCK = os.path.join("restart", "release.lock")
 SENDER = "release watch"
+# While both run, the coordinator's check moves the topic chats by itself after an update.
+AFTER_UPDATE = "restart.after_update"
+UPKEEP = "coordinator.upkeep"
 SHAPES = (("cask", re.compile(r"/Caskroom/([^/]+)/([^/]+)/[^/]+$")),
           ("formula", re.compile(r"/Cellar/([^/]+)/([^/]+)/")),
           ("native", re.compile(r"/\.local/share/(claude)/versions/([^/]+)$")))
@@ -50,13 +53,23 @@ def newer(version, *others):
                                    for other in others)
 
 
+def is_older(start, installed_at):
+    """True when a chat started before the install, or when its start is unknown."""
+    return start is None or start < installed_at
+
+
 def notice_due(version, seen, announced, starts, installed_at):
     """The number of chats that run an older version when this version is due a notice, else 0.
 
     A chat with no known start counts as older."""
     if not newer(version, seen, announced):
         return 0
-    return sum(1 for start in starts if start is None or start < installed_at)
+    return sum(1 for start in starts if is_older(start, installed_at))
+
+
+def older_sessions(chats, installed_at):
+    """The sessions of the live chats that still run an older version, by the same rule as notice_due."""
+    return {chat["session"] for chat, _row, start in chats if is_older(start, installed_at)}
 
 
 # the edge
@@ -123,14 +136,37 @@ def live_chats():
     return found if found or listed else None
 
 
-def announce(flags, version, count, chats, at):
+def installed_copy_found():
+    """True when an installed hub copy is beside this one, the check due_restart.now_cases makes before it moves a
+    chat. A --plugin-dir checkout has none, so there the due check moves no chat."""
+    copy = newest.installed_copy()
+    return bool(copy) and newest.manifest_version(copy) is not None
+
+
+def notices(moving, coordinators, everyone, older, version, count):
+    """(body, line, receivers) for a release.
+
+    While the check moves the topic chats (moving, which needs both switches and an installed hub copy) and a
+    coordinator runs, the body says hub restarts them. A coordinator then gets the self line only when it is older
+    itself. Otherwise nothing moves the chats after an update, so the coordinator, or every live chat when none
+    runs, gets the line that tells the user to say "restart all chats"."""
+    if moving and coordinators:
+        return (counted("release_note_body_coordinator", count, version=version),
+                text("release_notice_coordinator_self.md", version=version), coordinators & older)
+    return (counted("release_note_body", count, version=version), counted("release_notice", count, version=version),
+            coordinators or everyone)
+
+
+def announce(flags, version, count, chats, at, older):
     """A note for the user while mail runs, kept as read by the watch, and the notices for the chats.
 
-    While a coordinator runs, only the coordinator gets a notice, release_notice_coordinator, which has it
-    restart the older chats itself, and the note and notification carry release_note_body_coordinator. With
-    no coordinator, every live chat gets release_notice, which asks the user to say "restart all chats".
-    The desktop notification goes out even when the note or a notice fails. One chat whose notice cannot be
-    written does not keep the others from theirs. The first failure is raised at the end."""
+    While restart.after_update and coordinator.upkeep run, an installed hub copy is found and a coordinator runs, the
+    check moves the topic chats. So only the coordinator can get a line, release_notice_coordinator_self, and only
+    when it is among the older chats. The note and the notification carry release_note_body_coordinator. Otherwise
+    the line is release_notice, which asks the user to say "restart all chats". It goes to the coordinator alone
+    while one runs, else to every live chat. A coordinator's line carries the at_stop mark while mail's at_stop
+    runs. The desktop notification goes out even when the note or a notice fails. A chat whose notice cannot be
+    written does not keep the others from theirs, and the first failure is raised at the end."""
     from hub import chat_notices, mail
     from hub.adapters import terminal
     title = text("release_note_title.md", version=version)
@@ -138,17 +174,12 @@ def announce(flags, version, count, chats, at):
     try:
         rows = [row for _chat, row, _start in chats]
         coordinators = mail.coordinator_sessions(flags, rows)
-        if coordinators:
-            body = counted("release_note_body_coordinator", count, version=version)
+        everyone = {chat["session"] for chat, _row, _start in chats}
+        moving = flags.runs(AFTER_UPDATE) and flags.runs(UPKEEP) and installed_copy_found()
+        body, line, receivers = notices(moving, coordinators, everyone, older, version, count)
         if flags.runs("mail"):
             mail.create(dict(mail.new_note(SENDER, True, mail.USER, title, body, at), read_at=at, read_by=SENDER))
-        if coordinators:
-            line = counted("release_notice_coordinator", count, version=version)
-            mark = chat_notices.AT_STOP if flags.runs("mail.at_stop") else None
-        else:
-            line = counted("release_notice", count, version=version)
-            mark = None
-        receivers = coordinators or {chat["session"] for chat, _row, _start in chats}
+        mark = chat_notices.AT_STOP if coordinators and flags.runs("mail.at_stop") else None
         failures = [failure for failure in (left_or_failure(session, line, mark) for session in sorted(receivers))
                     if failure]
         if failures:
@@ -194,7 +225,7 @@ def check(flags, hook_input):
             # Saved before the note goes out, so a step that fails after the note is made cannot make a second note.
             files.write_json(files.state_path(STATE), dict(state, seen=version))
             if count:
-                announce(flags, version, count, chats, mail.now())
+                announce(flags, version, count, chats, mail.now(), older_sessions(chats, installed_at))
     except TimeoutError:
         return []
     if not count:

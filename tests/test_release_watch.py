@@ -159,20 +159,42 @@ def watched_home(home):
     install_cask(home, "2.1.345")
 
 
+def name_as_installed(home):
+    """installed_plugins.json names the test's own hub copy, as Claude Code does for a copy it installed."""
+    with open(os.path.join(home.plugin, ".claude-plugin", "plugin.json"), encoding="utf-8") as handle:
+        version = json.load(handle)["version"]
+    folder = os.path.join(home.root, ".claude", "plugins")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "installed_plugins.json"), "w", encoding="utf-8") as handle:
+        json.dump({"version": 2, "plugins": {"hub@hub": [{"scope": "user", "installPath": home.plugin,
+                                                          "version": version}]}}, handle)
+
+
+def coordinator_scene(home, chats, mail_on=True, installed=True):
+    """restart and the coordinator on, LOBBY its name, 2.1.345 from the cask, and LOBBY, GARDEN and SHED running.
+
+    With installed, Claude Code names this hub copy as installed, so the due check can move chats. Without it, the
+    copy is like a --plugin-dir checkout, and the due check moves none."""
+    watched_home(home)
+    if installed:
+        name_as_installed(home)
+    home.step("on", "coordinator")
+    home.step("set", "coordinator.name", "LOBBY")
+    if not mail_on:
+        home.step("off", "mail")
+    running = {name: chats.start(name, title=name, live=True) for name in ("LOBBY", "GARDEN", "SHED")}
+    chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+    return running
+
+
 @pytest.mark.parametrize("mail_on", [True, False], ids=["mail on", "mail off"])
-def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_the_chats_and_tell_the_user_in_one_line(
+def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_only_itself_while_the_others_move_by_themselves(
         home, garden_and_shed, mail_on):
     chats = Chats(home)
     try:
         with given("restart is on, LOBBY is the coordinator, Claude Code 2.1.345 comes from the cask, and LOBBY, "
                    "GARDEN and SHED run"):
-            watched_home(home)
-            home.step("on", "coordinator")
-            home.step("set", "coordinator.name", "LOBBY")
-            if not mail_on:
-                home.step("off", "mail")
-            running = {name: chats.start(name, title=name, live=True) for name in ("LOBBY", "GARDEN", "SHED")}
-            chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in running.items()])
+            coordinator_scene(home, chats, mail_on)
         with when("GARDEN takes a prompt"):
             first = prompt(chats, "GARDEN")
         with then("the first sight only records the version, with no note and no notification"):
@@ -198,11 +220,12 @@ def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_the_chats
         else:
             with and_("with mail off there is no note"):
                 assert notes(home) == []
-        with and_("LOBBY alone holds one notice, which hands it the restart, and GARDEN and SHED hold none"):
-            line = restart_text(home, "release_notice_coordinator_many.md", version="2.1.346", count=3)
+        with and_("LOBBY alone holds one notice, which has it restart only itself, and GARDEN and SHED hold none"):
+            line = restart_text(home, "release_notice_coordinator_self.md", version="2.1.346")
             [notice] = kept_notices(home, SESSIONS["LOBBY"])
             assert notice["text"] == line
-            assert "restart skill" in line and "`--not-ordered`" in line and REFUSED in line
+            assert "restart this chat alone with the restart skill" in line and "`--not-ordered`" in line
+            assert REFUSED in line
             assert kept_notices(home, SESSIONS["GARDEN"]) == kept_notices(home, SESSIONS["SHED"]) == []
         with and_("the notice also goes out when LOBBY's reply ends while mail's at_stop runs, and not otherwise"):
             assert notice.get("mark") == ("at_stop" if mail_on else None), notice
@@ -223,6 +246,100 @@ def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_the_chats
             assert turn.context.count(line) == 1, turn.context
             assert line not in again.context
             assert len(notes(home)) == (1 if mail_on else 0)
+    finally:
+        chats.close()
+
+
+def test_while_the_check_moves_the_chats_a_coordinator_already_on_the_new_version_gets_no_line(home, garden_and_shed):
+    chats = Chats(home)
+    try:
+        with given("restart is on, LOBBY is the coordinator, 2.1.345 comes from the cask, LOBBY, GARDEN and SHED run, "
+                   "and the version is seen"):
+            running = coordinator_scene(home, chats)
+            prompt(chats, "GARDEN")
+            assert release_state(home)["seen"] == "2.1.345"
+        with when("2.1.346 lands, LOBBY started after it and GARDEN and SHED before it, and GARDEN takes a prompt"):
+            install_cask(home, "2.1.346")
+            lobby, garden, shed = rows_started(chats, running, 60)
+            garden["startedAt"] = shed["startedAt"] = int((time.time() - 600) * 1000)
+            chats.set_listing([lobby, garden, shed])
+            turn = prompt(chats, "GARDEN")
+        body = restart_text(home, "release_note_body_coordinator_many.md", version="2.1.346", count=2)
+        with then("one note says hub restarts the two older chats, already read by the watch"):
+            [note] = notes(home)
+            assert note["body"] == body
+            assert note["read_at"] is not None and note["read_by"] == "release watch", note
+            assert release_state(home)["announced"] == "2.1.346"
+        with and_("no chat holds a notice, and GARDEN's reply carries no release line"):
+            assert [kept_notices(home, SESSIONS[name]) for name in ("LOBBY", "GARDEN", "SHED")] == [[], [], []]
+            assert "Claude Code 2.1.346" not in turn.context
+        with when("LOBBY takes a prompt"):
+            lobby_turn = prompt(chats, "LOBBY")
+        with then("its reply carries no release line either"):
+            assert "Claude Code 2.1.346" not in lobby_turn.context
+        with and_("one desktop notification with the coordinator body went out"):
+            if platform.system() == "Darwin":
+                [shown] = notifications(home)
+                assert body in " ".join(shown["args"]), shown
+    finally:
+        chats.close()
+
+
+def test_with_no_installed_hub_copy_the_coordinator_on_the_new_version_still_tells_the_user_to_say_restart_all_chats(
+        home, garden_and_shed):
+    chats = Chats(home)
+    try:
+        with given("restart.after_update and coordinator.upkeep are on, LOBBY is the coordinator, no installed hub "
+                   "copy is named, as for a --plugin-dir checkout, LOBBY, GARDEN and SHED run, and 2.1.345 is seen"):
+            running = coordinator_scene(home, chats, installed=False)
+            prompt(chats, "GARDEN")
+            assert release_state(home)["seen"] == "2.1.345"
+        with when("2.1.346 lands, LOBBY started after it and GARDEN and SHED before it, and GARDEN takes a prompt"):
+            install_cask(home, "2.1.346")
+            lobby, garden, shed = rows_started(chats, running, 60)
+            garden["startedAt"] = shed["startedAt"] = int((time.time() - 600) * 1000)
+            chats.set_listing([lobby, garden, shed])
+            prompt(chats, "GARDEN")
+        with then("one note asks the user to say restart all chats to move the two older chats"):
+            [note] = notes(home)
+            assert note["body"] == restart_text(home, "release_note_body_many.md", version="2.1.346", count=2)
+        with and_("LOBBY holds the plain line, though it already runs the new version, and GARDEN and SHED hold none"):
+            line = restart_text(home, "release_notice_many.md", version="2.1.346", count=2)
+            assert [notice["text"] for notice in kept_notices(home, SESSIONS["LOBBY"])] == [line]
+            assert kept_notices(home, SESSIONS["GARDEN"]) == kept_notices(home, SESSIONS["SHED"]) == []
+    finally:
+        chats.close()
+
+
+@pytest.mark.parametrize("switch", ["restart.after_update", "coordinator.upkeep"],
+                         ids=["after_update off", "upkeep off"])
+def test_while_nothing_moves_the_chats_by_itself_the_coordinator_alone_tells_the_user_to_say_restart_all_chats(
+        home, garden_and_shed, switch):
+    chats = Chats(home)
+    try:
+        with given(f"LOBBY is the coordinator, LOBBY, GARDEN and SHED run, {switch} is off, and 2.1.345 is seen"):
+            coordinator_scene(home, chats)
+            home.step("off", switch)
+            prompt(chats, "GARDEN")
+            assert release_state(home)["seen"] == "2.1.345"
+        with when("2.1.346 lands while all three run, and GARDEN takes a prompt"):
+            install_cask(home, "2.1.346")
+            prompt(chats, "GARDEN")
+        with then("one note asks the user to say restart all chats to move the three older chats"):
+            [note] = notes(home)
+            assert note["body"] == restart_text(home, "release_note_body_many.md", version="2.1.346", count=3)
+            assert 'Say "restart all chats"' in note["body"]
+        with and_("LOBBY alone holds the plain line, marked for the end of its reply, and GARDEN and SHED hold none"):
+            line = restart_text(home, "release_notice_many.md", version="2.1.346", count=3)
+            [notice] = kept_notices(home, SESSIONS["LOBBY"])
+            assert (notice["text"], notice.get("mark")) == (line, "at_stop"), notice
+            assert kept_notices(home, SESSIONS["GARDEN"]) == kept_notices(home, SESSIONS["SHED"]) == []
+        with when("LOBBY takes its next prompt, and then another"):
+            turn = prompt(chats, "LOBBY")
+            again = prompt(chats, "LOBBY")
+        with then("the first carries the line once, and the second carries nothing new"):
+            assert turn.context.count(line) == 1, turn.context
+            assert line not in again.context
     finally:
         chats.close()
 

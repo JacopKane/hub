@@ -40,6 +40,6 @@
     {"id": "after_update", "kind": "behavior", "default": "on", "cost": "per use",
      "does": "After a hub update, each topic chat loads the new version with /reload-plugins once it is idle with an empty input box, and its shells and agents keep running. A chat that can not reload, or that runs an older Claude Code, restarts when it is safe. A chat that hub can not restart gets one line that asks the user to do it by hand."},
     {"id": "release_watch", "kind": "behavior", "default": "on", "cost": "per use",
-     "does": "When a newer Claude Code is on disk and older chats still run, the user gets one note and one notification per version. While after_update and the coordinator's upkeep are on, the coordinator's check restarts the topic chats, and the coordinator restarts itself when it runs the older version. Otherwise the coordinator, or every running chat when none runs, tells the user to say \"restart all chats\"."}
+     "does": "When a newer Claude Code is on disk and older chats still run, the user gets one note and one notification per version. While after_update and the coordinator's upkeep are on and hub runs from an installed copy, the coordinator's check restarts the topic chats, and the coordinator restarts itself when it runs the older version. Otherwise the coordinator, or every running chat when none runs, tells the user to say \"restart all chats\"."}
   ]
 }
