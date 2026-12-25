@@ -27,7 +27,6 @@ made it (by model in a tool call, else by user) and the calling chat's id, so
 hub's undo takes it back through undo_change.
 """
 import os
-import plistlib
 import re
 import sys
 import time
@@ -38,7 +37,6 @@ import launch  # noqa: E402  it puts hub's lib on the path too
 from handler import APP_WORDS, WORDS_PASS  # noqa: E402
 from hub import board, files, history, private_chats  # noqa: E402
 
-FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 LOG_LENGTH = 200  # the newest changes the list keeps
 USAGE = ('use computer list, computer add "<App name>" --words "<the user\'s words>", computer remove "<App name>" '
          'or computer reset --words "<the user\'s words>"')
@@ -55,19 +53,7 @@ class Refused(Exception):
     pass
 
 
-def app_folders():
-    test_folders = os.environ.get("HUB_TEST_APP_FOLDERS")
-    return test_folders.split(os.pathsep) if test_folders else [os.path.expanduser(folder) for folder in FOLDERS]
-
-
-def bundle_id(app_path):
-    """The bundle id in the app's Info.plist, or None when it has no usable one."""
-    try:
-        with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as handle:
-            found = plistlib.load(handle).get("CFBundleIdentifier")
-    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
-        return None
-    return found if isinstance(found, str) and re.fullmatch(r"[A-Za-z0-9.-]+", found) else None
+app_folders, bundle_id = launch.app_folders, launch.bundle_id  # the launcher's scan finds apps the same way
 
 
 def found_app(name):

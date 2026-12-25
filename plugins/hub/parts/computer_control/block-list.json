@@ -1,0 +1,44 @@
+{
+ "apps": [
+  {
+   "name": "Terminal",
+   "bundle_id": "com.apple.Terminal",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "iTerm2",
+   "bundle_id": "com.googlecode.iterm2",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "Ghostty",
+   "bundle_id": "com.mitchellh.ghostty",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "Warp",
+   "bundle_id": "dev.warp.Warp-Stable",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "WezTerm",
+   "bundle_id": "com.github.wez.wezterm",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "kitty",
+   "bundle_id": "net.kovidgoyal.kitty",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "Alacritty",
+   "bundle_id": "org.alacritty",
+   "reason": "Claude Code runs in this terminal, so typing here could answer Claude Code's own permission and trust windows."
+  },
+  {
+   "name": "VS Code",
+   "bundle_id": "com.microsoft.VSCode",
+   "reason": "Claude Code runs in its terminal and extension, so typing here could answer Claude Code's own permission and trust windows."
+  }
+ ]
+}

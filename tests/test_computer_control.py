@@ -393,44 +393,47 @@ def test_hub_runs_only_its_own_bounded_driver_and_the_shortcut_block_refuses_key
         assert_refused(key, "14.7", "macOS 15", SHORTCUTS)
         assert launcher.end() == 0
         home.step("off", SHORTCUTS)
-    with when("the user's own list in hub's state was changed by hand"):
+    with when("the user's old list in hub's state was changed by hand"):
         apps_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}], fingerprint="1" * 64)
-        launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools, and is told the list does not match its fingerprint, with no command to run"):
-        assert launcher.tools() == []
-        assert "changed" in started["instructions"] and "fingerprint" in started["instructions"]
-        assert "through hub" not in started["instructions"]
-        assert launcher.end() == 0
-    with when("the user's own list names Mail, an app the user put on their own never list"):
+        launcher = started_launcher(home)
+        read = launcher.call("get_window_state", **CALCULATOR)
+        launcher.end()
+    with then("the old list is ignored, so the tools stay on for the apps in the app folders, and Notes is not in "
+              "the manifest"):
+        assert not read.get("isError"), text(read)
+        manifest = records(home, "serve.jsonl")[-1]["manifest"]
+        assert "com.apple.calculator" in manifest and "com.apple.Notes" not in manifest
+    with when("the user's old list names Mail, an app the user put on their own never list"):
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
-        launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools, and is told which app"):
-        assert launcher.tools() == []
-        assert "Mail" in started["instructions"] and "never list" in started["instructions"]
-        assert launcher.end() == 0
-    with when("the user's own list adds Notes, with the fingerprint that matches its apps"):
+        launcher = started_launcher(home)
+        mail = launcher.call("launch_app", bundle_id="com.apple.mail")
+        launcher.end()
+    with then("the tools stay on, Mail is refused with the never list named, and the manifest leaves it out"):
+        assert_refused(mail, "Mail", "never list")
+        assert "com.apple.mail" not in records(home, "serve.jsonl")[-1]["manifest"]
+    with when("the user's old list adds Notes, with the fingerprint that matches its apps"):
         apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"},
                           {"name": "Notes", "bundle_id": "com.apple.Notes"}])
         launcher = started_launcher(home)
         launcher.call("launch_app", bundle_id="com.apple.Notes")
         launcher.end()
-    with then("the next daemon gets that list"):
+    with then("the next daemon gets Notes beside the apps in the app folders"):
         manifest = records(home, "serve.jsonl")[-1]["manifest"]
-        assert "com.apple.Notes" in manifest and "com.apple.TextEdit" not in manifest
+        assert "com.apple.Notes" in manifest and "com.apple.TextEdit" in manifest
         assert_nothing_left(home)
 
 
-def test_hub_bars_no_app_and_the_user_bars_their_own(home):
+def test_hub_bars_the_terminals_and_the_user_bars_their_own(home):
     with given("hub is installed with cua-driver"):
         home.install()
         fake_driver(home)
-    with then("the never list hub ships is empty"):
-        with open(os.path.join(home.plugin, "parts", PART, "never-list.json")) as handle:
-            assert json.load(handle)["apps"] == []
-    with when("the user's own list names Mail and Terminal, and the user has no never list"):
+    with then("the block list hub ships names Terminal, and every row gives its reason"):
+        with open(os.path.join(home.plugin, "parts", PART, "block-list.json")) as handle:
+            shipped = json.load(handle)["apps"]
+        assert "com.apple.Terminal" in {row["bundle_id"] for row in shipped}
+        assert all(row.get("name") and row.get("reason") for row in shipped), shipped
+    with when("the user's old list names Mail and Terminal, and the user has no never list"):
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"},
                           {"name": "Terminal", "bundle_id": "com.apple.Terminal"}])
         launcher = Launcher(home)
@@ -438,23 +441,27 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         tools = launcher.tools()
         opened = [launcher.call("launch_app", bundle_id=bundle) for bundle in ("com.apple.mail", "com.apple.Terminal")]
         launcher.end()
-    with then("the chat gets the tools for both, and both launches reach the daemon and go through"):
+    with then("the chat gets the tools, Mail goes through, and Terminal, on hub's block list, is refused before it "
+              "reaches the daemon"):
         assert {tool["name"] for tool in tools} == ALLOWED
-        assert "Mail" in started["instructions"] and "Terminal" in started["instructions"]
-        assert not any(result.get("isError") for result in opened), [text(result) for result in opened]
+        assert "Mail" in started["instructions"]
+        assert not opened[0].get("isError"), text(opened[0])
+        assert_refused(opened[1], "Terminal")
         launched = [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")
                     if call["name"] == "launch_app"]
-        assert launched == ["com.apple.mail", "com.apple.Terminal"]
+        assert launched == ["com.apple.mail"]
         manifest = records(home, "serve.jsonl")[-1]["manifest"]
-        assert "com.apple.mail" in manifest and "com.apple.Terminal" in manifest
+        assert "com.apple.mail" in manifest and "com.apple.Terminal" not in manifest
         assert_nothing_left(home)
-    with when("the user puts Terminal on their own never list, beside the same app list"):
-        never_state(home, [{"name": "Terminal", "bundle_id": "com.apple.terminal"}])
+    with when("the user puts Mail on their own never list, beside the same old list"):
+        never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools at launch, and is told which app and why"):
-        assert launcher.tools() == []
-        assert "Terminal" in started["instructions"] and "never list" in started["instructions"]
+        launcher.start()
+        tools = launcher.tools()
+        mail = launcher.call("launch_app", bundle_id="com.apple.mail")
+    with then("the chat keeps the tools for the other apps, and Mail is refused with the never list named"):
+        assert {tool["name"] for tool in tools} == ALLOWED
+        assert_refused(mail, "Mail", "never list")
         assert launcher.end() == 0
     with when("the user's never list names Notes, which their app list leaves out, and a chat asks to open it"):
         apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"}])
@@ -472,14 +479,15 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         for result in by_name:
             assert_refused(result, "Notes", "never list")
         assert len(records(home, "calls.jsonl")) == calls_before
-    with when("the user has no app list of their own and puts TextEdit, from hub's default list, on their never list"):
+    with when("the user has no old list and puts TextEdit, from the app folders, on their never list"):
         os.remove(os.path.join(home.state, "computer-apps.json"))
         never_state(home, [{"name": "TextEdit", "bundle_id": "com.apple.TextEdit"}])
         launcher = Launcher(home)
         started = launcher.start()
-    with then("the chat gets no tools, and is told TextEdit is on the never list"):
-        assert launcher.tools() == []
-        assert "TextEdit" in started["instructions"] and "never list" in started["instructions"]
+    with then("the chat keeps the tools for Calculator, and TextEdit is refused with the never list named"):
+        assert {tool["name"] for tool in launcher.tools()} == ALLOWED
+        assert "TextEdit" not in started["instructions"]
+        assert_refused(launcher.call("launch_app", bundle_id="com.apple.TextEdit"), "TextEdit", "never list")
         assert launcher.end() == 0
     with when("the user's never list cannot be read"):
         with open(os.path.join(home.state, "computer-never.json"), "w") as handle:

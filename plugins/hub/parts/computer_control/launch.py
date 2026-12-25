@@ -14,10 +14,10 @@ call passes step_check first. When the chat ends, it stops the daemon and its
 whole process group and removes the folder, even when the driver hangs.
 
 The chat gets no tools when the part is off, on a machine that is not a Mac,
-without cua-driver, with a version hub has not tested, or with an app list
-that is broken, does not match its fingerprint or names an app on the never list. The
-server still answers, so Claude Code reports no failed server. The last two
-cases tell the chat why in the server's instructions.
+without cua-driver, with a version hub has not tested, with a never list it
+cannot read, or when no app is reachable. The server still answers, so Claude
+Code reports no failed server. The last two cases tell the chat why in the
+server's instructions.
 
 Every step check is a block the user turns on, and all start off. The server
 reads the blocks at each call, so a block turned on or off reaches a running
@@ -25,14 +25,18 @@ chat at its next call. When that read fails, it keeps the last good one. The
 force-quit block sets the manifest's terminate rule, so a change to it starts
 the daemon again. On macOS older than 15 the shortcut block refuses key steps.
 
-The user's own list is computer-apps.json in hub's state folder, with the
-sha256 fingerprint of its apps, which the launcher checks. Without that file
-the list is default-list.yaml.
+The daemon reaches every app with a bundle id at the top of the app folders,
+plus the apps on the user's old computer-apps.json while its sha256
+fingerprint holds, but no blocked app. Each app gets an entry by bundle id.
+Each copy whose executable lies inside its own .app, and is not a blocked
+app's executable, also gets an entry by executable, so a wrapper that links
+into a terminal gets none. The scan runs at every call, so an app copied in or
+deleted counts from the next call.
 
-The never list is never-list.json here, which ships empty, plus the user's own
-computer-never.json beside their app list. It has the app list's shape but
-no fingerprint, since it only takes apps away. A launch_app of an app on it, by
-bundle id or by name, is refused too.
+The blocked apps come from block-list.json here, which names the terminals
+where Claude Code runs, and from the user's own computer-never.json in hub's
+state folder. A launch_app of a blocked app is refused too, by bundle id or by
+name.
 """
 import atexit
 import contextlib
@@ -40,6 +44,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import queue
 import re
 import shutil
@@ -63,6 +68,7 @@ DRIVER_PATHS = ("/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
                 "~/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
 STATE_LIST = "computer-apps.json"
 STATE_NEVER = "computer-never.json"
+APP_FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
 QUIET_ENV = {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false", "DO_NOT_TRACK": "1",
              "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
 START_WAIT = 15  # seconds for a new daemon to answer its status
@@ -82,6 +88,7 @@ def read_text(name):
 
 
 NOT_AROUND = read_text("not_around.md")
+NO_APP = "No app is reachable."
 
 
 def read_json(name):
@@ -116,7 +123,7 @@ def listed_apps(path):
 
 def never_list(state_folder):
     """({bundle id in lower case: name}, why not) from the shipped never list and the user's own."""
-    never = {app["bundle_id"].lower(): app["name"] for app in read_json("never-list.json")["apps"]}
+    never = {app["bundle_id"].lower(): app["name"] for app in read_json("block-list.json")["apps"]}
     path = os.path.join(state_folder, STATE_NEVER)
     if not os.path.lexists(path):
         return never, None
@@ -156,6 +163,108 @@ def never_named(never, arguments):
     shown = shown[:-len(".app")] if shown.lower().endswith(".app") else shown
     by_name = {str(app_name).lower(): app_name for app_name in never.values()}
     return never.get(bundle) or by_name.get(shown.lower())
+
+
+def app_folders():
+    test_folders = os.environ.get("HUB_TEST_APP_FOLDERS")
+    return test_folders.split(os.pathsep) if test_folders else [os.path.expanduser(folder) for folder in APP_FOLDERS]
+
+
+def app_info(app_path):
+    """The app's Info.plist as a dict, or an empty dict when it cannot be read."""
+    try:
+        with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as handle:
+            info = plistlib.load(handle)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def bundle_id(app_path, info=None):
+    """The bundle id in the app's Info.plist, or None when it has no usable one."""
+    found = (app_info(app_path) if info is None else info).get("CFBundleIdentifier")
+    return found if isinstance(found, str) and re.fullmatch(r"[A-Za-z0-9.-]+", found) else None
+
+
+def named_binary(app_path, info):
+    """The real path of the executable the Info.plist names, or None when it names none."""
+    name = info.get("CFBundleExecutable")
+    if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
+        return None
+    return os.path.realpath(os.path.join(app_path, "Contents", "MacOS", name))
+
+
+def installed_app(app_path):
+    """{name, bundle_id, binary, inside} of one .app, or None when it has no usable bundle id. inside says whether
+    the real path of its executable lies inside the app's own folder, as a wrapper's link to another app's does not."""
+    info = app_info(app_path)
+    bundle = bundle_id(app_path, info)
+    if bundle is None:
+        return None
+    binary = named_binary(app_path, info)
+    inside = bool(binary) and binary.startswith(os.path.realpath(app_path) + os.sep) and os.path.isfile(binary)
+    return {"name": os.path.basename(app_path)[:-len(".app")], "bundle_id": bundle, "binary": binary,
+            "inside": inside}
+
+
+def app_paths(folder):
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    return [os.path.join(folder, entry) for entry in entries if entry.lower().endswith(".app")]
+
+
+def installed_apps(folders):
+    """Every app at the top of the app folders that has a usable bundle id, in folder order."""
+    return [app for app in map(installed_app, (path for folder in folders for path in app_paths(folder))) if app]
+
+
+def old_list_apps(state_folder):
+    """The apps of the user's old computer-apps.json while its fingerprint holds, else none. Since every app in the
+    app folders is reachable, the old list only adds apps that are elsewhere."""
+    data, apps = listed_apps(os.path.join(state_folder, STATE_LIST))
+    held = apps is not None and data.get("fingerprint") == fingerprint(apps)
+    return [{"name": app.get("name") or app["bundle_id"], "bundle_id": app["bundle_id"], "binary": None,
+             "inside": False} for app in apps] if held else []
+
+
+def reachable(installed, never):
+    """The apps the daemon may reach, each {name, bundle_id, executables}, sorted by bundle id: every installed app
+    and old-list app but the blocked ones, once per bundle id. An app's executables are the real paths of its copies'
+    executables that lie inside their own .app and are no blocked app's executable, each path given once."""
+    blocked_binaries = {app["binary"] for app in installed if app["bundle_id"].lower() in never and app["binary"]}
+    allowed = [app for app in installed if app["bundle_id"].lower() not in never]
+    bundles = sorted({app["bundle_id"].lower(): app for app in reversed(allowed)}.values(),
+                     key=lambda app: app["bundle_id"].lower())
+    paths = {app["binary"]: app["bundle_id"].lower() for app in reversed(allowed)
+             if app["inside"] and app["binary"] not in blocked_binaries}
+    return [{"name": app["name"], "bundle_id": app["bundle_id"],
+             "executables": sorted(path for path, owner in paths.items() if owner == app["bundle_id"].lower())}
+            for app in bundles]
+
+
+def reachable_apps(state_folder):
+    """(apps, never list, installed apps, why not) for the daemon, read again at each call."""
+    never, why = never_list(state_folder)
+    if never is None:
+        return None, None, None, why
+    installed = installed_apps(app_folders()) + old_list_apps(state_folder)
+    return reachable(installed, never), never, installed, None
+
+
+def resolved_launch(arguments, installed):
+    """A launch_app call by name, the app's display name in any case or the path of its .app, as the same call by
+    the app's bundle id, since the driver opens an app by name only through an entry by executable. A name that no
+    installed app has passes on unchanged, and the driver refuses it."""
+    if arguments.get("bundle_id") or not isinstance(arguments.get("name"), str):
+        return arguments
+    shown = os.path.basename(arguments["name"].rstrip("/"))
+    shown = shown[:-len(".app")] if shown.lower().endswith(".app") else shown
+    found = next((app for app in installed if app["name"].casefold() == shown.casefold()), None)
+    if found is None:
+        return arguments
+    return {**{key: value for key, value in arguments.items() if key != "name"}, "bundle_id": found["bundle_id"]}
 
 
 def part_flags():
@@ -222,8 +331,8 @@ def readiness(flags):
     if version != tested:
         return None, None, None, (f"The installed cua-driver is {version or 'unreadable'}, and hub has tested only "
                                   f"{tested}. The computer tools stay off until they match.")
-    apps, never, why = app_list(state_folder())
-    return (driver, apps, never, None) if apps else (None, None, None, why or "The app list is empty.")
+    apps, never, _, why = reachable_apps(state_folder())
+    return (driver, apps, never, None) if apps else (None, None, None, why or NO_APP)
 
 
 def state_folder():
@@ -242,9 +351,14 @@ def old_macos_refusal():
 
 
 def manifest_text(apps, terminate="any"):
-    """The manifest for the daemon. terminate is driver_launched while the force-quit block is on, else any."""
-    entries = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
-                      f"      terminate: {terminate}\n" for app in apps)
+    """The manifest for the daemon. terminate is driver_launched while the force-quit block is on, else any. Each app
+    has an entry by bundle id, which opens it and reaches its windows, and one entry by executable per path, which
+    kill_app needs. The two kinds never share a pair of bundle id and executable, which the driver refuses."""
+    by_bundle = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
+                        f"      terminate: {terminate}\n" for app in apps)
+    by_path = "".join(f"    - executable: {json.dumps(path)}\n      launch: false\n      windows: all\n"
+                      f"      terminate: {terminate}\n" for app in apps for path in app.get("executables", ()))
+    entries = by_bundle + by_path
     tools = "".join(f"    - {tool['name']}\n" for tool in read_json("tested-driver.json")["tools"])
     return (f"version: {MANIFEST_VERSION}\nexpires_after: 1h\nidle_timeout: 20m\n\nallow:\n  tools:\n{tools}\n"
             f"resources:\n  apps:\n{entries}\n  desktop:\n    display: false\n")
@@ -460,8 +574,8 @@ def force_quit_refused(result):
     Any other answer, such as a pid that has already ended, passes on as the driver's own."""
     if not (result.get("isError") and (result.get("structuredContent") or {}).get("status") == "refused"):
         return result
-    line = step_check.blocked("", "force_quit")
-    return dict(result, content=[*(result.get("content") or []), {"type": "text", "text": line}])
+    lines = [step_check.blocked("", "force_quit"), read_text("quit_by_menu.md")]
+    return dict(result, content=[*(result.get("content") or []), *({"type": "text", "text": line} for line in lines)])
 
 
 class Server:
@@ -473,6 +587,7 @@ class Server:
         self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
         self.daemon = None
         self.terminate = None
+        self.found = None  # the reachable apps read at the start of the current call
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
         self.last_expiry = None
@@ -508,7 +623,11 @@ class Server:
             reason = step_check.blocked(old_macos_refusal(), "shortcuts")
         if reason:
             return refused(reason)
-        barred = never_named(self.never, arguments) if name == "launch_app" else None
+        self.found = reachable_apps(state_folder())
+        _, never, installed, _ = self.found
+        if name == "launch_app" and installed is not None:
+            arguments = resolved_launch(arguments, installed)
+        barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(f"{barred} is on the never list.")
         result, why = self.relay(name, step_check.with_elements(name, arguments, self.windows))
@@ -540,11 +659,12 @@ class Server:
         return self.relay(name, arguments)
 
     def ensure_daemon(self):
-        """Why the call can not go through, or None. A list changed since the daemon started starts it again."""
-        apps, _, why = app_list(state_folder())
+        """Why the call can not go through, or None. A change to the reachable apps since the daemon started, such as
+        an app copied into an app folder or a block, starts it again."""
+        apps, _, _, why = self.found or reachable_apps(state_folder())
         if not apps:
             self.stop()
-            return why or "The app list is empty."
+            return why or NO_APP
         terminate = "driver_launched" if "force_quit" in self.blocks else "any"
         if self.daemon is not None and manifest_text(apps, terminate) == manifest_text(self.apps, self.terminate):
             return None
