@@ -1160,6 +1160,13 @@ def test_a_chat_asked_then_held_by_a_new_shell_raises_one_alarm_a_day_after_its_
         assert (record["state"], record["out_at"]) == ("late", START + 600 * 60), record
         assert len([row for row in block(scene.home)["rows"] if "GARDEN" in row["text"]]) == 1, \
             block(scene.home)["rows"]
+    with and_("the alarm starts to name what holds the restart, the last try that held GARDEN, inside its width"):
+        text = next(row["text"] for row in block(scene.home)["rows"] if "GARDEN" in row["text"])
+        shown = text[text.index("⚠ ") + 2:]
+        holds = f"the last try at {CASE.moment_words(held['at'], time.time())} held it, because {held['why']}"
+        tail = shown.split(", ", 1)[1]
+        assert len(shown) == 120 and f"{due_result('GARDEN', holds)}.".startswith(tail), shown
+        assert f"GARDEN needs a restart, and {holds[:30]}" in tail, shown
 
 
 def test_a_chat_restarted_by_hand_is_asked_again_at_once_when_a_newer_claude_code_lands(scene):

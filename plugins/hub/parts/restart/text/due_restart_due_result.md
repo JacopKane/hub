@@ -1,1 +1,1 @@
-{name} needs a restart, because {why}, and {holds}
+{name} needs a restart, and {holds}. It needs one because {why}
