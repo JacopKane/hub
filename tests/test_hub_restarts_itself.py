@@ -343,6 +343,15 @@ def asked_to_restart(scene, minute=545):
     return json.loads(scene.check(minute).stdout)
 
 
+def run_waits_on_busy(scene, name):
+    """Whether the check's run has made its plan and waits on the chat's turn, as its log says."""
+    def words(path):
+        with open(path) as handle:
+            return handle.read()
+    logs = [os.path.join(folder, "restart.log") for folder in scene.due_folders()]
+    return any(f"{name}: not now, busy" in words(path) for path in logs if os.path.exists(path))
+
+
 def run_words(scene, minute):
     """The check at this minute, and the words of the restart run it starts, read while the run goes."""
     scene.check(minute, wait=False)
@@ -510,18 +519,25 @@ def test_a_hold_or_a_user_prompt_during_hubs_run_ends_the_run_with_hub_held_and_
         scene.set("HUB", "busy")
         wait_for(lambda: scene.row("HUB")["status"] == "busy", "HUB to be busy")
         asked_to_restart(scene)
-    with when(f"HUB answers ready, the check starts HUB's run, and a {comes} comes while the run waits"):
+    with when(f"HUB answers ready, the check starts HUB's run, HUB's turn ends while the run waits on it, and a "
+              f"{comes} comes in the 10 s HUB must stay safe after that turn end"):
+        scene.home.env["HUB_RESTART_SETTLE"] = "10"
         write_answer(scene.home, SESSIONS["HUB"], "ready")
         scene.check(550, wait=False)
-        wait_for(lambda: scene.reload_runs("run"), "the check's restart run to start")
+        wait_for(lambda: run_waits_on_busy(scene, "HUB"), "the check's restart run to plan and wait on HUB's turn")
+        since = time.time()
+        scene.set("HUB", "idle")
+        wait_for(lambda: [line for line in scene.events(since) if line["event"] == "turn-end"
+                          and line.get("session") == SESSIONS["HUB"]], "HUB's turn to end")
         if comes == "hold":
             scene.restart_script("hold", "sowing the beds first", "--session", SESSIONS["HUB"])
         else:
             scene.prompt("HUB")
-        scene.set("HUB", "idle")
         scene.settle()
-    with then("HUB is not stopped, and its record says HELD"):
-        assert touched(scene, "HUB") == []
+    with then("HUB is not stopped, only the held line goes into its empty box, and its record says HELD"):
+        assert touched(scene, "HUB") == ["sent"]
+        assert [line["text"] for line in scene.events() if line["event"] == "sent" and line.get("name") == "HUB"] \
+            == [fill(RESTART, "held_line.md")]
         assert scene.record_file("HUB")["restart"]["outcome"] == "HELD", scene.record_file("HUB")
     if comes == "hold":
         with and_("the hold given during the run is still there after the run's end"):

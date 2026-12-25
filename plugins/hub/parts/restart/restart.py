@@ -3192,10 +3192,11 @@ class Run:
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.finish(rows)
-        # After finish(), so the report the notice points at is there
+        # After finish(), so the report the notice points at is there. Only in a round nobody ordered.
         for row in [row for row in rows if row["caller"] and row["action"] not in TO_DO
                     and row["why"] not in CALLER_CHOSE]:
-            self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
+            if self.not_ordered():
+                self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
 
     def finish(self, rows):
         """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
@@ -3225,8 +3226,8 @@ class Run:
                        "so this chat stays up to deal with it")
                 row["held"] = why
                 self.results[name] = f"HELD, not {self.verb}: {why}"
+                self.held_notice(row, why)  # first, so the notice is there when the held line lands
                 self.held_alert(row)
-                self.held_notice(row, why)
                 return
             self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
                 "restarted last (the calling chat)"
@@ -3242,8 +3243,8 @@ class Run:
                 why = "it left the chat listing, so it could not be checked" if why == "gone" else why
                 row["held"] = why  # with its type, so TYPED stays UntilPrompt and NOT_SHELL stays ByHand
                 self.results[name] = f"HELD, not {self.verb}: {why}"
-                self.held_alert(row)
                 self.held_notice(row, why)
+                self.held_alert(row)
                 return
         if self.shutdown:
             self.caller_down(row)
@@ -3443,13 +3444,44 @@ class Run:
 
     def held_alert(self, row):
         """Tell the user the calling chat ends HELD. Nobody reads the report while waiting on the restart, so
-        a silent hold looks like a restart that never happened. A notification only, never a tab line: the
-        chat is still up, and a line would land in its live box. Shares restart.alert.
+        a silent hold looks like a restart that never happened. Shares restart.alert. Besides the notification,
+        held_line.md goes into the chat's box, so the chat reads the held notice now and tells the user, but only
+        into an empty box of an idle chat, as type_held_line checks.
         """
         if self.values.get(f"{PART}.alert") != "on":
             return
         if terminal.notify(ALERT_TITLE, text("held_alert.md", name=row["name"], verb=self.verb)):
             log(f"{row['name']}: HELD notification shown")
+        self.type_held_line(row)
+
+    def type_held_line(self, row):
+        """Type held_line.md into the chat's box and send it. The chat is still up, so the line goes in only when
+        one look shows the box drawn and empty with the chat idle, and Return follows only when a second look
+        shows the box holding just the line, with no dialog and no turn running. When the box ends with the line
+        but holds more, the line is taken back. Else nothing more is typed. Each skip is logged."""
+        if row["kind"] != "interactive":
+            log(f"{row['name']}: held line not typed, the chat has no terminal")
+            return
+        screen = terminal.screen(row["location"]) or ""
+        if box_start(tail(screen)) is None or screen_state(screen) not in ("idle", "jobs") or input_text(screen):
+            log(f"{row['name']}: held line not typed, the box is not drawn and empty with the chat idle")
+            return
+        line = text("held_line.md")
+        if not terminal.type_into(row["location"], line, enter=False):
+            log(f"{row['name']}: held line not typed, the terminal took no text")
+            return
+        box = self.box(row, line).replace(" ", "")
+        screen = terminal.screen(row["location"]) or ""
+        drawn, state, wanted = box_start(tail(screen)) is not None, screen_state(screen), line.replace(" ", "")
+        if drawn and state not in ("dialog", "exit-dialog", "busy") and box == wanted:
+            terminal.press(row["location"], "enter")
+            log(f"{row['name']}: held line sent")
+        elif drawn and state not in ("dialog", "exit-dialog") and box.endswith(wanted):
+            for _ in line:
+                terminal.press(row["location"], "backspace")
+            log(f"{row['name']}: held line taken back, the box changed before Return")
+        else:
+            log(f"{row['name']}: held line typed but not sent, the screen changed before Return")
 
     def due(self):
         """Whether the due work check started this run (--due). Namespaces built by other callers may lack it."""
@@ -3461,13 +3493,12 @@ class Run:
         return bool(getattr(self.options, "not_ordered", False)) or self.due()
 
     def held_notice(self, row, why):
-        """In a round nobody ordered, tell the calling chat why it was not stopped, so it can tell the user.
+        """Tell the calling chat why it was not stopped, so it can tell the user. A caller held while it is
+        stopped gets it in every round. When plan() left the caller, go() calls it only in a round nobody ordered.
 
         A chat notice that hub's hooks deliver, not a line typed into its live box. It is also sent when the
         chat's reply ends while mail.at_stop runs. A notice that can not be written is logged, and the run goes on.
         """
-        if not self.not_ordered():
-            return
         line = text("held_notice.md", name=row["name"], verb=self.verb, why=why, report=self.path("report.md"))
         mark = chat_notices.AT_STOP if self.values.get(AT_STOP_FLAG) == "on" else None
         try:
