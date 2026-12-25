@@ -36,6 +36,7 @@ import pytest
 
 from chats import SESSIONS
 from conftest import PLUGIN
+from dialogs import _send
 from steps import and_, given, then, when
 from test_restart import REAL_TMUX, World, run_log, set_busy, wait_for  # noqa: F401
 from tmux_servers import server_name
@@ -136,6 +137,30 @@ def test_each_chat_comes_back_with_the_flags_it_was_started_with_and_the_prompt_
         again = {row["name"]: row["flags"] for row in json.loads(world.restart("plan", "--json").stdout)}
     with then("the flags are the same, and the prompt of the first resume is not among them"):
         assert again == {name: rows[name]["flags"] for name in flags}
+
+
+def test_a_chat_with_timers_hears_each_with_its_schedule_when_it_comes_back(world):
+    # the note keeps its entries by id, so the timers are named in the order of their ids
+    timers = [{"id": "0b127d7d", "schedule": "30 14 25 12 *", "recurring": False, "prompt": "Look at the seed order"},
+              {"id": "a5b221a9", "schedule": "*/10 * * * *", "recurring": True, "prompt": "Run the frost check"}]
+    with given("WEB's last reply ended with a loop that sets itself once and a repeating frost check, and DOCS "
+               "runs beside it with no timer"):
+        for name in ("WEB", "DOCS"):
+            world.start(name)
+        _send(world.home, "Stop", "Stop.json", SESSIONS["WEB"], session_crons=timers)
+    with and_("both answer ready"):
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+    with when("the restart runs"):
+        started, _, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("both are back, and WEB's resume prompt names each timer with its schedule right after the screen"):
+        assert {name: results[name] for name in ("WEB", "DOCS")} == {"WEB": "back", "DOCS": "back"}
+        prompts = {line["name"]: line["prompt"] for line in world.events(started) if line["event"] == "resume"}
+        assert (". These timers did not come back, so set each one again: a one-time timer on the schedule "
+                "`30 14 25 12 *` and a repeating timer on the schedule `*/10 * * * *`. Read that file"
+                in prompts["WEB"])
+    with and_("DOCS's resume prompt names no timer"):
+        assert "These timers" not in prompts["DOCS"] and ".txt. Read that file" in prompts["DOCS"]
 
 
 def start_in_background(world, name, *flags):

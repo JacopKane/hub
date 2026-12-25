@@ -14,7 +14,8 @@ A transcript does not say which of its prompts came from the schedule, and it ke
 arrived also gets an entry of its own with "came", one for the same words, and user_words.py does not read those words
 there as the user's. It goes OLD seconds after the prompt last arrived.
 
-The files are <state>/scheduled_prompts/<session id>.json. They hold a digest of each prompt, never its text.
+The files are <state>/scheduled_prompts/<session id>.json. They hold a digest of each prompt and its schedule, never
+its text. The schedule is not in FIELDS, so a file from an older hub without it is still read.
 """
 import contextlib
 import hashlib
@@ -90,7 +91,8 @@ def note(hook_input):
         return
     before, now = read(path), clock.epoch()
     noted = {str(cron["id"]): dict(fingerprint(cron["prompt"]), once=cron.get("recurring") is False, arrived=None,
-                                   left=None)
+                                   left=None,
+                                   schedule=cron["schedule"] if isinstance(cron.get("schedule"), str) else None)
              for cron in listed
              if isinstance(cron, dict) and cron.get("id") and isinstance(cron.get("prompt"), str)}
     for key, entry in before.items():
@@ -113,6 +115,15 @@ def noted_for(session):
     path, now = path_for(session), clock.epoch()
     return [entry for entry in (read(path) if path else {}).values()
             if entry["left"] is None or now - entry["left"] < (KEEP if entry["arrived"] is None else OLD)]
+
+
+def timers(session):
+    """(once, schedule) for each prompt still on the chat's schedule at its last reply end, in the order of their ids.
+    The schedule is None in an entry an older hub wrote. A file that can not be read gives []."""
+    with contextlib.suppress(OSError):
+        return [(entry["once"], entry.get("schedule") if isinstance(entry.get("schedule"), str) else None)
+                for entry in noted_for(session) if entry["left"] is None and not entry.get("came")]
+    return []
 
 
 def is_any(noted, prompt):

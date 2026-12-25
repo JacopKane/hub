@@ -1116,6 +1116,25 @@ def has_timer(session):
     return any(entry["left"] is None and not entry.get("came") for entry in scheduled_prompts.noted_for(session))
 
 
+def timer_words(once, schedule):
+    kind = "a one-time timer" if once else "a repeating timer"
+    return f"{kind} on the schedule `{schedule}`" if schedule else f"{kind} whose schedule hub did not keep"
+
+
+def timers_line(session):
+    """The sentence of the resume prompt that names the chat's timers, since a restart does not bring them back. It
+    starts with a space, and is "" when the chat has none. It never raises, so a resume never fails on it."""
+    try:
+        words = [timer_words(once, schedule) for once, schedule in scheduled_prompts.timers(session)]
+        if not words:
+            return ""
+        joined = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+        return " " + text("resume_timers.md", timers=joined)
+    except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentence
+        log(f"the timers of {session} could not be read: {error}")
+        return ""
+
+
 def used_outside_tool(log_path):
     """Whether the chat's log, or a log of one of its agents, holds a call of a tool from outside Claude Code (MCP).
     Only a tool call's name counts, not a list of tools the chat was shown. A log that is not there holds none.
@@ -2614,9 +2633,11 @@ class Run:
 
     def prompt(self, row, note):
         # timers is "" or " " + text("resume_timers.md", timers=...), since text() drops a file's leading space.
+        timers = timers_line(row.get("session"))
         if row["caller"]:
-            return text("resume_caller.md", note=note, report=self.path("report.md"), timers="")
-        return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""), timers="")
+            return text("resume_caller.md", note=note, report=self.path("report.md"), timers=timers)
+        return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""),
+                    timers=timers)
 
     def resume(self, row, note):
         """The chat's result. It never raises, so one chat's failure leaves the next chat's resume to run."""

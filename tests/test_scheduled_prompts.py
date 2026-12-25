@@ -6,10 +6,12 @@ the next Stop, two that fire together arrive one after the other, and a long one
 """
 import json
 import os
+import sys
 
 import pytest
 
 from chats import SESSIONS, Chats
+from conftest import PLUGIN, load_fixture
 from dialogs import SESSION_WEB, _send, ask, prompt, question, set_clock
 from steps import and_, given, then, when
 from test_board_answers import ask as ask_row
@@ -17,6 +19,9 @@ from test_board_answers import start, states, typed
 from test_compaction_loop import CHAT, budget_on, compacted, hook, silent, warned
 from test_compaction_loop import typed as prompt_at
 from test_schedule import added, take
+
+sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+from hub import scheduled_prompts  # noqa: E402
 
 LONG = "Look at the queue 🧭 and say what waits. " + "Read each row first 🧭. " * 60
 
@@ -272,4 +277,35 @@ def test_a_deleted_schedule_is_forgotten_after_a_day_and_odd_input_never_stops_a
             assert typed_by_alex()
             reply_ends(home, words)
             assert not typed_by_alex()
+    assert home.errors() == ""
+
+
+def test_a_timer_keeps_its_schedule_and_an_older_note_still_counts(home, monkeypatch):
+    crons = load_fixture("claude_code", "tasks", "Stop.session_crons.json")["session_crons"]
+    path = os.path.join(home.state, "scheduled_prompts", SESSION_WEB + ".json")
+    monkeypatch.setenv("XDG_STATE_HOME", home.env["XDG_STATE_HOME"])
+
+    def typed_by_alex(words):
+        home.step("away", "set", "train", "--hours", "2")
+        return "away clear" in prompt(home, words, SESSION_WEB).context
+
+    with given("away_guard is on, and WEB's reply ends with a one-time timer and a repeating one"):
+        home.install()
+        home.step("on", "away_guard")
+        _send(home, "Stop", "Stop.json", SESSION_WEB, session_crons=crons)
+    with then("hub keeps whether each one repeats and its schedule"):
+        assert scheduled_prompts.timers(SESSION_WEB) == [(True, "0 7 * * *"), (False, "*/10 * * * *")]
+    with when("the note was written by an older hub, which kept no schedule"):
+        with open(path, encoding="utf-8") as handle:
+            noted = json.load(handle)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({key: {field: value for field, value in entry.items() if field != "schedule"}
+                       for key, entry in noted.items()}, handle)
+    with then("each timer is still there with no schedule, and its prompt still counts as scheduled"):
+        assert scheduled_prompts.timers(SESSION_WEB) == [(True, None), (False, None)]
+        assert not typed_by_alex(crons[0]["prompt"])
+    with when("the next reply ends with nothing on the schedule"):
+        _send(home, "Stop", "Stop.json", SESSION_WEB, session_crons=[])
+    with then("no timer is left"):
+        assert scheduled_prompts.timers(SESSION_WEB) == []
     assert home.errors() == ""
