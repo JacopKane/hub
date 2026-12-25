@@ -41,10 +41,19 @@ for gets one line saying so: once per arm, then at most every 30 minutes
 (gap_steps.reminders). A step that would be refused, as after a hub update,
 gets one line with the reason instead.
 
+A restart marks each chat it stopped as down, in restart/down/<session>.json.
+When another chat's message to it does not arrive while it is down, the
+sender's SendMessage hook notes the sender's name next to the mark. The next
+time the chat starts, it gets one line that names each sender and asks it to
+have them send again. Then both files are removed.
+
 doctor(flags) says what a restart would do now and how the newest run went.
 A chat that a cut-off run left stopped gets a warning.
 """
+import contextlib
+import glob
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -54,7 +63,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files, newest, prompts, sessions, step_calls  # noqa: E402
+from hub import chat_notices, files, newest, prompts, sessions, step_calls  # noqa: E402
 from hub.auto_mode import no_verdict  # noqa: E402
 
 SCRIPT = "restart.py"
@@ -80,6 +89,11 @@ def handle(event, hook_input, flags, answer):
         else {}
     if event == "SessionStart" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         sessions.update(hook_input["session_id"], marks_refusals=True, **log, **running_version())
+        for line in lost_lines(hook_input["session_id"]):
+            answer.add_context(line)
+    if event in ("PostToolUse", "PostToolUseFailure") and hook_input.get("tool_name") == "SendMessage":
+        note_lost_send(event, hook_input)
+        return
     if event == "UserPromptSubmit" and hook_input.get("session_id") and not hook_input.get("agent_id"):
         now = time.time()
         sessions.update(hook_input["session_id"], prompted=now, marks_refusals=True, **log, **running_version(),
@@ -269,6 +283,97 @@ def gap_line(step_id, why):
     """The line for a step that waits for this chat, or for one that would be refused, with why."""
     with open(os.path.join(HERE, "text", "gap_refused.md" if why else "gap_reminder.md"), encoding="utf-8") as handle:
         return " ".join(handle.read().split()).format(id=step_id, why=why)
+
+
+def down_paths(session):
+    """The down mark a restart left for the chat and the file of messages that did not reach it, or None."""
+    session = chat_notices.SAFE_ID.sub("", str(session or ""))
+    folder = files.state_path(os.path.join("restart", "down"))
+    return (os.path.join(folder, session + ".json"), os.path.join(folder, session + ".lost.jsonl")) if session else None
+
+
+def send_failed(event, hook_input):
+    """Whether the message did not arrive. A send the user stopped is not a lost message."""
+    if event == "PostToolUseFailure":
+        return hook_input.get("is_interrupt") is not True
+    response = hook_input.get("tool_response")
+    return isinstance(response, dict) and response.get("success") is False
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def down_marks():
+    """The mark of every chat a restart stopped that has not started again."""
+    folder = files.state_path(os.path.join("restart", "down"))
+    return [mark for mark in map(read_json, sorted(glob.glob(os.path.join(folder, "*.json")))) if mark]
+
+
+def names_mark(to, mark):
+    address = mark.get("address")
+    return (isinstance(address, str) and to == "uds:" + address) or sessions.same_name(to, mark.get("name"))
+
+
+def down_target(to, marks):
+    """The mark of the chat that `to` names while that chat is still down, else None."""
+    return next((mark for mark in marks
+                 if names_mark(to, mark) and not sessions.alive(mark.get("pid"), mark.get("start"))), None)
+
+
+def note_lost_send(event, hook_input):
+    """Note the sender when its message to a chat that is down did not arrive. A send never fails on it."""
+    try:
+        to = (hook_input.get("tool_input") or {}).get("to")
+        mark = down_target(to, down_marks()) if isinstance(to, str) and send_failed(event, hook_input) else None
+        if mark is None:
+            return
+        session = str(hook_input.get("session_id") or "")
+        sender = (sessions.record(session) or {}).get("title") or session[:8]
+        line = json.dumps({"sender": sender, "at": time.time()}) + "\n"
+        chat_notices.append(down_paths(mark.get("session"))[1], [line])
+    except Exception:  # noqa: BLE001  a broken note must not fail the send's hook for every part
+        return
+
+
+def lost_senders(path):
+    """Each sender in the file once, in the order of its first lost message."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return []
+    entries = [json.loads(line) for line in lines if line.strip()]
+    senders = [entry.get("sender") for entry in entries if isinstance(entry, dict)]
+    return list(dict.fromkeys(sender for sender in senders if isinstance(sender, str) and sender))
+
+
+def joined(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def lost_lines(session):
+    """The line that names who messaged the chat while it was down, given once when it starts again. Its down files
+    are removed then. A start never fails on them."""
+    try:
+        paths = down_paths(session)
+        if paths is None or not os.path.exists(paths[0]):
+            return []
+        senders = lost_senders(paths[1])
+        for path in paths:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        if not senders:
+            return []
+        with open(os.path.join(HERE, "text", "lost_sends.md"), encoding="utf-8") as handle:
+            return [" ".join(handle.read().split()).format(senders=joined(senders))]
+    except Exception:  # noqa: BLE001  a broken file must not take every part's start output with it
+        return []
 
 
 def load(file_name, module_name):

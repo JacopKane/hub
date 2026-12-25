@@ -36,6 +36,7 @@ import pytest
 
 from chats import SESSIONS
 from conftest import PLUGIN
+from dialogs import _send
 from steps import and_, given, then, when
 from test_restart import REAL_TMUX, World, run_log, set_busy, wait_for  # noqa: F401
 from tmux_servers import server_name
@@ -136,6 +137,95 @@ def test_each_chat_comes_back_with_the_flags_it_was_started_with_and_the_prompt_
         again = {row["name"]: row["flags"] for row in json.loads(world.restart("plan", "--json").stdout)}
     with then("the flags are the same, and the prompt of the first resume is not among them"):
         assert again == {name: rows[name]["flags"] for name in flags}
+
+
+def test_a_chat_with_timers_hears_each_with_its_schedule_when_it_comes_back(world):
+    # the note keeps its entries by id, so the timers are named in the order of their ids
+    timers = [{"id": "0b127d7d", "schedule": "30 14 25 12 *", "recurring": False, "prompt": "Look at the seed order"},
+              {"id": "a5b221a9", "schedule": "*/10 * * * *", "recurring": True, "prompt": "Run the frost check"}]
+    with given("WEB's last reply ended with a loop that sets itself once and a repeating frost check, and DOCS "
+               "runs beside it with no timer"):
+        for name in ("WEB", "DOCS"):
+            world.start(name)
+        _send(world.home, "Stop", "Stop.json", SESSIONS["WEB"], session_crons=timers)
+    with and_("both answer ready"):
+        for name in ("WEB", "DOCS"):
+            world.answer(name, "ready")
+    with when("the restart runs"):
+        started, _, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("both are back, and WEB's resume prompt names each timer with its schedule right after the screen"):
+        assert {name: results[name] for name in ("WEB", "DOCS")} == {"WEB": "back", "DOCS": "back"}
+        prompts = {line["name"]: line["prompt"] for line in world.events(started) if line["event"] == "resume"}
+        assert (". These timers did not come back, so set each one again: a one-time timer on the schedule "
+                "`30 14 25 12 *` and a repeating timer on the schedule `*/10 * * * *`. Read that file"
+                in prompts["WEB"])
+    with and_("DOCS's resume prompt names no timer"):
+        assert "These timers" not in prompts["DOCS"] and ".txt. Read that file" in prompts["DOCS"]
+
+
+def down_files(world, name):
+    """The down mark and the lost-message file the restart part keeps for the chat while it is down."""
+    folder = os.path.join(world.home.state, "restart", "down")
+    return (os.path.join(folder, SESSIONS[name] + ".json"), os.path.join(folder, SESSIONS[name] + ".lost.jsonl"))
+
+
+def send_to(world, sender, to, failed, event="PostToolUse"):
+    """The sender's SendMessage to `to`, as Claude Code reports it after the call. PostToolUse gets an answer and
+    PostToolUseFailure an error."""
+    tool_input = {"to": to, "summary": "the seed order", "message": "the seed order is in"}
+    if event == "PostToolUseFailure":
+        return _send(world.home, event, "tasks/PostToolUseFailure.Agent.json", SESSIONS[sender],
+                     tool_name="SendMessage", tool_input=tool_input, error="connect failed", is_interrupt=False)
+    return _send(world.home, event, "tasks/PostToolUse.SendMessage.notify.json", SESSIONS[sender],
+                 tool_input=tool_input, tool_response={"success": not failed, "message": "connect failed" if failed else "sent"})
+
+
+def test_messages_sent_to_a_chat_down_for_its_restart_are_named_when_it_comes_back(world):
+    address = "/tmp/cc-socks/1002.sock"
+    with given("WEB and DOCS run and answer ready, DOCS has an inbox address and its resume will fail"):
+        for name in ("WEB", "DOCS"):
+            world.start(name)
+            world.answer(name, "ready")
+        record_file = os.path.join(world.home.state, "sessions", SESSIONS["DOCS"] + ".json")
+        with open(record_file) as handle:
+            record = json.load(handle)
+        with open(record_file, "w") as handle:
+            json.dump(dict(record, address=address), handle)
+        world.status("DOCS", "", ".resume-fails")
+    with when("the restart runs"):
+        _, _, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
+    with then("DOCS is NOT BACK and is marked down with its name and pid, and WEB, which came back, has no mark"):
+        assert results["DOCS"].startswith("NOT BACK") and results["WEB"] == "back", results
+        mark_file, lost_file = down_files(world, "DOCS")
+        with open(mark_file) as handle:
+            mark = json.load(handle)
+        assert (mark["name"], mark["pid"], mark["address"]) == ("DOCS", record["pid"], address)
+        assert not any(os.path.exists(path) for path in down_files(world, "WEB"))
+    with when("GARDEN's send to DOCS's old address fails, and SHED's send to the name DOCS fails as a "
+              "PostToolUseFailure"):
+        for name in ("GARDEN", "SHED"):
+            _send(world.home, "SessionStart", "SessionStart.json", SESSIONS[name], session_title=name)
+        send_to(world, "GARDEN", "uds:" + address, failed=True)
+        send_to(world, "SHED", "DOCS", failed=True, event="PostToolUseFailure")
+    with and_("a send to DOCS that arrived, and a failed one from GARDEN to WEB, which is up, come too"):
+        send_to(world, "GARDEN", "DOCS", failed=False)
+        send_to(world, "GARDEN", "WEB", failed=True)
+    with then("the lost file names GARDEN and then SHED, and nothing else"):
+        with open(lost_file) as handle:
+            assert [json.loads(line)["sender"] for line in handle] == ["GARDEN", "SHED"]
+    with when("DOCS comes back"):
+        back = _send(world.home, "SessionStart", "SessionStart.json", SESSIONS["DOCS"], source="resume",
+                     session_title="DOCS")
+    with then("its first context names both senders once, and both down files are gone"):
+        line = ("While this chat was down for its restart, GARDEN and SHED sent it a message that did not arrive. "
+                "Ask each to send it again.")
+        assert back.context.count(line) == 1, back.context
+        assert not any(os.path.exists(path) for path in (mark_file, lost_file))
+    with when("DOCS starts again"):
+        again = _send(world.home, "SessionStart", "SessionStart.json", SESSIONS["DOCS"], source="resume",
+                      session_title="DOCS")
+    with then("it gets no lost line"):
+        assert "did not arrive" not in again.context
 
 
 def start_in_background(world, name, *flags):

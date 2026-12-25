@@ -47,7 +47,8 @@ LOOP_ROUNDS = ("# Autonomous loop check", "# Autonomous loop tick", "# /loop tic
 # puts before a plugin's prompt. Not in NOT_TYPED either, for the same reason as LOOP_ROUNDS.
 OWN_JOBS = ("This is scheduled job ", "The hub plugin sent a message",
             "From hub's periodic check, not typed by the user",
-            "From hub's check of stalled work, not typed by the user")  # the start of due_stalled.md
+            "From hub's check of stalled work, not typed by the user",  # the start of due_stalled.md
+            "From hub's check of new versions, not typed by the user")  # the start of restart_due.md
 
 # The start of what Claude Code writes in a transcript for a ! command, for a command of its own such as /model, for
 # the output of both, and for a turn the user stopped. Each has the same record as a typed prompt. A skill the user

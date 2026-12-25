@@ -1,1 +1,1 @@
-New hub version
+New version

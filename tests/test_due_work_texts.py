@@ -19,7 +19,7 @@ from steps import and_, given, then, when
 
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
 from hub.alarms import TEXT_CELLS  # noqa: E402
-from hub import needs_you  # noqa: E402
+from hub import needs_you, prompts  # noqa: E402
 from hub.board import cells  # noqa: E402
 
 COORDINATOR = os.path.join(PLUGIN, "parts", "coordinator", "text")
@@ -38,13 +38,20 @@ LATE_ITEM = {"kind": "Stalled work", "chat": "O'NEIL", "since": "14:05",
              "result": "\"water plan\" and \"seed order\" have no result", "session_in_shell": shlex.quote(SESSION)}
 ROWS = "\"water the beds\" (5 hours), \"fix the shed door\" (9 hours, waits for a reply from alex)"
 TIMERS = "\"check the CI of the garden page\" every 10 minutes, \"remind sam about the porch\" at 17:00"
-# The ask that step 2 of the restart skill quoted before it moved into its own file, word for word.
+# The ask that step 2 of the restart skill quoted before it moved into its own file, word for word, with the hold
+# that ends at a time added after the plain hold.
+UNTIL = ("If you know when it will be safe, run `python3 <part>/restart.py hold --until <time> <why>`, such as "
+         "`--until 18:00`, so the hold counts only until then.")
 OLD_ASK = ("May I restart you? When you are at a safe point, run `python3 <part>/restart.py ready`. If a shell or agent "
            "you started may stop, add `--jobs-may-stop` to ready. If stopping now would lose something that you could "
-           "not continue after the restart, run `python3 <part>/restart.py hold <why>` instead. Anything else is no "
-           "reason to hold. Files and other apps stay as they are when you stop. A watcher, such as a CI wait, is "
-           "stopped and started again after the restart. If the command is refused, say so and stay idle. Do not try "
-           "it another way, and do not ask another chat to run it.")
+           "not continue after the restart, run `python3 <part>/restart.py hold <why>` instead. " + UNTIL + " Anything "
+           "else is no reason to hold. Files and other apps stay as they are when you stop. A watcher, such as a CI "
+           "wait, is stopped and started again after the restart. If the command is refused, say so and stay idle. Do "
+           "not try it another way, and do not ask another chat to run it.")
+# What a chat runs now, as hub's check names it in the ask, and a script path with no home folder in it.
+JOBS = "a shell \"watch CI\" at 16 Dec 04:24 and a monitor \"garden sensor job\" at 05:10"
+NO_JOBS = "no shell, agent or monitor"
+SCRIPT = shlex.quote("hub/parts/restart/restart.py")
 
 
 def board_cli():
@@ -220,6 +227,57 @@ def test_the_restart_skill_asks_with_the_same_words_now_kept_in_one_file():
     with and_("step 2 sends the urgent mark first, then the file's words, and no longer quotes them itself"):
         assert "`[urgent] `" in step and "`<part>/text/restart_ask.md`" in step
         assert "May I restart you?" not in step
+    with and_("the skill's hold line offers the same hold that ends at a time, in the same words"):
+        with open(SKILL, encoding="utf-8") as handle:
+            hold = next(line for line in handle if line.startswith("- `python3 <part>/restart.py hold <why>`"))
+        assert hold.rstrip().endswith(" " + UNTIL)
+
+
+def test_hubs_own_ask_for_a_restart_says_why_names_the_running_jobs_and_gives_the_same_answers():
+    with given("the ask that hub's check of new versions leaves in a chat's next turn"):
+        text, ask = read(RESTART, "restart_due.md"), read(RESTART, "restart_ask.md")
+    with then("it is one line that fills in why, the jobs and the script path"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["why", "jobs", "script", "script", "script"]
+    with when("it is filled for a chat with a shell and a monitor, and for a chat with none"):
+        busy = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=JOBS, script=SCRIPT)
+        idle = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=NO_JOBS, script=SCRIPT)
+    with then("both read plainly, open as hub's own prompt and say why"):
+        assert plain(busy) and plain(idle)
+        assert busy.startswith("From hub's check of new versions, not typed by the user: this chat needs a restart, "
+                               "because a newer Claude Code is installed.")
+        assert sentences(busy)[1] == f"You started {JOBS}."
+        assert sentences(idle)[1] == "You started no shell, agent or monitor."
+    with and_("a prompt that opens this way does not count as typed by the user"):
+        assert any(busy.startswith(mark) for mark in prompts.OWN_JOBS)
+        assert not prompts.typed(busy)
+    with when("it is filled with the path the restart skill's ask leaves for the asking chat"):
+        same = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=JOBS,
+                    script="<part>/restart.py")
+    with then("it gives the ready and hold answers in the ask's own words, and is asked again after a hold's time"):
+        asked, own = sentences(" ".join(ask.split())), sentences(same)
+        until = own.index(next(line for line in own if "--until <time>" in line))
+        assert own[2:until] + own[until + 1:] == asked[1:until - 1] + asked[until:]
+        assert own[until] == UNTIL.replace("so the hold counts only until then.",
+                                           "and you are asked again after that time.")
+
+
+def test_a_late_restart_by_hand_names_the_chat_and_its_reason_and_not_the_older_hub():
+    with given("the alarm result for a chat hub can not restart by itself"):
+        text, kind = read(RESTART, "due_restart_by_hand_result.md"), due_restart()
+    with then("it is one short line that fills in the chat and the reason"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "why"]
+    for why, fix in kind.CASES:
+        reason = why.format(old="Claude Code 2.1.399")
+        with when(f"it is filled for {reason!r} and put in the alarm"):
+            result = text.strip().format(name="O'NEIL", why=reason)
+            alarm = fill(COORDINATOR, "due_alarm.md", kind=read(RESTART, "due_restart_title.md").strip(),
+                         chat="O'NEIL", since="14:05", result=result)
+        with then("the alarm reads plainly, says a restart by hand and gives the reason, not the older hub"):
+            assert plain(alarm) and "older hub" not in alarm
+            assert alarm == f"\"New version\" for O'NEIL is late since 14:05, O'NEIL needs a restart by hand, " \
+                            f"because {reason}."
 
 
 def test_a_resumed_chat_hears_which_timers_to_set_again_and_reads_as_before_without_any():
@@ -268,6 +326,41 @@ def test_a_chat_hub_can_not_type_in_hears_what_to_ask_the_user_at_a_safe_point()
         assert claude.endswith("When you reach a safe point, tell the user to restart this chat by hand.")
 
 
+def test_a_late_restart_ask_names_the_chat_and_why_it_needs_a_restart():
+    with given("the alarm result for a chat that was asked to restart when it is safe"):
+        text = read(RESTART, "due_restart_due_result.md")
+    with then("it is one short line that fills in the chat, what holds the restart and then the reason, so what "
+              "holds it fits in the alarm's width"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "holds", "why"]
+    with when("it is filled for a newer Claude Code and put in the alarm"):
+        result = text.strip().format(name="O'NEIL", why="a newer Claude Code is installed",
+                                     holds="it waits for a shell \"water the beds\" at 13:50")
+        alarm = fill(COORDINATOR, "due_alarm.md", kind=read(RESTART, "due_restart_title.md").strip(), chat="O'NEIL",
+                     since="14:05", result=result)
+    with then("the alarm reads plainly and gives the reason, not the older hub and not a restart by hand"):
+        assert plain(alarm) and "older hub" not in alarm and "by hand" not in alarm
+        assert alarm == "\"New version\" for O'NEIL is late since 14:05, O'NEIL needs a restart, and it waits for a " \
+                        "shell \"water the beds\" at 13:50. It needs one because a newer Claude Code is installed."
+
+
+def test_a_chat_a_restart_left_down_names_itself_and_what_happened_before_the_command_that_resumes_it():
+    with given("the alarm result for a chat that did not come back after the check restarted it"):
+        text = read(RESTART, "due_restart_not_back_result.md")
+    with then("it is one short line that fills in the chat and then the command"):
+        assert one_line(text)
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["name", "command"]
+    with when("it is filled with a resume command and put in the alarm"):
+        command = "cd /srv/garden && claude --resume 0000-c3 -n \"O'NEIL\""
+        alarm = fill(COORDINATOR, "due_alarm.md", kind=read(RESTART, "due_restart_title.md").strip(), chat="O'NEIL",
+                     since="14:05", result=text.strip().format(name="O'NEIL", command=command))
+    with then("the alarm reads plainly, and the chat and what happened fit in its width before the command"):
+        assert plain(alarm)
+        assert alarm == "\"New version\" for O'NEIL is late since 14:05, O'NEIL did not come back after a restart. " \
+                        f"To resume it by hand, run {command}."
+        assert "O'NEIL did not come back after a restart." in alarm[:120]
+
+
 def due_restart():
     spec = importlib.util.spec_from_file_location(
         "due_restart_texts", os.path.join(PLUGIN, "parts", "restart", "due_restart.py"))
@@ -308,19 +401,21 @@ def test_a_late_reload_names_its_kind_and_what_is_missing_in_one_short_alarm():
         title, result = title_file.strip(), result_file.strip().format(name="O'NEIL")
     with then("both are one short line, and the result names the chat"):
         assert one_line(title_file) and one_line(result_file)
-        assert title == "New hub version" and result == "O'NEIL still runs the older hub"
+        assert title == "New version" and result == "O'NEIL still runs the older hub"
         assert plain(title) and plain(result)
     with when("the alarm is filled with them"):
         alarm = fill(COORDINATOR, "due_alarm.md", kind=title, chat="O'NEIL", since="14:05", result=result)
     with then("it reads as one plain line"):
-        assert alarm == "\"New hub version\" for O'NEIL is late since 14:05, O'NEIL still runs the older hub."
+        assert alarm == "\"New version\" for O'NEIL is late since 14:05, O'NEIL still runs the older hub."
 
 
 def test_no_new_text_names_who_gets_it_or_a_chat_of_its_own():
     for folder, name in ((COORDINATOR, "due_stalled.md"), (COORDINATOR, "due_late.md"), (COORDINATOR, "due_alarm.md"),
                          (RESTART, "restart_ask.md"),
                          (RESTART, "resume_timers.md"), (RESTART, "restart_by_hand.md"),
-                         (RESTART, "due_restart_title.md"), (RESTART, "due_restart_result.md")):
+                         (RESTART, "due_restart_title.md"), (RESTART, "due_restart_result.md"),
+                         (RESTART, "restart_due.md"), (RESTART, "due_restart_by_hand_result.md"),
+                         (RESTART, "due_restart_due_result.md"), (RESTART, "due_restart_not_back_result.md")):
         text = read(folder, name)
         with then(f"{name} has no em dash and no private path, so a push of it passes the scan"):
             assert DASH not in text and not PRIVATE_PATH.search(text)

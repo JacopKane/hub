@@ -59,7 +59,7 @@ FIELDS = {
     "leftovers_failed.md": ["code", "command"], "progress_kept.md": ["path"], "gap_tab.md": ["name", "time"],
     "gap_plan.md": ["name", "ids", "seconds"], "gap_skipped.md": ["ids", "name"], "gap_ok.md": ["id"],
     "gap_failed.md": ["id", "why"], "gap_not_back.md": ["groups", "command"], "gap_reminder.md": ["id"],
-    "gap_refused.md": ["id", "why"],
+    "gap_refused.md": ["id", "why"], "lost_sends.md": ["senders"],
     "private_left_open_one.md": [], "private_left_open_many.md": ["count"],
 }
 # The report's line for private chats. hub's listing hides them, so no run stops or resumes one.
@@ -153,6 +153,20 @@ def test_the_report_says_how_many_private_chats_a_run_left_open_and_why():
     with then("each reads cleanly and reads as the agreed line"):
         assert all(reads_cleanly(name, line) for name, line in filled.items())
         assert filled == PRIVATE
+
+
+def test_a_chat_back_from_its_restart_hears_who_sent_it_a_message_that_was_lost():
+    with given("the line a chat gets in its first turn after a restart that lost messages"):
+        line = read("lost_sends.md")
+    with then("it is one line that fills in only the senders"):
+        assert line.endswith("\n") and "\n" not in line[:-1]
+        assert VALUE.findall(line) == FIELDS["lost_sends.md"]
+    with when("it is filled for two senders"):
+        filled = fill("lost_sends.md", senders="GARDEN and SHED")
+    with then("it names both and asks the chat to get each message again"):
+        assert reads_cleanly("lost_sends.md", filled)
+        assert filled == ("While this chat was down for its restart, GARDEN and SHED sent it a message that did not "
+                          "arrive. Ask each to send it again.")
 
 
 def test_no_restart_extras_text_has_a_dash_a_private_path_or_a_chat_name():
