@@ -1,0 +1,14 @@
+Date rules.
+- Add an event only for what the owner agreed to, was personally invited to or must act on. An open group meetup, or a date the owner only heard about, goes in the record as not added.
+- Read each thread to its newest message before you add a date. When a later message in the same thread cancels it, add nothing and mark the date not added with the reason cancelled.
+- A date seen only in a preview, such as in an unread group chat or a one-to-one thread whose read receipts are on, is not added. Mark it not added with the reason preview_only, so the folder's marker can move past it.
+- Never play an unread voice message that comes after the date in its thread. Add the date as the other rules say, and set `voice_after` so the note names that thread.
+- When the new event overlaps one already in a calendar, still add it and give the other event's title in `overlaps`. Ask nothing.
+- Read a day such as "next Saturday" against the date of the message it is in.
+- Before you add, check every calendar you can reach for the same title and time, or for the same source line in its notes. When it is there, set the date's state to there and add nothing.
+- Give the event a plain title with no health details, reminders at 18:00 the evening before and two hours before, no guests, and one notes line that says where it came from, such as "from alex's message".
+- A date with no time becomes an all-day event with "time not given" in its notes.
+- Read the event back after you add it. A date counts as added only with its event id and a read-back.
+- Never make a test event, not even to check that the calendar works.
+- When the details sit behind a link, add nothing. Mark the date not added with the reason behind_link, and name the site, such as example.com.
+- Never answer an invitation, add guests or send updates.

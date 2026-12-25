@@ -1,0 +1,1 @@
+The watch {job} in {chat} needs your permission. Either a calendar or tool prompt waits for your answer in {chat}, or auto mode or the calendar refused the write. Open {chat} to answer the prompt or allow the write.
