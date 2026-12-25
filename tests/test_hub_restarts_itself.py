@@ -6,6 +6,7 @@ a timer it can name again after the restart. When it can, the caller presses Ret
 holds HUB and says why. The screens here are the exit dialogs a try with Claude Code 2.1.358 drew, kept in
 fixtures/exit_dialog. Only the terminal and the clock are stand-ins.
 """
+import datetime
 import json
 import os
 import shlex
@@ -27,7 +28,7 @@ from test_restart_after_update import (CASE, NAMES, due_records, land_claude, re
 from test_when_to_ask import clock_at
 
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-from hub import scheduled_prompts  # noqa: E402
+from hub import schedule, scheduled_prompts  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "exit_dialog")
 # The try's rows that ran on with spaces to the right, by row, with the width each ran to. A fixture file can not
@@ -257,6 +258,46 @@ def test_a_dialog_the_reader_can_not_read_without_the_exit_options_above_its_foo
             assert restart.exit_dialog_items(screen_of(rows)) is None, name
             assert restart.caller_exit_answer(screen_of(rows), SESSIONS["HUB"], False) == answer, name
             assert restart.caller_exit_answer(screen_of(rows), SESSIONS["HUB"], True) == answer, name
+
+
+# The resume after Return: which timers HUB hears about, from what the exit dialog showed and when it was saved.
+
+def at(day, hour, minute):
+    """The local time of a day of December 2026, in epoch seconds, as hub's schedule counts it."""
+    return schedule.local_epoch(datetime.date(2026, 12, day), hour, minute, "")
+
+
+def timer_named(entry, shown=None):
+    """One timer as HUB's resume names it: its kind and schedule, its id, and the words the dialog showed."""
+    kind = "a repeating timer" if entry["recurring"] else "a one-time timer"
+    words = f"{kind} on the schedule `{entry['schedule']}`, id {entry['id']}"
+    return words + (f', whose words start "{shown}"' if shown else "")
+
+
+def test_a_dialog_hub_could_not_read_still_names_each_timer_of_its_note_and_asks_hub_to_check_its_timers(
+        home, restart):
+    cursor_on_two = with_rows(OPTIONS, "    1. Exit and stop tasks", "  ❯ 2. Move to background and exit",
+                              rows=with_rows(OPTIONS + 1, rows=BASE))
+    with given("HUB's note holds the try's five timers, and HUB answered ready --jobs-may-stop"):
+        note(home, SESSIONS["HUB"], FIVE)
+    with when("/exit shows the exit dialog with the cursor on row 2, which the reader can not read"):
+        key, why, stopped = restart.caller_exit_answer(screen_of(cursor_on_two), SESSIONS["HUB"], True)
+    with then("Return is pressed, and what stopped is that the dialog could not be read"):
+        assert (key, why, stopped) == ("enter", None, EXIT_UNREAD)
+    with when("HUB comes back before any of its timers is due"):
+        resumed = restart.resume_timers(SESSIONS["HUB"], stopped, at(25, 20, 5), at(25, 20, 6))
+    with then("each timer of its note is named by its schedule and id, with no shown words, and a last sentence "
+              "says the dialog could not be read and sends HUB to its own timer list"):
+        named = [timer_named(entry) for entry in FIVE]
+        assert resumed == " " + " ".join([
+            fill(RESTART, "resume_timers.md", timers=", ".join(named[:-1]) + " and " + named[-1]),
+            fill(RESTART, "resume_timers_unread.md")]), resumed
+    with when("the same exit dialog is one hub can read"):
+        readable = restart.resume_timers(SESSIONS["HUB"],
+                                         restart.caller_exit_answer(screen_of(BASE), SESSIONS["HUB"], True)[2],
+                                         at(25, 20, 5), at(25, 20, 6))
+    with then("the resume carries no such sentence"):
+        assert fill(RESTART, "resume_timers_unread.md") not in readable, readable
 
 
 # Scenario 6: the note keeps a digest of the shown words, never the words.

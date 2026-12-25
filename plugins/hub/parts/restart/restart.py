@@ -1266,8 +1266,9 @@ def resume_timers(session, stopped, dialog_time, now):
     """The calling chat's resume sentences about its timers. Each live timer of its note is named, with its note id,
     and with the words the exit dialog showed when a row matched it. A one-time timer that came due while the chat was
     down gets a resume_timer_passed.md sentence of its own, and the rest go in resume_timers.md, followed by the rows
-    the dialog showed that are no timer of the note. It starts with a space, is "" when there is nothing to name, and
-    never raises, so a resume never fails on it."""
+    the dialog showed that are no timer of the note. When the dialog could not be read, a last sentence says so and
+    asks the chat to check its timers. It starts with a space, is "" when there is nothing to name, and never raises,
+    so a resume never fails on it."""
     try:
         rows = stopped if isinstance(stopped, list) else []  # a dialog that could not be read matched no timer
         shown = {row["id"]: row for row in rows if "id" in row}
@@ -1280,7 +1281,8 @@ def resume_timers(session, stopped, dialog_time, now):
         unknown = [(row["kind"], row["when"], row["words"]) for row in rows if "kind" in row]
         listing = waiting + ([named_rows(unknown)] if unknown else [])
         sentences = ([text("resume_timers.md", timers=listed(listing))] if listing else []) + \
-            [text("resume_timer_passed.md", words=words) for words in passed]
+            [text("resume_timer_passed.md", words=words) for words in passed] + \
+            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else [])
         return " " + " ".join(sentences) if sentences else ""
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentences
         log(f"the timers of {session} could not be named: {error}")

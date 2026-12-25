@@ -66,7 +66,7 @@ FIELDS = {
     "gap_refused.md": ["id", "why"], "lost_sends.md": ["senders"],
     "private_left_open_one.md": [], "private_left_open_many.md": ["count"],
     "held_line.md": [], "exit_meets.md": ["items"], "resume_timer_passed.md": ["words"],
-    "resume_caller.md": ["note", "timers", "report"],
+    "resume_timers_unread.md": [], "resume_caller.md": ["note", "timers", "report"],
 }
 # The calling chat's own restart: the line typed into its box when it is held, the reason the exit dialog gives, a
 # one-time reminder that came due while it was down, and the prompt it comes back to.
@@ -194,7 +194,7 @@ def no_empty_place(line):
 def test_a_calling_chat_that_is_held_hears_why_and_one_that_comes_back_hears_a_passed_reminder_apart():
     with given("the held line, the exit dialog reason, the passed reminder line and the caller's resume prompt"):
         lines = {name: read(name) for name in ("held_line.md", "exit_meets.md", "resume_timer_passed.md",
-                                                "resume_caller.md")}
+                                                "resume_timers_unread.md", "resume_caller.md")}
     with then("each is one line that fills in only what the logic knows"):
         for name, line in lines.items():
             assert line.endswith("\n") and "\n" not in line[:-1], name
@@ -219,6 +219,12 @@ def test_a_calling_chat_that_is_held_hears_why_and_one_that_comes_back_hears_a_p
         assert no_empty_place(passed) and reads_cleanly("resume_timer_passed.md", passed)
         assert passed == ("This one-time reminder came due while this chat was down, so decide whether it still "
                           "matters: \"remind sam about the seed order\" at 17:00.")
+    with when("the exit dialog could not be read, so hub could not tell which timers stopped"):
+        unread = fill("resume_timers_unread.md")
+    with then("it says so and sends the chat to its own timer list"):
+        assert no_empty_place(unread) and reads_cleanly("resume_timers_unread.md", unread)
+        assert unread == ("The exit dialog could not be read, so check your timers with CronList and set again any "
+                          "you still need.")
     with when("the caller's resume prompt is filled with a note and a lost timer"):
         full = fill("resume_caller.md", note=NOTE, timers=TIMERS_LINE)
     with then("it leaves no empty place and names the report"):
