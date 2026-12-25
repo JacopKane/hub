@@ -413,7 +413,9 @@ WINDOW_NAME = re.compile(r"─+ (.+?) ─$")  # the chat's name at the right end
 RELOAD = "/reload-plugins"
 RELOAD_ECHO = f"{PROMPT} {RELOAD}"  # the line Claude Code draws for a sent /reload-plugins, below the done line
 RELOADED_LINE = "Reloaded:"  # how the line under that echo starts when the reload worked
-DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
+# The whole lower-case footer of Claude Code 2.1.358 is matched, so a slash menu hint does not read as a dialog.
+DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate"
+                    r"|(?i:enter to confirm · esc to cancel)")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
 # The exit dialog of Claude Code 2.1.358, from its header down to its footer, which is matched in any case.
@@ -423,6 +425,8 @@ EXIT_OPTIONS = [f"{PROMPT} 1. {EXIT_OPTION_WORDS[0]}", f"2. {EXIT_OPTION_WORDS[1
 EXIT_OPTION_MARKS = re.compile(rf"^(?:{PROMPT}\s*)?\d+\.\s+")
 EXIT_FOOTER = "enter to confirm · esc to cancel"
 EXIT_ROW_SPLIT = " · "  # a row is kind · when · words, and only the words may hold the mark again
+EXIT_UNREAD = "the exit dialog could not be read"
+OTHER_DIALOG = "a dialog opened after /exit"
 # A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
 JOBS = re.compile(r"(?<!← )\b\d+ (background )?(shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
 # The marks that open a message, a reply, a tool call or the line about the turn. A quote of one in a reply is indented.
@@ -599,6 +603,40 @@ def exit_options_above_footer(lines):
     if len(lines) < 4 or lines[-1].lower() != EXIT_FOOTER:
         return False
     return [EXIT_OPTION_MARKS.sub("", line) for line in lines[-4:-1]] == EXIT_OPTION_WORDS
+
+
+def exit_dialog_shown(screen):
+    """Whether the screen may show the exit dialog: its header in the live rows, or its options above the footer."""
+    return screen_state(screen) == "exit-dialog" or exit_options_above_footer(tail(screen, None))
+
+
+def named_rows(rows):
+    """The dialog rows as exit_meets.md lists them, such as: the scheduled task "frost check" (runs once in 7h)."""
+    named = [f'the {kind} "{words}" ({when})' for kind, when, words in rows]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+
+
+def caller_exit_answer(screen, session, jobs_may_stop):
+    """(key, why, stopped_timers) for the calling chat's screen after /exit. key is "enter", "esc" or None.
+    Return when every row is a timer of the chat's note, or when jobs may stop. Esc when a row is not, or when the
+    dialog can not be read but can only be the exit dialog. No key for any other dialog: why is then None when the
+    reader did not start, so today's dialog check goes on, else OTHER_DIALOG."""
+    if not exit_dialog_shown(screen):
+        return None, None, []
+    items = exit_dialog_items(screen)
+    if items is None:
+        if not exit_options_above_footer(tail(screen, None)):
+            return None, OTHER_DIALOG, []
+        return ("enter", None, EXIT_UNREAD) if jobs_may_stop else ("esc", EXIT_UNREAD, [])
+    found = scheduled_prompts.matches(session, items)
+    if found is not None:
+        return "enter", None, [{"id": note_id, "once": once, "schedule": schedule, "words": words}
+                               for (note_id, once, schedule), (_kind, _when, words) in zip(found, items)]
+    if jobs_may_stop:
+        return "enter", None, [{"kind": kind, "when": when, "words": words} for kind, when, words in items]
+    # The rows that fail alone, or every row when each passes alone, such as two rows that take one entry.
+    failing = [row for row in items if scheduled_prompts.matches(session, [row]) is None] or items
+    return "esc", text("exit_meets.md", items=named_rows(failing)), []
 
 
 def input_text(screen):
@@ -2657,6 +2695,28 @@ class Run:
             if row["kind"] == "interactive":
                 screen = terminal.screen(row["location"]) or ""
                 state = screen_state(screen)
+                key, why, stopped = (caller_exit_answer(screen, row.get("session"), row["jobs_may_stop"])
+                                     if row["caller"] else (None, None, []))
+                if key:
+                    files.write_text(self.path(f"{row['name']}-exit-dialog.txt"), screen)
+                    terminal.press(row["location"], key)
+                    if key == "enter":
+                        row["stopped_timers"] = stopped
+                    else:
+                        time.sleep(min(1, POLL))
+                        if exit_dialog_shown(terminal.screen(row["location"]) or ""):
+                            return ("background work showed up at exit, and the exit dialog did not close on Esc; "
+                                    "it may still exit")
+                        self.forget(row)
+                        return why
+                    time.sleep(min(1, POLL))
+                    continue
+                if why:  # a dialog the reader started on and can not read, which can be a question
+                    if unknown is None:
+                        unknown = " / ".join(tail(screen, 3)).strip()
+                        log(f"{row['name']}: {why}, nothing pressed: {unknown}")
+                    time.sleep(min(1, POLL))
+                    continue
                 if state == "dialog" and unknown is None:
                     unknown = " / ".join(tail(screen, 3)).strip()
                     log(f"{row['name']}: a dialog opened after /exit, nothing pressed: {unknown}")
