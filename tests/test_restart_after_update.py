@@ -21,6 +21,7 @@ from chats import SESSIONS
 from steps import and_, given, then, when
 from test_alarm_widget import block
 from test_due_work import press
+from test_due_work import sent as sent_report
 from test_due_work_texts import RESTART, due_restart, fill
 from test_release_watch import native_file
 from test_restart import (FAKES, World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
@@ -278,7 +279,16 @@ class Scene(World):
 
     def settle(self):
         time.sleep(0.3)
-        wait_for(lambda: not self.reload_runs() and not self.reload_runs("run"), "the reload or restart run to end", 60)
+        wait_for(lambda: not self.reload_runs() and not self.reload_runs("run") and not self.unfinished_runs(),
+                 "the reload or restart run to end", 60)
+
+    def unfinished_runs(self):
+        """The run folders with no result.json yet. A run is missing from ps for a moment while it forks into its own
+        session, but its folder is there from before that fork until result.json is written last."""
+        stamp = "[0-9]" * 8 + "-" + "[0-9]" * 6 + "-*"
+        folders = [*glob.glob(os.path.join(self.home.state, "restart", stamp)),
+                   *glob.glob(os.path.join(self.home.state, "restart", "reload", stamp))]
+        return [folder for folder in folders if not os.path.exists(os.path.join(folder, "result.json"))]
 
     def due_folders(self):
         """The folders of the restart runs the check started."""
@@ -889,7 +899,8 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
     script = shlex.quote(os.path.join(scene.home.plugin, "parts", "restart", "restart.py"))
     with given("a restart waits a minute for a turn, hub 1.4.0 is installed, GARDEN is idle with nothing to lose, "
                "SHED is in a long turn, PORCH is idle with words in its input box, O'NEIL is in a long turn in a "
-               "folder of its own, and each chat had a prompt just now"):
+               "folder of its own, LOBBY is idle with no shell around it, DOCS is idle and auto mode refused one of "
+               "its calls after its last prompt, and each chat had a prompt just now"):
         scene.home.step("set", "restart.wait_minutes", "1")
         os.makedirs(folder)
         scene.start("GARDEN")
@@ -901,16 +912,34 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
         scene.start("O'NEIL", cwd=folder)
         wait_for(lambda: scene.row("SHED")["status"] == scene.row("O'NEIL")["status"] == "busy",
                  "SHED and O'NEIL to be busy")
-        for key in ("GARDEN", "SHED", "PORCH"):
+        scene.start("LOBBY", launcher="exec")
+        scene.start("DOCS")
+        for key in ("GARDEN", "SHED", "PORCH", "LOBBY", "DOCS"):
             scene.prompt(key)
+        refuse(scene.home, "DOCS", "rm -r old-seed-orders")
         scene.keep_notices("O'NEIL")
         scene.home.send("claude_code", "UserPromptSubmit", prompt_input(scene.home, "O'NEIL", cwd=folder))
         scene.install("1.4.0")
     with when("Claude Code 2.1.1 lands, and HUB's check runs four times"):
         changed = land_claude(scene, "2.1.1")
-        for minute in (545, 550, 555, 560):
+        scene.check(545)
+        lobby_tried = scene.record_file("LOBBY").get("restart")
+        for minute in (550, 555, 560):
             scene.check(minute)
-    with then("GARDEN was restarted by one run of the check, and that run kept its folder"):
+    with then("LOBBY, which a restart would leave with no shell, was held by that first run alone and got one "
+              "by-hand line that says why"):
+        not_shell = load_restart().NOT_SHELL
+        assert (lobby_tried or {}).get("outcome") == "BY_HAND" and lobby_tried["why"] == not_shell, lobby_tried
+        assert scene.record_file("LOBBY")["restart"] == lobby_tried
+        lines = scene.by_hand("LOBBY")
+        assert len(lines) == 1 and fill(RESTART, "restart_by_hand.md", new="a newer Claude Code",
+                                        old="an older Claude Code", why=not_shell, fix=CASE.RESTART_BY_HAND) in lines[0]
+        assert touched(scene, "LOBBY") == []
+    with and_("DOCS, whose refused call came after its prompt, is asked in its next turn and not restarted"):
+        docs_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+        assert restart_asks(scene, "DOCS") == [docs_ask]
+        assert touched(scene, "DOCS") == []
+    with and_("GARDEN was restarted by one run of the check, and that run kept its folder"):
         assert touched(scene, "GARDEN") == ["stop", "resume"]
         assert len(scene.due_folders()) == 1
     with and_("PORCH got /exit after its words only once, the words are back, and it is held until its next prompt"):
@@ -962,9 +991,45 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
         assert touched(scene, "O'NEIL") == []
         assert due_records(scene)["by hand " + SESSIONS["O'NEIL"]]["result"] == fill(
             RESTART, "due_restart_by_hand_result.md", name="O'NEIL", why=gone)
-    with and_("only one run tried it, and that run left no folder"):
+    with and_("only one run tried O'NEIL, that run left no folder, and no later run tried LOBBY"):
         assert scene.record_file("O'NEIL")["restart"] == tried
+        assert scene.record_file("LOBBY")["restart"] == lobby_tried
         assert len(scene.due_folders()) == 3
+    with when("DOCS has had no prompt for a day, the check runs, and the message it sends reaches DOCS as a prompt"):
+        record = os.path.join(scene.home.state, "sessions", SESSIONS["DOCS"] + ".json")
+        write_json(record, {**read_json(record), "prompted": time.time() - 25 * 3600})
+        sends = [send for send in json.loads(scene.check(585).stdout)["sends"] if send["session"] == SESSIONS["DOCS"]]
+        scene.set("DOCS", "busy")
+        wait_for(lambda: scene.row("DOCS")["status"] == "busy", "DOCS to be busy")
+        for send in sends:
+            scene.hook_from(scene.home.plugin, "DOCS", words=send["text"])
+            sent_report(scene.home, send)
+    with and_("the check runs in the turn that message started, then again once that turn is over"):
+        sends += json.loads(scene.check(590).stdout)["sends"]
+        in_turn = touched(scene, "DOCS")
+        scene.keep_notices("DOCS")
+        scene.set("DOCS", "idle")
+        wait_for(lambda: scene.row("DOCS")["status"] == "idle", "DOCS to be idle")
+        sends += json.loads(scene.check(595).stdout)["sends"]
+    with then("DOCS got the ask as one message, and the message ended its refused call, so the check restarted it "
+              "after the message's turn"):
+        messages = [send["text"] for send in sends if send["session"] == SESSIONS["DOCS"]]
+        assert messages == [docs_ask]
+        assert in_turn == [] and touched(scene, "DOCS") == ["stop", "resume"]
+    with and_("DOCS got the ask three times in all: in a next turn, as the message, and in the next turn once more"):
+        lines = [text for text in [*scene.taken.get("DOCS", []), *scene.notices("DOCS")] if text == docs_ask]
+        assert len(lines) + len(messages) == 3, (lines, messages)
+    with when("a day passes, and the check runs"):
+        scene.check(DAY + 600)
+    with then("LOBBY's and O'NEIL's alarms each start to say why the chat needs a restart by hand, as far as the "
+              "alarm's width shows"):
+        for key, why in (("LOBBY", not_shell), ("O'NEIL", gone)):
+            result = fill(RESTART, "due_restart_by_hand_result.md", name=key, why=why) + "."
+            start = f'"New version" for {key} is late since '
+            rows = [row["text"][row["text"].index(start):] for row in block(scene.home)["rows"] if start in row["text"]]
+            assert len(rows) == 1, (key, block(scene.home)["rows"])
+            shown = rows[0].split(", ", 1)[1]
+            assert len(rows[0]) == 120 and result.startswith(shown) and why[:20] in shown, (key, rows[0])
 
 
 def test_a_new_chat_with_no_saved_file_is_held_only_until_its_first_prompt_and_then_restarts(scene):
