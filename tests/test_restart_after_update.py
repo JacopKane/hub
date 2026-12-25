@@ -24,6 +24,7 @@ from test_due_work import press
 from test_due_work import sent as sent_report
 from test_due_work_texts import RESTART, due_restart, fill
 from test_release_watch import native_file
+from conftest import load_fixture
 from test_restart import (FAKES, World, load_restart, prompt_input, read_plan, ready_command, refuse, restart_lines,
                           touched, user_types, wait_for, write_answer)
 from test_when_to_ask import START, clock_at
@@ -448,7 +449,9 @@ def test_a_chat_with_half_a_sentence_in_a_narrow_box_is_tried_once_and_keeps_its
 
 def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_reason(scene):
     with given("O'NEIL in the background, a second O'NEIL in tmux, LOBBY in a plain terminal, PORCH with no record, "
-               "SHED with no recorded hub version, and GARDEN in a long turn"):
+               "SHED with no recorded hub version, and GARDEN in a long turn; an idle chat is asked before a "
+               "restart"):
+        scene.home.step("set", "restart.idle_without_answer", "never")
         scene.start("O'NEIL", "background")
         scene.start("O'NEIL twin")
         scene.start("LOBBY", "plain")
@@ -469,11 +472,17 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
     with and_("nothing is typed into a chat that hub can not reach"):
         for key in ("O'NEIL", "O'NEIL twin", "LOBBY", "PORCH"):
             assert (scene.reloads(key), scene.typed_into(key)) == ([], []), key
-    with and_("each of those gets the by-hand line once, with its own reason and fix"):
-        for key, case in (("O'NEIL", CASE.BACKGROUND), ("O'NEIL twin", CASE.SHARED_NAME),
-                          ("LOBBY", CASE.PLAIN_TERMINAL), ("PORCH", CASE.NO_RECORD)):
+    with and_("each of those but O'NEIL gets the by-hand line once, with its own reason and fix"):
+        for key, case in (("O'NEIL twin", CASE.SHARED_NAME), ("LOBBY", CASE.PLAIN_TERMINAL),
+                          ("PORCH", CASE.NO_RECORD)):
             assert one_line_of(scene.by_hand(key), case, "1.5.0"), (key, scene.by_hand(key))
         assert scene.by_hand("SHED") == []
+    with and_("O'NEIL in the background, with no prompt yet, is asked to restart in a message, with no by-hand "
+              "line"):
+        record = due_records(scene)["restart " + SESSIONS["O'NEIL"]]
+        assert (record["route"], record["values"]["why"]) == (
+            "message", CASE.HUB_WHY.format(installed="1.5.0", reason=CASE.BACKGROUND[0])), record
+        assert scene.by_hand("O'NEIL") == []
     with and_("GARDEN, in its turn, got nothing yet"):
         assert (scene.reloads("GARDEN"), scene.typed_into("GARDEN"), scene.by_hand("GARDEN")) == ([], [], [])
     with when("a second chat starts under the name GARDEN while GARDEN's start item is open, the turns of both end, "
@@ -494,7 +503,9 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
 
 
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
-    with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails"):
+    with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails; "
+               "an idle chat is asked before a restart"):
+        scene.home.step("set", "restart.idle_without_answer", "never")
         scene.set("DOCS", "\n".join(OLD_RELOAD), ".history")
         scene.set("DOCS", "", ".reload-fails")
         scene.start("DOCS")
@@ -508,30 +519,36 @@ def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_w
         assert scene.typed_into("DOCS") == []
     with when("the check runs again, the first one to read that outcome"):
         scene.check(10)
-    with then("DOCS gets the by-hand line once"):
-        assert one_line_of(scene.by_hand("DOCS"), CASE.FAILED, "1.5.0"), scene.by_hand("DOCS")
+    with then("DOCS, with no prompt yet, is asked to restart in a message, and gets no by-hand line"):
+        restart = "restart " + SESSIONS["DOCS"]
+        record = due_records(scene)[restart]
+        assert (record["route"], record["values"]["why"]) == (
+            "message", CASE.HUB_WHY.format(installed="1.5.0", reason=CASE.FAILED[0])), record
+        assert scene.by_hand("DOCS") == []
     with when("the check runs once more"):
         scene.check(15)
-    with then("no second reload starts for 1.5.0, and no second line comes"):
+    with then("no second reload starts for 1.5.0, and no by-hand line comes"):
         assert len(scene.reloads("DOCS")) == 1
-        assert len(scene.by_hand("DOCS")) == 1
+        assert scene.by_hand("DOCS") == []
     with when("hub 1.6.0 lands, DOCS's reload works again, and the check runs"):
         scene.unset("DOCS", ".reload-fails")
         scene.install("1.6.0")
         scene.check(20)
-    with then("DOCS gets a start item again and reloads 1.6.0"):
+    with then("the restart ask ends, and DOCS gets a start item again and reloads 1.6.0"):
+        assert due_records(scene)[restart]["state"] == "done"
         assert [line["ok"] for line in scene.reloads("DOCS")] == [False, True]
         assert scene.outcome("DOCS")[:2] == ("1.6.0", "RELOADED")
         assert scene.typed_into("DOCS") == []
-        assert len(scene.by_hand("DOCS")) == 1
+        assert scene.by_hand("DOCS") == []
     with when("a day passes and the check runs"):
         scene.check(DAY + 30)
-    with then("no alarm names DOCS, since the reload ended its open by-hand item"):
-        assert scene.alarms_for("DOCS") == []
+    with then("no alarm names DOCS, since the reload ended its open restart item"):
+        assert alarm_rows(scene, "DOCS") == []
 
 
-def test_a_reload_that_did_not_take_gets_one_by_hand_line_and_only_that_line_raises_an_alarm(scene):
-    with given("WEB and API are idle with empty boxes, on hub 1.4.0"):
+def test_a_reload_that_did_not_take_gets_one_restart_ask_and_only_that_ask_raises_an_alarm(scene):
+    with given("WEB and API are idle with empty boxes, on hub 1.4.0; an idle chat is asked before a restart"):
+        scene.home.step("set", "restart.idle_without_answer", "never")
         for key in ("WEB", "API"):
             scene.start(key)
     with when("hub 1.5.0 is installed and HUB's check runs"):
@@ -554,14 +571,18 @@ def test_a_reload_that_did_not_take_gets_one_by_hand_line_and_only_that_line_rai
         for key in ("WEB", "API"):
             assert scene.record_file(key).get("hub_version") == "1.4.0", key
             assert len(scene.reloads(key)) == 1 and scene.typed_into(key) == [], key
-    with and_("each gets the by-hand line once, since the reload did not take"):
+    with and_("each is asked to restart once, since the reload did not take, and gets no by-hand line"):
+        records = due_records(scene)
         for key in ("WEB", "API"):
-            assert one_line_of(scene.by_hand(key), CASE.DID_NOT_TAKE, "1.5.0"), (key, scene.by_hand(key))
+            why = CASE.HUB_WHY.format(installed="1.5.0", reason=CASE.DID_NOT_TAKE[0].format(old="hub 1.4.0"))
+            assert records["restart " + SESSIONS[key]]["values"]["why"] == why, (key, records)
+            assert scene.by_hand(key) == [], key
     with when("a day passes and the check runs"):
         scene.check(DAY + 30)
-    with then("each chat has one alarm, the by-hand item's, since its start item ended at the reload"):
+    with then("each chat has one alarm, the restart item's, since its start item ended at the reload"):
         for key in ("WEB", "API"):
-            assert len(scene.alarms_for(key)) == 1, (key, scene.alarms_for(key))
+            [row] = alarm_rows(scene, key)
+            assert "needs a restart" in row["text"], (key, row)
 
 
 def test_a_chat_whose_ready_or_call_auto_mode_refused_is_not_typed_into_until_a_prompt_comes_after_it(scene):
@@ -770,6 +791,136 @@ def test_the_check_reloads_the_chats_it_can_and_raises_one_alarm_for_a_chat_that
 
 NEWER_CLAUDE = "a newer Claude Code is installed"
 PAST_START = 1_765_859_040  # a job that started on an earlier day, so its start shows the day too
+
+
+def left_by_hand(scene, key, case, version):
+    """The by-hand record an older hub's check left out for the chat, in the shape due_work.new_record gives one."""
+    why, fix = case
+    words = {"new": f"hub {version}", "old": "hub 1.4.0", "why": why, "fix": fix}
+    record = {"kind": "restart", "key": f"by hand {SESSIONS[key]}", "name": NAMES.get(key, key), "chat": SESSIONS[key],
+              "route": "next_turn", "text": fill(RESTART, "restart_by_hand.md", **words),
+              "values": {**words, "version": version, "reload_at": None}, "since": START, "state": "out",
+              "attempt": 1, "out_at": START}
+    path = os.path.join(scene.home.state, "coordinator_periodic.json")
+    state = read_json(path) if os.path.exists(path) else {}
+    write_json(path, {**state, "items": {**state.get("items", {}),
+                                         CASE.due_work.item_id("restart", record["key"]): record}})
+
+
+def hub_sends(scene, key):
+    """HUB's SendMessage of a next step to the chat, with the idle notice, as its PreToolUse hook sees it."""
+    data = load_fixture("claude_code", "PreToolUse.Bash.json")
+    data.update(session_id=SESSIONS["HUB"], cwd=scene.home.work, tool_name="SendMessage",
+                tool_use_id=f"toolu_send_{time.time_ns()}",
+                tool_input={"to": NAMES.get(key, key), "message": "Sort the seed packets and report.",
+                            "summary": "next step", "notify_when_idle": True})
+    return scene.home.send("claude_code", "PreToolUse", data)
+
+
+def test_a_hub_update_restarts_chats_a_reload_can_not_reach_and_an_old_key_ends_when_the_case_moves(scene):
+    keys = {(verb, key): f"{verb} {SESSIONS[key]}" for verb in ("reload", "by hand", "restart")
+            for key in ("DOCS", "WEB", "LOBBY", "O'NEIL")}
+    with given("hub 1.4.0 runs in DOCS, WEB, LOBBY and O'NEIL; DOCS's next reload fails, and WEB does not come back "
+               "from a restart; LOBBY is in a plain terminal; O'NEIL runs in the background, had a prompt, and an "
+               "older hub's check left its by-hand line out"):
+        scene.home.step("set", "restart.wait_minutes", "0.2")
+        scene.home.env.update(HUB_RESTART_RESUME_WAIT="6", HUB_RESTART_RESUME_IDLE_WAIT="3",
+                              HUB_RESTART_CLOSE_SETTLE="0.5")
+        scene.set("DOCS", "", ".reload-fails")
+        scene.set("WEB", "", ".resume-fails")
+        for key in ("DOCS", "WEB"):
+            scene.start(key)
+        scene.start("LOBBY", "plain")
+        scene.start("O'NEIL", "background")
+        scene.prompt("O'NEIL")
+        left_by_hand(scene, "O'NEIL", CASE.BACKGROUND, "1.5.0")
+    with when("hub 1.5.0 is installed and the check runs at 10:05, then WEB's next hook still runs 1.4.0"):
+        copy = scene.install("1.5.0")
+        scene.check(5)
+        scene.hook_from(scene.home.plugin, "WEB")
+    with then("DOCS's reload FAILED and WEB's RELOADED, one reload each"):
+        assert scene.outcome("DOCS")[:2] == ("1.5.0", "FAILED")
+        assert scene.outcome("WEB")[:2] == ("1.5.0", "RELOADED")
+        assert len(scene.reloads("DOCS")) == 1 and len(scene.reloads("WEB")) == 1
+    with and_("O'NEIL's old by-hand line ends at once, since a restart gets past the background"):
+        record = due_records(scene)[keys["by hand", "O'NEIL"]]
+        assert record["state"] == "done", record
+    with when("the check runs at 10:10"):
+        scene.check(10)
+    with then("the old reload keys end"):
+        records = due_records(scene)
+        for key in ("DOCS", "WEB"):
+            assert records[keys["reload", key]]["state"] == "done", (key, records[keys["reload", key]])
+    with and_("DOCS and WEB, idle with nothing to lose, are restarted by the check in one run, and WEB does not "
+              "come back"):
+        assert touched(scene, "DOCS") == ["stop", "resume"]
+        assert touched(scene, "WEB") == ["stop"] and not scene.row("WEB")
+        [due] = scene.due_folders()
+        assert run_results(due)["WEB"].startswith("NOT BACK"), run_results(due)
+    with and_("each restart names the hub reason it came from"):
+        for key, reason in (("DOCS", CASE.FAILED[0]), ("WEB", CASE.DID_NOT_TAKE[0].format(old="hub 1.4.0"))):
+            assert records[keys["restart", key]]["values"]["why"] == \
+                CASE.HUB_WHY.format(installed="1.5.0", reason=reason), records[keys["restart", key]]
+    with and_("O'NEIL is asked in its next turn, with no by-hand line"):
+        record = records[keys["restart", "O'NEIL"]]
+        assert (record["route"], record["state"]) == ("next_turn", "out"), record
+        assert len(restart_asks(scene, "O'NEIL")) == 1 and scene.by_hand("O'NEIL") == []
+    with and_("LOBBY keeps the by-hand line, and gets no restart"):
+        assert one_line_of(scene.by_hand("LOBBY"), CASE.PLAIN_TERMINAL, "1.5.0"), scene.by_hand("LOBBY")
+        assert keys["restart", "LOBBY"] not in records
+    with when("DOCS, back from its restart, runs hub 1.5.0, and the check runs at 10:11"):
+        scene.hook_from(copy, "DOCS")
+        scene.check(11)
+    with then("DOCS's restart is done, and no run starts"):
+        assert due_records(scene)[keys["restart", "DOCS"]]["state"] == "done"
+        assert len(scene.due_folders()) == 1
+    with and_("WEB's restart is late at once, with one alarm that says WEB did not come back"):
+        record = due_records(scene)[keys["restart", "WEB"]]
+        assert (record["state"], record["route"], record["late_hours"]) == ("late", "start", 0.01), record
+        [row] = alarm_rows(scene, "WEB")
+        assert row["text"][row["text"].index("⚠ ") + 2:].split(", ", 1)[1].startswith(
+            "WEB did not come back after a restart."), row["text"]
+    with when("WEB runs again on hub 1.5.0, O'NEIL says ready while the listing shows it idle and blocked, and the "
+              "check runs at 10:15"):
+        scene.unset("WEB", ".resume-fails")
+        scene.start("WEB")
+        scene.hook_from(copy, "WEB")
+        scene.set("O'NEIL", "blocked", ".state")
+        wait_for(lambda: (scene.row("O'NEIL") or {}).get("state") == "blocked", "O'NEIL to show blocked")
+        write_answer(scene.home, SESSIONS["O'NEIL"], "ready")
+        drop_listing(scene)
+        scene.check(15)
+    with then("O'NEIL is stopped and comes back in a second run, and WEB's restart is done with no alarm left"):
+        assert touched(scene, "O'NEIL") == ["stop", "resume"]
+        assert len(scene.due_folders()) == 2
+        assert not run_results(scene.due_folders()[-1])["O'NEIL"].startswith("NOT BACK")
+        assert due_records(scene)[keys["restart", "WEB"]]["state"] == "done"
+        assert alarm_rows(scene, "WEB") == []
+    with when("O'NEIL runs hub 1.5.0 and the check runs at 10:20"):
+        scene.hook_from(copy, "O'NEIL")
+        scene.check(20)
+    with then("O'NEIL's restart is done, and no run starts"):
+        assert due_records(scene)[keys["restart", "O'NEIL"]]["state"] == "done"
+        assert len(scene.due_folders()) == 2
+    with when("LOBBY is reloaded by hand, its next hook runs hub 1.5.0, and the check runs at 10:25"):
+        scene.hook_from(copy, "LOBBY")
+        scene.check(25)
+    with then("LOBBY's by-hand line is done"):
+        assert due_records(scene)[keys["by hand", "LOBBY"]]["state"] == "done"
+    with when("DOCS's reload works again, hub 1.6.0 lands an hour later, and the check runs at 11:25 and 11:30"):
+        scene.unset("DOCS", ".reload-fails")
+        scene.install("1.6.0")
+        scene.check(85)
+        scene.check(90)
+    with then("LOBBY gets the by-hand line for 1.6.0 at once, with no wait for a day"):
+        line = fill(RESTART, "restart_by_hand.md", new="hub 1.6.0", old="hub 1.5.0", why=CASE.PLAIN_TERMINAL[0],
+                    fix=CASE.PLAIN_TERMINAL[1])
+        assert len([text for text in scene.by_hand("LOBBY") if line in text]) == 1, scene.by_hand("LOBBY")
+    with when("a day passes and the check runs"):
+        scene.check(DAY + 30)
+    with then("no old key raised an alarm"):
+        for key in ("DOCS", "WEB", "O'NEIL", "LOBBY"):
+            assert alarm_rows(scene, NAMES.get(key, key)) == [], (key, alarm_rows(scene, key))
 
 
 def land_claude(scene, version):
@@ -1201,13 +1352,15 @@ def test_a_chat_restarted_by_hand_is_asked_again_at_once_when_a_newer_claude_cod
 def test_a_restart_the_user_ordered_that_held_two_chats_is_tried_again_by_the_check_with_no_new_order(scene):
     words = "plant the seeds"
     with given("hub 1.4.0 is installed, GARDEN shows a shell in its footer and said ready, PORCH is idle with words "
-               "in its input box, and each had a prompt just now"):
+               "in its input box, SHED is idle with a shell in its footer, and each had a prompt just now"):
         scene.home.step("set", "restart.wait_minutes", "0.2")
-        scene.set("GARDEN", "1 shell", ".jobs")
+        for chat in ("GARDEN", "SHED"):
+            scene.set(chat, "1 shell", ".jobs")
         scene.start("GARDEN")
         scene.set("PORCH", words, ".typed")
         scene.start("PORCH")
-        for chat in ("GARDEN", "PORCH"):
+        scene.start("SHED")
+        for chat in ("GARDEN", "PORCH", "SHED"):
             scene.prompt(chat)
         scene.install("1.4.0")
         land_claude(scene, "2.1.1")
@@ -1230,6 +1383,23 @@ def test_a_restart_the_user_ordered_that_held_two_chats_is_tried_again_by_the_ch
         for chat in ("GARDEN", "PORCH"):
             assert touched(scene, chat) == ["stop", "resume"], chat
         assert len(scene.due_folders()) == 1
+    with and_("SHED, with its shell, is asked and not restarted"):
+        shed = "restart " + SESSIONS["SHED"]
+        assert due_records(scene)[shed]["state"] == "out" and touched(scene, "SHED") == []
+    with when("SHED's shell ends, HUB sends SHED its next step and closes it with chats dispose, and the check runs"):
+        scene.unset("SHED", ".jobs")
+        hub_sends(scene, "SHED")
+        disposed = scene.home.step("chats", "dispose", SESSIONS["SHED"], check=False)
+        assert disposed.returncode == 0, (disposed.stdout, disposed.stderr)
+        wait_for(lambda: not scene.row("SHED"), "SHED to close")
+        drop_listing(scene)
+        scene.check(550)
+    with then("its restart ask ended with it"):
+        assert due_records(scene)[shed]["state"] == "done"
+    with when("a day passes, and the check runs"):
+        scene.check(DAY + 600)
+    with then("no alarm names SHED"):
+        assert alarm_rows(scene, "SHED") == []
 
 
 def write_run(scene, folder, stopped, results):
