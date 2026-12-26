@@ -24,8 +24,8 @@ from steps import and_, given, then, when
 from test_due_work_texts import RESTART, due_restart, fill
 from test_restart import (load_restart, ready_command, refuse, touched, wait_for, write_answer,
                           write_private_record)
-from test_restart_after_update import (CASE, NAMES, due_records, land_claude, read_json, restart_asks,  # noqa: F401
-                                       scene, write_json)
+from test_restart_after_update import (CASE, NAMES, NEW_SESSIONS, Scene, due_records, land_claude,  # noqa: F401
+                                       read_json, restart_asks, scene, write_json)
 from test_when_to_ask import clock_at
 
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
@@ -41,6 +41,7 @@ OPTIONS = 12  # its "❯ 1. Exit and stop tasks" row
 FOOTER = 16
 EXIT_UNREAD = "the exit dialog could not be read"
 OTHER_DIALOG = "a dialog opened after /exit"
+PLAIN = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
 ONCE = "runs once in 7h"
 
 LONG = ("Long reminder for the garden sensor job: check the soil moisture readings from all four beds, compare them "
@@ -668,3 +669,66 @@ def test_a_chat_sharing_hubs_name_gives_hub_the_by_hand_line_and_never_a_start(s
         lines = scene.by_hand("HUB")
         assert len(lines) == 1 and CASE.SHARED_NAME[0] in lines[0], lines
         assert scene.due_folders() == [] and touched(scene, "HUB") == []
+
+
+class PlainHubScene(Scene):
+    """Scene, with HUB in a plain terminal, a window that is neither an iTerm tab nor a tmux pane hub looks in."""
+
+    def start(self, key, where="tmux", cwd=None, launcher=""):
+        return super().start(key, "plain" if key == "HUB" else where, cwd, launcher)
+
+
+@pytest.fixture
+def plain_hub(home, tmp_path, monkeypatch):
+    for key, session in NEW_SESSIONS.items():
+        monkeypatch.setitem(SESSIONS, key, session)
+    made = PlainHubScene(home, tmp_path)
+    yield made
+    made.close()
+
+
+def test_hub_in_a_plain_terminal_gets_one_by_hand_line_and_is_not_asked_or_run_again(plain_hub):
+    scene = plain_hub
+
+    def everything_hub_got():
+        return [*scene.taken.get("HUB", []), *scene.notices("HUB")]
+
+    def asks():
+        return [text for text in everything_hub_got() if text.startswith("From hub's check of new versions")]
+
+    def held():
+        return [text for text in everything_hub_got() if "is HELD" in text]
+    with given("HUB runs in a plain terminal, and Claude Code 2.1.1 lands after HUB's last prompt"):
+        first = asked_to_restart(scene)
+    with then("the check asks HUB to restart, as a line with no wake"):
+        assert first["prompt"] is None, first
+        assert len(asks()) == 1, everything_hub_got()
+    with when("HUB answers ready, and the check runs"):
+        write_answer(scene.home, SESSIONS["HUB"], "ready")
+        scene.check(550)
+        runs_after_ready = len(scene.due_folders())
+    with then("the run leaves HUB untouched, since hub can not type into its terminal, and records a restart by hand"):
+        assert touched(scene, "HUB") == []
+        last = scene.record_file("HUB")["restart"]
+        assert (last["outcome"], last["why"]) == ("BY_HAND", PLAIN), last
+    with when("the check runs again"):
+        scene.check(555)
+    with then("HUB gets one by-hand line that names its terminal and says to restart by hand"):
+        lines = scene.by_hand("HUB")
+        assert len(lines) == 1, lines
+        assert PLAIN in lines[0] and CASE.RESTART_BY_HAND in lines[0], lines
+    with when("HUB takes a turn, answers ready once more, and the check runs twice"):
+        scene.prompt("HUB")
+        scene.take_turn("HUB")
+        write_answer(scene.home, SESSIONS["HUB"], "ready")
+        scene.check(560)
+        scene.prompt("HUB")
+        scene.take_turn("HUB")
+        scene.check(565)
+    with then("no second run starts, no second ask or by-hand line comes, and at most the first run's held notice"):
+        assert len(scene.due_folders()) == runs_after_ready, scene.due_folders()
+        assert len(asks()) == 1, asks()
+        assert len(scene.by_hand("HUB")) == 1, scene.by_hand("HUB")
+        assert len(held()) <= 1, held()
+        assert touched(scene, "HUB") == []
+
