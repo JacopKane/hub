@@ -3270,7 +3270,8 @@ class Run:
         # After finish(), so the report the notice points at is there. Only in a round nobody ordered.
         for row in [row for row in rows if row["caller"] and row["action"] not in TO_DO
                     and row["why"] not in CALLER_CHOSE]:
-            if self.not_ordered():
+            # A check's run gives a caller that needs a restart by hand one by-hand line instead, so no notice
+            if self.not_ordered() and not (self.due() and isinstance(row["why"], ByHand)):
                 self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
 
     def finish(self, rows):

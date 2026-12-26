@@ -726,11 +726,11 @@ def test_hub_in_a_plain_terminal_gets_one_by_hand_line_and_is_not_asked_or_run_a
         scene.prompt("HUB")
         scene.take_turn("HUB")
         scene.check(565)
-    with then("no second run starts, no second ask or by-hand line comes, and at most the first run's held notice"):
+    with then("no second run starts, no second ask or by-hand line comes, and no held notice ever came"):
         assert len(scene.due_folders()) == runs_after_ready, scene.due_folders()
         assert len(asks()) == 1, asks()
         assert len(scene.by_hand("HUB")) == 1, scene.by_hand("HUB")
-        assert len(held()) <= 1, held()
+        assert held() == [], held()
         assert touched(scene, "HUB") == []
 
 
