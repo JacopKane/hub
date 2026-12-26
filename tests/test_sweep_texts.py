@@ -156,7 +156,7 @@ REPLY_LINES = {
         [],
         "Nothing was stored. The schedule was busy, so try again."),
     # The date watch's one-line texts: its job and proposal, the coordinator's line that proposes it, the markers
-    # that `sweep format` gives back, the note's extra lines, the four alarms and the pace that `sweep due` prints.
+    # that `sweep format` gives back, the note's extra lines, the four alarms and the due texts' pace lines.
     "job_work_browser.md": (
         ["profile"],
         "This job runs in auto mode, in a small chat of its own. It reads the owner's messages in Chrome, in the "
@@ -395,7 +395,7 @@ RULE_TEXTS = {
         "- Each folder may give a `marker`, the newest item you read there, as its time such as \"2026-03-02T08:40\" "
         "or its own opaque ref. It is never a name or words from a message. hub moves its marker only past dates it "
         "counts as handled.",
-        f"- A folder that `{STEP} sweep due` did not name this run looks like {NOT_DUE_EXAMPLE}. It is not read, and "
+        f"- A folder that is not due this run looks like {NOT_DUE_EXAMPLE}. It is not read, and "
         "it does not count as not checked.",
         "- A folder that a PIN or a passcode locks gives the reason locked.",
         "- Name each thread you read only from its preview, with its unread count, in the folder's "
@@ -486,11 +486,11 @@ SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours sa
              "reads your messages in Chrome, in the profile you name, and adds to your calendar each date you agreed "
              "to, were invited to or must act on. After each run, hub tells you once which dates it added and which "
              "it did not, and why. The band shows an alarm when the job is late, cannot read a folder, needs you to "
-             "sign in or waits for your permission. The date watch never types, sends, opens a link or signs in, and "
-             "it leaves each unread thread unread. While you have no date watch, the coordinator offers one when it "
-             "starts. Once it has asked, it does not offer again. The watch runs only after you pick Add. hub reads "
-             "nothing itself. It works only while the coordinator chat runs. A sweep on demand, through reader "
-             "agents, comes later | on | \"turn off the sweep\" |")
+             "sign in or waits for your permission. The date watch's rules say it never types, sends, opens a link or "
+             "signs in, and leaves each unread thread unread. While you have no date watch, the coordinator offers "
+             "one when it starts. Once it has asked, it does not offer again. The watch runs only after you pick Add. "
+             "hub reads nothing itself. It works only while the coordinator chat runs. A sweep on demand, through "
+             "reader agents, comes later | on | \"turn off the sweep\" |")
 
 
 def read(path):
@@ -929,7 +929,7 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert "say why" not in rules
     with and_("the date is added with its event id and a read-back, as hub counts an added date"):
         assert date["state"] == "added" and date["event_id"] and date["read_back"] is True
-    with and_("the not-due folder uses the state that `sweep due` tells the job to give"):
+    with and_("the not-due folder uses the state that the due texts tell the job to give"):
         assert not_due["state"] == "not_due"
         assert "mark every other folder not_due" in read(os.path.join(TEXT, "due.md"))
         assert "Mark every folder not_due" in read(os.path.join(TEXT, "due_none.md"))
