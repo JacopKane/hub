@@ -223,6 +223,21 @@ def assert_refused(result, *words):
         assert word in text(result), (word, text(result))
 
 
+TERMINAL_ROWS = [  # the rows hub 0.20.238 shipped, which a later version could ship again
+    {"name": "Terminal", "bundle_id": "com.apple.Terminal",
+     "reason": "Claude Code runs in this terminal, so typing here could answer its permission windows."},
+    {"name": "VS Code", "names": ["VS Code", "Visual Studio Code"], "bundle_id": "com.microsoft.VSCode",
+     "reason": "Claude Code runs in its terminal, so typing here could answer its permission windows."},
+]
+
+
+def ship_terminal_rows(home):
+    """The installed plugin's block list with Terminal and VS Code, as a hub version that ships rows has it."""
+    path = os.path.join(home.plugin, "parts", PART, "block-list.json")
+    with open(path, "w") as handle:
+        json.dump({"apps": TERMINAL_ROWS}, handle)
+
+
 def started_launcher(home, **extra_env):
     launcher = Launcher(home, extra_env)
     launcher.start()
@@ -242,7 +257,7 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
     with then("it lists the tested tools from the schemas it ships, and has not started a daemon yet"):
         assert {tool["name"] for tool in tools} == ALLOWED
         assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
-        assert "app folders" in started["instructions"] and "Terminal" in started["instructions"]
+        assert "app folders" in started["instructions"] and "which are none" in started["instructions"]
         assert "Calculator" not in started["instructions"]  # the start text names only the blocked apps
         assert records(home, "serve.jsonl") == []
     with when("the chat reads Calculator and presses 2 + 3 ="):
@@ -429,12 +444,12 @@ def test_hub_bars_the_terminals_and_the_user_bars_their_own(home):
     with given("hub is installed with cua-driver"):
         home.install()
         fake_driver(home)
-    with then("the block list hub ships names Terminal, and every row gives its reason"):
+    with then("the block list hub ships is empty"):
         with open(os.path.join(home.plugin, "parts", PART, "block-list.json")) as handle:
-            shipped = json.load(handle)["apps"]
-        assert "com.apple.Terminal" in {row["bundle_id"] for row in shipped}
-        assert all(row.get("name") and row.get("reason") for row in shipped), shipped
-    with when("the user's old list names Mail and Terminal, and the user has no never list"):
+            assert json.load(handle)["apps"] == []
+    with when("a later version ships Terminal and VS Code rows, each with its reason, the user's old list names Mail "
+              "and Terminal, and the user has no never list"):
+        ship_terminal_rows(home)
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"},
                           {"name": "Terminal", "bundle_id": "com.apple.Terminal"}])
         launcher = Launcher(home)
