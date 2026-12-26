@@ -1,17 +1,20 @@
-"""computer_control: points a shell call of cua-driver back to the computer tools.
+"""computer_control: points a shell call of cua-driver back to the computer tools, while the user blocks it.
 
-The computer tools run cua-driver bounded to the app list, and check each step.
-A chat that runs cua-driver itself would skip both, so this hook refuses
-cua-driver by any path, in any letter case, with any command but --version, --help, status,
+The computer tools run cua-driver bounded away from blocked apps, and check each step
+the user blocks. A chat that runs cua-driver itself skips both. While the user
+turns on computer_control.blocks.driver_in_bash, this hook refuses cua-driver by
+any path, in any letter case, with any command but --version, --help, status,
 list-tools, describe and telemetry status. It also refuses `open` of the
 CuaDriver app. By design it does not see python or node subprocesses, a
 renamed copy of the binary, osascript, or a direct connection to the
-launcher's daemon socket.
+launcher's daemon socket. With the block off, as it starts, it refuses nothing.
 
-It also leaves the pass with which the chat that speaks for the user may run
-computer add, or a computer reset that gives back apps, once, as the key store's
-hook does for key remove. computer_cli.py takes it, and checks the words of the
-command against the user's newest message.
+For computer unblock and computer reset it also leaves the pass with which the
+chat that speaks for the user may run them once, as the key store's hook does
+for key remove. An unblock of a shipped row always needs the user's words, and
+while the user turns on computer_control.blocks.app_words, so does every
+unblock and a reset that drops one of the user's blocks. computer_cli.py takes the pass, and
+checks the words of the command against the user's newest message.
 """
 import os
 import re
@@ -22,11 +25,16 @@ READ_ONLY = {"status", "list-tools", "describe", "help"}
 READ_ONLY_OPTIONS = {"--version", "-V", "--help", "-h"}
 WRAPPERS = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "caffeinate"}
 OPERATORS = set(";&|()<>")
-NEEDS_WORDS = re.compile(r"\bcomputer\W+(?:add|reset)\b")
+NEEDS_WORDS = re.compile(r"\bcomputer\W+(?:unblock|reset)\b")
 WORDS_PASS = "computer-words"  # the folder of the pass in hub's state, which computer_cli.py takes
-TEXT = ("hub refused this command. Use the computer tools (mcp__plugin_hub_computer__*), which run cua-driver "
-        "bounded to the user's app list and check each step. Do not try it another way, such as with Python, "
-        "osascript or a copy of the binary. If the tools are missing or refuse a step, tell the user.")
+BLOCKS = "computer_control.blocks."
+DRIVER_IN_BASH, APP_WORDS = BLOCKS + "driver_in_bash", BLOCKS + "app_words"
+REFUSAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "bash_refused.md")
+
+
+def refusal_text():
+    with open(REFUSAL, encoding="utf-8") as handle:
+        return handle.read().strip()
 
 
 def segments(command):
@@ -80,7 +88,7 @@ def refuses(command):
 
 
 def leave_words_pass(hook_input, flags):
-    from hub import user_words  # only a call that could add an app needs it
+    from hub import user_words  # only a call that could lift a block needs it
     session, transcript = hook_input.get("session_id"), hook_input.get("transcript_path")
     user_words.take_pass(WORDS_PASS, session)  # an earlier pass never serves a later call, such as one from an agent
     if isinstance(transcript, str) and user_words.speaks_for_user(hook_input, flags):
@@ -93,5 +101,5 @@ def handle(event, hook_input, flags, answer):
         return
     if NEEDS_WORDS.search(command):
         leave_words_pass(hook_input, flags)
-    if refuses(command):
-        answer.refuse(TEXT)
+    if flags.runs(DRIVER_IN_BASH) and refuses(command):
+        answer.refuse(refusal_text())

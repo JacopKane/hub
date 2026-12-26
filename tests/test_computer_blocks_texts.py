@@ -3,12 +3,10 @@
 Every step refusal the computer tools add today will start off and stay in the code as a block the user turns on in
 plain words, such as "block send buttons". A later PR wires each block to a switch. This scenario pins the words
 first, so they can be reviewed before the logic: the refusal line of each block, the general line that follows every
-refusal, the server's instruction line, the refusal of cua-driver in a shell, the lines for an app added or a list
-reset without the user's words, and the refusal of an undo that would give an app back. No code reads these files
-yet, so every live text stays true until the logic lands. The logic PR replaces the last check here with its own
-scenarios, which read these files in real refusals.
+refusal, the server's instruction line, the refusal of cua-driver in a shell, the lines for an app blocked or
+unblocked and for a reset, the refusals of a blocked app, and the refusal of an undo that would give an app back. The scenarios in
+test_computer_blocks.py read these files in real refusals.
 """
-import glob
 import os
 import re
 
@@ -29,8 +27,10 @@ FLAG_OF = {"permission_prompts": "permission_buttons", "apple_menu": "mac_sessio
 ROW_KEYS = ["permission_buttons", "permission_prompts", "payment_buttons", "send_buttons", "settings_ways",
             "mac_session", "apple_menu", "password_fields", "shortcuts", "web_links", "force_quit", "words"]
 # Each one-line file and the values it fills.
-LINES = {"not_around.md": set(), "instructions.md": {"apps"}, "bash_refused.md": set(),
-         "app_added.md": {"name", "bundle_id"}, "reset_done.md": {"apps"}, "undo_needs_words.md": {"apps"}}
+LINES = {"not_around.md": set(), "instructions.md": {"blocked"}, "bash_refused.md": set(),
+         "blocked_done.md": {"name"}, "unblocked_done.md": {"name"}, "reset_done.md": set(),
+         "app_blocked.md": {"name", "command"}, "never_listed.md": {"name", "path"},
+         "undo_needs_words.md": {"apps", "command"}}
 # Ways around a refusal. A text may name one only in a sentence that says not to use it.
 AROUND = re.compile(r"\b(bash|osascript|python|another app|by position|position on the screen|claude desktop)\b",
                     re.IGNORECASE)
@@ -85,32 +85,40 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
 
     with given("the server's instruction line, which a chat gets once when the tools start"):
         instructions = read("instructions.md")
-    with then("it names the apps and how to act, says a refusal is on purpose, and names no block"):
-        assert "{apps}" in instructions and "get_window_state" in instructions and "element_token" in instructions
+    with then("it names the blocked apps and how to act, says a refusal is on purpose, and names no block"):
+        assert "{blocked}" in instructions and "app folders" in instructions and "get_window_state" in instructions and "element_token" in instructions
         assert "on purpose" in instructions and "do not try it another way" in instructions.lower()
         assert FLAG not in instructions
         assert not [block for block in (*STEP_BLOCKS, "driver_in_bash", "app_words") if block in instructions]
     with and_("it names each source of a refusal that stays, so a refusal from a tool check reads as true too"):
-        assert "by the app list, a check that keeps the tools working, or a block the user turned on" in instructions
+        assert "by the block list, a check that keeps the tools working, or a block the user turned on" in instructions
 
     with given("the refusal of cua-driver in a shell, for when the user turns that block on"):
         bash = read("bash_refused.md")
     with then("it names its block and points the chat to the computer tools"):
         assert f"({FLAG}driver_in_bash)" in bash and "mcp__plugin_hub_computer__*" in bash
 
-    with given("the lines for an app added, or the list reset, while adding an app needs no words"):
-        added, reset = read("app_added.md"), read("reset_done.md")
+    with given("the lines for an app blocked or unblocked, and for the block list reset"):
+        done = {name: read(name) for name in ("blocked_done.md", "unblocked_done.md", "reset_done.md")}
     with then("each says what changed, that the log keeps who did it and when, and how to take it back"):
-        for line in (added, reset):
-            assert "who added it" in line or "who reset it" in line, line
+        for name, line in done.items():
+            assert f"who {name.split('_')[0]} it" in line, line
             assert "which chat" not in line and "when" in line and "undo" in line, line
-        assert "Added {name} ({bundle_id})" in added and 'computer remove "{name}"' in added
-        assert "{apps}" in reset and "computer remove" in reset
+        assert done["blocked_done.md"].startswith("Blocked {name}")
+        assert done["unblocked_done.md"].startswith("Unblocked {name}")
+        assert "hub's own rows" in done["reset_done.md"]
 
-    with given("the refusal of an undo that would give an app back while the user blocks adds without words"):
+    with given("the refusals of a launch of a blocked app"):
+        blocked, never = read("app_blocked.md"), read("never_listed.md")
+    with then("one points to the unblock with the user's words, and one to the user's own never list"):
+        assert "{command} --words" in blocked and "newest message" in blocked
+        assert "never list, {path}" in never and "editing that file" in never
+
+    with given("the refusal of a chat's undo that would give an app back"):
         undo = read("undo_needs_words.md")
-    with then("it names the block and points to computer add with the user's words"):
-        assert f"({FLAG}app_words)" in undo and "computer add" in undo and "--words" in undo
+    with then("it says an undo cannot carry the user's words, and points to the unblock with their words"):
+        assert "{command} --words" in undo and "an undo cannot carry" in undo and "user's words" in undo
+        assert "computer add" not in undo
 
     every = {name: read(name) for name in ("block_refused.md", *LINES)}
     for name, text in every.items():
@@ -130,18 +138,5 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
             skill = handle.read()
     with then("it acts by element_token, and says as a plain fact that a click by position is not checked"):
         assert "Act on its rows by `element_token`." in skill
-        assert "A click by a position on the screen is not checked against the user's rules." in skill
+        assert "A click by a position on the screen is not checked against the user's blocks." in skill
         assert "never by a position on the screen" not in skill
-
-    with then("no code reads the new files yet, so every live refusal text stays true until the logic lands"):
-        # hub's text readers add ".md" themselves, as text("not_around") would, so the search is for the bare names.
-        # Many parts use "instructions" as a switch id, so that name is searched only in the computer part's code.
-        names = [name[:-len(".md")] for name in every if name != "instructions.md"]
-        code = [path for pattern in ("**/*.py", "**/*.json", "**/*.ts", "**/*.tsx", "**/*.sh")
-                for path in glob.glob(os.path.join(PLUGIN, pattern), recursive=True)]
-        for path in code:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                found = handle.read()
-            assert not [name for name in names if re.search(rf"\b{name}\b", found)], path
-            if path.startswith(PART + os.sep):
-                assert not re.search(r"[\"']instructions(?:\.md)?[\"']", found), path

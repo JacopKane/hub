@@ -1,0 +1,1 @@
+To close an app the computer tools did not open, or one opened before the daemon restarted, use invoke_menu on its Quit item, such as ["TextEdit", "Quit TextEdit"]. That lets the app ask to save its work first.

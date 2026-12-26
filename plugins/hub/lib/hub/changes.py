@@ -390,6 +390,16 @@ def take_offer(part_id, door=history.STEP_DOOR, notes=None):
     return line
 
 
+def computer_cli_module():
+    """The computer part's commands, which undo a change to its block list. Loaded by path, as parts are."""
+    import importlib.util
+    path = os.path.join(files.PARTS_DIR, "computer_control", "computer_cli.py")
+    spec = importlib.util.spec_from_file_location("hub_part_computer_control_computer_cli", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
     """Restore the old value of a change, pinned, in the repo it changed.
 
@@ -432,6 +442,14 @@ def undo(door=history.STEP_DOOR, cwd=None, line_id=None, notes=None):
                 raise ChangeError(str(error)) from None
             history.add_action("undo_take_offer", door, undoes=line["id"], part=line["part"])
             apply.run()
+        return line
+    if line.get("action") == "computer_blocks":
+        with files.locked():
+            computer_cli = computer_cli_module()
+            try:
+                computer_cli.undo_change(line)
+            except computer_cli.Refused as error:
+                raise ChangeError(str(error)) from None
         return line
     if files.is_dropped_flag(line.get("flag", "")):
         raise ChangeError(f"{line['id']} changed {line['flag']}, which hub no longer has, so there is "

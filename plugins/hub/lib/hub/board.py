@@ -1101,6 +1101,17 @@ def own_session():
     return None
 
 
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def calling_chat():
+    """The session of the chat that runs the step: Claude Code's variable in a tool call, else its parent process.
+
+    An agent's tool call carries its main chat's session, so the id never names the agent."""
+    found = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    return found if SESSION_ID.fullmatch(found) else own_session()
+
+
 # the band
 
 def count_text(count):

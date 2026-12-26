@@ -35,7 +35,6 @@ import datetime
 import glob
 import hashlib
 import os
-import re
 import sys
 import time
 
@@ -51,7 +50,6 @@ LOCK_WAIT = 30  # seconds a write waits for another chat's write to the same led
 TEST_GAP = "HUB_TEST_LEDGER_GAP"  # tests only: seconds between the read and the write
 FINDINGS = "Findings"
 LEDGER_NAME_FLAG = "context_budget.store_size.ledger"  # the one place hub names the ledger file
-SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class Refused(Exception):
@@ -149,8 +147,7 @@ def removed(ledger_text, targets):
 
 def own_session():
     """The session of the chat that runs the step: Claude Code's variable in a tool call, else its parent process."""
-    found = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    return found if SESSION_ID.fullmatch(found) else board.own_session()
+    return board.calling_chat()
 
 
 def own_ledger():

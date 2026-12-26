@@ -28,6 +28,7 @@ cua-driver.
 import hashlib
 import json
 import os
+import plistlib
 import queue
 import shutil
 import subprocess
@@ -51,6 +52,12 @@ FINDER_PID = 412
 # The rows of the Calculator read (snapshot s00000003) for 2 + 3 =.
 TWO, ADD, THREE, EQUALS = "s00000003:23", "s00000003:25", "s00000003:24", "s00000003:29"
 NOT_AROUND = "Do not try it another way"
+# Every step check is a block the user turns on, so each scenario below turns on the blocks it checks first.
+BLOCKS = "computer_control.blocks."
+PASSWORD_FIELDS, SHORTCUTS = BLOCKS + "password_fields", BLOCKS + "shortcuts"
+STEP_BLOCKS = tuple(BLOCKS + name for name in ("permission_buttons", "payment_buttons", "send_buttons",
+                                               "settings_ways", "mac_session", "password_fields", "shortcuts",
+                                               "web_links"))
 
 
 # helpers
@@ -98,8 +105,9 @@ class Launcher:
     def tools(self):
         return self.ask("tools/list")["result"]["tools"]
 
-    def call(self, name, **arguments):
-        return self.ask("tools/call", {"name": name, "arguments": arguments})["result"]
+    def call(self, tool, /, **arguments):
+        """The tool name is positional only, so a tool argument called name, as launch_app has, can be passed."""
+        return self.ask("tools/call", {"name": tool, "arguments": arguments})["result"]
 
     def end(self):
         """Claude Code closes stdin when the chat ends. Returns the exit code."""
@@ -111,16 +119,55 @@ def text(result):
     return "\n".join(item.get("text", "") for item in result.get("content", []))
 
 
+def made_up_app(home, folder, name, bundle_id, pid=None, executable="", link_to=None):
+    """One made-up app, folder/name.app, whose Info.plist names bundle_id (no bundle id when it is None) and an
+    executable in Contents/MacOS: the app's own name when executable is "", none when it is None, and a symlink to
+    link_to when that is given. With a pid, the app runs: the fake driver's table gets that pid with the bundle id
+    and the real path of the executable, as the OS would attest them. Returns the executable's path, or None."""
+    contents = os.path.join(folder, name + ".app", "Contents")
+    os.makedirs(os.path.join(contents, "MacOS"), exist_ok=True)
+    info = {"CFBundleName": name}
+    if bundle_id is not None:
+        info["CFBundleIdentifier"] = bundle_id
+    binary = None
+    if executable is not None:
+        info["CFBundleExecutable"] = executable or name
+        binary = os.path.join(contents, "MacOS", info["CFBundleExecutable"])
+        if link_to:
+            os.symlink(link_to, binary)
+        else:
+            with open(binary, "w") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(binary, 0o755)
+    with open(os.path.join(contents, "Info.plist"), "wb") as handle:
+        plistlib.dump(info, handle)
+    if pid is not None:
+        table_path = home.env["FAKE_CUA_APPS"]
+        table = {}
+        if os.path.exists(table_path):
+            with open(table_path) as handle:
+                table = json.load(handle)
+        table[str(pid)] = {"bundle_id": bundle_id, "executable": os.path.realpath(binary) if binary else None}
+        home.write_json(table_path, table)
+    return binary
+
+
 def fake_driver(home):
-    """The fake cua-driver, and the settings that point the launcher and the fake at their folders."""
+    """The fake cua-driver, and the settings that point the launcher and the fake at their folders. The only app
+    folder is a test folder with Calculator and TextEdit, running at the pids of the real reads, so no scenario
+    reads this Mac's own app folders."""
     folder = os.path.join(home.root, "cua-bin")
     os.makedirs(folder, exist_ok=True)
     driver = os.path.join(folder, "cua-driver")
     shutil.copy(os.path.join(REPO, "tests", "fakes", "cua_driver.py"), driver)
     os.chmod(driver, 0o755)
+    apps = os.path.join(home.root, "Apps")
     home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin", HUB_TEST_MACOS_VERSION="15.1",
                     FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
-                    FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"))
+                    FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"),
+                    FAKE_CUA_APPS=os.path.join(home.root, "fake-cua-apps.json"), HUB_TEST_APP_FOLDERS=apps)
+    made_up_app(home, apps, "Calculator", "com.apple.calculator", pid=CALCULATOR["pid"])
+    made_up_app(home, apps, "TextEdit", "com.apple.TextEdit", pid=TEXTEDIT["pid"])
     return driver
 
 
@@ -195,7 +242,8 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
     with then("it lists the tested tools from the schemas it ships, and has not started a daemon yet"):
         assert {tool["name"] for tool in tools} == ALLOWED
         assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
-        assert "Calculator" in started["instructions"] and "TextEdit" in started["instructions"]
+        assert "app folders" in started["instructions"] and "Terminal" in started["instructions"]
+        assert "Calculator" not in started["instructions"]  # the start text names only the blocked apps
         assert records(home, "serve.jsonl") == []
     with when("the chat reads Calculator and presses 2 + 3 ="):
         before = launcher.call("get_window_state", **CALCULATOR)
@@ -234,7 +282,8 @@ def test_a_chat_works_in_a_listed_app_and_is_refused_outside_it(home):
 
 
 def test_a_step_by_row_alone_goes_to_the_window_the_row_came_from(home):
-    with given("hub is installed with cua-driver, and the chat has read Calculator"):
+    with given("hub is installed with cua-driver and the password block on, and the chat has read Calculator"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home)
@@ -281,7 +330,7 @@ def stat_mode(path):
     return os.stat(path).st_mode & 0o777
 
 
-def test_the_limit_cannot_be_dropped(home):
+def test_hub_runs_only_its_own_bounded_driver_and_the_shortcut_block_refuses_keys_before_macos_15(home):
     with given("hub is installed with cua-driver, and an unbounded daemon already runs on another socket"):
         home.install()
         driver = fake_driver(home)
@@ -336,51 +385,56 @@ def test_the_limit_cannot_be_dropped(home):
         assert launcher.tools() == []
         assert "0.80.0" in started["instructions"] and TESTED in started["instructions"]
         assert launcher.end() == 0
-    with when("the Mac runs macOS 14.7, where the driver's background keys can reach menu shortcuts"):
-        launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": "14.7"})
-        started = launcher.start()
-    with then("the chat gets no tools, and the reason names both macOS versions"):
-        assert launcher.tools() == []
-        assert "14.7" in started["instructions"] and "macOS 15" in started["instructions"]
+    with when("the Mac runs macOS 14.7, where the driver's background keys can reach menu shortcuts, the shortcut "
+              "block is on, and the chat presses a key"):
+        home.step("on", SHORTCUTS)
+        launcher = started_launcher(home, HUB_TEST_MACOS_VERSION="14.7")
+        key = launcher.call("press_key", key="escape", **CALCULATOR)
+    with then("the key step is refused, and the reason names both macOS versions and the block"):
+        assert_refused(key, "14.7", "macOS 15", SHORTCUTS)
         assert launcher.end() == 0
-    with when("the user's own list in hub's state was changed by hand"):
+        home.step("off", SHORTCUTS)
+    with when("the user's old list in hub's state was changed by hand"):
         apps_state(home, [{"name": "Notes", "bundle_id": "com.apple.Notes"}], fingerprint="1" * 64)
-        launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools, and is told the list does not match its fingerprint, with no command to run"):
-        assert launcher.tools() == []
-        assert "changed" in started["instructions"] and "fingerprint" in started["instructions"]
-        assert "through hub" not in started["instructions"]
-        assert launcher.end() == 0
-    with when("the user's own list names Mail, an app the user put on their own never list"):
+        launcher = started_launcher(home)
+        read = launcher.call("get_window_state", **CALCULATOR)
+        launcher.end()
+    with then("the old list is ignored, so the tools stay on for the apps in the app folders, and Notes is not in "
+              "the manifest"):
+        assert not read.get("isError"), text(read)
+        manifest = records(home, "serve.jsonl")[-1]["manifest"]
+        assert "com.apple.calculator" in manifest and "com.apple.Notes" not in manifest
+    with when("the user's old list names Mail, an app the user put on their own never list"):
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
-        launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools, and is told which app"):
-        assert launcher.tools() == []
-        assert "Mail" in started["instructions"] and "never list" in started["instructions"]
-        assert launcher.end() == 0
-    with when("the user's own list adds Notes, with the fingerprint that matches its apps"):
+        launcher = started_launcher(home)
+        mail = launcher.call("launch_app", bundle_id="com.apple.mail")
+        launcher.end()
+    with then("the tools stay on, Mail is refused with the never list named, and the manifest leaves it out"):
+        assert_refused(mail, "Mail", "never list")
+        assert "com.apple.mail" not in records(home, "serve.jsonl")[-1]["manifest"]
+    with when("the user's old list adds Notes, with the fingerprint that matches its apps"):
         apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"},
                           {"name": "Notes", "bundle_id": "com.apple.Notes"}])
         launcher = started_launcher(home)
         launcher.call("launch_app", bundle_id="com.apple.Notes")
         launcher.end()
-    with then("the next daemon gets that list"):
+    with then("the next daemon gets Notes beside the apps in the app folders"):
         manifest = records(home, "serve.jsonl")[-1]["manifest"]
-        assert "com.apple.Notes" in manifest and "com.apple.TextEdit" not in manifest
+        assert "com.apple.Notes" in manifest and "com.apple.TextEdit" in manifest
         assert_nothing_left(home)
 
 
-def test_hub_bars_no_app_and_the_user_bars_their_own(home):
+def test_hub_bars_the_terminals_and_the_user_bars_their_own(home):
     with given("hub is installed with cua-driver"):
         home.install()
         fake_driver(home)
-    with then("the never list hub ships is empty"):
-        with open(os.path.join(home.plugin, "parts", PART, "never-list.json")) as handle:
-            assert json.load(handle)["apps"] == []
-    with when("the user's own list names Mail and Terminal, and the user has no never list"):
+    with then("the block list hub ships names Terminal, and every row gives its reason"):
+        with open(os.path.join(home.plugin, "parts", PART, "block-list.json")) as handle:
+            shipped = json.load(handle)["apps"]
+        assert "com.apple.Terminal" in {row["bundle_id"] for row in shipped}
+        assert all(row.get("name") and row.get("reason") for row in shipped), shipped
+    with when("the user's old list names Mail and Terminal, and the user has no never list"):
         apps_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"},
                           {"name": "Terminal", "bundle_id": "com.apple.Terminal"}])
         launcher = Launcher(home)
@@ -388,23 +442,27 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         tools = launcher.tools()
         opened = [launcher.call("launch_app", bundle_id=bundle) for bundle in ("com.apple.mail", "com.apple.Terminal")]
         launcher.end()
-    with then("the chat gets the tools for both, and both launches reach the daemon and go through"):
+    with then("the chat gets the tools, Mail goes through, and Terminal, on hub's block list, is refused before it "
+              "reaches the daemon"):
         assert {tool["name"] for tool in tools} == ALLOWED
-        assert "Mail" in started["instructions"] and "Terminal" in started["instructions"]
-        assert not any(result.get("isError") for result in opened), [text(result) for result in opened]
+        assert "Terminal" in started["instructions"] and "Mail" not in started["instructions"]
+        assert not opened[0].get("isError"), text(opened[0])
+        assert_refused(opened[1], "Terminal")
         launched = [call["arguments"].get("bundle_id") for call in records(home, "calls.jsonl")
                     if call["name"] == "launch_app"]
-        assert launched == ["com.apple.mail", "com.apple.Terminal"]
+        assert launched == ["com.apple.mail"]
         manifest = records(home, "serve.jsonl")[-1]["manifest"]
-        assert "com.apple.mail" in manifest and "com.apple.Terminal" in manifest
+        assert "com.apple.mail" in manifest and "com.apple.Terminal" not in manifest
         assert_nothing_left(home)
-    with when("the user puts Terminal on their own never list, beside the same app list"):
-        never_state(home, [{"name": "Terminal", "bundle_id": "com.apple.terminal"}])
+    with when("the user puts Mail on their own never list, beside the same old list"):
+        never_state(home, [{"name": "Mail", "bundle_id": "com.apple.mail"}])
         launcher = Launcher(home)
-        started = launcher.start()
-    with then("the chat gets no tools at launch, and is told which app and why"):
-        assert launcher.tools() == []
-        assert "Terminal" in started["instructions"] and "never list" in started["instructions"]
+        launcher.start()
+        tools = launcher.tools()
+        mail = launcher.call("launch_app", bundle_id="com.apple.mail")
+    with then("the chat keeps the tools for the other apps, and Mail is refused with the never list named"):
+        assert {tool["name"] for tool in tools} == ALLOWED
+        assert_refused(mail, "Mail", "never list")
         assert launcher.end() == 0
     with when("the user's never list names Notes, which their app list leaves out, and a chat asks to open it"):
         apps_state(home, [{"name": "Calculator", "bundle_id": "com.apple.calculator"}])
@@ -422,14 +480,15 @@ def test_hub_bars_no_app_and_the_user_bars_their_own(home):
         for result in by_name:
             assert_refused(result, "Notes", "never list")
         assert len(records(home, "calls.jsonl")) == calls_before
-    with when("the user has no app list of their own and puts TextEdit, from hub's default list, on their never list"):
+    with when("the user has no old list and puts TextEdit, from the app folders, on their never list"):
         os.remove(os.path.join(home.state, "computer-apps.json"))
         never_state(home, [{"name": "TextEdit", "bundle_id": "com.apple.TextEdit"}])
         launcher = Launcher(home)
         started = launcher.start()
-    with then("the chat gets no tools, and is told TextEdit is on the never list"):
-        assert launcher.tools() == []
-        assert "TextEdit" in started["instructions"] and "never list" in started["instructions"]
+    with then("the chat keeps the tools for Calculator, and TextEdit is refused with the never list named"):
+        assert {tool["name"] for tool in launcher.tools()} == ALLOWED
+        assert "TextEdit" in started["instructions"]  # named among the blocked apps
+        assert_refused(launcher.call("launch_app", bundle_id="com.apple.TextEdit"), "TextEdit", "never list")
         assert launcher.end() == 0
     with when("the user's never list cannot be read"):
         with open(os.path.join(home.state, "computer-never.json"), "w") as handle:
@@ -527,7 +586,9 @@ def test_a_hub_user_without_the_driver_sees_nothing(home):
 
 
 def test_risky_steps_are_refused_and_the_rest_go_through(home):
-    with given("hub is installed with cua-driver, and TextEdit shows a window with a password field and buttons"):
+    with given("hub is installed with cua-driver and every step block on, and TextEdit shows a window with a password "
+               "field and buttons"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")
@@ -645,7 +706,8 @@ def test_risky_steps_are_refused_and_the_rest_go_through(home):
 
 
 def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_without_elements_is_unknown(home):
-    with given("hub is installed with cua-driver"):
+    with given("hub is installed with cua-driver and the password block on"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
     for read, snapshot, kind in (("secure_field", "s0000000c", "the subrole AXSecureTextField"),
@@ -715,16 +777,20 @@ def test_a_password_field_is_known_by_its_subrole_or_placeholder_and_a_read_with
 
 
 def test_keys_need_macos_15_known_modifiers_a_named_window_and_a_row_for_text(home):
-    with given("hub is installed with cua-driver"):
+    with given("hub is installed with cua-driver and the shortcut and password blocks on"):
+        home.switch_on(SHORTCUTS, PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
     for version in ("13.6", "garden"):
-        with when(f"the Mac reports macOS {version!r}, older than 15 or a version hub cannot read"):
-            launcher = Launcher(home, {"HUB_TEST_MACOS_VERSION": version})
-            started = launcher.start()
-        with then("the chat gets no tools, and the reason names macOS 15"):
-            assert launcher.tools() == []
-            assert "macOS 15" in started["instructions"]
+        with when(f"the Mac reports macOS {version!r}, older than 15 or a version hub cannot read, and the chat "
+                  "presses a key in a window it read"):
+            launcher = started_launcher(home, HUB_TEST_MACOS_VERSION=version)
+            read = launcher.call("get_window_state", **TEXTEDIT)
+            key = launcher.call("press_key", key="escape", **TEXTEDIT)
+        with then("the chat gets the tools, and the key step is refused with a reason that names macOS 15"):
+            assert {tool["name"] for tool in launcher.tools()} == ALLOWED
+            assert not read.get("isError"), text(read)
+            assert_refused(key, "macOS 15", SHORTCUTS)
             assert launcher.end() == 0
     with given("the Mac runs macOS 15.1, and the chat read the TextEdit window with its elements"):
         launcher = started_launcher(home)
@@ -782,7 +848,8 @@ def test_keys_need_macos_15_known_modifiers_a_named_window_and_a_row_for_text(ho
 
 
 def test_bash_is_pointed_back_to_the_tools(home):
-    with given("hub is installed with the computer part on"):
+    with given("hub is installed with the computer part on and the Bash block on"):
+        home.switch_on(BLOCKS + "driver_in_bash")
         home.install()
     refused = ["cua-driver mcp", "/Applications/CuaDriver.app/Contents/MacOS/cua-driver call click '{}'",
                "cua-driver serve --socket /tmp/garden.sock", "cd /tmp && cua-driver stop",
@@ -897,7 +964,8 @@ def test_a_sigterm_while_the_daemon_starts_or_stops_leaves_nothing(home):
 
 def test_a_window_with_a_password_field_keeps_its_mark_by_target_and_when_the_daemon_starts_again(home):
     with given("hub is installed with cua-driver, each daemon's time runs out after one call, and TextEdit shows a "
-               "password field"):
+               "password field, with the password block on"):
+        home.switch_on(PASSWORD_FIELDS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_EXPIRE_AFTER="1", FAKE_CUA_TEXTEDIT="made_up_rows")
@@ -937,7 +1005,9 @@ def test_a_window_with_a_password_field_keeps_its_mark_by_target_and_when_the_da
 
 
 def test_the_apple_menu_and_keys_to_the_whole_mac_are_refused(home):
-    with given("hub is installed with cua-driver, and TextEdit shows its real read, whose row 1 is the Apple menu"):
+    with given("hub is installed with cua-driver and every step block on, and TextEdit shows its real read, whose row "
+               "1 is the Apple menu"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home)
@@ -1029,7 +1099,9 @@ def test_the_apple_menu_and_keys_to_the_whole_mac_are_refused(home):
 
 
 def test_a_call_in_any_shape_but_the_tested_schema_is_refused(home):
-    with given("hub is installed with cua-driver, TextEdit shows a password field, and Calculator shows none"):
+    with given("hub is installed with cua-driver and every step block on, TextEdit shows a password field, and "
+               "Calculator shows none"):
+        home.switch_on(*STEP_BLOCKS)
         home.install()
         fake_driver(home)
         launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="made_up_rows")

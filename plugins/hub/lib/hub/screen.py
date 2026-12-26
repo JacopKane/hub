@@ -63,6 +63,16 @@ def said(value):
     return str(value)
 
 
+def computer_blocks_text(line):
+    """A change to the computer block list in words, such as "model blocked Seed Planner in the computer tools"."""
+    if line.get("action") == "undo_computer_blocks":
+        return "undone, so the computer block list is back as it was"
+    by = line.get("by", "user")
+    if line.get("change") == "reset":
+        return f"{by} reset the computer block list to hub's own rows"
+    return f"{by} {line.get('change', 'changed')} {line.get('name', 'an app')} in the computer tools"
+
+
 def change_text(line):
     action = line.get("action")
     if action == "take_offer":
@@ -73,6 +83,8 @@ def change_text(line):
         return f"your agent {line['part']} is back"
     if action == "undo_decline_offer":
         return f"the offer of {line['part']} is back"
+    if action in ("computer_blocks", "undo_computer_blocks"):
+        return computer_blocks_text(line)
     flag, new = line["flag"], line["new"]
     if "undoes" in line:
         return f"undone, so {flag} is {said(new)} again"
@@ -83,6 +95,8 @@ def change_text(line):
 def mark(line):
     """+ turned something on, - turned it off, ~ changed a value or undid a change."""
     action = line.get("action")
+    if action == "computer_blocks":
+        return {"blocked": "+", "unblocked": "-"}.get(line.get("change"), "~")
     if action:
         return {"take_offer": "+", "decline_offer": "-"}.get(action, "~")
     if "undoes" in line:
