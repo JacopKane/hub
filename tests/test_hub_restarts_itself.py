@@ -837,3 +837,42 @@ def test_a_crash_while_hub_is_being_restarted_and_still_runs_records_hub_held_wi
         assert restart.outcome_of(row, due=True)["outcome"] == "HELD", row
     with and_("the report says HUB was held, not that it restarted"):
         assert run.results["HUB"] == f"HELD, not restarted: {row['held']}", run.results
+
+
+def test_a_crash_after_hub_got_its_exit_records_no_hold_for_hub(restart, tmp_path, monkeypatch):
+    run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False, due=True), str(tmp_path), {})
+    row = {"name": "HUB", "session": SESSIONS["HUB"], "pid": os.getpid(), "caller": True, "why": None}
+
+    def exit_then_crash(caller_row, _note):
+        run.stopped[caller_row["session"]] = caller_row  # as stop_now marks it before /exit is typed
+        caller_row["sent"] = True  # as type_command marks it when it presses Return on /exit
+        raise RuntimeError("the screen could not be read")
+    with given("a check's run stops HUB last, HUB got /exit, and a step crashes before HUB's process has ended"):
+        monkeypatch.setattr(run, "caller_steps", exit_then_crash)
+    with when("the run stops HUB"):
+        with pytest.raises(RuntimeError):
+            run.stop_caller(row, "")
+    with then("HUB's row is not held, since HUB is on its way down and no later run would bring a held HUB back"):
+        assert row["held"] is None, row
+        assert restart.outcome_of(row, due=True)["outcome"] != "HELD", row
+        assert not run.results.get("HUB", "").startswith("HELD"), run.results
+
+
+def test_a_crash_after_hub_is_marked_stopped_but_before_its_exit_is_sent_holds_hub(restart, tmp_path, monkeypatch):
+    run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False, due=True), str(tmp_path), {})
+    row = {"name": "HUB", "session": SESSIONS["HUB"], "pid": os.getpid(), "caller": True, "why": None}
+
+    def mark_then_crash(caller_row, _note):
+        run.stopped[caller_row["session"]] = caller_row  # as stop_now marks it before /exit is typed
+        raise OSError("the journal could not be written")
+    with given("a check's run stops HUB last, and a step crashes after HUB is marked stopped but before /exit "
+               "is sent"):
+        monkeypatch.setattr(run, "caller_steps", mark_then_crash)
+    with when("the run stops HUB"):
+        with pytest.raises(OSError):
+            run.stop_caller(row, "")
+    with then("HUB's row is held with the error's type, since HUB never got /exit and keeps running"):
+        assert "OSError" in (row["held"] or ""), row
+        assert restart.outcome_of(row, due=True)["outcome"] == "HELD", row
+    with and_("the report says HUB was held, not that it restarted"):
+        assert run.results["HUB"] == f"HELD, not restarted: {row['held']}", run.results
