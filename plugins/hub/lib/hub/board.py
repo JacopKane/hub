@@ -949,6 +949,7 @@ def load(at=None, notice=True, unread=None, flags=None):
             continue
         if not alive and card.get("state") != "offline":
             card = dict(card, state="offline", since=at, question=None)
+            # the strip line sits inside the try, so it is added only after the card is stored offline
             try:
                 if card_path(session):
                     write(card_path(session), card)
