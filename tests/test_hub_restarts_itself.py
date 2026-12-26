@@ -759,6 +759,44 @@ def test_a_failed_look_for_an_iterm_tab_in_a_checks_run_holds_the_chat_and_the_n
         assert scene.record_file("DOCS")["restart"]["outcome"] == "RESTARTED"
 
 
+def test_a_hold_given_after_a_checks_run_began_its_plan_is_still_there_after_the_run(scene):
+    with given("GARDEN runs in tmux, an idle chat is never stopped without an answer, and GARDEN's hold carries a "
+               "time a minute ahead, so the plan does not count it, as for a hold given after the plan read the "
+               "answers"):
+        scene.home.step("set", "restart.idle_without_answer", "never")
+        scene.start("GARDEN")
+        write_answer(scene.home, SESSIONS["GARDEN"], "hold", "sowing the beds first")
+        hold = read_json(scene.answer_file("GARDEN"))
+        write_json(scene.answer_file("GARDEN"), {**hold, "time": time.time() + 60})
+    with when("a check's run for GARDEN runs"):
+        ran = scene.restart_script("run", "--due", "--only=GARDEN", "--caller", SESSIONS["HUB"])
+        scene.settle()
+    with then("GARDEN was not touched, and its hold is still there for the next run"):
+        assert ran.returncode == 0, (ran.stdout, ran.stderr)
+        assert touched(scene, "GARDEN") == []
+        assert read_json(scene.answer_file("GARDEN"))["answer"] == "hold"
+
+
+def test_a_hold_that_lands_after_a_plan_began_while_it_looked_up_the_jobs_is_still_there_for_the_run(restart, home,
+                                                                                                    monkeypatch):
+    began = []
+
+    def slow_lookup_with_a_plan_beginning_in_its_middle(_session):
+        time.sleep(0.01)
+        began.append(time.time())
+        time.sleep(0.01)
+        return []
+    with given("HUB answers hold, and a check's run begins its plan while the hold looks up HUB's jobs"):
+        monkeypatch.setattr(restart, "running_jobs", slow_lookup_with_a_plan_beginning_in_its_middle)
+        restart.answer(argparse.Namespace(verb="hold", why=["sowing the beds first"], session=SESSIONS["HUB"],
+                                          until=None))
+    with when("the run uses up the answers its plan read, and keeps those given after the plan began"):
+        restart.clear_answers(None, began[0])
+    with then("the hold is still there for the run"):
+        path = os.path.join(home.state, "restart", "answers", SESSIONS["HUB"] + ".json")
+        assert os.path.exists(path) and read_json(path)["answer"] == "hold"
+
+
 def test_a_crash_while_hub_is_being_restarted_and_still_runs_records_hub_held_with_the_error(restart, tmp_path,
                                                                                           monkeypatch):
     run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False, due=True), str(tmp_path), {})
