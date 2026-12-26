@@ -1,1 +1,1 @@
-The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open in the watch's own Chrome window and waits for you. Sign in there yourself. No agent signs in or handles a code for you.
+The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open and waits for you.

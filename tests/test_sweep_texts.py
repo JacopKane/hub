@@ -195,20 +195,18 @@ REPLY_LINES = {
         "In {label}, these chats were not opened because of a live status, and only their previews were read: "
         "{threads}."),
     "alarm_not_read.md": (
-        ["job", "chat", "label", "reason", "chat"],
-        "The watch {job} in {chat} could not read {label}, because {reason}. Open {chat} to see why."),
+        ["job", "chat", "label", "reason"],
+        "The watch {job} in {chat} could not read {label}, because {reason}."),
     "alarm_sign_in.md": (
         ["job", "chat", "label"],
-        "The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open in the watch's own "
-        "Chrome window and waits for you. Sign in there yourself. No agent signs in or handles a code for you."),
+        "The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open and waits for you."),
     "alarm_permission.md": (
-        ["job", "chat", "chat", "chat"],
-        "The watch {job} in {chat} needs your permission. Either a calendar or tool prompt waits for your answer in "
-        "{chat}, or auto mode or the calendar refused the write. Open {chat} to answer the prompt or allow the write."),
+        ["job", "chat"],
+        "The watch {job} in {chat} needs your permission. A prompt waits, or auto mode or the calendar refused the "
+        "write."),
     "alarm_late.md": (
-        ["job", "chat", "since", "chat"],
-        "The watch {job} in {chat} has sent no good record since {since}, longer than its longest gap plus an hour. "
-        "Runs go out only while the coordinator chat runs and the computer is awake. Open {chat} to see why."),
+        ["job", "chat", "since"],
+        "The watch {job} in {chat} has sent no good record since {since}, past its longest gap plus an hour."),
     "not_due.md": (
         ["label", "good"],
         "{label}: not due this run, last read {good}"),
@@ -822,11 +820,9 @@ CARRIED_RULES = {
         "`preview_threads`", "\"not opened, live status\" goes there too", "`\"why\": \"live_status\"`",
         "`dates` is optional", "`event_id`", "`\"read_back\": true`",
         "A one-time code seen in a message never goes into the record"],
-    "alarm_sign_in.md": [
-        "needs you to sign in", "sign-in page is open", "waits for you", "Sign in there yourself",
-        "No agent signs in or handles a code for you"],
-    "alarm_permission.md": [
-        "needs your permission", "prompt waits for your answer", "auto mode or the calendar refused the write"],
+    # An alarm keeps to the band's 120 cells, so the rule that no agent signs in stays in browser_rules.md alone.
+    "alarm_sign_in.md": ["needs you to sign in", "sign-in page is open", "waits for you"],
+    "alarm_permission.md": ["needs your permission", "A prompt waits", "auto mode or the calendar refused the write"],
 }
 # The one wording for a refused calendar write, the same in the record fields, the retry table and the alarm.
 REFUSED_WRITE = "auto mode or the calendar refused the write"
@@ -954,7 +950,12 @@ def test_the_slice_has_four_alarms_one_asks_for_permission_and_no_text_moves_eve
     with then("there are four alarms: not read, sign-in, permission and late"):
         assert alarms == ["alarm_late.md", "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md"]
     with and_("a prompt nobody answered and a refused calendar write raise the same permission alarm"):
-        assert "prompt waits for your answer" in permission and REFUSED_WRITE in permission
+        assert "A prompt waits" in permission and REFUSED_WRITE in permission
+    with and_("each alarm, filled for a short job and chat, fits in the 120 cells the alarm store keeps"):
+        filled = {name: read(os.path.join(TEXT, name)).strip().format(
+            job='"Date watch"', chat="PORCH", label="Text messages", since="2026-12-07 20:40",
+            reason="a PIN or a passcode locked it") for name in alarms}
+        assert {name: len(text) for name, text in filled.items() if len(text) > 120} == {}
     with and_("the alarm, the record fields and the retry table name a refused write in the same words"):
         retry = read(os.path.join(TEXT, "date_retry_reasons.md"))
         assert f"write_refused={REFUSED_WRITE}," in retry
