@@ -219,7 +219,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | reviewer | A read-only agent for code and text review (Opus, high effort) | on | "turn off reviewer" |
 | planner | An agent for plans and specs that writes only the plan file (Opus, high effort) | on | "turn off planner" |
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | on | "turn off critic" |
-| sweeper | A read-only agent that reads one source for a sweep and hands back what matters (Sonnet, medium effort) | off | Planned |
+| sweeper | An agent that reads one source for a sweep, leaves it as it found it, and hands back what matters (Sonnet, medium effort) | off | Planned |
 | tier_rule | Start text that says which agent tier fits a job | on | "turn off the tier rule" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat at the next start. The band of every chat also shows which chat keeps compacting, until it stops. Say "turn off the compaction loop" to stop only that | on | "turn off the context budget" |
 | state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat. While no coordinator chat runs, any chat you type in can do it | on | "turn off the state files guard" |

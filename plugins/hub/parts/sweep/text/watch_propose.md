@@ -1,0 +1,1 @@
+No watch reads the owner's messages for dates yet. To propose one, start a small chat for it the way you start any topic chat, with `--permission-mode auto`. Then run `{{step}} sweep job --browser --profile '<the Chrome profile the owner uses>'` and propose the job it prints for that chat. Do not ask the owner how often it runs, since it picks its own pace.

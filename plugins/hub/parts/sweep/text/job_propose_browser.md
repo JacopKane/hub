@@ -1,0 +1,1 @@
+First start its chat the way you start any topic chat, as a small chat of its own with `--permission-mode auto`. Then propose this watch for that chat as one self-paced job with `{{step}} schedule add --every 2h --min 30m --max 24h`, never CronCreate, a script or a loop. Its work is the text below, and the Add dialog shows all of it. It runs only after the owner picks Add.

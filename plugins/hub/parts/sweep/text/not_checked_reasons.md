@@ -5,6 +5,7 @@ check_by_hand=it asked for a check by hand
 not_reachable=the tool could not reach it
 no_tool=none of the job's tools can read it
 other=the job named no reason
+locked=a PIN or a passcode locked it
 no_marker=nothing proved which folder was open
 no_rows=it showed no reply and no text that says it is empty
 rows_and_empty=it showed replies and also a text that says it is empty

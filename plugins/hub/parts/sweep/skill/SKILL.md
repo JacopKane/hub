@@ -1,18 +1,18 @@
 ---
 name: hub-sweep
-description: Reads the user's sources in one step and brings back only what needs them, through read-only reader agents. Use it when the user asks for a sweep, "what needs me" or "what changed", to read their sources without opening each one by hand.
+description: Reads the user's sources in one step and brings back only what needs them, through reader agents that leave each source as they found it. Use it when the user asks for a sweep, "what needs me" or "what changed", to read their sources without opening each one by hand.
 ---
 
 # Sweep
 
-A sweep reads the user's switched-on sources and brings back only what matters, so the user does not open each one by hand. It is read-only from end to end. Nothing in any source is ever written, posted, reacted to or marked read.
+A sweep reads the user's switched-on sources and brings back only what matters, so the user does not open each one by hand. It reads every source by itself and leaves it as it found it. Nothing in any source is ever written, posted or reacted to. An unread group chat is read from its preview only. An unread one-to-one thread is opened only where read receipts are off, read, and then marked unread again, so the user still sees it as new.
 
 The user asks for a sweep in one step. It runs on demand, when the user asks, not on a timer.
 
 ## What happens
 
 1. `{{step}} sweep-start` lists what each switched-on source changed since the last sweep, opens the run folder, runs the browser preflight when a browser source is on, and prints either the report, when nothing is new, or one short brief per changed source.
-2. This skill starts one read-only `sweeper` agent per changed source, from those briefs, together. Each reader gets only its own source and its own run folder.
+2. This skill starts one `sweeper` reader agent per changed source, from those briefs, together. Each reader gets only its own source and its own run folder, and leaves that source as it found it.
 3. `{{step}} sweep-report` records each reader's hand-back in code, merges them with the listed items, and prints one report.
 
 The main chat never retypes a source's data. The listing, the records and the merge run in code. Each reader only reads and judges its one source.

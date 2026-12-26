@@ -1,0 +1,1 @@
+The watch {job} in {chat} has sent no good record since {since}, longer than its longest gap plus an hour. Runs go out only while the coordinator chat runs and the computer is awake. Open {chat} to see why.
