@@ -3283,10 +3283,15 @@ class Run:
     def stop_caller(self, row, note):
         """Stops the calling chat last and brings it back. It sets row["held"] and row["ended"], as go() does for the
         other chats, so outcome_of can give a check's run its outcome. held is the why when the chat is held, else
-        None, also when it exited but did not come back, since alert_not_back names that."""
+        None, also when it exited but did not come back, since alert_not_back names that. A step that fails while
+        the chat still runs holds it with the error's type, so the outcome is not RESTARTED."""
         row["held"] = None
         try:
             self.caller_steps(row, note)
+        except Exception as error:
+            if row["held"] is None and runs(row["pid"]):
+                row["held"] = f"a step of its restart failed ({type(error).__name__}), so this chat stays up"
+            raise
         finally:
             row.setdefault("ended", time.time())  # caller_steps sets it once the chat is down
 

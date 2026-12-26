@@ -6,6 +6,7 @@ a timer it can name again after the restart. When it can, the caller presses Ret
 holds HUB and says why. The screens here are the exit dialogs a try with Claude Code 2.1.358 drew, kept in
 fixtures/exit_dialog. Only the terminal and the clock are stand-ins.
 """
+import argparse
 import datetime
 import json
 import os
@@ -732,3 +733,19 @@ def test_hub_in_a_plain_terminal_gets_one_by_hand_line_and_is_not_asked_or_run_a
         assert len(held()) <= 1, held()
         assert touched(scene, "HUB") == []
 
+
+def test_a_crash_while_hub_is_being_restarted_and_still_runs_records_hub_held_with_the_error(restart, tmp_path,
+                                                                                          monkeypatch):
+    run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False, due=True), str(tmp_path), {})
+    row = {"name": "HUB", "session": SESSIONS["HUB"], "pid": os.getpid(), "caller": True, "why": None}
+
+    def crash(_row, _note):
+        raise RuntimeError("the screen could not be read")
+    with given("a check's run stops HUB last, and a step crashes before HUB has exited"):
+        monkeypatch.setattr(run, "caller_steps", crash)
+    with when("the run stops HUB"):
+        with pytest.raises(RuntimeError):
+            run.stop_caller(row, "")
+    with then("HUB's row is held with the error's type, so its outcome is HELD and not RESTARTED"):
+        assert "RuntimeError" in row["held"], row
+        assert restart.outcome_of(row, due=True)["outcome"] == "HELD", row
