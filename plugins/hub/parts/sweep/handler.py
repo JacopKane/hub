@@ -3,8 +3,9 @@
 At the coordinator's start it proposes a date watch while none exists and none was asked for or turned down. At
 its start and at each of its prompts it names, once, each watch run that ended done with no record, and says
 when a note about new replies could not be written. It knows the coordinator by its title, and
-reads the chat listing only when it has a note to write. Other chats and agents get nothing, and the watch never
-raises an alarm. An error is logged and skipped, so the other parts still answer.
+reads the chat listing only when it has a note to write. Other chats and agents get no lines. At a notification
+that a prompt waits for the user, a chat that runs a date watch, matched by its job's session and not by its name,
+raises the watch's permission alarm. An error is logged and skipped, so the other parts still answer.
 
 doctor(flags) says when the state was damaged and started again, for as long as that can still tell a reply twice.
 """
@@ -16,9 +17,9 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import clock, files, mail, replies, replies_state, resolve, sessions  # noqa: E402
+from hub import board, clock, files, mail, replies, replies_state, resolve, sessions  # noqa: E402
 
-EVENTS = ("SessionStart", "UserPromptSubmit")
+EVENTS = ("SessionStart", "UserPromptSubmit", "Notification")
 DAY = 24 * 60 * 60
 
 
@@ -26,7 +27,10 @@ def handle(event, hook_input, flags, answer):
     if event not in EVENTS or hook_input.get("agent_id") or not flags.runs(replies_state.CHILD):
         return
     try:
-        if is_coordinator(hook_input, flags):
+        if event == "Notification":
+            if hook_input.get("notification_type") in board.WAITING:
+                replies_state.prompt_waits(hook_input.get("session_id"))
+        elif is_coordinator(hook_input, flags):
             answer.add_context("\n".join(replies_state.prompt_lines(flags, sessions.listing,
                                                                      starting=event == "SessionStart")))
     except replies_state.Refused:  # a busy schedule or state, so the next prompt gives the lines

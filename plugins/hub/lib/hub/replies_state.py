@@ -13,13 +13,18 @@ step that stopped between two saves is finished at the next record or prompt, un
 
 A record counts only for a run of an Added watch job that its chat started and has not ended. The schedule's
 own files say which runs those are, and this module never changes them.
+
+A date watch also raises the sweep source's band alarms: a folder not read or signed out and a refused calendar
+write when its record comes in, after the state lock is let go; a prompt that waits in its chat; and a watch with no
+good record for longer than its longest gap plus an hour, from `alarm coordinator-check`. Each record replaces the
+job's alarms with its own, so a good record clears them all.
 """
 import contextlib
 import os
 import secrets
 import time
 
-from . import clock, files, mail, replies, schedule
+from . import alarms, clock, files, mail, replies, schedule
 
 PART = "sweep"
 CHILD = "sweep.replies"
@@ -37,6 +42,10 @@ PENDING, WRITTEN = "pending", "written"
 READ = "READ"
 VERSION = 2
 ASKED, REJECTED = "asked", "rejected"
+ALARM_SOURCE = "sweep"
+LATE_GRACE = 60 * 60  # how long past its longest gap a watch may go without a good record
+LATE_LOCK_WAIT = 2  # seconds the late check waits for the schedule lock
+WRITE_REFUSED = "write_refused"
 
 
 class Refused(Exception):
@@ -210,8 +219,9 @@ def take_record(raw, flags, rows):
     with changing() as state:
         if record["fire"] in state["recorded"]:
             raise not_live("recorded", record["fire"])
-        store_record(state, event, record, at)
+        wanted = store_record(state, event, record, at)
         finish_pending(state, flags, rows, at)  # a note that could not be written is told at the next prompt
+    set_watch_alarms(event, wanted)
     return replies.say("record_kept", fire=record["fire"])
 
 
@@ -230,7 +240,8 @@ def folder_key(found):
 
 
 def store_record(state, event, record, at):
-    """Keeps the record's outcome in state, queues a note when the user should hear of it and saves.
+    """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
+    alarms the record calls for, or None for a watch that raises none.
 
     A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
     a job that names new folders at each run can not make its notes and lines grow without end.
@@ -267,6 +278,7 @@ def store_record(state, event, record, at):
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
+    return record_alarms(event, record, results)
 
 
 def status_rows(before, results, record_folders, at):
@@ -291,6 +303,104 @@ def markers_after(markers, record):
 
 def job_name(event):
     return f'"{files.one_line(event["title"])}"'
+
+
+# the band alarms of a date watch
+
+def alarm_prefix(event):
+    return f"{ALARM_SOURCE}:{event['id']}:"
+
+
+def watch_alarm(event, kind, level, text_name, key="", **values):
+    """One alarm of the watch job, as alarms.set_source takes it. key tells apart the alarms of one kind."""
+    chat = files.one_line(event["target"])
+    return {"alarm_id": alarm_prefix(event) + kind + (f":{key}" if key else ""), "kind": kind, "level": level,
+            "text": replies.say(text_name, job=job_name(event), chat=chat, **values),
+            "chat": {"name": chat, "session": event.get("session")}, "subject": event["id"]}
+
+
+def folder_alarm(event, found):
+    label = files.one_line(found["label"])
+    if found["reason"] == replies.REASONS["signed_out"]:
+        return watch_alarm(event, "sign_in", "blocked", "alarm_sign_in", folder_key(found), label=label)
+    return watch_alarm(event, "not_read", "warning", "alarm_not_read", folder_key(found), label=label,
+                       reason=found["reason"])
+
+
+def permission_alarm(event):
+    return watch_alarm(event, "permission", "blocked", "alarm_permission")
+
+
+def record_alarms(event, record, results):
+    """The alarms a date watch's record calls for: one per folder it could not prove it read, the sign-in alarm for
+    a signed out one, and the permission alarm when a calendar write was refused. None for any other watch."""
+    if not is_date_watch(event):
+        return None
+    refused = any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
+    return [folder_alarm(event, found) for found in results if found["reason"]] + \
+        [permission_alarm(event)] * refused
+
+
+def log_error(error):
+    try:
+        files.append_text(files.state_path("errors.log"), f"{clock.stamp()} sweep alarms {error!r}\n")
+    except OSError:
+        pass
+
+
+def set_watch_alarms(event, wanted):
+    """Make the job's alarms the record's own. A held alarm store skips them, and the record stays kept."""
+    if wanted is None:
+        return
+    try:
+        alarms.set_source(ALARM_SOURCE, wanted, alarm_prefix(event))
+    except TimeoutError as error:
+        log_error(error)
+
+
+def prompt_waits(session):
+    """Raise the permission alarm of the date watch that runs in this chat, since a prompt there waits for the
+    owner. A chat that runs no date watch raises nothing, whatever its name."""
+    event = job_of_session(session, *schedule_now())
+    if event is not None:
+        wanted = permission_alarm(event)
+        alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
+
+
+def late_watches(state, events, now):
+    """(job, since) for each Added date watch that is not paused and has sent no good record for longer than its
+    longest gap plus LATE_GRACE, and the other Added date watches. since is its last good record, or when it was
+    proposed."""
+    jobs = (state or new_state())["jobs"]
+    added = [event for event in date_watches(events) if not event.get("proposed")]
+
+    def since(event):
+        return jobs.get(event["id"], {}).get("last_good_at") or event.get("created") or now
+
+    def is_late(event):
+        longest = (event.get("bounds") or {}).get("max")
+        return bool(longest) and not event.get("paused") and now - since(event) > longest + LATE_GRACE
+    return [(event, since(event)) for event in added if is_late(event)], \
+        [event for event in added if not is_late(event)]
+
+
+def late_check(flags):
+    """Raise the late alarm for each late date watch and clear it for the others. The schedule lock comes first.
+    Returns False when another step held it, so this check was skipped, else True."""
+    if not mail.runs(flags, CHILD):
+        return True
+    try:
+        with files.locked(schedule.LOCK, wait=LATE_LOCK_WAIT):
+            events = schedule.read_events()
+    except TimeoutError:
+        return False
+    late, on_time = late_watches(peek(), events, clock.epoch())
+    for event, since in late:
+        wanted = watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
+        alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
+    for event in on_time:
+        alarms.clear_alarm(alarm_prefix(event) + "late")
+    return True
 
 
 def forget_old(state, at):
