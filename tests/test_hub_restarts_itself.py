@@ -812,3 +812,5 @@ def test_a_crash_while_hub_is_being_restarted_and_still_runs_records_hub_held_wi
     with then("HUB's row is held with the error's type, so its outcome is HELD and not RESTARTED"):
         assert "RuntimeError" in row["held"], row
         assert restart.outcome_of(row, due=True)["outcome"] == "HELD", row
+    with and_("the report says HUB was held, not that it restarted"):
+        assert run.results["HUB"] == f"HELD, not restarted: {row['held']}", run.results

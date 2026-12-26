@@ -3294,6 +3294,7 @@ class Run:
         except Exception as error:
             if row["held"] is None and runs(row["pid"]):
                 row["held"] = f"a step of its restart failed ({type(error).__name__}), so this chat stays up"
+                self.results[self.key(row)] = f"HELD, not {self.verb}: {row['held']}"
             raise
         finally:
             row.setdefault("ended", time.time())  # caller_steps sets it once the chat is down
