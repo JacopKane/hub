@@ -116,6 +116,14 @@ def with_words(texts, words):
     return [text for text in texts if words in text]
 
 
+def older_hub_reads(state):
+    """The check that hub 0.20.236 and older run on the state file, copied as it shipped. A state it refuses is moved
+    aside as damaged, so an older hub that still runs, such as a chat not yet restarted, would tell replies again."""
+    blank = {"version": 1, "salt": "", "jobs": {}, "known": {}, "recorded": {}, "no_record_told": {}, "notes": []}
+    return isinstance(state, dict) and state.get("version") == 1 and set(state) == set(blank) and all(
+        isinstance(state[name], type(blank[name])) for name in blank)
+
+
 def seed_version_one_state(home, known_row):
     """The state a version 1 sweep left: one reply it already told, no job and nothing pending."""
     salt = "0123456789abcdef" * 2
@@ -174,10 +182,14 @@ def test_an_invitation_reaches_the_calendar_once_after_a_version_one_state_and_a
         assert screen_in(home, lobby)["board"]["unread"] == 1
         assert len(notices(home, lobby.session)) == 1
         assert notices(home, garden.session) == []
-    with and_("the state moved to version 2, kept the reply it knew and holds no name or title"):
+    with and_("the state stays one that an older hub still reads: version 1 with its first seven fields, the reply "
+              "it knew and the told date in the watch's own entry, while the proposal has a file of its own"):
         state = json.loads(state_text(home))
-        assert state["version"] == 2 and known_key in state["known"]
-        assert "proposal" in state and "told_dates" in state
+        assert older_hub_reads(state), sorted(state)
+        assert known_key in state["known"] and state["jobs"][watch]["made_events"] and "told_dates" in state["jobs"][watch]
+        with open(os.path.join(sweep_folder(home), "proposal.json")) as handle:
+            assert json.load(handle)["state"] == "asked"
+    with and_("the state holds no name or title"):
         for words in ("alex", "sam", PARTY, "t1@example.com", "m1@example.com"):
             assert words not in state_text(home), words
         done(home, porch, run["fire"])

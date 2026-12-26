@@ -1,14 +1,18 @@
 """The reply watch's store and steps: the state file, the notes and the no-record lines.
 
-    <state>/sweep/state.json     per watch job its watched folders, last records and folder markers, salted
-                                 hashes of told replies and dates, the runs that sent a record, the no-record
-                                 lines already given, and whether a date watch was proposed or turned down
-    <state>/sweep/state.lock     held for each change
+    <state>/sweep/state.json     per watch job its watched folders, last records and folder markers and salted
+                                 hashes of its told dates, salted hashes of told replies, the runs that sent a
+                                 record and the no-record lines already given
+    <state>/sweep/proposal.json  whether a date watch was asked for or turned down
+    <state>/sweep/state.lock     held for each change to either file
 
 The folder is 0700 and each file 0600. Nothing is written before the first record hub takes or the first
-`sweep job --browser`. A version 1 state moves to version 2 when it is read, and keeps every field it had. A note goes
-through three saves. The state first holds the whole note as pending, under the id it will have. Then mail
-writes the note and leaves its notice. Then the state drops its copy, so plain names are only in the note. A
+`sweep job --browser`. state.json keeps version 1 and its first seven fields, since an older hub that still runs,
+such as a chat not yet restarted, moves any other shape aside as damaged. What the date watch adds sits in its job's
+entry, which an older hub keeps unless it takes that job's record itself, or in proposal.json.
+
+A note goes through three saves. The state first holds the whole note as pending, under the id it will have. Then
+mail writes the note and leaves its notice. Then the state drops its copy, so plain names are only in the note. A
 step that stopped between two saves is finished at the next record or prompt, under the same id.
 
 A record counts only for a run of an Added watch job that its chat started and has not ended. The schedule's
@@ -32,6 +36,7 @@ FOLDER = "sweep"
 STATE_NAME = "state.json"
 DAMAGED_NAME = "state.damaged.json"
 LOCK_NAME = "state.lock"
+PROPOSAL_NAME = "proposal.json"
 LOCK_WAIT = 5
 WORK_MARK = "sweep record"
 STARTED = "started"
@@ -40,7 +45,6 @@ KNOWN_DAYS = 60
 RUN_DAYS = schedule.KEEP_DAYS + 1  # a run's mark lives longer than the schedule keeps the run
 PENDING, WRITTEN = "pending", "written"
 READ = "READ"
-VERSION = 2
 ASKED, REJECTED = "asked", "rejected"
 ALARM_SOURCE = "sweep"
 LATE_GRACE = 60 * 60  # how long past its longest gap a watch may go without a good record
@@ -62,24 +66,21 @@ def state_file():
     return os.path.join(folder(), STATE_NAME)
 
 
+def proposal_file():
+    return os.path.join(folder(), PROPOSAL_NAME)
+
+
 def new_state():
-    return {"version": VERSION, "salt": secrets.token_hex(16), "jobs": {}, "known": {}, "recorded": {},
-            "no_record_told": {}, "notes": [], "proposal": {}, "told_dates": {}}
+    return {"version": 1, "salt": secrets.token_hex(16), "jobs": {}, "known": {}, "recorded": {},
+            "no_record_told": {}, "notes": []}
 
 
-VERSION_2_FIELDS = ("proposal", "told_dates")
-
-
-def is_sound(data, version=VERSION):
+def is_sound(data):
+    """The check that every hub version runs, older ones too, so it never changes. A new field goes in a job's
+    entry or in a file of its own."""
     blank = new_state()
-    fields = set(blank) - (set(VERSION_2_FIELDS) if version == 1 else set())
-    return isinstance(data, dict) and data.get("version") == version and set(data) == fields and all(
-        isinstance(data[name], type(blank[name])) for name in fields)
-
-
-def migrated(data):
-    """A version 1 state as version 2: every field it had, with no proposal and no told date yet."""
-    return dict(data, version=VERSION, proposal={}, told_dates={}) if is_sound(data, 1) else data
+    return isinstance(data, dict) and data.get("version") == 1 and set(data) == set(blank) and all(
+        isinstance(data[name], type(blank[name])) for name in blank)
 
 
 def load():
@@ -90,7 +91,6 @@ def load():
         return None
     if data is None:
         return new_state()
-    data = migrated(data)
     return data if is_sound(data) else None
 
 
@@ -108,6 +108,34 @@ def write_private(path, data):
     os.chmod(path, 0o600)
 
 
+def read_proposal():
+    """Whether a date watch was asked for or turned down: {} or {"state": ASKED or REJECTED, "at": ...}. A file
+    that can not be used counts as no answer yet, so the worst it costs is the propose line once more."""
+    try:
+        data = files.read_json(proposal_file())
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) and data.get("state") in (ASKED, REJECTED) else {}
+
+
+def save_proposal(answer, at):
+    """Keeps the proposal's answer. Only under held(), as the state's own changes are."""
+    write_private(proposal_file(), {"state": answer, "at": at})
+
+
+@contextlib.contextmanager
+def held():
+    """The lock that every change to the state or the proposal file holds."""
+    os.makedirs(folder(), mode=0o700, exist_ok=True)
+    os.chmod(folder(), 0o700)
+    os.close(os.open(os.path.join(folder(), LOCK_NAME), os.O_WRONLY | os.O_CREAT, 0o600))
+    try:
+        with files.locked(os.path.join(FOLDER, LOCK_NAME), wait=LOCK_WAIT):
+            yield
+    except TimeoutError:
+        raise Refused(replies.say("state_busy")) from None
+
+
 @contextlib.contextmanager
 def changing():
     """The state under the lock. The block saves it itself, at each point that a crash must not undo.
@@ -115,18 +143,12 @@ def changing():
     A state file that can not be read is kept under another name and a new state starts. The worst it costs
     is a reply told a second time.
     """
-    os.makedirs(folder(), mode=0o700, exist_ok=True)
-    os.chmod(folder(), 0o700)
-    os.close(os.open(os.path.join(folder(), LOCK_NAME), os.O_WRONLY | os.O_CREAT, 0o600))
-    try:
-        with files.locked(os.path.join(FOLDER, LOCK_NAME), wait=LOCK_WAIT):
-            state = load()
-            if state is None:
-                os.replace(state_file(), os.path.join(folder(), DAMAGED_NAME))
-                state = new_state()
-            yield state
-    except TimeoutError:
-        raise Refused(replies.say("state_busy")) from None
+    with held():
+        state = load()
+        if state is None:
+            os.replace(state_file(), os.path.join(folder(), DAMAGED_NAME))
+            state = new_state()
+        yield state
 
 
 # the schedule's runs
@@ -256,7 +278,7 @@ def store_record(state, event, record, at):
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
     added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
-                                                      state["told_dates"], state["salt"])
+                                                      job.get("told_dates", {}), state["salt"])
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
     first = not job
@@ -272,9 +294,9 @@ def store_record(state, event, record, at):
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
         "last_good_at": job.get("last_good_at") if not_checked or not results else at,
         "folders": status_rows(job.get("folders", []), results, record["folders"], at),
-        "markers": markers_after(job.get("markers", {}), record), "made_events": made, "previews": previews}
+        "markers": markers_after(job.get("markers", {}), record), "made_events": made, "told_dates": told,
+        "previews": previews}
     state["known"] = known
-    state["told_dates"] = told
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
@@ -407,14 +429,17 @@ def forget_old(state, at):
     oldest_known = mail.date_of(at - KNOWN_DAYS * DAY)
     oldest_run = at - RUN_DAYS * DAY
     state["known"] = {key: row for key, row in state["known"].items() if row["date"] >= oldest_known}
-    state["told_dates"] = {key: day for key, day in state["told_dates"].items() if day >= oldest_known}
-    for job in state["jobs"].values():
-        if "made_events" in job:
-            job["made_events"] = {key: day for key, day in job["made_events"].items() if day >= oldest_known}
+    state["jobs"] = {event_id: recent_dates(job, oldest_known) for event_id, job in state["jobs"].items()}
     for name in ("recorded", "no_record_told"):
         state[name] = {fire: when for fire, when in state[name].items() if when >= oldest_run}
     state["notes"] = [entry for entry in state["notes"] if entry["at"] > at - KNOWN_DAYS * DAY
                       or entry["state"] == PENDING]
+
+
+def recent_dates(job, oldest):
+    """The job's entry with only the made and told dates from oldest on. A reply watch's entry has neither."""
+    return dict(job, **{name: {key: day for key, day in job[name].items() if day >= oldest}
+                        for name in ("made_events", "told_dates") if name in job})
 
 
 def drop_gone_jobs(state, events):
@@ -466,20 +491,26 @@ def has_work(state, events, fires):
                 or any(entry["state"] == PENDING for entry in state["notes"]))
 
 
-def proposal_lapsed(state, events):
+def proposal_lapsed(proposal, events):
     """A date watch was asked for, and no job for it is proposed or Added any more: the owner turned it down."""
-    return state["proposal"].get("state") == ASKED and not date_watches(events)
+    return proposal.get("state") == ASKED and not date_watches(events)
 
 
-def wants_proposal(state, events):
-    return not date_watches(events) and state["proposal"].get("state") not in (ASKED, REJECTED)
+def wants_proposal(proposal, events):
+    return not date_watches(events) and proposal.get("state") not in (ASKED, REJECTED)
 
 
 def mark_asked():
     """Keeps that the coordinator asked for a date watch, so the propose line stays away while the owner picks."""
-    with changing() as state:
-        state["proposal"] = {"state": ASKED, "at": clock.epoch()}
-        save(state)
+    with held():
+        save_proposal(ASKED, clock.epoch())
+
+
+def turn_down(events):
+    """Keeps that the owner turned the date watch down, when that still holds under the lock."""
+    with held():
+        if proposal_lapsed(read_proposal(), events):
+            save_proposal(REJECTED, clock.epoch())
 
 
 def prompt_lines(flags, rows, starting=False):
@@ -488,17 +519,16 @@ def prompt_lines(flags, rows, starting=False):
     written. Writes nothing when no watch job exists and no proposal lapsed. rows is the chat listing, or a step that
     reads it, so a quiet prompt never reads it."""
     events, fires = schedule_now()
-    seen = peek() or new_state()
-    lapsed = proposal_lapsed(seen, events)
-    propose = [replies.say("watch_propose")] if starting and wants_proposal(seen, events) else []
-    if not lapsed and (not watches(events) or not has_work(seen, events, fires)):
+    proposal = read_proposal()
+    if proposal_lapsed(proposal, events):
+        turn_down(events)
+    propose = [replies.say("watch_propose")] if starting and wants_proposal(proposal, events) else []
+    if not watches(events) or not has_work(peek() or new_state(), events, fires):
         return propose
     rows = rows() if callable(rows) else rows
     at = clock.epoch()
     titles = {event["id"]: event for event in events}
     with changing() as state:
-        if proposal_lapsed(state, events):
-            state["proposal"] = {"state": REJECTED, "at": at}
         runs = no_record_runs(state, events, fires)
         state["no_record_told"].update({fire["id"]: at for fire in runs})
         drop_gone_jobs(state, events)
