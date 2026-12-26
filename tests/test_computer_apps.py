@@ -317,6 +317,50 @@ def test_a_fresh_install_blocks_no_app_until_the_user_names_one(home, chats):  #
         assert_nothing_left(home)
 
 
+def test_a_terminal_the_user_unblocked_while_hub_shipped_it_is_blocked_when_they_block_it_after_the_rows_go(  # noqa: F811
+        home, chats):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, a folder of apps with "
+               "Terminal, the user's one chat, and app_words off"):
+        one_chat(home, chats)
+        ship_terminal_rows(home)
+    with when("the user types \"unblock Terminal\", and the chat runs the unblock with those words"):
+        transcript(chats, "LOBBY", [typed("unblock Terminal")])
+        lifted = unblock(chats, "Terminal", "unblock Terminal")
+    with then("Terminal is lifted in the user's file"):
+        assert lifted.returncode == 0, lifted
+        assert lifted_names(home) == ["Terminal"] and blocked_names(home) == []
+    with when("an upgrade ships the block list empty, and a chat launches Terminal"):
+        home.write_json(block_list_path(home), {"apps": []})
+        launcher = started_launcher(home)
+        reached = launcher.call("launch_app", name="Terminal")
+    with then("Terminal goes through"):
+        went_through(reached)
+
+    with when("the user asks the chat to block Terminal, and the chat launches it again"):
+        transcript(chats, "LOBBY", [typed("block Terminal in the computer tools")])
+        blocked = block(chats, "Terminal")
+        again = launcher.call("launch_app", name="Terminal")
+    with then("Terminal is the user's own block, and the launch is refused with the unblock line"):
+        assert blocked.returncode == 0, blocked
+        assert blocked_names(home) == ["Terminal"]
+        assert_refused(again, *BLOCKED_LINE)
+    with when("the chat lists the blocks"):
+        listing = in_chat(chats, ["list"])
+    with then("it names Terminal as blocked by the user, and no longer as a lifted block of hub's"):
+        assert listing.returncode == 0, listing
+        assert f"Terminal  {TERMINAL_ID}  (blocked by the user)" in listing.stdout, listing.stdout
+        assert "lifted" not in listing.stdout, listing.stdout
+    with when("the user asks to unblock Terminal, and the chat runs it with no words while app_words is off"):
+        transcript(chats, "LOBBY", [typed("Unblock Terminal")])
+        unblocked = unblock(chats, "Terminal")
+    with then("it comes off, and the next launch of Terminal goes through"):
+        assert unblocked.returncode == 0, unblocked
+        assert blocked_names(home) == []
+        went_through(launcher.call("launch_app", name="Terminal"))
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
 def test_a_shipped_row_comes_off_only_with_the_users_words_and_a_chats_undo_never_lifts_one(home, chats):  # noqa: F811
     with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, a folder of apps with "
                "Terminal and Visual Studio Code, the user's one chat, and app_words off"):
