@@ -1433,7 +1433,8 @@ def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
         assert results["DOCS"] in ("back", "back, renamed")
 
 
-def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_holds_them_only_when_iterm_can_not_answer(world):
+def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_leaves_them_to_a_restart_by_hand_when_iterm_is_missing(
+        world):
     with given("DOCS runs in an iTerm tab, WEB in a tmux pane that iTerm also lists, and HUB in tmux"):
         for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):
             world.start(name, where)
@@ -1450,13 +1451,13 @@ def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_holds_them_only_wh
     with then("DOCS is an iTerm tab to restart in place, and WEB stays in tmux, which is looked at first"):
         assert found["DOCS"][:2] == ("iterm", "restart")
         assert found["WEB"][:2] == ("tmux", "restart")
-    with when("osascript fails"):
+    with when("osascript says iTerm is missing"):
         error = os.path.join(world.tools, "osascript-error.txt")
         with open(error, "w") as handle:
             handle.write("execution error: Can't get application \"iTerm2\". (-2700)")
         failed = planned()
-    with then("DOCS is held, and the reason names iTerm"):
-        assert failed["DOCS"][:2] == ("plain", "leave") and "iTerm tab" in failed["DOCS"][2]
+    with then("DOCS is left to a restart by hand, since it is not in an iTerm tab or tmux pane hub can find"):
+        assert failed["DOCS"][:2] == ("plain", "leave") and failed["DOCS"][2] == load_restart().NOT_TYPABLE
     with and_("WEB is still found in tmux"):
         assert failed["WEB"][:2] == ("tmux", "restart")
     with when("iTerm runs no sessions"):

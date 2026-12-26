@@ -157,6 +157,14 @@ def test_an_iterm_tab_is_found_from_the_lines_iterm_really_prints(fakes, tmp_pat
         (tools / "osascript-error.txt").write_text("execution error: Can't get application \"iTerm2\". (-2700)")
     with then("there is no location"):
         assert terminal.locate(docs, kinds=("iterm",)) is None
+    with and_("an error that says iTerm is missing or that macOS refused the look is an answer, and only a timeout "
+              "is not"):
+        for error, answered in (("Can't get application \"iTerm2\". (-1728)", True),
+                                ("Can't get application \"iTerm2\". (-10814)", True),
+                                ("Not authorized to send Apple events to iTerm2. (-1743)", True),
+                                ("iTerm2 got an error: AppleEvent timed out. (-1712)", False)):
+            (tools / "osascript-error.txt").write_text(f"execution error: {error}")
+            assert terminal.find(docs, kinds=("iterm",)) == (None, answered), error
 
 
 def test_a_new_tmux_window_opens_next_to_a_pane_and_gets_the_line_typed(tmux_server):

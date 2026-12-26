@@ -191,6 +191,7 @@ def machine_processes():
 
 
 NO_TMUX_SERVER = ("no server running", "error connecting")  # what tmux says when no server runs, an answer too
+ITERM_TIMED_OUT = "(-1712)"  # the AppleEvent timed out, so iTerm may run and hold the tab, and it is asked again
 
 
 def _locate_tmux(tty, server):
@@ -217,12 +218,15 @@ def _iterm_row(line):
 
 
 def _locate_iterm(tty):
-    """(the session, or None, and whether osascript answered). A missing osascript answers, and any error does not."""
+    """(the session, or None, and whether osascript answered). A missing osascript answers, and so does an error,
+    such as iTerm not installed (-1728, -10814) or Automation refused (-1743), unless the AppleEvent timed out."""
     if shutil.which("osascript") is None:
         return None, True
     result = _run(["osascript", "-e", ITERM_TTYS], late=NO_ANSWER)
-    if result is None or result is NO_ANSWER or result.returncode != 0:
+    if result is None or result is NO_ANSWER:
         return None, False
+    if result.returncode != 0:
+        return None, ITERM_TIMED_OUT not in result.stderr
     for line in (result.stdout + result.stderr).splitlines():  # `log` writes to stderr
         session, session_tty = _iterm_row(line)
         if session and same_tty(tty, session_tty):

@@ -734,6 +734,29 @@ def test_hub_in_a_plain_terminal_gets_one_by_hand_line_and_is_not_asked_or_run_a
         assert touched(scene, "HUB") == []
 
 
+def test_hub_in_a_plain_terminal_on_a_mac_that_refuses_the_look_in_iterm_gets_the_by_hand_line_and_no_held_notice(
+        plain_hub):
+    scene = plain_hub
+    with given("HUB runs in a plain terminal, and macOS refuses hub's look for iTerm tabs, as when Automation is off "
+               "for iTerm or iTerm is not installed"):
+        with open(os.path.join(scene.tools, "osascript-error.txt"), "w") as handle:
+            handle.write("execution error: Not authorized to send Apple events to iTerm2. (-1743)")
+    with when("Claude Code 2.1.1 lands after HUB's last prompt, HUB answers ready, and the check runs twice"):
+        asked_to_restart(scene)
+        write_answer(scene.home, SESSIONS["HUB"], "ready")
+        scene.check(550)
+        scene.check(555)
+    with then("the refusal counts as an answer, so HUB is left to a restart by hand and not held to be looked for "
+              "again"):
+        last = scene.record_file("HUB")["restart"]
+        assert (last["outcome"], last["why"]) == ("BY_HAND", PLAIN), last
+        assert touched(scene, "HUB") == []
+    with and_("HUB gets one by-hand line and no held notice"):
+        assert len(scene.by_hand("HUB")) == 1, scene.by_hand("HUB")
+        got = [*scene.taken.get("HUB", []), *scene.notices("HUB")]
+        assert [text for text in got if "is HELD" in text] == [], got
+
+
 def test_a_failed_look_for_an_iterm_tab_in_a_checks_run_holds_the_chat_and_the_next_round_restarts_it(scene):
     error = os.path.join(scene.tools, "osascript-error.txt")
     with given("DOCS runs in an iTerm tab, had a prompt, and answered ready, and Claude Code 2.1.1 lands"):
