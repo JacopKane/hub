@@ -60,13 +60,18 @@ def files_under(folder):
                   for root, _, names in os.walk(folder) for name in names)
 
 
+def modes_under(folder):
+    return {os.path.relpath(os.path.join(root, name), folder): os.stat(os.path.join(root, name)).st_mode
+            for root, folders, names in os.walk(folder) for name in [".", *folders, *names]}
+
+
 @contextlib.contextmanager
 def read_only(folder):
     """Make every file and folder under folder read-only, as on a read-only disk, and restore the modes afterwards."""
     modes = {}
     for root, names, file_names in os.walk(folder, topdown=False):
         for path in [os.path.join(root, name) for name in file_names + names] + [root]:
-            modes[path] = os.stat(path).st_mode
+            modes.setdefault(path, os.stat(path).st_mode)
             os.chmod(path, 0o555 if os.path.isdir(path) else 0o444)
     try:
         yield
@@ -263,6 +268,7 @@ def test_a_read_only_state_folder_still_shows_the_board(home, chats):
     with when("DOCS's process ends, so the board would mark its card offline, and hub's state folder is read-only"):
         running["DOCS"].end()
         before = files_under(home.state)
+        modes = modes_under(home.state)
         with read_only(home.state):
             data = board_json(home)
             text = home.step("board").stdout
@@ -273,3 +279,5 @@ def test_a_read_only_state_folder_still_shows_the_board(home, chats):
     with and_("hub show still prints the screen, and no file in the state folder was added or removed"):
         assert "chat_board" in shown.stdout
         assert files_under(home.state) == before
+    with and_("afterwards every file and folder in the state folder has its old mode again"):
+        assert modes_under(home.state) == modes
