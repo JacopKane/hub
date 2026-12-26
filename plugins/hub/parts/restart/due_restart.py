@@ -527,15 +527,15 @@ def startable(rows, records, candidates):
                      and (ready(row["sessionId"], record) or (unasked and nothing_to_lose(row, record))))
 
 
-def now_cases(now):
+def now_cases(now, max_age=sessions.LISTING_SECONDS):
     """{session: item} now, or {} when no installed copy is beside this one, as for a --plugin-dir checkout. A
     failed listing raises, so due_work keeps the kind's records as they are. A hub item dates from when its copy's
-    folder changed, so it stays the same from check to check."""
+    folder changed, so it stays the same from check to check. max_age is how old a cached chat listing may be."""
     copy = newest.installed_copy()
     installed = newest.manifest_version(copy) if copy else None
     if installed is None:
         return {}
-    rows = sessions.listing()
+    rows = sessions.listing(max_age=max_age)
     if rows is None:
         raise RuntimeError("the chat listing (claude agents --json) failed")
     rows = [row for row in rows if isinstance(row, dict)]
@@ -560,7 +560,10 @@ def now_cases(now):
 
 
 def found(now):
-    return list(now_cases(now).values())
+    """The items now, from a fresh chat listing. A listing a few seconds old can still show a chat as busy after it
+    went idle, and a restart the check could start now would wait for a later check. done runs right after and
+    reads this listing."""
+    return list(now_cases(now, max_age=0).values())
 
 
 def done(record, now):
