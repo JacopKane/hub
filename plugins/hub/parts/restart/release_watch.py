@@ -156,11 +156,11 @@ def announce(flags, version, count, chats, at):
 
     While restart.after_update and coordinator.upkeep run, an installed hub copy is found and a coordinator runs, the
     check moves every older chat, the coordinator too, so no chat gets a line. The note and the notification carry
-    release_note_body_coordinator. Otherwise
-    the line is release_notice, which asks the user to say "restart all chats". It goes to the coordinator alone
-    while one runs, else to every live chat. A coordinator's line carries the at_stop mark while mail's at_stop
-    runs. The desktop notification goes out even when the note or a notice fails. A chat whose notice cannot be
-    written does not keep the others from theirs, and the first failure is raised at the end."""
+    release_note_body_coordinator. Otherwise the line is release_notice, which asks the user to say "restart all
+    chats". It goes to the coordinator alone while one runs, else to every live chat. A coordinator's line carries
+    the at_stop mark while mail's at_stop runs. The desktop notification goes out even when the note or a notice
+    fails. A chat whose notice cannot be written does not keep the others from theirs, and the first failure is
+    raised at the end."""
     from hub import chat_notices, mail
     from hub.adapters import terminal
     title = text("release_note_title.md", version=version)
