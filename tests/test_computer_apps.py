@@ -19,8 +19,8 @@ import types
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_computer_control import (PART, TEXTEDIT, apps_state, assert_nothing_left, assert_refused, fake_driver,
-                                   made_up_app, never_state, records, started_launcher, text)
+from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_nothing_left, assert_refused,
+                                   fake_driver, made_up_app, never_state, records, started_launcher, text)
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
@@ -265,6 +265,52 @@ def test_a_chat_reaches_an_app_nobody_added_by_its_bundle_id_and_the_manifest_fo
         went_through(launcher.call("get_window_state", **TEXTEDIT))
     with then("no new daemon starts"):
         assert serves(home) == before + 2
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_fresh_install_blocks_no_app_until_the_user_names_one(home, chats):  # noqa: F811
+    with given("hub is installed fresh with cua-driver, a folder of apps with Terminal and Moss Notes, the user's "
+               "one chat, no block of the user's and app_words off"):
+        one_chat(home, chats)
+        made_up_app(home, os.path.join(home.root, "Applications"), "Moss Notes", "com.example.mossnotes", pid=61210)
+    with then("hub's shipped block list is empty"):
+        assert shipped_rows(home) == []
+    with when("the chat lists the blocks"):
+        listing = in_chat(chats, ["list"])
+    with then("it says no app is blocked, and names neither Terminal nor Moss Notes"):
+        assert listing.returncode == 0, listing
+        assert "No app is blocked" in listing.stdout, listing.stdout
+        assert "Terminal" not in listing.stdout and "Moss Notes" not in listing.stdout
+    with when("a chat starts the computer tools, launches Terminal by name and by bundle id, reads its window and "
+              "clicks a row"):
+        launcher = Launcher(home)
+        started = launcher.start()
+        launches = [launcher.call("launch_app", name="Terminal"), launcher.call("launch_app", bundle_id=TERMINAL_ID)]
+        read = launcher.call("get_window_state", **window(TERMINAL_PID))
+        click = launcher.call("click", element_token=SAFE_ROW, **window(TERMINAL_PID))
+    with then("the start text names no blocked app, and every step goes through to the driver"):
+        assert "which are none" in started["instructions"], started["instructions"]
+        went_through(*launches, read, click)
+        assert [call.get("bundle_id") for call in launch_calls(home)] == [TERMINAL_ID, TERMINAL_ID]
+        assert f"bundle_id: {TERMINAL_ID}" in last_manifest(home)
+
+    with when("the user asks the chat to block Moss Notes, and the chat launches it and Terminal again"):
+        transcript(chats, "LOBBY", [typed("block Moss Notes in the computer tools")])
+        blocked = block(chats, "Moss Notes")
+        moss = launcher.call("launch_app", name="Moss Notes")
+        terminal = launcher.call("launch_app", name="Terminal")
+    with then("Moss Notes is refused with the unblock line, and Terminal still goes through"):
+        assert blocked.returncode == 0, blocked
+        assert user_blocks(home)["blocked"] == [app("Moss Notes", "com.example.mossnotes")]
+        assert_refused(moss, *BLOCKED_LINE)
+        went_through(terminal)
+    with when("the user asks to unblock Moss Notes, and the chat runs it with no words while app_words is off"):
+        transcript(chats, "LOBBY", [typed("Unblock Moss Notes")])
+        unblocked = unblock(chats, "Moss Notes")
+    with then("it comes off, and the next launch of Moss Notes goes through"):
+        assert unblocked.returncode == 0, unblocked
+        went_through(launcher.call("launch_app", name="Moss Notes"))
         assert launcher.end() == 0
         assert_nothing_left(home)
 
