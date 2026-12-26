@@ -248,8 +248,9 @@ def found(name, *sources):
 def list_blocks():
     blocked, lifted = current_blocks()
     never = never_rows()
-    gone = bundles(lifted)
-    shipped = [app for app in launch.shipped_rows() if app["bundle_id"].lower() not in gone]
+    gone, all_shipped = bundles(lifted), launch.shipped_rows()
+    shipped = [app for app in all_shipped if app["bundle_id"].lower() not in gone]
+    still_lifted = [app for app in lifted if app["bundle_id"].lower() in bundles(all_shipped)]
     rows = [
         *(f"  {app['name']}  {app['bundle_id']}  (blocked by hub) {app.get('reason') or ''}".rstrip()
           for app in shipped),
@@ -258,9 +259,9 @@ def list_blocks():
     ]
     lines = (["The computer tools reach every app in the app folders but these:", *rows] if rows else
              ["The computer tools reach every app in the app folders. No app is blocked."])
-    if lifted:
+    if still_lifted:
         lines += ["The user lifted these blocks that hub sets:",
-                  *(f"  {app['name']}  {app['bundle_id']}" for app in lifted)]
+                  *(f"  {app['name']}  {app['bundle_id']}" for app in still_lifted)]
     print("\n".join(lines))
 
 
@@ -271,7 +272,7 @@ def block_app(name):
     if app is None:
         raise Refused(f"No app called {name} is in {', '.join(app_folders())}, so nothing was blocked.")
     bundle = app["bundle_id"].lower()
-    if bundle in bundles(lifted):
+    if bundle in bundles(lifted) & bundles(shipped):
         back = next(lifted_row for lifted_row in lifted if lifted_row["bundle_id"].lower() == bundle)
         change_blocks("blocked", (blocked, lifted), (blocked, without(lifted, bundle)), [log_entry("blocked", back)],
                       app=back)
