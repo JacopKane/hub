@@ -1169,12 +1169,19 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
         for send in sends:
             scene.hook_from(scene.home.plugin, "DOCS", words=send["text"])
             sent_report(scene.home, send)
-    with and_("the check runs in the turn that message started, then again once that turn is over"):
+    with and_("the check runs in the turn that message started, hub lists the chats once more near that turn's end, "
+              "and the check runs again as soon as that turn is over"):
         sends += json.loads(scene.check(590).stdout)["sends"]
         in_turn = touched(scene, "DOCS")
         scene.keep_notices("DOCS")
+        drop_listing(scene)
+        scene.home.step_from_mod("chats", "find", "--json")
+        listing = os.path.join(scene.home.state, "sessions", "listing.json")
+        cached = read_json(listing)
+        assert [row["status"] for row in cached["rows"] if row["sessionId"] == SESSIONS["DOCS"]] == ["busy"]
         scene.set("DOCS", "idle")
         wait_for(lambda: scene.row("DOCS")["status"] == "idle", "DOCS to be idle")
+        write_json(listing, {**cached, "time": time.time()})  # still fresh, however slow the run is
         sends += json.loads(scene.check(595).stdout)["sends"]
     with then("DOCS got the ask as one message, and the message ended its refused call, so the check restarted it "
               "after the message's turn"):
