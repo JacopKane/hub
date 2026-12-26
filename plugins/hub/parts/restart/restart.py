@@ -309,6 +309,8 @@ UNREAD_TAB = "nothing was typed because the programs in its tab could not be rea
 TAB_MOVED = "nothing was typed because its tab changed since the plan, or it could not be found again"
 NO_CTRL_C = "nothing was typed because the Ctrl-C did not reach its tab"
 TAB_NOT_FOUND = "its tab could not be found at the last look"  # a failed lookup too, so it is looked for again
+LOOK_NOT_ANSWERED = ("its terminal did not answer when hub looked for its iTerm tab or tmux pane, so it is looked for "
+                     "again")
 NO_ANSWER = ("its tab did not answer when the resume line was typed, so the line may not have reached it. Check that "
              "it is not running first")
 NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not tell whether it already runs again, and "
@@ -1432,13 +1434,14 @@ def plan(options, values, rows):
                  "cwd": closed_chats.resume_folder(session, (data or {}).get("cwd"), row.get("cwd")),
                  "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
+        terminal_answered = True  # whether every terminal answered the look for the chat's tab or pane
         if kind == "interactive":
             # An older hub kept the words of ps in the record, so the process itself is asked first.
             process = sessions.process_info(entry["pid"]) if data else None
             entry["flags"], entry["flags_dropped"] = split_flags((process or data or {}).get("args"))
             entry["tty"] = (data or {}).get("tty", "")
             entry["coordinator"] = bool((data or {}).get("coordinator"))
-            entry["location"] = terminal.locate(data, server, kinds) if data else None
+            entry["location"], terminal_answered = terminal.find(data, server, kinds) if data else (None, True)
             entry["terminal"] = entry["location"]["kind"] if entry["location"] else "plain"
             entry["shell"] = started_from_shell(entry["pid"])
             if auto:
@@ -1497,7 +1500,7 @@ def plan(options, values, rows):
         elif kind == "interactive" and data is None:
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:
-            entry["action"], entry["why"] = "leave", NOT_TYPABLE
+            entry["action"], entry["why"] = "leave", NOT_TYPABLE if terminal_answered else LOOK_NOT_ANSWERED
         elif not shutdown and not os.path.isdir(entry["cwd"]):
             entry["action"], entry["why"] = "leave", ByHand(FOLDER_GONE.format(entry["cwd"]))
         elif not shutdown and (problem := flags_problem(entry["flags"] if kind == "interactive" else [],

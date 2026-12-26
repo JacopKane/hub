@@ -734,6 +734,31 @@ def test_hub_in_a_plain_terminal_gets_one_by_hand_line_and_is_not_asked_or_run_a
         assert touched(scene, "HUB") == []
 
 
+def test_a_failed_look_for_an_iterm_tab_in_a_checks_run_holds_the_chat_and_the_next_round_restarts_it(scene):
+    error = os.path.join(scene.tools, "osascript-error.txt")
+    with given("DOCS runs in an iTerm tab, had a prompt, and answered ready, and Claude Code 2.1.1 lands"):
+        scene.start("DOCS", "iterm")
+        scene.prompt("DOCS")
+        claude_lands(scene)
+        write_answer(scene.home, SESSIONS["DOCS"], "ready")
+    with when("osascript fails while hub looks for the iTerm tabs, and HUB's check runs"):
+        with open(error, "w") as handle:
+            handle.write("execution error: iTerm2 got an error: AppleEvent timed out. (-1712)")
+        scene.check(545)
+    with then("the check's run held DOCS for a look that got no answer, not for a restart by hand"):
+        last = scene.record_file("DOCS")["restart"]
+        assert last["outcome"] == "HELD" and "iTerm tab" in last["why"] and last["why"] != PLAIN, last
+        assert touched(scene, "DOCS") == []
+    with when("osascript answers again, DOCS answers ready once more, and the check runs"):
+        os.remove(error)
+        write_answer(scene.home, SESSIONS["DOCS"], "ready")
+        scene.check(550)
+    with then("DOCS got no by-hand line, and this round restarted it"):
+        assert scene.by_hand("DOCS") == [], scene.by_hand("DOCS")
+        assert touched(scene, "DOCS") == ["stop", "resume"]
+        assert scene.record_file("DOCS")["restart"]["outcome"] == "RESTARTED"
+
+
 def test_a_crash_while_hub_is_being_restarted_and_still_runs_records_hub_held_with_the_error(restart, tmp_path,
                                                                                           monkeypatch):
     run = restart.Run(argparse.Namespace(upgrade=False, shutdown=False, due=True), str(tmp_path), {})
