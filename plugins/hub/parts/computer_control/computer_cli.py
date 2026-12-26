@@ -7,9 +7,9 @@
     computer reset --words "<the user's words>"
 
 The computer tools reach every installed app but the blocked ones. hub ships
-block-list.json with common terminals and VS Code. The user's own
-computer-blocked.json in hub's state holds the apps they blocked and the
-shipped rows they lifted, never a copy of the shipped rows, with a fingerprint
+block-list.json empty, so no app is blocked until the user names one. The
+user's own computer-blocked.json in hub's state holds the apps they blocked and
+the shipped rows they lifted, never a copy of the shipped rows, with a fingerprint
 the launcher checks. An app on the user's own never list, computer-never.json,
 comes off only when the user edits that file.
 
@@ -250,13 +250,14 @@ def list_blocks():
     never = never_rows()
     gone = bundles(lifted)
     shipped = [app for app in launch.shipped_rows() if app["bundle_id"].lower() not in gone]
-    lines = [
-        "The computer tools reach every app in the app folders but these:",
+    rows = [
         *(f"  {app['name']}  {app['bundle_id']}  (blocked by hub) {app.get('reason') or ''}".rstrip()
           for app in shipped),
         *(f"  {app['name']}  {app['bundle_id']}  (blocked by the user)" for app in blocked),
         *(f"  {app['name']}  {app['bundle_id']}  (the user's never list, {never_path()})" for app in never),
     ]
+    lines = (["The computer tools reach every app in the app folders but these:", *rows] if rows else
+             ["The computer tools reach every app in the app folders. No app is blocked."])
     if lifted:
         lines += ["The user lifted these blocks that hub sets:",
                   *(f"  {app['name']}  {app['bundle_id']}" for app in lifted)]
