@@ -480,10 +480,17 @@ URGENT_RULE = "Urgent means something breaks or someone is blocked today unless 
 SWEEPER_ROW = ("| sweeper | An agent that reads one source for a sweep, leaves it as it found it, and hands back "
                "what matters (Sonnet, medium effort) | off | Planned |")
 SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours saw, once, and names each folder it "
-             "could not prove it read. The job reads every place its chat's own tools can reach, such as each mail "
-             "folder, spam and junk included, and the calendar. It never reads a website through a browser, never "
-             "uses a scraper and changes nothing it reads. hub reads nothing itself. It works only while the coordinator chat runs. A sweep "
-             "on demand, through reader agents, comes later | on | \"turn off the sweep\" |")
+             "could not prove it read. The reply watch's job reads every place its chat's own tools can reach, such "
+             "as each mail folder, spam and junk included, and the calendar. It never reads a website through a "
+             "browser, never uses a scraper and changes nothing it reads. The date watch is a schedule job too. It "
+             "reads your messages in Chrome, in the profile you name, and adds to your calendar each date you agreed "
+             "to, were invited to or must act on. After each run, hub tells you once which dates it added and which "
+             "it did not, and why. The band shows an alarm when the job is late, cannot read a folder, needs you to "
+             "sign in or waits for your permission. The date watch never types, sends, opens a link or signs in, and "
+             "it leaves each unread thread unread. While you have no date watch, the coordinator offers one when it "
+             "starts. Once it has asked, it does not offer again. The watch runs only after you pick Add. hub reads "
+             "nothing itself. It works only while the coordinator chat runs. A sweep on demand, through reader "
+             "agents, comes later | on | \"turn off the sweep\" |")
 
 
 def read(path):
@@ -774,10 +781,11 @@ def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
         assert SWEEP_ROW.endswith("| on | \"turn off the sweep\" |")
     with and_("neither row has an em dash"):
         assert DASH not in SWEEPER_ROW + SWEEP_ROW
-    with and_("the README says the sweep on demand is still planned and the reply watch is on, and counts one "
+    with and_("the README says the sweep on demand is still planned and the reply and date watches are on, and counts one "
               "planned part"):
         assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in readme
         assert "The sweep's first part, the reply watch, is on." in readme
+        assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in readme
         assert "sweeper is planned, and with it the sweep on demand." in readme
         assert "Core, 39 parts and one planned part" in readme
 
