@@ -2507,7 +2507,8 @@ class Run:
         if row["record"] is None:
             return due.NO_RECORD_OUTCOME, NO_RECORD
         if row["location"] is None:
-            return due.NOT_TYPABLE_OUTCOME, NOT_TYPABLE
+            return (due.NOT_TYPABLE_OUTCOME, NOT_TYPABLE) if row.get("terminal_answered", True) else \
+                (due.HELD, LOOK_NOT_ANSWERED)
         why = self.wait_safe(row, time.time() + STILL + 1)
         if why in (REFUSED, ASKED_AGAIN):
             return due.REFUSED_OUTCOME, why
@@ -3794,13 +3795,18 @@ def reload_rows(options, values, listed):
     chats = [(row, record_of(row)) for row in idle_chats.candidates(listed, mail.coordinator_name(flags),
                                                                    mail.coordinator_sessions(flags, listed))
              if row["sessionId"] != caller and (not only or selected(row["name"], only))]
+    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")]
+    # (location, whether every terminal answered the look), as plan() reads it, so reload_chat holds a chat whose
+    # terminal did not answer instead of leaving it to a reload by hand
+    looks = [terminal.find(data, server, kinds) if data and row.get("kind") != "background" else (None, True)
+             for row, data in chats]
     return [{"name": row["name"], "session": row["sessionId"], "pid": row["pid"],
              "kind": "background" if row.get("kind") == "background" else "interactive",
              "status": row.get("status"), "caller": False, "cwd": row.get("cwd"), "flags": [],
-             "location": terminal.locate(data, server, kinds) if data and row.get("kind") != "background" else None,
+             "location": location, "terminal_answered": answered,
              "tty": (data or {}).get("tty", ""), "jobs_may_stop": False, "answered_at": None,
              "planned_at": planned_at, "record": data}
-            for row, data in chats if not (data or {}).get("coordinator")]
+            for (row, data), (location, answered) in zip(chats, looks)]
 
 
 def record_of(row):

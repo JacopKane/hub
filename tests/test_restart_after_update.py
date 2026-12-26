@@ -516,6 +516,29 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
         assert len(lines) == 1 and line in lines[0], lines
 
 
+def test_a_reload_whose_look_for_the_iterm_tab_gets_no_answer_holds_the_chat_and_reloads_it_next_round(scene):
+    error = os.path.join(scene.tools, "osascript-error.txt")
+    with given("DOCS runs in an iTerm tab, and iTerm does not answer hub's look for its tabs in time"):
+        scene.start("DOCS", "iterm")
+        with open(error, "w") as handle:
+            handle.write("execution error: iTerm2 got an error: AppleEvent timed out. (-1712)")
+    with when("hub 1.5.0 is installed and HUB's check runs twice"):
+        scene.install("1.5.0")
+        scene.check(5)
+        scene.check(10)
+    with then("DOCS's reload is held for a look that got no answer, nothing is typed, and no by-hand line comes"):
+        version, outcome, why, _until_prompt = scene.outcome("DOCS")
+        assert (version, outcome) == ("1.5.0", "HELD") and "did not answer" in why, scene.outcome("DOCS")
+        assert (scene.reloads("DOCS"), scene.typed_into("DOCS"), scene.by_hand("DOCS")) == ([], [], [])
+    with when("iTerm answers again, and the check runs"):
+        os.remove(error)
+        scene.check(15)
+    with then("DOCS reloads 1.5.0 once, still with no by-hand line"):
+        assert [line["ok"] for line in scene.reloads("DOCS")] == [True]
+        assert scene.outcome("DOCS")[:2] == ("1.5.0", "RELOADED")
+        assert scene.by_hand("DOCS") == []
+
+
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
     with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails; "
                "an idle chat is asked before a restart"):
