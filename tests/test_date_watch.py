@@ -15,6 +15,7 @@ from test_mail import screen_in
 from test_reply_watch import (NOT_INSTRUCTIONS, TOPICS, done, not_read, read, record, replies, row, started,
                               sweep, sweep_folder, user_notes)
 from test_schedule import alarms, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
+from test_sweep_texts import CARRIED_RULES
 
 assert chats  # the fixture, used by name
 
@@ -104,6 +105,11 @@ def state_text(home):
 def watch_alarms(home):
     """The texts of the date watch's alarms. Each of its four alarm texts starts with "The watch"."""
     return [alarm["text"] for alarm in alarms(home) if alarm["text"].startswith("The watch ")]
+
+
+def missing_rules(printed, *names):
+    """The rules of these texts that `sweep format` did not print."""
+    return [(name, rule) for name in names for rule in CARRIED_RULES[name] if rule not in printed]
 
 
 def with_words(texts, words):
@@ -208,6 +214,11 @@ def test_what_did_not_go_in_is_told_once_a_refused_write_or_a_missing_read_back_
         lobby, porch, _ = started(home, chats)
         watch = a_date_watch(home, lobby)
         run = its_run(home, lobby, porch, watch, result=None)
+    with when("PORCH asks for the record's format in its run, before any marker was kept"):
+        first_rules = format_for(home, porch)
+    with then("it prints every rule the job's work leaves to it: the browser and date rules, and to read back to the "
+              "day before the run"):
+        assert missing_rules(first_rules, "browser_rules.md", "job_dates.md", "format_no_marker.md") == []
 
     with when("PORCH records five dates it could not add: a text that says only view on your phone, an open garden "
               "club meetup, details behind a link given as a full address, a preview-only thread and a date more "
@@ -241,8 +252,9 @@ def test_what_did_not_go_in_is_told_once_a_refused_write_or_a_missing_read_back_
     with when("the next run starts"):
         run = its_run(home, lobby, porch, watch, result=None)
         second_rules = format_for(home, porch)
-    with then("the marker moved, since every date had a lasting reason"):
+    with then("the marker moved, since every date had a lasting reason, and the format says to read past it"):
         assert "2026-12-07T20:40" in second_rules, second_rules
+        assert missing_rules(second_rules, "browser_rules.md", "job_dates.md", "format_markers.md") == []
     with when("auto mode refused the calendar write for alex's party, and sam's plant sale was marked added with no "
               "read-back"):
         refused = not_added("alex", PARTY, PARTY_DAY, "write_refused", time="15:00", ref="<t8@example.com>")
