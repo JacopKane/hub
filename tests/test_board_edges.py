@@ -251,6 +251,7 @@ def test_a_broken_or_vanished_state_file_and_a_hostile_session_id_never_break_th
         assert empty.returncode != 0 and "--session" in empty.stderr
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes to a folder whatever its mode says")
 def test_a_read_only_state_folder_still_shows_the_board(home, chats):
     with given("chat_board is on, WEB is busy, and DOCS and API are idle on the board"):
         home.install()
