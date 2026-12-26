@@ -21,10 +21,10 @@
   "commands": {
     "computer": {
       "script": "computer_cli.py",
-      "does": "computer list names the blocked apps. computer block \"<App name>\" blocks one, and computer unblock \"<App name>\" lifts a block. computer reset drops the user's own blocks and puts back hub's. Each change goes into hub's history, so undo takes it back. A chat lifts one of hub's blocks only with --words \"<the user's words>\" from a whole sentence of their newest message. While the user blocks unblocking apps without their words, the same goes for every unblock and for a reset that drops one of their blocks."
+      "does": "computer list names the blocked apps. computer block \"<App name>\" blocks one, and computer unblock \"<App name>\" lifts a block. computer reset drops the user's own blocks. Each change goes into hub's history, so undo takes it back. While the user blocks unblocking apps without their words, an unblock, or a reset that drops one of their blocks, needs --words \"<the user's words>\" from a whole sentence of their newest message."
     }
   },
-  "does": "Lets a chat use Mac apps with the computer tools, which run a bounded cua-driver with telemetry off. Every app in the Mac's app folders works except the blocked ones. hub blocks common terminals and VS Code, where Claude Code often runs, and the user can block more. No step is blocked until the user turns a block on, such as send buttons or their own words. Without cua-driver it adds no tools.",
+  "does": "Lets a chat use Mac apps with the computer tools, which run a bounded cua-driver with telemetry off. Every app in the Mac's app folders works except the ones the user blocks. No app is blocked at the start. No step is blocked until the user turns a block on, such as send buttons or their own words. Without cua-driver it adds no tools.",
   "children": [
     {
       "id": "blocks",

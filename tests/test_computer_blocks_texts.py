@@ -106,7 +106,7 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
             assert "which chat" not in line and "when" in line and "undo" in line, line
         assert done["blocked_done.md"].startswith("Blocked {name}")
         assert done["unblocked_done.md"].startswith("Unblocked {name}")
-        assert "hub's own rows" in done["reset_done.md"]
+        assert "none of the user's blocks" in done["reset_done.md"] and "hub's own rows" not in done["reset_done.md"]
 
     with given("the refusals of a launch of a blocked app"):
         blocked, never = read("app_blocked.md"), read("never_listed.md")

@@ -33,8 +33,8 @@ app's executable, also gets an entry by executable, so a wrapper that links
 into a terminal gets none. The scan runs at every call, so an app copied in or
 deleted counts from the next call.
 
-The block list is hub's block-list.json here, which names the terminals where
-Claude Code runs, minus the rows the user lifted, plus the user's own blocks.
+The block list is hub's block-list.json here, which ships empty, minus the rows
+the user lifted, plus the user's own blocks.
 Both live in computer-blocked.json in hub's state folder, which the computer
 block, unblock and reset commands write with a fingerprint. The user's own
 computer-never.json blocks apps too. A launch_app of a blocked app is refused,

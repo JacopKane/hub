@@ -69,7 +69,7 @@ def computer_blocks_text(line):
         return "undone, so the computer block list is back as it was"
     by = line.get("by", "user")
     if line.get("change") == "reset":
-        return f"{by} reset the computer block list to hub's own rows"
+        return f"{by} reset the computer block list, which drops the user's own blocks"
     return f"{by} {line.get('change', 'changed')} {line.get('name', 'an app')} in the computer tools"
 
 

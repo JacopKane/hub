@@ -1,12 +1,13 @@
 """Behavior scenarios for the computer apps: every app in the app folders works, minus the block list.
 
 The block list is hub's shipped rows, read from the plugin at each call, minus the shipped rows the user lifted,
-plus the user's own blocks and their never list. A block needs no words. An unblock of a shipped row needs the
-user's own words, and while app_words is on so does every unblock. A command runs as Claude Code runs it: the real
-hook call for the command, and then the command in a shell with the marks of a chat. The user's words come from a
-real transcript file. The apps are folders with an Info.plist in a test folder, so no app starts. Every app here
-but Calculator, TextEdit and the shipped terminal rows is made up. The computer tools run against the fake
-cua-driver of tests/test_computer_control.py.
+plus the user's own blocks and their never list. hub ships no row, so the scenarios for shipped rows ship their
+own, as a later version could. A block needs no words. An unblock of a shipped row needs the user's own words, and
+while app_words is on so does every unblock. A command runs as Claude Code runs it: the real hook call for the
+command, and then the command in a shell with the marks of a chat. The user's words come from a real transcript
+file. The apps are folders with an Info.plist in a test folder, so no app starts. Every app here but Calculator,
+TextEdit, Terminal and Visual Studio Code is made up. The computer tools run against the fake cua-driver of
+tests/test_computer_control.py.
 """
 import json
 import os
@@ -20,7 +21,8 @@ import types
 from chats import SESSIONS
 from steps import and_, given, then, when
 from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_nothing_left, assert_refused,
-                                   fake_driver, made_up_app, never_state, records, started_launcher, text)
+                                   fake_driver, made_up_app, never_state, records, ship_terminal_rows,
+                                   started_launcher, text)
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
@@ -316,9 +318,10 @@ def test_a_fresh_install_blocks_no_app_until_the_user_names_one(home, chats):  #
 
 
 def test_a_shipped_row_comes_off_only_with_the_users_words_and_a_chats_undo_never_lifts_one(home, chats):  # noqa: F811
-    with given("hub is installed with cua-driver, a folder of apps with Terminal and Visual Studio Code, the user's "
-               "one chat, and app_words off"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, a folder of apps with "
+               "Terminal and Visual Studio Code, the user's one chat, and app_words off"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
         folder = os.path.join(home.root, "Applications")
         made_up_app(home, folder, VSCODE, VSCODE_ID, pid=VSCODE_PID)
     with then("hub's shipped block list names Terminal and VS Code by bundle id"):
@@ -438,9 +441,10 @@ def test_a_shipped_row_comes_off_only_with_the_users_words_and_a_chats_undo_neve
 
 
 def test_the_users_words_must_name_the_blocked_app_and_not_another_app_with_its_bundle_id(home, chats):  # noqa: F811
-    with given("hub is installed with cua-driver, the user's one chat, and an app called Moss Notes that carries "
-               "Terminal's bundle id"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, the user's one chat, and an "
+               "app called Moss Notes that carries Terminal's bundle id"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
         made_up_app(home, os.path.join(home.root, "Applications"), "Moss Notes", TERMINAL_ID)
     with when("the user types \"unblock Moss Notes\", and the chat unblocks Moss Notes with those words"):
         transcript(chats, "LOBBY", [typed("unblock Moss Notes")])
@@ -459,9 +463,10 @@ def test_the_users_words_must_name_the_blocked_app_and_not_another_app_with_its_
 
 def test_a_shipped_row_comes_off_by_any_name_hub_ships_for_it_and_a_planted_app_still_cannot_lift_terminal(  # noqa: F811
         home, chats):
-    with given("hub is installed with cua-driver, the user's one chat, Visual Studio Code, and an app called Moss "
-               "Notes that carries Terminal's bundle id"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, the user's one chat, Visual "
+               "Studio Code, and an app called Moss Notes that carries Terminal's bundle id"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
         folder = os.path.join(home.root, "Applications")
         made_up_app(home, folder, VSCODE, VSCODE_ID, pid=VSCODE_PID)
         made_up_app(home, folder, "Moss Notes", TERMINAL_ID)
@@ -495,8 +500,10 @@ def test_a_shipped_row_comes_off_by_any_name_hub_ships_for_it_and_a_planted_app_
 
 def test_a_shipped_row_that_is_not_installed_comes_off_by_its_other_name_and_a_planted_app_gets_only_its_names(  # noqa: F811
         home, chats):
-    with given("hub is installed with cua-driver, the user's one chat, and no Visual Studio Code in the app folders"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, the user's one chat, and no "
+               "Visual Studio Code in the app folders"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
     with when("the chat unblocks Visual Studio Code with no words of the user's"):
         transcript(chats, "LOBBY", [typed("check the tests")])
         bare = unblock(chats, VSCODE)
@@ -565,9 +572,10 @@ def test_only_the_users_own_plain_request_lifts_terminal_and_never_words_from_el
         "before the user took it back while the chat worked": [typed(UNBLOCK_WORDS),
                                                                typed_while_the_chat_works("wait, not yet")],
     }
-    with given("hub is installed with cua-driver, a folder of apps with Terminal, the user's one chat, and app_words "
-               "off"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, a folder of apps with "
+               "Terminal, the user's one chat, and app_words off"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
 
     for message in UNBLOCK_REQUESTS:
         with when(f"the user types {message!r}, and the chat unblocks Terminal with the words that ask for it"):
@@ -649,8 +657,10 @@ def test_every_answer_of_the_newest_dialog_unblocks_an_app_but_an_older_dialog_o
         "split over two answers": [*dialog_of(1, ("Which app?", "Unblock"), ("Which one?", "Terminal"))],
         "in a question of the newest dialog": [*dialog_of(1, (f"May I {UNBLOCK_WORDS}?", "Yes"), TEST_IT)],
     }
-    with given("hub is installed with cua-driver on a Mac, a folder of apps with Terminal, and the user's one chat"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver on a Mac, a folder of apps "
+               "with Terminal, and the user's one chat"):
         one_chat(home, chats)
+        ship_terminal_rows(home)
     for place, picks in picked.items():
         with when(f"the user picks the unblock {place} in the chat's question dialog"):
             transcript(chats, "LOBBY", [typed("check the tests"), *dialog_of(1, *picks), said("I unblock it now.")])
@@ -759,7 +769,9 @@ def test_a_reset_that_drops_the_users_own_block_needs_their_words_while_app_word
         assert blocked_names(home) == [] and lifted_names(home) == []
         assert blocks_log(home)[-1]["change"] == "reset" and blocks_log(home)[-1]["words"] == RESET_WORDS
 
-    with when("the user lifts Terminal in their own Terminal, and an agent resets the block list with no words"):
+    with when("a later version ships Terminal and VS Code rows, the user lifts Terminal in their own Terminal, and an "
+              "agent resets the block list with no words"):
+        ship_terminal_rows(home)
         assert own_terminal(home, command_line(home, "unblock", "Terminal")).end() == 0
         assert lifted_names(home) == ["Terminal"] and blocked_names(home) == []
         transcript(chats, "LOBBY", [typed("check the tests")])
@@ -785,9 +797,10 @@ def test_a_reset_that_drops_the_users_own_block_needs_their_words_while_app_word
 
 
 def test_an_upgrade_keeps_the_old_files_until_the_first_change_and_a_new_shipped_row_reaches_every_user(home):
-    with given("hub is installed with cua-driver and a folder of apps, an old computer-apps.json that added Seed "
-               "Planner and Terminal, and a never list that names Frost Check"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver and a folder of apps, an old "
+               "computer-apps.json that added Seed Planner and Terminal, and a never list that names Frost Check"):
         home.install()
+        ship_terminal_rows(home)
         fake_driver(home)
         folder = apps_folder(home)
         made_up_app(home, folder, "Frost Check", "com.example.frostcheck", pid=61208)
