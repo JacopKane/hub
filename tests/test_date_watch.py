@@ -7,6 +7,7 @@ Only the hook input, the chat listing and the test clock are stand-ins, and Chro
 record says it saw and did.
 """
 import fcntl
+import importlib
 import json
 import os
 
@@ -58,6 +59,11 @@ def a_dated_record(fire, folders, dates=(), rows=()):
 
 
 # the steps
+
+def replies_state():
+    replies()  # puts hub's lib on the path
+    return importlib.import_module("hub.replies_state")
+
 
 def start_text(chats):
     started_again = chats.send("LOBBY", "SessionStart", source="startup")
@@ -386,6 +392,8 @@ def test_a_sign_in_a_waiting_prompt_and_a_late_run_raise_alarms_that_clear_but_n
         assert len(with_words(after_prompt, "needs your permission")) == 1, after_prompt
     with and_("the held lock gave no late alarm, the paused watch none, and the resumed late watch one"):
         assert "has sent no good record" not in locked_check.stdout + locked_check.stderr
+        assert "alarm store stayed locked" not in locked_check.stderr, locked_check.stderr
+        assert "the schedule stayed locked" in locked_check.stderr, locked_check.stderr
         assert with_words(after_locked, "has sent no good record") == [], after_locked
         assert with_words(after_paused, "has sent no good record") == [], after_paused
         assert len(with_words(after_late, "has sent no good record")) == 1, after_late
@@ -507,3 +515,20 @@ def test_a_chat_that_opened_a_status_view_by_surprise_is_named_as_not_opened_and
         assert "2026-12-07T20:40" in format_for(home, porch)
         done(home, porch, run["fire"])
         assert home.errors() == ""
+
+
+# a date watch saved today stays one after its words change
+
+SAVED_LEAD = ("This job runs in auto mode, in a small chat of its own. It reads the owner's messages in Chrome, in the "
+              "profile ")  # job_work_browser.md's words before {profile}, as hub saves them in a job from 0.20.239 on
+
+
+def test_a_date_watch_saved_with_todays_opening_words_still_counts_as_one():
+    with given("a job saved with the date watch's opening words as they are today, and its sweep record step"):
+        work = SAVED_LEAD + PROFILE + ", and adds events to the owner's calendar. Run sweep record before done."
+        state = replies_state()
+    with then("hub counts it as a date watch, proposed or Added, so its alarms, format and proposal still follow it"):
+        assert state.is_date_watch({"work": work}), state.browser_lead()
+        assert state.is_date_watch({"work": work, "proposed": True})
+    with and_("a reply watch with the same record step is no date watch"):
+        assert not state.is_date_watch({"work": "Read the mail folders. Run sweep record before done."})
