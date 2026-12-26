@@ -15,7 +15,7 @@ from chats import SESSIONS
 from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_computer_apps import run_in_chat
-from test_state_files import chats, dialog, said, transcript, typed  # noqa: F401
+from test_state_files import chats, dialog, dialog_of, said, transcript, typed  # noqa: F401
 
 TEXTS = os.path.join(PLUGIN, "parts", "own_repos", "text")
 GARDEN = "example.com/sam/garden"
@@ -115,6 +115,43 @@ def refused(answer, *words):
     assert answer.returncode == 1, answer
     for word in words:
         assert word in answer.stderr, (word, answer.stderr)
+
+
+def test_every_answer_of_the_newest_dialog_adds_a_repo_but_an_older_dialog_or_one_before_a_typed_message_does_not(
+        home, chats):  # noqa: F811
+    which_repo, ship_it = ("Which repo is your own?", f"Add {GARDEN}"), ("Ship the open PR there?", "Yes, ship it")
+    not_yet = ("Add it today?", "No, wait until the review")
+    picked = {"as the first of two answers": [which_repo, ship_it],
+              "as the second of two answers": [ship_it, which_repo],
+              "as the one answer of a dialog of one question": [which_repo]}
+    nobody_asked = {
+        "beside a no in another answer": [*dialog_of(1, which_repo, not_yet)],
+        "after a no in another answer": [*dialog_of(1, not_yet, which_repo)],
+        "in an older dialog": [*dialog_of(1, which_repo, ship_it), *dialog_of(2, ("Run the tests now?", "Yes"))],
+        "in a dialog the user then typed after": [*dialog_of(1, which_repo, ship_it), typed("check the tests")],
+        "in a question of the newest dialog": [*dialog_of(1, (f"May I {ADD_WORDS}?", "Yes"), ship_it)],
+    }
+    with given("own_repos on, the user's list holding fern, and the user's one chat"):
+        home.install()
+        home.step("on", "own_repos")
+        home.step("set", "own_repos.repos", FERN)
+        chats.start("LOBBY", title="LOBBY")
+        chats.set_listing([chats.row("LOBBY")])
+    for place, picks in picked.items():
+        with when(f"the user picks to add garden {place} in the chat's question dialog, and the chat adds garden"):
+            transcript(chats, "LOBBY", [typed("check the tests"), *dialog_of(1, *picks)])
+            answer = set_in_chat(chats, [FERN, GARDEN])
+        with then("it passes"):
+            assert answer.returncode == 0, answer
+            assert users_list(home) == [FERN, GARDEN]
+            home.step("set", "own_repos.repos", FERN)
+    for place, records in nobody_asked.items():
+        with when(f"the words to add garden stand {place}, and the chat adds garden"):
+            transcript(chats, "LOBBY", [typed("check the tests"), *records])
+            answer = set_in_chat(chats, [FERN, GARDEN])
+        with then("the add is refused"):
+            refused(answer, ASK_GARDEN)
+            assert users_list(home) == [FERN]
 
 
 def test_a_chat_in_a_named_repo_gets_the_rules_and_no_other_chat_does(home, chats):  # noqa: F811

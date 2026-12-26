@@ -130,7 +130,9 @@ def ask_the_user(answer):
 
 
 def newest_words(words, answer, nothing, only):
-    """The user's newest message in this chat, when the chat has the pass and the words after --words are in it.
+    """The text of the user's newest message here that holds the words after --words, when the chat has the pass.
+
+    A dialog is one message with a text for each answer the user picked in it.
 
     answer is the one the user picks in the question dialog, nothing says what did not happen, and only says
     which chat may run the command."""
@@ -140,11 +142,12 @@ def newest_words(words, answer, nothing, only):
         raise Refused(f"{nothing.capitalize()}. {only} That chat is the coordinator, or a chat the user types in while "
                       "no coordinator runs, and never an agent.")
     try:
-        newest = " ".join(user_words.user_texts(transcript)[-1:])
+        newest = user_words.newest_with(transcript, words)
     except OSError:
         newest = ""
-    if not words.strip() or " ".join(words.split()) not in " ".join(newest.split()):
-        raise Refused(f"The words after --words are not in the user's newest message here, so {nothing}. "
+    if not newest:
+        raise Refused(f"The words after --words are not in the user's newest message here, or another answer of that "
+                      f"dialog may take them back, so {nothing}. "
                       f"{ask_the_user(answer)}")
     return newest
 

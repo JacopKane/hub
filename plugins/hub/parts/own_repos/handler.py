@@ -141,10 +141,11 @@ def refusal(old, value, part_runs):
         return (f"Only the coordinator chat, or a chat the user types in while no coordinator runs, adds a repo with "
                 f"`set {LIST}`, and never an agent. Nothing was changed. Tell the user.")
     try:
-        newest = " ".join(user_words.user_texts(transcript)[-1:])
+        newest = user_words.newest_texts(transcript)
     except OSError:
-        newest = ""
-    asked = {same(match[1]) for match in user_words.requests(newest, REQUEST)}
+        newest = []
+    asked = set() if user_words.any_takes_back(newest) else {
+        same(match[1]) for text in newest for match in user_words.requests(text, REQUEST)}
     for item in added:
         if same(item) not in asked:
             return (f"The user's newest message does not plainly ask to add {item}, so nothing was changed. "

@@ -71,22 +71,25 @@ def speaks_for_user(hook_input, flags):
     return any(row.get("sessionId") == session and row.get("kind") == "interactive" for row in rows)
 
 
-def user_texts(transcript):
-    """The user's own text in the transcript's last part: typed prompts and the answers picked in a dialog.
+def user_messages(transcript):
+    """The user's own messages in the transcript's last part, oldest first, each a list of its texts.
+
+    A typed prompt is one text. A dialog may ask several questions at once, and Claude Code writes the answers the
+    user picked to all of them in one tool result, so a dialog is one message with a text for each answer.
 
     A prompt typed while the chat works counts too. It has a record of its own kind, which names its origin.
     A record Claude Code marks as meta or as a compaction summary, a prompt with a chat's or hub's mark,
     and a dialog's questions, which the assistant wrote, are left out. A dialog the user closed, or that closed while
     the user was away, is an empty text, so an older message does not become the newest again. So are a command, its
     output, an interrupt and a prompt from the chat's own schedule."""
-    asked, texts = set(), []
+    asked, messages = set(), []
     scheduled = scheduled_prompts.noted_for(os.path.splitext(os.path.basename(transcript))[0])
 
     def add(text):
         words = prompts.words_in_record(text)
         if words is not None:
             was_sent = any(scheduled_prompts.is_any(scheduled, sent) for sent in (text, prompts.command_line(text)))
-            texts.append("" if was_sent else words)
+            messages.append(["" if was_sent else words])
 
     for record in closed_chats.tail_records(transcript, [b'"user"', DIALOG.encode(), QUEUED.encode()], TRANSCRIPT_TAIL):
         content = (record.get("message") or {}).get("content")
@@ -112,13 +115,47 @@ def user_texts(transcript):
                 picked = record.get("toolUseResult")
                 answers = picked.get("answers") if isinstance(picked, dict) and not picked.get("afkTimeoutMs") else None
                 given = answers.values() if isinstance(answers, dict) else []
-                texts.extend([answer for answer in given if isinstance(answer, str)] or [""])
+                messages.append([answer for answer in given if isinstance(answer, str)] or [""])
             continue
         typed = "".join(item.get("text", "") for item in content if isinstance(item, dict)
                         and item.get("type") == "text" and isinstance(item.get("text"), str))
         if typed:
             add(typed)
-    return texts
+    return messages
+
+
+def user_texts(transcript):
+    """The user's own texts in the transcript's last part: typed prompts and each answer picked in a dialog."""
+    return [text for message in user_messages(transcript) for text in message]
+
+
+def newest_texts(transcript):
+    """The texts of the user's newest message: the one typed prompt, or every answer picked in the newest dialog."""
+    messages = user_messages(transcript)
+    return messages[-1] if messages else []
+
+
+def newest_with(transcript, words):
+    """The text of the user's newest message that holds the words, or an empty text when none does, or when another
+    answer of the same dialog may take the request back.
+
+    Each answer of a dialog is a text of its own, so words split over two answers are in none."""
+    wanted = " ".join(words.split())
+    texts = newest_texts(transcript)
+    holding = next((place for place, text in enumerate(texts) if wanted and wanted in " ".join(text.split())), None)
+    others = [text for place, text in enumerate(texts) if place != holding]
+    return "" if holding is None or any_takes_back(others) else texts[holding]
+
+
+def may_take_back(message):
+    """Whether the user's message may take its request back, as in "Remove the weather key. No, keep it."."""
+    return bool(TAKES_BACK.search(prompts.typed_part(message)))
+
+
+def any_takes_back(texts):
+    """Whether any text of one message may take a request back. The answers of a dialog are one message, so "No,
+    wait until the deploy", picked for one question, takes back a request picked for another."""
+    return any(may_take_back(text) for text in texts)
 
 
 def requests(message, request):
@@ -127,7 +164,7 @@ def requests(message, request):
     A message that may take its request back gives none. Nothing after quoted or pasted text, or after the start
     of another chat's message, counts."""
     message = prompts.typed_part(message)
-    if TAKES_BACK.search(message):
+    if may_take_back(message):
         return []
     message = message.split(prompts.MESSAGE_LEAD, 1)[0]  # here also in the middle of a line, since the change is made at once
     quoted = QUOTED.search(message)
