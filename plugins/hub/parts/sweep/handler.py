@@ -1,7 +1,8 @@
 """The sweep part, in Claude Code: the reply watch's lines in the coordinator chat.
 
-At the coordinator's start and at each of its prompts it names, once, each watch run that ended done with no
-record, and says when a note about new replies could not be written. It knows the coordinator by its title, and
+At the coordinator's start it proposes a date watch while none exists and none was asked for or turned down. At
+its start and at each of its prompts it names, once, each watch run that ended done with no record, and says
+when a note about new replies could not be written. It knows the coordinator by its title, and
 reads the chat listing only when it has a note to write. Other chats and agents get nothing, and the watch never
 raises an alarm. An error is logged and skipped, so the other parts still answer.
 
@@ -26,7 +27,8 @@ def handle(event, hook_input, flags, answer):
         return
     try:
         if is_coordinator(hook_input, flags):
-            answer.add_context("\n".join(replies_state.prompt_lines(flags, sessions.listing)))
+            answer.add_context("\n".join(replies_state.prompt_lines(flags, sessions.listing,
+                                                                     starting=event == "SessionStart")))
     except replies_state.Refused:  # a busy schedule or state, so the next prompt gives the lines
         pass
     except Exception:  # noqa: BLE001  the watch never costs the other parts their answer

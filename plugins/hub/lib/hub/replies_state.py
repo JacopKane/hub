@@ -1,10 +1,12 @@
 """The reply watch's store and steps: the state file, the notes and the no-record lines.
 
-    <state>/sweep/state.json     per watch job its watched folders and last records, salted hashes of told
-                                 replies, the runs that sent a record and the no-record lines already given
+    <state>/sweep/state.json     per watch job its watched folders, last records and folder markers, salted
+                                 hashes of told replies and dates, the runs that sent a record, the no-record
+                                 lines already given, and whether a date watch was proposed or turned down
     <state>/sweep/state.lock     held for each change
 
-The folder is 0700 and each file 0600. Nothing is written before the first record hub takes. A note goes
+The folder is 0700 and each file 0600. Nothing is written before the first record hub takes or the first
+`sweep job --browser`. A version 1 state moves to version 2 when it is read, and keeps every field it had. A note goes
 through three saves. The state first holds the whole note as pending, under the id it will have. Then mail
 writes the note and leaves its notice. Then the state drops its copy, so plain names are only in the note. A
 step that stopped between two saves is finished at the next record or prompt, under the same id.
@@ -33,6 +35,8 @@ KNOWN_DAYS = 60
 RUN_DAYS = schedule.KEEP_DAYS + 1  # a run's mark lives longer than the schedule keeps the run
 PENDING, WRITTEN = "pending", "written"
 READ = "READ"
+VERSION = 2
+ASKED, REJECTED = "asked", "rejected"
 
 
 class Refused(Exception):
@@ -50,14 +54,23 @@ def state_file():
 
 
 def new_state():
-    return {"version": 1, "salt": secrets.token_hex(16), "jobs": {}, "known": {}, "recorded": {},
-            "no_record_told": {}, "notes": []}
+    return {"version": VERSION, "salt": secrets.token_hex(16), "jobs": {}, "known": {}, "recorded": {},
+            "no_record_told": {}, "notes": [], "proposal": {}, "told_dates": {}}
 
 
-def is_sound(data):
+VERSION_2_FIELDS = ("proposal", "told_dates")
+
+
+def is_sound(data, version=VERSION):
     blank = new_state()
-    return isinstance(data, dict) and data.get("version") == 1 and set(data) == set(blank) and all(
-        isinstance(data[name], type(blank[name])) for name in blank)
+    fields = set(blank) - (set(VERSION_2_FIELDS) if version == 1 else set())
+    return isinstance(data, dict) and data.get("version") == version and set(data) == fields and all(
+        isinstance(data[name], type(blank[name])) for name in fields)
+
+
+def migrated(data):
+    """A version 1 state as version 2: every field it had, with no proposal and no told date yet."""
+    return dict(data, version=VERSION, proposal={}, told_dates={}) if is_sound(data, 1) else data
 
 
 def load():
@@ -68,6 +81,7 @@ def load():
         return None
     if data is None:
         return new_state()
+    data = migrated(data)
     return data if is_sound(data) else None
 
 
@@ -114,6 +128,28 @@ def is_watch(event):
 
 def watches(events):
     return [event for event in events if is_watch(event)]
+
+
+def browser_lead():
+    """The words that start every date watch's work, before the profile it names."""
+    return replies.say("job_work_browser").split("{profile}", 1)[0]
+
+
+def is_date_watch(event):
+    """A job whose work is the date watch's, proposed or Added."""
+    work = str(event.get("work") or "")
+    return WORK_MARK in work and browser_lead() in work
+
+
+def date_watches(events):
+    return [event for event in events if is_date_watch(event)]
+
+
+def job_of_session(session, events, fires):
+    """The Added date watch that runs in this chat: its job's session, or a started run's, is the chat's."""
+    started = {fire["event"] for fire in fires.values() if fire["state"] == STARTED and fire.get("session") == session}
+    return next((event for event in date_watches(events) if not event.get("proposed") and session
+                 and (event.get("session") == session or event["id"] in started)), None)
 
 
 def not_live(key, fire_id):
@@ -181,11 +217,11 @@ def take_record(raw, flags, rows):
 
 def watched_after(job, record):
     """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
-    order of the record, and whether the set grew."""
+    order of the record, and whether the set grew. A folder that was not due this run is not added."""
     before = [tuple(found) for found in job.get("watched", [])]
     keys = {(place, name) for place, name, _ in before}
     added = [(found["place"], found["folder"], found["label"]) for found in record["folders"]
-             if (found["place"], found["folder"]) not in keys]
+             if (found["place"], found["folder"]) not in keys and found["state"] != replies.NOT_DUE]
     return [list(found) for found in before + added], bool(added)
 
 
@@ -208,23 +244,49 @@ def store_record(state, event, record, at):
     not_checked = [folder_key(found) for found in results if found["reason"]]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
+    added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
+                                                      state["told_dates"], state["salt"])
+    previews = replies.previews_key(state["salt"], record["folders"])
+    new_previews = previews is not None and previews != job.get("previews")
     first = not job
-    if first or new or grew or newly_not_checked:
+    if first or new or grew or newly_not_checked or added or missed or new_previews:
         labels = [label for _, _, label in watched] if first or new or grew else None
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked)),
+                             replies.headline(len(new), len(not_checked), len(added), len(missed)),
                              replies.note_body(results, new, watching=labels, job=job_name(event),
-                                               chat=files.one_line(event["target"]))[:mail.BODY_LIMIT], at)
+                                               chat=files.one_line(event["target"]), dates=added + missed,
+                                               previews=record["folders"])[:mail.BODY_LIMIT], at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
-        "last_good_at": job.get("last_good_at") if not_checked else at,
-        "folders": [{"label": found["label"], "state": replies.NOT_CHECKED if found["reason"] else READ,
-                     "reason": found["reason"], "as_of": at} for found in results]}
+        "last_good_at": job.get("last_good_at") if not_checked or not results else at,
+        "folders": status_rows(job.get("folders", []), results, record["folders"], at),
+        "markers": markers_after(job.get("markers", {}), record), "made_events": made, "previews": previews}
     state["known"] = known
+    state["told_dates"] = told
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
+
+
+def status_rows(before, results, record_folders, at):
+    """sweep status's folder rows: one per result, and the earlier row of each folder that was not due this run."""
+    not_due = {found["label"] for found in record_folders if found["state"] == replies.NOT_DUE}
+    return ([{"label": found["label"], "state": replies.NOT_CHECKED if found["reason"] else READ,
+              "reason": found["reason"], "as_of": at} for found in results]
+            + [row for row in before if row["label"] in not_due])
+
+
+def markers_after(markers, record):
+    """Each folder's marker. It moves to the record's only when the folder was read and proven, and every date in it
+    went in, was already there or has a lasting reason."""
+    def moves(found):
+        key = (found["place"], found["folder"])
+        return ("marker" in found and found["state"] == replies.READ and not replies.why_not_checked(found)
+                and all(replies.is_handled(date) for date in record["dates"]
+                        if (date["place"], date["folder"]) == key))
+    return dict(markers, **{folder_key(found): files.one_line(found["marker"])
+                            for found in record["folders"] if moves(found)})
 
 
 def job_name(event):
@@ -235,6 +297,10 @@ def forget_old(state, at):
     oldest_known = mail.date_of(at - KNOWN_DAYS * DAY)
     oldest_run = at - RUN_DAYS * DAY
     state["known"] = {key: row for key, row in state["known"].items() if row["date"] >= oldest_known}
+    state["told_dates"] = {key: day for key, day in state["told_dates"].items() if day >= oldest_known}
+    for job in state["jobs"].values():
+        if "made_events" in job:
+            job["made_events"] = {key: day for key, day in job["made_events"].items() if day >= oldest_known}
     for name in ("recorded", "no_record_told"):
         state[name] = {fire: when for fire, when in state[name].items() if when >= oldest_run}
     state["notes"] = [entry for entry in state["notes"] if entry["at"] > at - KNOWN_DAYS * DAY
@@ -290,25 +356,66 @@ def has_work(state, events, fires):
                 or any(entry["state"] == PENDING for entry in state["notes"]))
 
 
-def prompt_lines(flags, rows):
-    """The coordinator's lines at a prompt: each run that ended with no record, once, and a note that could not be
-    written. Writes nothing when no watch job exists. rows is the chat listing, or a step that reads it, so a quiet
-    prompt never reads it."""
+def proposal_lapsed(state, events):
+    """A date watch was asked for, and no job for it is proposed or Added any more: the owner turned it down."""
+    return state["proposal"].get("state") == ASKED and not date_watches(events)
+
+
+def wants_proposal(state, events):
+    return not date_watches(events) and state["proposal"].get("state") not in (ASKED, REJECTED)
+
+
+def mark_asked():
+    """Keeps that the coordinator asked for a date watch, so the propose line stays away while the owner picks."""
+    with changing() as state:
+        state["proposal"] = {"state": ASKED, "at": clock.epoch()}
+        save(state)
+
+
+def prompt_lines(flags, rows, starting=False):
+    """The coordinator's lines at a prompt: at its start the line that proposes a date watch while none exists and
+    none was asked for or turned down, then each run that ended with no record, once, and a note that could not be
+    written. Writes nothing when no watch job exists and no proposal lapsed. rows is the chat listing, or a step that
+    reads it, so a quiet prompt never reads it."""
     events, fires = schedule_now()
-    if not watches(events) or not has_work(peek() or new_state(), events, fires):
-        return []
+    seen = peek() or new_state()
+    lapsed = proposal_lapsed(seen, events)
+    propose = [replies.say("watch_propose")] if starting and wants_proposal(seen, events) else []
+    if not lapsed and (not watches(events) or not has_work(seen, events, fires)):
+        return propose
     rows = rows() if callable(rows) else rows
     at = clock.epoch()
     titles = {event["id"]: event for event in events}
     with changing() as state:
+        if proposal_lapsed(state, events):
+            state["proposal"] = {"state": REJECTED, "at": at}
         runs = no_record_runs(state, events, fires)
         state["no_record_told"].update({fire["id"]: at for fire in runs})
         drop_gone_jobs(state, events)
         forget_old(state, at)
         save(state)
         written = finish_pending(state, flags, rows, at)
-    return [no_record_line(titles[fire["event"]], fire) for fire in runs] + ([] if written else
-                                                                             [replies.say("note_not_written")])
+    return propose + [no_record_line(titles[fire["event"]], fire) for fire in runs] + (
+        [] if written else [replies.say("note_not_written")])
+
+
+# what sweep format shows
+
+def format_text(session):
+    """The record's format. For the chat that runs a date watch, also the browser and date rules, and each folder's
+    marker."""
+    events, fires = schedule_now()
+    event = job_of_session(session, events, fires)
+    if event is None:
+        return replies.say("format")
+    job = (peek() or new_state())["jobs"].get(event["id"], {})
+    labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
+    markers = job.get("markers", {})
+    marker_line = replies.say("format_markers", markers=", ".join(
+        f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
+        replies.say("format_no_marker")
+    return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
+                        replies.say("job_dates"), marker_line])
 
 
 # what sweep status shows

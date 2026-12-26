@@ -1,9 +1,12 @@
 """The sweep's reply watch, run as `sweep job`, `sweep record`, `sweep status [--json]` and `sweep format`.
 
 job prints how to propose a watch job, then its work for the topics the user named. That is how the coordinator
-learns to propose one, so its start text needs no line for it. record reads one record of a watch run as JSON on stdin, at most 64 KB, and keeps it when the run is live. A
+learns to propose one, so its start text needs no line for it. job --browser --profile <name> prints the same for
+the date watch, which reads the owner's messages in that Chrome profile, and keeps that it was asked for, so the
+coordinator's start line that proposes it stays away. record reads one record of a watch run as JSON on stdin, at most 64 KB, and keeps it when the run is live. A
 refusal is one line on stderr and exit 1, and keeps nothing. status shows each watch job, its folders and its
-runs that ended with no record. format prints the record's format for the job's chat.
+runs that ended with no record. format prints the record's format for the job's chat, with the browser and date
+rules and each folder's marker when that chat runs a date watch.
 
 The core step runs this only while the sweep part is on for the folder it runs in. The record step also needs
 sweep.replies in the user's own settings, since its note goes to the user.
@@ -17,7 +20,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import apply, replies, replies_state, sessions  # noqa: E402
+from hub import apply, board, files, replies, replies_state, sessions  # noqa: E402
 
 
 def user_flags():
@@ -38,6 +41,17 @@ def record():
     print(replies_state.take_record(read_record(), user_flags(), sessions.listing() or []))
 
 
+def own_session():
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or board.own_session()
+
+
+def job(topics, browser, profile):
+    if not browser:
+        return replies.say("job_propose") + "\n\n" + replies.say("job_work", topics=" ".join(topics))
+    replies_state.mark_asked()
+    return replies.say("job_propose_browser") + "\n\n" + replies.say("job_work_browser", profile=profile)
+
+
 def status(as_json):
     view = replies_state.status()
     print(json.dumps(view) if as_json else replies_state.status_text(view))
@@ -50,18 +64,28 @@ def main(argv):
     shown = steps.add_parser("status", help="each watch job, its folders and its last good record")
     shown.add_argument("--json", action="store_true")
     steps.add_parser("format", help="print the record's format")
-    job = steps.add_parser("job", help="print how to propose a watch job and its work for the topics the user named")
-    job.add_argument("topics", nargs="+")
+    job_step = steps.add_parser("job", help="print how to propose a watch job and its work for the topics the user "
+                                            "named, or with --browser the date watch's")
+    job_step.add_argument("topics", nargs="*")
+    job_step.add_argument("--browser", action="store_true", help="the date watch, which reads through Chrome")
+    job_step.add_argument("--profile", help="the Chrome profile the owner uses, for --browser")
     args = parser.parse_args(argv)
+    if args.step == "job":
+        profile = files.one_line(args.profile or "").strip()
+        if args.browser and (args.topics or not profile):
+            job_step.error("--browser needs --profile and no topics")
+        if not args.browser and (args.profile is not None or not args.topics):
+            job_step.error("name the topics, or use --browser with --profile")
+        args.profile = profile
     try:
         if args.step == "record":
             record()
         elif args.step == "status":
             status(args.json)
         elif args.step == "job":
-            print(replies.say("job_propose") + "\n\n" + replies.say("job_work", topics=" ".join(args.topics)))
+            print(job(args.topics, args.browser, args.profile))
         else:
-            print(replies.say("format"))
+            print(replies_state.format_text(own_session()))
     except replies_state.Refused as problem:
         print(str(problem), file=sys.stderr)
         return 1
