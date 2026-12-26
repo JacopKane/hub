@@ -944,14 +944,18 @@ def load(at=None, notice=True, unread=None, flags=None):
         if card.get("state") == "offline" and (
                 (record is None and row is None) or
                 (card.get("since") is not None and at - card["since"] >= OFFLINE_HOURS * 3600)):
-            remove_card(file_session)
+            with contextlib.suppress(OSError):  # on a read-only state folder the file stays until a load can remove it
+                remove_card(file_session)
             continue
         if not alive and card.get("state") != "offline":
             card = dict(card, state="offline", since=at, question=None)
-            if card_path(session):
-                write(card_path(session), card)
-            if notice:
-                add_strip("◌", f"{card.get('name')} went offline", chat=card.get("name"), at=at)
+            try:
+                if card_path(session):
+                    write(card_path(session), card)
+                if notice:
+                    add_strip("◌", f"{card.get('name')} went offline", chat=card.get("name"), at=at)
+            except OSError:  # on a read-only state folder the board still shows the card offline
+                pass
         cards[session] = dict(card, **{"from": "hook"})
     for session, row in by_session.items():
         if session and session not in cards:
