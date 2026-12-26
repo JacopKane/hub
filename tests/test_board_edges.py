@@ -5,10 +5,12 @@ chat listing, so the board treats them as data. Each one shows as one line
 of plain text, with no control or format characters and no line breaks, and
 it is cut with … when it is too long. A broken listing, a broken or missing state file and
 a hostile session id never break the board and never write outside hub's
-folder. Chats are the hook input they would send, fed to the real
+folder, and a read-only state folder never stops the board from showing.
+Chats are the hook input they would send, fed to the real
 dispatcher in a temporary HOME, with a fake `claude agents --json`. The
 clock is HUB_NOW.
 """
+import contextlib
 import json
 import os
 import unicodedata
@@ -56,6 +58,21 @@ def step_args(home, *args):
 def files_under(folder):
     return sorted(os.path.relpath(os.path.join(root, name), folder)
                   for root, _, names in os.walk(folder) for name in names)
+
+
+@contextlib.contextmanager
+def read_only(folder):
+    """Make every file and folder under folder read-only, as on a read-only disk, and restore the modes afterwards."""
+    modes = {}
+    for root, names, file_names in os.walk(folder, topdown=False):
+        for path in [os.path.join(root, name) for name in file_names + names] + [root]:
+            modes[path] = os.stat(path).st_mode
+            os.chmod(path, 0o555 if os.path.isdir(path) else 0o444)
+    try:
+        yield
+    finally:
+        for path, mode in reversed(list(modes.items())):
+            os.chmod(path, mode)
 
 
 def test_odd_names_questions_and_task_text_each_stay_on_their_own_row(home, chats):
@@ -227,3 +244,32 @@ def test_a_broken_or_vanished_state_file_and_a_hostile_session_id_never_break_th
             escaped
         assert climbs.returncode == 0
         assert empty.returncode != 0 and "--session" in empty.stderr
+
+
+def test_a_read_only_state_folder_still_shows_the_board(home, chats):
+    with given("chat_board is on, WEB is busy, and DOCS and API are idle on the board"):
+        home.install()
+        home.step("on", "chat_board")
+        home.env["HUB_NOW"] = str(T)
+        running = {name: chats.start(name, title=name, live=True) for name in ("WEB", "DOCS", "API")}
+        chats.send("WEB", "UserPromptSubmit", prompt="Go on.")
+        chats.send("DOCS", "Stop")
+        chats.send("API", "Stop")
+    with and_("API's process ended, the board shows it offline, and then its session ended while chat_board was "
+              "off, so only its hub record went and the board would drop its card"):
+        running["API"].end()
+        assert dict((card["name"], card["state"]) for card in board_json(home)["cards"])["API"] == "offline"
+        os.unlink(os.path.join(home.state, "sessions", SESSIONS["API"] + ".json"))
+    with when("DOCS's process ends, so the board would mark its card offline, and hub's state folder is read-only"):
+        running["DOCS"].end()
+        before = files_under(home.state)
+        with read_only(home.state):
+            data = board_json(home)
+            text = home.step("board").stdout
+            shown = home.step("show")
+    with then("hub board --json and hub board still print the board, with WEB busy, DOCS offline and API gone"):
+        assert [(card["name"], card["state"]) for card in data["cards"]] == [("WEB", "busy"), ("DOCS", "offline")]
+        assert "WEB" in text and "DOCS" in text
+    with and_("hub show still prints the screen, and no file in the state folder was added or removed"):
+        assert "chat_board" in shown.stdout
+        assert files_under(home.state) == before
