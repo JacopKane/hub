@@ -1,6 +1,6 @@
 For this watch, a record also holds these fields.
 - Each folder may give a `marker`, the newest item you read there, as its time such as "2026-03-02T08:40" or its own opaque ref. It is never a name or words from a message. hub moves its marker only past dates it counts as handled.
-- A folder that `{{step}} sweep due` did not name this run looks like {"place": "texts", "folder": "inbox", "label": "Text messages", "state": "not_due"}. It is not read, and it does not count as not checked.
+- A folder that is not due this run looks like {"place": "texts", "folder": "inbox", "label": "Text messages", "state": "not_due"}. It is not read, and it does not count as not checked.
 - A folder that a PIN or a passcode locks gives the reason locked.
 - Name each thread you read only from its preview, with its unread count, in the folder's `preview_threads`, such as [{"who": "garden club", "unread": 3}]. A chat you name as "not opened, live status" goes there too, with `"why": "live_status"`, such as {"who": "robin", "unread": 0, "why": "live_status"}.
 - `dates` is optional. Each entry is one date from a folder you read, such as:

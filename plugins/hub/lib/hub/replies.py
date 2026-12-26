@@ -24,8 +24,11 @@ REF_LIMIT = 200
 SHOWN_NAME_LIMIT = 40
 SHOWN_ABOUT_LIMIT = 40
 LABEL_LIMIT = 60
+SHOWN_TITLE_LIMIT = 60
+SITE_LIMIT = 60
 NAMES_IN_NOTE = 10
 OLDEST_ROW_DAYS = 15
+DATES_BEFORE_RUN = 1  # a date may be one day before the run, or up to a year after it
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 FIRE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}-\d{12}\Z", re.ASCII)
@@ -36,10 +39,19 @@ LINK_OR_ADDRESS = re.compile(r"\S*(?:@|://|www\.)\S*|\S*\b[a-z0-9-]+\.(?:com|net
                              r"gg|xyz|site|online|link|shop|top)\b\S*", re.IGNORECASE)
 QUOTES_AND_MARKS = str.maketrans({'"': "'", "\u201c": "'", "\u201d": "'", "`": "'", "<": " ", ">": " "})
 
-READ, NOT_READ = "read", "not_read"
-# The reasons a record may give for a folder it could not read, in the order format.md names them.
-RECORD_REASONS = ("refused", "signed_out", "wrong_account", "check_by_hand", "not_reachable", "no_tool", "other")
+READ, NOT_READ, NOT_DUE = "read", "not_read", "not_due"
+# The reasons a record may give for a folder it could not read, in the order format.md names them, then the one the
+# date watch's format adds.
+RECORD_REASONS = ("refused", "signed_out", "wrong_account", "check_by_hand", "not_reachable", "no_tool", "other",
+                  "locked")
 NOT_CHECKED = "NOT CHECKED"
+ADDED, THERE, NOT_ADDED = "added", "there", "not_added"
+DATE_STATES = (ADDED, THERE, NOT_ADDED)
+LIVE_STATUS = "live_status"
+NOT_PROVEN = "not_proven"  # hub gives this reason itself, to an added date with no event id or no read-back
+OUT_OF_WINDOW = "out_of_window"
+BEHIND_LINK = "behind_link"
+DOMAIN_SHAPE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\Z", re.ASCII)
 
 
 # the part's texts
@@ -61,6 +73,10 @@ def table_row(name, key, **values):
     return row.format(**values) if values else row
 
 
+def table_keys(name):
+    return tuple(line.split("=", 1)[0] for line in _filled(name).splitlines() if "=" in line)
+
+
 def reason(key):
     return table_row("not_checked_reasons", key)
 
@@ -71,6 +87,11 @@ NO_ROWS = reason("no_rows")
 ROWS_AND_EMPTY = reason("rows_and_empty")
 WAS_CUT = reason("cut")
 NOT_NAMED = reason("not_named")
+# A not added date with a lasting reason lets its folder's marker move. A retry reason keeps the marker, so the next
+# run reads that date again.
+LASTING_REASONS = table_keys("date_reasons")
+RETRY_REASONS = table_keys("date_retry_reasons")
+RECORD_DATE_REASONS = LASTING_REASONS + tuple(key for key in RETRY_REASONS if key != NOT_PROVEN)
 
 
 class Invalid(ValueError):
@@ -165,12 +186,13 @@ def _text(value, field, most):
 
 def check_record(data, run_day):
     """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD."""
-    _fields(data, "", ("format", "fire", "folders", "rows"))
+    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates",))
     if type(data["format"]) is not int or data["format"] != 1:
         raise Invalid("format")
     fire = _matches(FIRE, data["fire"], "not_name", "fire")
     folders = _record_folders(data)
-    return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day)}
+    return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day),
+            "dates": _record_dates(data, folders, run_day)}
 
 
 def _record_folders(data):
@@ -182,17 +204,20 @@ def _record_folders(data):
         state = _object(folder, where).get("state")
         if state == READ:
             _fields(folder, where, ("place", "folder", "label", "state", "marker_seen", "rows_seen",
-                                    "empty_text_seen", "cut"))
+                                    "empty_text_seen", "cut"), ("marker", "preview_threads"))
             for name in ("marker_seen", "empty_text_seen", "cut"):
                 _yes_or_no(folder[name], _in(name, where))
             _whole(folder["rows_seen"], _in("rows_seen", where), ROWS_SEEN_LIMIT)
+            if "marker" in folder:
+                _one_line_text(folder["marker"], _in("marker", where), REF_LIMIT)
+            _preview_threads(folder.get("preview_threads", []), where)
         elif state == NOT_READ:
             _fields(folder, where, ("place", "folder", "label", "state", "reason"))
-            if not isinstance(folder["reason"], str) or folder["reason"] not in REASONS:
-                raise Invalid("not_one_of", field=_in("reason", where),
-                              choices=", ".join(RECORD_REASONS[:-1]) + " or " + RECORD_REASONS[-1])
+            _one_of(folder["reason"], REASONS, _in("reason", where))
+        elif state == NOT_DUE:
+            _fields(folder, where, ("place", "folder", "label", "state"))
         else:
-            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ} or {NOT_READ}")
+            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ}, {NOT_READ} or {NOT_DUE}")
         label = folder["label"]
         if _text(label, _in("label", where), LABEL_LIMIT) != shown_name(label, LABEL_LIMIT):
             raise Invalid("not_text", field=_in("label", where), most=LABEL_LIMIT)
@@ -201,6 +226,32 @@ def _record_folders(data):
             raise Invalid("folder_twice", place=key[0], folder=key[1])
         folders[key] = folder
     return folders
+
+
+def _one_of(value, choices, field):
+    if not isinstance(value, str) or value not in choices:
+        choices = list(choices)
+        raise Invalid("not_one_of", field=field,
+                      choices=", ".join(choices[:-1]) + " or " + choices[-1] if len(choices) > 1 else choices[0])
+    return value
+
+
+def _one_line_text(value, field, most):
+    if _text(value, field, most) != files.one_line(value):
+        raise Invalid("not_text", field=field, most=most)
+    return value
+
+
+def _preview_threads(threads, where):
+    """The threads of a folder that were read from their preview only, each with its unread count."""
+    field = _in("preview_threads", where)
+    for number, thread in enumerate(_list(threads, field, ROWS_LIMIT), 1):
+        at = f"thread {number} of {field}"
+        _fields(thread, at, ("who", "unread"), ("why",))
+        _text(thread["who"], _in("who", at), RAW_NAME_LIMIT)
+        _whole(thread["unread"], _in("unread", at), ROWS_SEEN_LIMIT)
+        if "why" in thread:
+            _one_of(thread["why"], (LIVE_STATUS,), _in("why", at))
 
 
 def _place(data, where):
@@ -238,6 +289,72 @@ def _record_rows(data, folders, run_day):
     return rows
 
 
+def _record_dates(data, folders, run_day):
+    """The record's dates, each with the state hub tells it by: a date outside the window, unless it is already
+    there, is not added because of the window, and an added date with no event id or no read-back is not proven."""
+    dates = []
+    for number, found in enumerate(_list(data.get("dates", []), "dates", ROWS_LIMIT), 1):
+        where = f"date {number}"
+        _fields(found, where, ("place", "folder", "who", "title", "date", "state"),
+                ("time", "ref", "event_id", "read_back", "reason", "site", "overlaps", "voice_after"))
+        key = _place(found, where)
+        if folders.get(key, {}).get("state") != READ:
+            raise Invalid("row_not_read", row=where)
+        _text(found["who"], _in("who", where), RAW_NAME_LIMIT)
+        _text(found["title"], _in("title", where), RAW_NAME_LIMIT)
+        for name in ("ref", "event_id"):
+            if name in found:
+                _one_line_text(found[name], _in(name, where), REF_LIMIT)
+        for name in ("site", "overlaps"):
+            if name in found:
+                _text(found[name], _in(name, where), RAW_NAME_LIMIT)
+        for name in ("read_back", "voice_after"):
+            if name in found:
+                _yes_or_no(found[name], _in(name, where))
+        if "time" in found:
+            _matches(TIME, found["time"], "not_time", _in("time", where))
+        day = _day(_matches(DATE, found["date"], "not_date", _in("date", where)), _in("date", where))
+        state = _one_of(found["state"], DATE_STATES, _in("state", where))
+        if state == NOT_ADDED:
+            if "reason" not in found:
+                raise Invalid("missing", field=_in("reason", where))
+            _one_of(found["reason"], RECORD_DATE_REASONS, _in("reason", where))
+            if found["reason"] == BEHIND_LINK and "site" not in found:
+                raise Invalid("missing", field=_in("site", where))
+        kept = {"place": key[0], "folder": key[1], "who": found["who"], "title": found["title"],
+                "date": found["date"], "time": found.get("time"), "ref": found.get("ref"), "state": state,
+                "event_id": found.get("event_id"), "reason": found.get("reason") if state == NOT_ADDED else None,
+                "site": found.get("site"), "overlaps": found.get("overlaps"),
+                "voice_after": found.get("voice_after", False)}
+        dates.append(dict(kept, **told_state(kept, day, found.get("read_back") is True, _day(run_day, "date"))))
+    return dates
+
+
+def told_state(found, day, read_back, run_day):
+    """The state and reason hub tells a date by."""
+    if found["state"] != THERE and not in_window(day, run_day):
+        return {"state": NOT_ADDED, "reason": OUT_OF_WINDOW}
+    if found["state"] == ADDED and not (found["event_id"] and read_back):
+        return {"state": NOT_ADDED, "reason": NOT_PROVEN}
+    return {}
+
+
+def in_window(day, run_day):
+    return run_day - datetime.timedelta(days=DATES_BEFORE_RUN) <= day <= _year_after(run_day)
+
+
+def _year_after(day):
+    try:
+        return day.replace(year=day.year + 1)
+    except ValueError:  # 29 February
+        return day.replace(year=day.year + 1, month=3, day=1)
+
+
+def is_handled(found):
+    """Whether a date lets its folder's marker move past it."""
+    return found["state"] in (ADDED, THERE) or found["reason"] in LASTING_REASONS
+
+
 def _day(value, field):
     try:
         return datetime.date.fromisoformat(value)
@@ -260,12 +377,21 @@ def why_not_checked(folder):
 
 def folder_results(record_folders, watched):
     """Each folder of the record, then each watched folder it leaves out, with the reason it counts as not checked
-    or an empty reason. watched is {(place, folder): label}."""
+    or an empty reason. watched is {(place, folder): label}. A folder that was not due this run is in neither."""
     named = [(folder["place"], folder["folder"]) for folder in record_folders]
     return ([{"place": folder["place"], "folder": folder["folder"], "label": folder["label"],
-              "reason": why_not_checked(folder)} for folder in record_folders]
+              "reason": why_not_checked(folder)} for folder in record_folders if folder["state"] != NOT_DUE]
             + [{"place": key[0], "folder": key[1], "label": label, "reason": NOT_NAMED}
                for key, label in watched.items() if key not in named])
+
+
+def shown_site(raw):
+    """A site from outside cut down to its domain, such as example.com, or (removed) when it has no domain shape."""
+    host = raw.strip().casefold()
+    host = re.sub(r"\A[a-z][a-z0-9+.-]*://", "", host)
+    host = re.split(r"[/?#\s]", host, maxsplit=1)[0].rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".")
+    host = host[4:] if host.startswith("www.") else host
+    return host if len(host) <= SITE_LIMIT and DOMAIN_SHAPE.match(host) else "(removed)"
 
 
 def shown_name(raw, limit=SHOWN_NAME_LIMIT):
@@ -303,17 +429,62 @@ def new_rows(rows, known, salt):
     return list(found.values()), known
 
 
+def _salted(*parts):
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+def _plain(raw):
+    return files.one_line(unicodedata.normalize("NFKC", raw)).casefold()
+
+
+def made_event_key(salt, found):
+    """An added date's salted hash: the event id the calendar gave it, so an event is told once."""
+    return _salted(salt, "event", found["event_id"])
+
+
+def not_added_key(salt, found):
+    """A not added date's salted hash: its message, title, day and reason, so the same miss is told once."""
+    source = ("ref", found["ref"]) if found.get("ref") else ("name", _plain(found["who"]), found["time"] or "")
+    return _salted(salt, "date", *source, _plain(found["title"]), found["date"], found["reason"])
+
+
+def dates_to_tell(dates, made, told, salt):
+    """(the added dates no note named yet, the not added ones no note named yet, made and told with these added).
+    A date that is already there is never told."""
+    made, told, added, missed = dict(made), dict(told), [], []
+    for found in dates:
+        if found["state"] == ADDED and made_event_key(salt, found) not in made:
+            made[made_event_key(salt, found)] = found["date"]
+            added.append(found)
+        elif found["state"] == NOT_ADDED and not_added_key(salt, found) not in told:
+            told[not_added_key(salt, found)] = found["date"]
+            missed.append(found)
+    return added, missed, made, told
+
+
+def previews_key(salt, folders):
+    """A salted hash of the threads the record names as read from their preview, or None when it names none. Their
+    unread counts are left out, so only a change in which threads are named makes a new note."""
+    named = sorted((folder["place"], folder["folder"], _plain(thread["who"]), thread.get("why", ""))
+                   for folder in folders for thread in folder.get("preview_threads", []))
+    return _salted(salt, "previews", json.dumps(named)) if named else None
+
+
 # what a note says
 
-def headline(new, not_checked):
-    """Counts only, since it can show on a locked screen."""
-    replies = table_row("note_headline", "none") if not new else (
-        table_row("note_headline", "reply") if new == 1 else table_row("note_headline", "replies", count=new))
-    if not not_checked:
-        return replies
-    folders = table_row("note_headline", "folder") if not_checked == 1 else \
-        table_row("note_headline", "folders", count=not_checked)
-    return f"{replies}, {folders}"
+def _counted(name, one, many, count):
+    return table_row(name, one) if count == 1 else table_row(name, many, count=count)
+
+
+def headline(new, not_checked, added=0, not_added=0):
+    """Counts only, since it can show on a locked screen. A note that tells dates names replies only when it has
+    some."""
+    dates = ([_counted("date_headline", "added", "added_many", added)] if added else []) + (
+        [_counted("date_headline", "not_added", "not_added_many", not_added)] if not_added else [])
+    replies = [] if dates and not new else [
+        table_row("note_headline", "none") if not new else _counted("note_headline", "reply", "replies", new)]
+    folders = [_counted("note_headline", "folder", "folders", not_checked)] if not_checked else []
+    return ", ".join(replies + dates + folders)
 
 
 def not_checked_folders(folders):
@@ -333,17 +504,64 @@ def not_checked_line(folder):
     return say("not_checked", label=folder["label"], reason=folder["reason"])
 
 
-def note_body(folders, new, watching=None, job=None, chat=None):
+def date_reason(found):
+    if found["reason"] in LASTING_REASONS:
+        return table_row("date_reasons", found["reason"], site=shown_site(found.get("site") or ""))
+    return table_row("date_retry_reasons", found["reason"])
+
+
+def date_line(found, labels):
+    when = " ".join(filter(None, (found["date"], found.get("time"))))
+    shown = {"title": shown_name(found["title"], SHOWN_TITLE_LIMIT), "who": shown_name(found["who"]), "when": when,
+             "label": labels.get((found["place"], found["folder"]), found["folder"])}
+    if found["state"] == NOT_ADDED:
+        return table_row("date_row", "not_added", reason=date_reason(found), **shown)
+    if found.get("overlaps"):
+        return table_row("date_row", "added_overlaps", other=shown_name(found["overlaps"], SHOWN_TITLE_LIMIT),
+                         **shown)
+    return table_row("date_row", "added", **shown)
+
+
+def voice_line(found, labels):
+    return say("note_voice_after", label=labels.get((found["place"], found["folder"]), found["folder"]),
+               who=shown_name(found["who"]), title=shown_name(found["title"], SHOWN_TITLE_LIMIT))
+
+
+def preview_lines(record_folders):
+    """For each folder, the threads read only from their preview, then the chats left closed for a live status."""
+    lines = []
+    for folder in record_folders:
+        threads = folder.get("preview_threads", [])
+        for text, named in (("note_previews_only", [t for t in threads if t.get("why") != LIVE_STATUS]),
+                            ("note_not_opened", [t for t in threads if t.get("why") == LIVE_STATUS])):
+            if named:
+                lines.append(say(text, label=folder["label"],
+                                 threads=", ".join(shown_name(thread["who"]) for thread in named)))
+    return lines
+
+
+def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=()):
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
-    job and chat name the watch job and the chat that ran it, for the closing line."""
+    job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
+    added first, and previews are the record's folders, for the lines on threads read only from their preview."""
     labels = {(folder["place"], folder["folder"]): folder["label"] for folder in folders}
     skipped = not_checked_folders(folders)
     more = len(new) - NAMES_IN_NOTE
+    more_dates = len(dates) - NAMES_IN_NOTE
+    shown_dates = list(dates)[:NAMES_IN_NOTE]
+    added = sum(1 for found in dates if found["state"] == ADDED)
+    after = preview_lines(previews)
     return "\n".join(
-        [headline(len(new), len(skipped)), say("note_data"), ""]
+        [headline(len(new), len(skipped), added, len(dates) - added), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
         + ([""] if new else [])
+        + [date_line(found, labels) for found in shown_dates]
+        + ([say("note_more", count=more_dates)] if more_dates > 0 else [])
+        + [voice_line(found, labels) for found in shown_dates if found.get("voice_after")]
+        + ([""] if dates else [])
+        + after
+        + ([""] if after else [])
         + [not_checked_line(folder) for folder in skipped]
         + ([say("watching", folders=", ".join(watching))] if watching else [])
         + (["", say("note_word", job=job, chat=chat)] if job and chat else []))

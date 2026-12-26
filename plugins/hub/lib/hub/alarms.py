@@ -87,6 +87,14 @@ def due_item_gone(check):
     return due_work.late_gone(check.get("item"))
 
 
+def watch_job_gone(check):
+    """Whether the watch job behind a sweep alarm was removed. Reads the schedule's records without its lock."""
+    from . import schedule
+
+    job = check.get("job")
+    return job is not None and all(event["id"] != job for event in schedule.read_events())
+
+
 def never_gone(check):
     return False
 
@@ -102,6 +110,7 @@ SOURCES = {
         "skip": ("Skip", ("check", "decide", "{subject}", "skip")),
     }},
     "compaction": {"part": "context_budget.compaction_loop", "subject": "session", "gone": chat_gone, "actions": {}},
+    "sweep": {"part": "sweep.replies", "subject": "job", "gone": watch_job_gone, "actions": {}},
     COORDINATOR_SOURCE: {"part": "coordinator", "subject": None, "gone": never_gone, "actions": {}},
     STORE_SOURCE: {"part": None, "subject": None, "gone": never_gone, "actions": {}},
 }

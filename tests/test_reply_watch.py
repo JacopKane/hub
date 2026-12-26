@@ -414,10 +414,15 @@ def test_the_part_is_silent_until_it_has_something_new(home, chats):
         lobby, porch, garden = started(home, chats)
         # once a day, so its run is never due with one of the watch's runs below
         paced(home, lobby, "Water plan", "GARDEN", "Water the beds.", "--every", "24h", "--min", "12h", "--max", "24h")
-    with then("LOBBY's start text has no reply watch line, since sweep job tells the coordinator how to propose one"):
+    with then("LOBBY's start text has no reply watch line, since sweep job tells the coordinator how to propose one, "
+              "and only the line that proposes a date watch names sweep job"):
         start = chats.send("LOBBY", "SessionStart", source="startup")
         assert start.process.returncode == 0
-        assert "watch for replies" not in start.context.lower() and "sweep job" not in start.context
+        date_watch = "No watch reads the owner's messages for dates yet."
+        [propose] = [line for line in start.context.splitlines() if date_watch in line]
+        assert "sweep job --browser" in propose
+        others = [line for line in start.context.splitlines() if date_watch not in line]
+        assert "watch for replies" not in start.context.lower() and not any("sweep job" in line for line in others)
     with and_("there is no sweep folder, no line in LOBBY and a quiet doctor"):
         prompt = chats.send("LOBBY", "UserPromptSubmit", prompt="anything new?")
         assert "reply" not in prompt.context.lower() and "sweep" not in prompt.context.lower()

@@ -183,11 +183,12 @@ def test_only_the_owner_adds_a_job_and_the_model_is_told_so():
     with and_("a proposed job does not run, and the model's own pick changes nothing"):
         assert "is proposed and does not run yet" in proposed and "picks Add" in proposed
         assert refusal.startswith("Only the owner adds a proposed job") and "so this call changed nothing." in refusal
-    with and_("the refusal covers a proposed range too, and says that a search for the step's words is refused only "
-              "while a job or range waits"):
+    with and_("the refusal covers a proposed range too, and names both cases the guard refuses: a job or range "
+              "waits, or the same call holds the add or range verb and could propose one"):
         assert refusal.startswith("Only the owner adds a proposed job or range, by picking Add")
-        assert refusal.endswith("While a proposed job or range waits for that answer, hub refuses each Bash call "
-                                "that holds the words of this step, even a search.")
+        assert refusal.endswith("hub refuses each Bash call that holds the words of this step, even a search, while a "
+                                "proposed job or range waits for that answer. It also refuses such a call when it "
+                                "holds the add or bounds word, since that call could propose one itself.")
 
 
 def test_alarms_say_what_is_known_and_never_name_a_key_to_press():

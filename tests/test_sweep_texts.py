@@ -156,7 +156,7 @@ REPLY_LINES = {
         [],
         "Nothing was stored. The schedule was busy, so try again."),
     # The date watch's one-line texts: its job and proposal, the coordinator's line that proposes it, the markers
-    # that `sweep format` gives back, the note's extra lines, the four alarms and the pace that `sweep due` prints.
+    # that `sweep format` gives back, the note's extra lines, the four alarms and the due texts' pace lines.
     "job_work_browser.md": (
         ["profile"],
         "This job runs in auto mode, in a small chat of its own. It reads the owner's messages in Chrome, in the "
@@ -195,20 +195,18 @@ REPLY_LINES = {
         "In {label}, these chats were not opened because of a live status, and only their previews were read: "
         "{threads}."),
     "alarm_not_read.md": (
-        ["job", "chat", "label", "reason", "chat"],
-        "The watch {job} in {chat} could not read {label}, because {reason}. Open {chat} to see why."),
+        ["job", "chat", "label", "reason"],
+        "The watch {job} in {chat} could not read {label}, because {reason}."),
     "alarm_sign_in.md": (
         ["job", "chat", "label"],
-        "The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open in the watch's own "
-        "Chrome window and waits for you. Sign in there yourself. No agent signs in or handles a code for you."),
+        "The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open and waits for you."),
     "alarm_permission.md": (
-        ["job", "chat", "chat", "chat"],
-        "The watch {job} in {chat} needs your permission. Either a calendar or tool prompt waits for your answer in "
-        "{chat}, or auto mode or the calendar refused the write. Open {chat} to answer the prompt or allow the write."),
+        ["job", "chat"],
+        "The watch {job} in {chat} needs your permission. A prompt waits, or auto mode or the calendar refused the "
+        "write."),
     "alarm_late.md": (
-        ["job", "chat", "since", "chat"],
-        "The watch {job} in {chat} has sent no good record since {since}, longer than its longest gap plus an hour. "
-        "Runs go out only while the coordinator chat runs and the computer is awake. Open {chat} to see why."),
+        ["job", "chat", "since"],
+        "The watch {job} in {chat} has sent no good record since {since}, past its longest gap plus an hour."),
     "not_due.md": (
         ["label", "good"],
         "{label}: not due this run, last read {good}"),
@@ -397,7 +395,7 @@ RULE_TEXTS = {
         "- Each folder may give a `marker`, the newest item you read there, as its time such as \"2026-03-02T08:40\" "
         "or its own opaque ref. It is never a name or words from a message. hub moves its marker only past dates it "
         "counts as handled.",
-        f"- A folder that `{STEP} sweep due` did not name this run looks like {NOT_DUE_EXAMPLE}. It is not read, and "
+        f"- A folder that is not due this run looks like {NOT_DUE_EXAMPLE}. It is not read, and "
         "it does not count as not checked.",
         "- A folder that a PIN or a passcode locks gives the reason locked.",
         "- Name each thread you read only from its preview, with its unread count, in the folder's "
@@ -482,10 +480,17 @@ URGENT_RULE = "Urgent means something breaks or someone is blocked today unless 
 SWEEPER_ROW = ("| sweeper | An agent that reads one source for a sweep, leaves it as it found it, and hands back "
                "what matters (Sonnet, medium effort) | off | Planned |")
 SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours saw, once, and names each folder it "
-             "could not prove it read. The job reads every place its chat's own tools can reach, such as each mail "
-             "folder, spam and junk included, and the calendar. It never reads a website through a browser, never "
-             "uses a scraper and changes nothing it reads. hub reads nothing itself. It works only while the coordinator chat runs. A sweep "
-             "on demand, through reader agents, comes later | on | \"turn off the sweep\" |")
+             "could not prove it read. The reply watch's job reads every place its chat's own tools can reach, such "
+             "as each mail folder, spam and junk included, and the calendar. It never reads a website through a "
+             "browser, never uses a scraper and changes nothing it reads. The date watch is a schedule job too. It "
+             "reads your messages in Chrome, in the profile you name, and adds to your calendar each date you agreed "
+             "to, were invited to or must act on. After each run, hub tells you once which dates it added and which "
+             "it did not, and why. The band shows an alarm when the job is late, cannot read a folder, needs you to "
+             "sign in or waits for your permission. The date watch's rules say it never types, sends, opens a link or "
+             "signs in, and leaves each unread thread unread. While you have no date watch, the coordinator offers "
+             "one when it starts. Once it has asked, it does not offer again. The watch runs only after you pick Add. "
+             "hub reads nothing itself. It works only while the coordinator chat runs. A sweep on demand, through "
+             "reader agents, comes later | on | \"turn off the sweep\" |")
 
 
 def read(path):
@@ -776,10 +781,11 @@ def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
         assert SWEEP_ROW.endswith("| on | \"turn off the sweep\" |")
     with and_("neither row has an em dash"):
         assert DASH not in SWEEPER_ROW + SWEEP_ROW
-    with and_("the README says the sweep on demand is still planned and the reply watch is on, and counts one "
+    with and_("the README says the sweep on demand is still planned and the reply and date watches are on, and counts one "
               "planned part"):
         assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in readme
         assert "The sweep's first part, the reply watch, is on." in readme
+        assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in readme
         assert "sweeper is planned, and with it the sweep on demand." in readme
         assert "Core, 39 parts and one planned part" in readme
 
@@ -822,11 +828,9 @@ CARRIED_RULES = {
         "`preview_threads`", "\"not opened, live status\" goes there too", "`\"why\": \"live_status\"`",
         "`dates` is optional", "`event_id`", "`\"read_back\": true`",
         "A one-time code seen in a message never goes into the record"],
-    "alarm_sign_in.md": [
-        "needs you to sign in", "sign-in page is open", "waits for you", "Sign in there yourself",
-        "No agent signs in or handles a code for you"],
-    "alarm_permission.md": [
-        "needs your permission", "prompt waits for your answer", "auto mode or the calendar refused the write"],
+    # An alarm keeps to the band's 120 cells, so the rule that no agent signs in stays in browser_rules.md alone.
+    "alarm_sign_in.md": ["needs you to sign in", "sign-in page is open", "waits for you"],
+    "alarm_permission.md": ["needs your permission", "A prompt waits", "auto mode or the calendar refused the write"],
 }
 # The one wording for a refused calendar write, the same in the record fields, the retry table and the alarm.
 REFUSED_WRITE = "auto mode or the calendar refused the write"
@@ -925,7 +929,7 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert "say why" not in rules
     with and_("the date is added with its event id and a read-back, as hub counts an added date"):
         assert date["state"] == "added" and date["event_id"] and date["read_back"] is True
-    with and_("the not-due folder uses the state that `sweep due` tells the job to give"):
+    with and_("the not-due folder uses the state that the due texts tell the job to give"):
         assert not_due["state"] == "not_due"
         assert "mark every other folder not_due" in read(os.path.join(TEXT, "due.md"))
         assert "Mark every folder not_due" in read(os.path.join(TEXT, "due_none.md"))
@@ -954,7 +958,12 @@ def test_the_slice_has_four_alarms_one_asks_for_permission_and_no_text_moves_eve
     with then("there are four alarms: not read, sign-in, permission and late"):
         assert alarms == ["alarm_late.md", "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md"]
     with and_("a prompt nobody answered and a refused calendar write raise the same permission alarm"):
-        assert "prompt waits for your answer" in permission and REFUSED_WRITE in permission
+        assert "A prompt waits" in permission and REFUSED_WRITE in permission
+    with and_("each alarm, filled for a short job and chat, fits in the 120 cells the alarm store keeps"):
+        filled = {name: read(os.path.join(TEXT, name)).strip().format(
+            job='"Date watch"', chat="PORCH", label="Text messages", since="2026-12-07 20:40",
+            reason="a PIN or a passcode locked it") for name in alarms}
+        assert {name: len(text) for name, text in filled.items() if len(text) > 120} == {}
     with and_("the alarm, the record fields and the retry table name a refused write in the same words"):
         retry = read(os.path.join(TEXT, "date_retry_reasons.md"))
         assert f"write_refused={REFUSED_WRITE}," in retry

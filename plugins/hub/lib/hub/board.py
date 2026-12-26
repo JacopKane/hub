@@ -67,6 +67,8 @@ WORDS = {"needs_you": "needs you", "busy": "busy", "idle": "idle", "offline": "o
 LISTING_STATES = {"busy": "busy", "running": "busy", "working": "busy", "idle": "idle", "waiting": "needs_you",
                   "needs_input": "needs_you", "blocked": "needs_you"}
 DONE_HOURS = 24
+# The notifications that mean a prompt in the chat waits for the user, which the chat board and the sweep share.
+WAITING = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 WAITING_KEYS = ("question", "header", "options", "kind", "asked", "until", "answer", "pick", "by")
 LEDGER_DAYS = 7
 COPIES_KEPT = 3  # the newest copies of a broken ledger always stay

@@ -207,9 +207,15 @@ def alarm_command(args):
     """One alarm step, as a button the mod draws runs it. A refusal or a held lock is one line and exit 1."""
     try:
         if args.step == "coordinator-check":
-            raised = alarms.coordinator_check(resolve.in_memory(os.getcwd())["claude_code"]["flags"])
+            from . import replies_state
+
+            flags = resolve.in_memory(os.getcwd())["claude_code"]["flags"]
+            raised = alarms.coordinator_check(flags)
             if raised:
                 print(raised)
+            if not replies_state.late_check(flags):
+                print(f"hub: the schedule stayed locked for {replies_state.LATE_LOCK_WAIT} s, so the check for a late "
+                      "watch waits for the next check", file=sys.stderr)
             return 0
         if not args.id:
             raise alarms.Refused(f"alarm {args.step} needs the alarm's id")

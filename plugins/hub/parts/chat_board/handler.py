@@ -36,7 +36,6 @@ from hub import board, files, sessions  # noqa: E402
 PART = "chat_board"
 NO_ROOM_TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "pages_no_room.md")
 MAX_WAITING = 20  # at most this many subagents on one card; the oldest go first
-WAITING = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 
 
 def question_of(tool_input):
@@ -197,7 +196,7 @@ def handle(event, hook_input, flags, answer):
         agents, state, _ = own_state(card_of(hook_input)[1])
         if kind == "permission_prompt" and agents and state != "needs_you":
             return  # This is the waiting subagent's prompt, and its PermissionRequest already set the card.
-        if kind in WAITING:
+        if kind in board.WAITING:
             own_event(hook_input, "needs_you", board.clean(hook_input.get("message")) or None)
         elif kind == "idle_prompt":
             own_event(hook_input, "idle")
