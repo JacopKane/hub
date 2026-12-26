@@ -3730,7 +3730,8 @@ def run(options, values, rows):
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     picked = picked_sessions(options, rows)
-    clear_answers(picked)
+    # An answer given after the plan began, such as a hold that came while it read the chats, stays for the run
+    clear_answers(picked, min((row["planned_at"] for row in rows if "planned_at" in row), default=None))
     shutdown, due = getattr(options, "shutdown", False), getattr(options, "due", False)
     run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
                                       f"{'-shutdown' if shutdown else ''}{'-due' if due else ''}")
@@ -3967,6 +3968,12 @@ def answer(options):
     if path is None:
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
         return 1
+    try:
+        jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
+    except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
+        jobs = None
+    # After the job lookup, so the time is when the answer is stored. A run whose plan began during the lookup
+    # did not read this answer, and it keeps an answer given after its plan began.
     now = time.time()
     wanted = getattr(options, "until", None)  # only hold takes --until
     until = None if wanted is None else next_time_of_day(wanted, now)
@@ -3974,10 +3981,6 @@ def answer(options):
         print(f"hub reads --until as a time of day, such as 18:00, and {wanted} is not one. Nothing was stored.",
               file=sys.stderr)
         return 1
-    try:
-        jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
-    except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
-        jobs = None
     if options.verb == "ready":
         data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "jobs": jobs,
                 "time": now}
