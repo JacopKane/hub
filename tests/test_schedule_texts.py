@@ -186,9 +186,19 @@ def test_only_the_owner_adds_a_job_and_the_model_is_told_so():
     with and_("the refusal covers a proposed range too, and names both cases the guard refuses: a job or range "
               "waits, or the same call holds the add or range verb and could propose one"):
         assert refusal.startswith("Only the owner adds a proposed job or range, by picking Add")
-        assert refusal.endswith("hub refuses each Bash call that holds the words of this step, even a search, while a "
-                                "proposed job or range waits for that answer. It also refuses such a call when it "
-                                "holds the add or bounds word, since that call could propose one itself.")
+        assert ("hub refuses each Bash call that holds the words of this step, even a search, while a proposed job "
+                "or range waits for that answer. It also refuses such a call when it holds the add or bounds word, "
+                "since that call could propose one itself.") in refusal
+    with and_("the refusal then names the routes the guard leaves open, so the chat takes one at once and does not "
+              "try the same call another way"):
+        assert refusal.endswith(
+            "To search or read text with these words, use the Read tool, the Grep tool where the chat has one, or put "
+            "the search words in a file and pass that file to grep with -f. To write such text, use the Write or Edit "
+            "tool, or put the text in a file and pass that file, as with git commit -F. To propose a job or range, run "
+            "the add or bounds step in a call of its own, without the pick words. Never run the pick step yourself, in "
+            "any way, such as through a variable, a script or another chat, since only the owner's answer in the "
+            "dialog adds a proposed job or range.")
+        assert DASH not in refusal
 
 
 def test_alarms_say_what_is_known_and_never_name_a_key_to_press():
