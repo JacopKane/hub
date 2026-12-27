@@ -77,10 +77,10 @@ run it, only for one of its own live chats, and an empty reason is refused. It
 works with restart off too, and while another restart runs.
 
 `chats folder` prints a folder Claude Code already trusts, for a new chat to
-start in, so no trust window comes up that someone would have to press. It
-tries the paths it is given, then the folder the calling chat started in,
-then the folders the other live chats started in, and prints the first one
-Claude Code's own record trusts (lib/hub/trust.py). The home folder never
+start in, so no trust window comes up that someone would have to press. When
+it is given paths it tries only those. With none, it tries the folder the
+calling chat started in, then the folders the other live chats started in. It
+prints the first one Claude Code's own record trusts (lib/hub/trust.py). The home folder never
 counts, since Claude Code never saves trust there. When none is trusted it
 prints one line and fails. It only reads that record and never writes it.
 
@@ -635,9 +635,10 @@ def live_chat_folders():
 
 def folders_to_try(paths):
     """Only the paths when any are given, so a chat for one project never starts in another. Else the calling
-    chat's start folder, then the live chats' folders."""
+    chat's start folder, then the live chats' folders. An empty path, such as an unset variable, names no folder,
+    so it is never read as the folder the step runs in."""
     if paths:
-        yield from (os.path.abspath(os.path.expanduser(path)) for path in paths)
+        yield from (os.path.abspath(os.path.expanduser(path)) for path in paths if path.strip())
         return
     yield closed_chats.launch_folder(board.calling_chat())
     yield from live_chat_folders()

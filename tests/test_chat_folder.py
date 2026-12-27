@@ -72,11 +72,11 @@ def started_in(home, folder, session):
                                  "message": {"role": "user", "content": "hello"}}) + "\n")
 
 
-def chat_folder(home, *folders, session=None):
+def chat_folder(home, *folders, session=None, cwd=None):
     if session:
         home.env["CLAUDE_CODE_SESSION_ID"] = session
     try:
-        return home.step("chats", "folder", *folders, check=False)
+        return home.step("chats", "folder", *folders, cwd=cwd, check=False)
     finally:
         home.env.pop("CLAUDE_CODE_SESSION_ID", None)
 
@@ -122,6 +122,10 @@ def test_a_new_chat_starts_only_in_a_folder_claude_code_trusts(home, chats):
         assert found.returncode != 0 and found.stdout == ""
         line = found.stderr
         assert line.endswith("\n") and "\n" not in line[:-1] and "trust" in line
+    with when("SHED gives an empty folder name, as an unset variable would, while it runs in the shop repo"):
+        found = chat_folder(home, "", session=SHED, cwd=shop)
+    with then("it does not read the empty name as the folder it runs in, so it prints nothing and fails"):
+        assert found.returncode != 0 and found.stdout == ""
     with when("SHED gives no folder"):
         found = chat_folder(home, session=SHED)
     with then("it passes home, where SHED started, and prints the shop repo the live chat started in"):
@@ -141,15 +145,14 @@ def test_the_coordinator_starts_a_new_topic_chat_in_a_trusted_folder():
     with when("the coordinator's rule for a long new topic is read"):
         with open(SKILL, encoding="utf-8") as handle:
             line = next(text for text in handle if "A long new topic gets its own chat" in text)
-    with then("it starts the chat in the folder chats folder prints, and only when the step found one"):
-        assert '"$({{step}} chats folder <project folder>)"' in line
-        assert "&& cd \"$folder\" && claude -n" in line
-    with and_("the chat starts in a new tab or pane, not inside the coordinator's own Bash call"):
-        assert "Start it in a new tab or pane, not inside the coordinator's own Bash call" in line
+    with then("the coordinator runs chats folder in its own Bash call first, so it sees when the step fails"):
+        assert "first run `{{step}} chats folder <project folder>` in the coordinator's own Bash call" in line
+    with and_("only then starts the chat in a new tab or pane, in the folder the step printed"):
+        assert "start the chat in a new tab or pane with `cd '<printed folder>' && claude -n <NAME>`" in line
     with and_("it passes the project folder for a project topic, and no folder for a topic with no project"):
         assert "Pass the project folder when the topic belongs to a project." in line
         assert "For a topic with no project, give no folder, and the step uses a trusted folder that a" in line
     with and_("it says never to start one in a scratch or temp folder, and why"):
-        assert "never in a new scratch or temp folder" in line and "trust window" in line
+        assert "Never start it in a new scratch or temp folder" in line and "trust window" in line
     with and_("it has no em dash"):
         assert DASH not in line
