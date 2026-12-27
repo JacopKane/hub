@@ -514,10 +514,13 @@ def heartbeat_path():
 
 
 def waiting_jobs():
-    """How many scheduled jobs the owner added, which wait for the coordinator to hand them out."""
+    """How many scheduled jobs the owner added, which wait for the coordinator to hand them out. A one-time job waits
+    until its run is over."""
     from . import schedule
 
-    return sum(1 for event in schedule.read_events() if not event.get("proposed") and not event.get("paused"))
+    fires = schedule.read_fires()
+    return sum(1 for event in schedule.read_events()
+               if not event.get("proposed") and not event.get("paused") and not schedule.once_over(event, fires))
 
 
 def coordinator_down_text(jobs):

@@ -580,9 +580,10 @@ def schedule_start_line(flags, answer):
         return
     try:
         now = clock.epoch()
-        events = schedule.read_events()
-        approved = [event for event in events if not event.get("proposed") and not event.get("paused")]
-        unfinished = schedule.unfinished_runs(schedule.read_fires(), events, now)
+        events, fires = schedule.read_events(), schedule.read_fires()
+        approved = [event for event in events if not event.get("proposed") and not event.get("paused")
+                    and not schedule.once_over(event, fires)]
+        unfinished = schedule.unfinished_runs(fires, events, now)
         if not approved and not unfinished:
             return
         upcoming = schedule.next_run(approved, now)

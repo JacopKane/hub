@@ -9,7 +9,10 @@ take hands out and the alarms the records call for. The records live in <state>/
   quiet_runs. Its chat picks each next gap inside the bounds at `done --next`, and only the owner's Add sets the
   bounds. A job with bounds ignores its cron line, so a cron line kept there only serves an older hub. A job that
   already runs may hold proposed_bounds {every, min, max, hours, proposer, at}, a range its own chat asked for,
-  which changes nothing until the owner's Add.
+  which changes nothing until the owner's Add. A one-time job has an empty cron, no bounds and once true. It runs one
+  time, right after the owner's Add, and then keeps ran_slot, so it never runs again once its fire leaves fires.jsonl.
+  It is never skipped as late, and a run a pause held goes out when the job runs again, or waits for the owner when
+  the job has a deadline and the run is late.
 - fires.jsonl, one JSON line per change of one run of a job (a fire); the newest line per id wins. A fire id is
   <event id>-<slot as UTC %Y%m%d%H%M>.
 
@@ -229,6 +232,45 @@ def pace_problem(every, shortest, longest):
 
 def is_paced(event):
     return isinstance(event.get("bounds"), dict) and bool(event.get("period"))
+
+
+def is_once(event):
+    """Whether the job runs one time only, right after the owner's Add."""
+    return event.get("once") is True and not is_paced(event)
+
+
+def ran_once(event):
+    """Whether a one-time job has had its one run."""
+    return is_once(event) and event.get("ran_slot") is not None
+
+
+def once_run(event, fires):
+    """A one-time job's one run, or None before its claim and after it left fires.jsonl."""
+    return fires.get(fire_id(event["id"], event["ran_slot"])) if ran_once(event) else None
+
+
+def held_by_pause(fire):
+    return bool(fire) and fire["state"] == "skipped" and fire.get("reason") == "paused"
+
+
+def once_over(event, fires):
+    """Whether a one-time job is over: it had its run, no run of it is open, and no pause holds that run."""
+    return ran_once(event) and not held_by_pause(once_run(event, fires)) and \
+        not any(fire["event"] == event["id"] for fire in open_fires(fires))
+
+
+def once_skipped(event, fires):
+    """Whether a one-time job is over because its run was skipped, such as by the owner, and not by a pause."""
+    run = once_run(event, fires)
+    return bool(run) and run["state"] == "skipped" and not held_by_pause(run)
+
+
+def released_from_pause(fire, event, now):
+    """A one-time job's run that a pause held, claimed again from now, so it goes out as its next attempt. When the job
+    has a deadline and the run is late past DATED_GRACE, it waits for the owner instead, as in slot_fire."""
+    late = bool(event.get("deadline")) and now - fire["slot"] > DATED_GRACE
+    state = "decision" if late else "claimed"
+    return dict(fire, state=state, claimed_at=now, reason=None, skipped_at=None, noted=False)
 
 
 def minute_of_day(text):
@@ -453,12 +495,15 @@ def job_problem(title, target, work, deadline=""):
     return None
 
 
-def new_event(title, target, session, work, cron, deadline, now, pace=None):
-    """A proposed job. pace is (first gap, bounds) for a self-paced job, which has an empty cron line."""
+def new_event(title, target, session, work, cron, deadline, now, pace=None, once=False):
+    """A proposed job. pace is (first gap, bounds) for a self-paced job, which has an empty cron line. A one-time job
+    has an empty cron line too."""
     event = {"id": f"{slug(title)}-{secrets.token_hex(2)}", "title": title, "target": target, "session": session,
              "work": work, "cron": cron, "deadline": deadline, "done_within": DONE_WITHIN_MINUTES, "proposed": True,
              "last_slot": None, "created": now}
-    if pace:
+    if once:
+        event.update(cron="", once=True, ran_slot=None)
+    elif pace:
         every, bounds = pace
         event.update(cron="", bounds=bounds, period=every, next_at=None, period_why=None, period_at=None,
                      period_by=None, quiet_runs=0)
@@ -533,6 +578,8 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
         return paced_claim(event, fires, now, zone)
     if event.get("last_slot") is None:
         return event, None
+    if is_once(event):
+        return once_claim(event, fires, now, catch_up_hours)
     slots = slots_between(parse_cron(event["cron"]), event["last_slot"], now, zone)
     if not slots:
         return event, None
@@ -540,12 +587,31 @@ def claimed(event, fires, now, catch_up_hours, zone=""):
     moved = dict(event, last_slot=newest)
     if fire_id(event["id"], newest) in fires:
         return moved, None
-    late = now - newest
+    return moved, slot_fire(event, newest, now, catch_up_hours)
+
+
+def slot_fire(event, slot, now, catch_up_hours):
+    """The new fire for a slot: it waits for the owner when the job has a deadline and is late past DATED_GRACE, it
+    is skipped when later than catch_up_hours, else it is claimed to run. A one-time job is never skipped as late,
+    since it has no later slot that would run instead, as with a self-paced job."""
+    late = now - slot
     if event.get("deadline") and late > DATED_GRACE:
-        return moved, new_fire(event, newest, "decision", now)
-    if late > catch_up_hours * 3600:
-        return moved, new_fire(event, newest, "skipped", now, reason="late", skipped_at=now)
-    return moved, new_fire(event, newest, "claimed", now)
+        return new_fire(event, slot, "decision", now)
+    if late > catch_up_hours * 3600 and not is_once(event):
+        return new_fire(event, slot, "skipped", now, reason="late", skipped_at=now)
+    return new_fire(event, slot, "claimed", now)
+
+
+def once_claim(event, fires, now, catch_up_hours):
+    """claimed() for a one-time job: its one slot is the time of the owner's Add, and ran_slot marks it as claimed,
+    so it is never claimed again, even after its fire left fires.jsonl."""
+    if event.get("ran_slot") is not None:
+        return event, None
+    slot = event["last_slot"]
+    moved = dict(event, ran_slot=slot)
+    if fire_id(event["id"], slot) in fires:
+        return moved, None
+    return moved, slot_fire(event, slot, now, catch_up_hours)
 
 
 def paced_claim(event, fires, now, zone=""):
@@ -601,11 +667,12 @@ def folded(runs, now):
 
 def late_to_hand_out(fire, event, now, catch_up_hours):
     """The claimed run as it is, or as claimed() would have it when it waited too long to go out since its claim or
-    since the owner chose to run it, such as while the machine slept or the chat listing failed."""
+    since the owner chose to run it, such as while the machine slept or the chat listing failed. A one-time job's run
+    is never skipped as late, as in slot_fire."""
     waited = now - fire["claimed_at"]
     if event.get("deadline") and waited > DATED_GRACE:
         return dict(fire, state="decision", noted=False)
-    if waited > catch_up_hours * 3600:
+    if waited > catch_up_hours * 3600 and not is_once(event):
         return dict(fire, state="skipped", reason="late", skipped_at=now)
     return fire
 
@@ -752,9 +819,12 @@ def unfinished_runs(fires, events, now):
 
 
 def next_time_of(event, now, zone=""):
-    """The job's next run: next_at for a self-paced job, else its next cron slot. Raises ValueError."""
+    """The job's next run: next_at for a self-paced job, now for an added one-time job until it ran and then None,
+    else its next cron slot. Raises ValueError."""
     if is_paced(event):
         return event.get("next_at")
+    if is_once(event):
+        return None if ran_once(event) or event.get("last_slot") is None else max(now, event["last_slot"])
     return next_slots(parse_cron(event["cron"]), max(now, event.get("last_slot") or now), 1, zone)[0]
 
 
