@@ -658,6 +658,41 @@ def test_a_job_due_while_a_restart_runs_waits_for_it_to_end(home, chats):
         assert result(1, "hub could not read the chat listing, so it can not tell whether DOCS runs.")["state"] == "claimed"
 
 
+def test_a_run_that_reached_its_chat_is_never_sent_again_after_a_restart_and_unsent_runs_merge_into_one(home,
+                                                                                                         chats):
+    with given("HUB and WEB run, with an approved check every 30 minutes for WEB"):
+        hub, others = started(home, chats, "WEB")
+        check = added(home, hub, "Shop check", "WEB", "*/30 * * * *", "Check the shop orders.")
+        delivered = f"{check}-202612071930"
+    with when("the 20:30 run reaches WEB, and then the coordinator and WEB both restart"):
+        at(home, "2026-12-07T19:30:05Z")
+        assert [send["fire"] for send in take(home, hub.session)["sends"]] == [delivered]
+        home.step_from_mod("schedule", "sent", delivered, "1", "delivered")
+        for name in ("WEB", "HUB"):
+            chats.send(name, "SessionEnd")
+        web = chats.start("WEB", title="WEB", live=True)
+        hub = chats.start("HUB", title="HUB", live=True, commands=True)
+        chats.set_listing([chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=web.pid)])
+        at(home, "2026-12-07T19:30:40Z")
+        after_restart = take(home, hub.session)
+    with then("the restarted coordinator does not send the delivered run again"):
+        assert after_restart == EMPTY_TAKE
+        assert (fire(home, delivered)["state"], fire(home, delivered)["attempt"]) == ("delivered", 1)
+    with when("the 21:00 run is refused, and the coordinator then takes nothing until 22:00"):
+        at(home, "2026-12-07T20:00:05Z")
+        [refused] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", refused["fire"], "1", "refused")
+        at(home, "2026-12-07T21:00:05Z")
+        sends = take(home, hub.session)["sends"]
+    with then("the runs that did not go out merge into one send of the newest, and the delivered one stays as it was"):
+        assert [(send["fire"], send["attempt"]) for send in sends] == [(f"{check}-202612072100", 1)]
+        assert (fire(home, refused["fire"])["state"], fire(home, refused["fire"])["reason"]) == ("skipped", "folded")
+        assert f"{check}-202612072030" not in fires(home)
+        assert (fire(home, delivered)["state"], fire(home, delivered)["attempt"]) == ("delivered", 1)
+    with and_("the delivered run that never started is told in a not started warning, the owner's sign of a lost one"):
+        assert [alarm["check"]["fire"] for alarm in alarm_of(home, "not_started")] == [delivered]
+
+
 def test_a_chat_hub_reopened_closes_by_its_present_name_and_never_over_its_own_hold(home, chats):
     with given("hub reopened DOCS in the background for its daily job, and WEB runs"):
         hub, others = started(home, chats, "WEB")
