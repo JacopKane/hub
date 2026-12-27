@@ -94,6 +94,12 @@ REPLY_LINES = {
     "watching.md": (
         ["folders"],
         "Watching: {folders}"),
+    "note_new_sources.md": (
+        ["folders"],
+        "New sources: {folders}"),
+    "note_cut.md": (
+        ["count"],
+        "Lines left out to fit the mail limit: {count}"),
     "not_checked.md": (
         ["label", "reason"],
         "{label}: NOT CHECKED ({reason})"),
@@ -414,6 +420,15 @@ RULE_TEXTS = {
         "- An added date that overlaps an event already in a calendar gives that event's title in `overlaps`. A date "
         "whose thread has a voice message after it gives `\"voice_after\": true`.",
         "- A one-time code seen in a message never goes into the record.",
+    ],
+    "sources.md": [
+        "Sources. Read every source, not only the folders hub already names.",
+        "- A new source is a message service this Chrome profile is already signed in to. When a mail or a text "
+        "message only names a service, name it in this chat as a possible source and do not open it.",
+        "- Give each source its own folder in the record, with a short place such as \"chat\" and the label the owner "
+        "sees. hub keeps a new folder only when it was due this run, and it refuses a record that would bring the "
+        "watch past 100 folders.",
+        "- When this setup has its own paced module for a source, read that source only through that module.",
     ],
 }
 # The reasons a record may give for a folder it could not read, in the order format.md names them.
@@ -828,6 +843,10 @@ CARRIED_RULES = {
         "`preview_threads`", "\"not opened, live status\" goes there too", "`\"why\": \"live_status\"`",
         "`dates` is optional", "`event_id`", "`\"read_back\": true`",
         "A one-time code seen in a message never goes into the record"],
+    "sources.md": [
+        "Read every source", "already signed in to", "only names a service", "as a possible source",
+        "do not open it", "its own folder in the record", "only when it was due this run", "past 100 folders",
+        "read that source only through that module"],
     # An alarm keeps to the band's 120 cells, so the rule that no agent signs in stays in browser_rules.md alone.
     "alarm_sign_in.md": ["needs you to sign in", "sign-in page is open", "waits for you"],
     "alarm_permission.md": ["needs your permission", "A prompt waits", "auto mode or the calendar refused the write"],
