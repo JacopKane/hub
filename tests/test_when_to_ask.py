@@ -355,10 +355,28 @@ def test_a_long_day_at_the_desk_lists_light_questions_once_and_names_only_what_s
         assert "waiting_hours" not in str(home.show("--all")) and home.errors() == ""
 
 
-def test_a_coordinator_on_a_replaced_copy_restarts_itself_at_its_next_safe_point_once_and_again_at_each_return(
-        home, chats):
-    with given("an update replaced the copy that LOBBY runs"):
+def test_a_coordinator_on_a_replaced_copy_gets_no_line_while_the_check_restarts_it(home, chats):
+    with given("an update replaced the copy that LOBBY runs, and restart.after_update is on, as by default"):
         coordinator_on(home)
+        old = put_old_copy(home)
+        mark_orphaned(old)
+        from_copy(home, old)
+        clock_at(home, 0)
+        chats.start("LOBBY", title="LOBBY")
+    with when("a chat's message comes, the user types, and once more after 10 hours"):
+        contexts = [message(chats), typed(chats, "status")]
+        clock_at(home, 10 * HOUR)
+        contexts.append(typed(chats, "good morning"))
+    with then("no prompt names the old copy, since the periodic check restarts LOBBY itself"):
+        assert not [context for context in contexts if "This chat still runs hub" in context]
+        assert home.errors() == ""
+
+
+def test_a_coordinator_on_a_replaced_copy_is_offered_a_restart_once_and_again_at_each_return_while_nothing_moves_it(
+        home, chats):
+    with given("an update replaced the copy that LOBBY runs, and restart.after_update is off"):
+        coordinator_on(home)
+        home.step("off", "restart.after_update")
         new, old = home.plugin, put_old_copy(home)
         mark_orphaned(old)
         from_copy(home, old)
@@ -371,11 +389,10 @@ def test_a_coordinator_on_a_replaced_copy_restarts_itself_at_its_next_safe_point
     with then("the first typed prompt and the return name the old version, and nothing else does"):
         told = [f"This chat still runs hub {OLD_VERSION}" in context for context in contexts]
         assert told == [False, True, False, True, False]
-    with and_("the line has LOBBY restart itself with the restart skill, and offers nothing that waits for a yes"):
+    with and_("the line has LOBBY tell the user and offer the restart, and never restart by itself"):
         line = re.search(r"This chat still runs hub [^\n]*", contexts[1]).group(0)
-        assert "restart skill" in line and "`--not-ordered`" in line
-        assert "If the restart is refused, tell the user in one line and do not try it another way." in line
-        assert "offer" not in line, line
+        assert "Tell the user, and offer to restart this chat with the restart skill." in line
+        assert "`--not-ordered`" not in line and "Do not ask the user first" not in line, line
     with when("LOBBY runs the new copy, and the user is back after 10 more hours"):
         from_copy(home, new)
         clock_at(home, 20 * HOUR)

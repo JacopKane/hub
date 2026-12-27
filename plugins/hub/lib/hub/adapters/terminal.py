@@ -2,6 +2,7 @@
 
     detect(env)                 "tmux", "iterm" or "plain"
     locate(record)              the chat's tmux pane or iTerm session, or None
+    find(record)                (that location or None, and whether every terminal it looked at answered)
     type_into(location, text)   types text and Enter there (enter=False: no Enter)
     press(location, key)        presses enter, esc or backspace there
     screen(location)            the text on that pane or tab now, or None
@@ -189,15 +190,24 @@ def machine_processes():
     return [(int(fields[0]), fields[1:]) for fields in rows if len(fields) > 1 and fields[0].isdigit()]
 
 
+NO_TMUX_SERVER = ("no server running", "error connecting")  # what tmux says when no server runs, an answer too
+ITERM_TIMED_OUT = "(-1712)"  # the AppleEvent timed out, so iTerm may run and hold the tab, and it is asked again
+
+
 def _locate_tmux(tty, server):
-    result = _tmux(server, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_tty}")
-    if result is None or result.returncode != 0:
-        return None
+    """(the pane, or None, and whether tmux answered). A missing tmux or a tmux with no server answers."""
+    if shutil.which("tmux") is None:
+        return None, True
+    result = _tmux(server, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_tty}", late=NO_ANSWER)
+    if result is None or result is NO_ANSWER:
+        return None, False
+    if result.returncode != 0:
+        return None, any(words in result.stderr for words in NO_TMUX_SERVER)
     for line in result.stdout.splitlines():
         pane, _, pane_tty = line.partition("\t")
         if pane and same_tty(tty, pane_tty):
-            return {"kind": "tmux", "server": server, "pane": pane}
-    return None
+            return {"kind": "tmux", "server": server, "pane": pane}, True
+    return None, True
 
 
 def _iterm_row(line):
@@ -208,31 +218,45 @@ def _iterm_row(line):
 
 
 def _locate_iterm(tty):
-    result = _run(["osascript", "-e", ITERM_TTYS])
-    if result is None or result.returncode != 0:
-        return None
+    """(the session, or None, and whether osascript answered). A missing osascript answers, and so does an error,
+    such as iTerm not installed (-1728, -10814) or Automation refused (-1743), unless the AppleEvent timed out."""
+    if shutil.which("osascript") is None:
+        return None, True
+    result = _run(["osascript", "-e", ITERM_TTYS], late=NO_ANSWER)
+    if result is None or result is NO_ANSWER:
+        return None, False
+    if result.returncode != 0:
+        return None, ITERM_TIMED_OUT not in result.stderr
     for line in (result.stdout + result.stderr).splitlines():  # `log` writes to stderr
         session, session_tty = _iterm_row(line)
         if session and same_tty(tty, session_tty):
-            return {"kind": "iterm", "session": session.strip()}
-    return None
+            return {"kind": "iterm", "session": session.strip()}, True
+    return None, True
+
+
+def find(record, tmux_server=None, kinds=("tmux", "iterm")):
+    """(the location of the chat whose session record this is, or None, and whether every terminal looked at
+    answered). A chat that is not found where every terminal answered runs in none of them."""
+    tty = (record or {}).get("tty")
+    if not tty:
+        return None, True
+    answered = True
+    for kind in kinds:
+        if kind == "tmux":
+            found, kind_answered = _locate_tmux(tty, tmux_server)
+        elif kind == "iterm":
+            found, kind_answered = _locate_iterm(tty)
+        else:
+            found, kind_answered = None, True
+        if found:
+            return found, True
+        answered = answered and kind_answered
+    return None, answered
 
 
 def locate(record, tmux_server=None, kinds=("tmux", "iterm")):
     """The location of the chat whose session record this is, or None."""
-    tty = (record or {}).get("tty")
-    if not tty:
-        return None
-    for kind in kinds:
-        if kind == "tmux":
-            found = _locate_tmux(tty, tmux_server)
-        elif kind == "iterm":
-            found = _locate_iterm(tty)
-        else:
-            found = None
-        if found:
-            return found
-    return None
+    return find(record, tmux_server, kinds)[0]
 
 
 def _applescript_string(text):

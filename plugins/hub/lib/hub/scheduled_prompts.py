@@ -15,15 +15,19 @@ arrived also gets an entry of its own with "came", one for the same words, and u
 there as the user's. It goes OLD seconds after the prompt last arrived.
 
 The files are <state>/scheduled_prompts/<session id>.json. They hold a digest of each prompt and its schedule, never
-its text. The schedule is not in FIELDS, so a file from an older hub without it is still read.
+its text, and its shape, a digest of the words the exit dialog shows for it, so a row there can be matched to its
+entry. The schedule and the shape are not in FIELDS, so a file from an older hub without them is still read.
 """
 import contextlib
 import hashlib
+import itertools
 import os
 import re
 import time
+import unicodedata
 
 from . import clock, files
+from .prompts import LOOP_ROUNDS
 
 FOLDER = "scheduled_prompts"
 FIELDS = {"digest", "start", "whole", "once", "arrived", "left"}
@@ -32,6 +36,9 @@ KEEP = 24 * 3600  # a prompt that left the list and never came, such as a delete
 OLD = 40 * 24 * 3600  # a chat's file that no hook changed for so long goes, since a schedule ends after 30 days
 LISTED_CHARS = 1000  # Claude Code cuts a longer prompt in the list, and says how many characters are left
 CUT = re.compile(r"… \[\+(\d+) chars\]\Z")
+SHOWN_COLUMNS = 49  # the exit dialog shows a longer prompt's words up to this many screen columns, then "…"
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+ONCE_WHEN = re.compile(r"runs once in \d+[smhd]")
 
 
 def path_for(session):
@@ -58,6 +65,31 @@ def fingerprint(listed):
         return {"digest": digest(whole), "start": len(whole), "whole": None}
     start_kept = start[:-2]  # the cut can split an emoji, so its last character does not count
     return {"digest": digest(start_kept), "start": len(start_kept), "whole": len(start) + 2 * int(cut.group(1))}
+
+
+def columns(character):
+    """The screen columns of a character: two for a wide one, else one, a combining mark too."""
+    return 2 if unicodedata.east_asian_width(character) in ("W", "F") else 1
+
+
+def shown_words(prompt):
+    """The words the exit dialog shows for a listed prompt: all of it when it is SHOWN_COLUMNS + 1 columns wide or
+    less, else its whole characters up to SHOWN_COLUMNS columns and "…". None when those words hold a control
+    character, such as a line break, or the prompt is a /loop round."""
+    cut = CUT.search(prompt)
+    text = (prompt[:cut.start()] if cut else prompt).strip()
+    if text.startswith(("<<", *LOOP_ROUNDS)):
+        return None
+    if sum(map(columns, text)) > SHOWN_COLUMNS + 1:
+        widths = itertools.accumulate(map(columns, text))
+        text = "".join(character for character, _width in
+                       itertools.takewhile(lambda pair: pair[1] <= SHOWN_COLUMNS, zip(text, widths))) + "…"
+    return None if CONTROL.search(text) else text
+
+
+def shape_of(prompt):
+    shown = shown_words(prompt)
+    return None if shown is None else digest(encoded(shown))
 
 
 def is_prompt(noted, prompt):
@@ -92,7 +124,8 @@ def note(hook_input):
     before, now = read(path), clock.epoch()
     noted = {str(cron["id"]): dict(fingerprint(cron["prompt"]), once=cron.get("recurring") is False, arrived=None,
                                    left=None,
-                                   schedule=cron["schedule"] if isinstance(cron.get("schedule"), str) else None)
+                                   schedule=cron["schedule"] if isinstance(cron.get("schedule"), str) else None,
+                                   shape=shape_of(cron["prompt"]))
              for cron in listed
              if isinstance(cron, dict) and cron.get("id") and isinstance(cron.get("prompt"), str)}
     for key, entry in before.items():
@@ -117,13 +150,48 @@ def noted_for(session):
             if entry["left"] is None or now - entry["left"] < (KEEP if entry["arrived"] is None else OLD)]
 
 
-def timers(session):
-    """(once, schedule) for each prompt still on the chat's schedule at its last reply end, in the order of their ids.
-    The schedule is None in an entry an older hub wrote. A file that can not be read gives []."""
+def matches(session, items):
+    """(note id, once, schedule) of the live entry each exit dialog row (kind, when, words) shows, in the rows' order.
+    None when a row is not a scheduled task, its when does not fit its entry, no entry or two have its words' shape,
+    or two rows take one entry."""
+    path = path_for(session)
+    if path is None:
+        return None
     with contextlib.suppress(OSError):
-        return [(entry["once"], entry.get("schedule") if isinstance(entry.get("schedule"), str) else None)
-                for entry in noted_for(session) if entry["left"] is None and not entry.get("came")]
+        live = [(key, entry) for key, entry in read(path).items()
+                if entry["left"] is None and not entry.get("came") and isinstance(entry.get("shape"), str)]
+        found = [entry_shown(live, row) for row in items]
+        if None in found or len({key for key, _once, _schedule in found}) < len(found):
+            return None
+        return found
+    return None
+
+
+def entry_shown(live, row):
+    """(note id, once, schedule) of the one live entry an exit dialog row shows, or None."""
+    kind, when, words = row
+    same = [(key, entry) for key, entry in live if entry["shape"] == digest(encoded(words))]
+    if kind != "scheduled task" or len(same) != 1:
+        return None
+    key, entry = same[0]
+    fits = ONCE_WHEN.fullmatch(when) if entry["once"] else when.startswith("every ")
+    return (key, entry["once"], entry.get("schedule")) if fits else None
+
+
+def live_timers(session):
+    """(note id, once, schedule) for each prompt still on the chat's schedule at its last reply end, in the order of
+    their ids. The schedule is None in an entry an older hub wrote. A file that can not be read gives []."""
+    path = path_for(session)
+    with contextlib.suppress(OSError):
+        return [(key, entry["once"], entry.get("schedule") if isinstance(entry.get("schedule"), str) else None)
+                for key, entry in (read(path) if path else {}).items()
+                if entry["left"] is None and not entry.get("came")]
     return []
+
+
+def timers(session):
+    """(once, schedule) for each timer live_timers names."""
+    return [(once, schedule) for _key, once, schedule in live_timers(session)]
 
 
 def is_any(noted, prompt):

@@ -46,6 +46,10 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             the source over the target just before it exits. The change is in
                             place once its process is gone, and no program in its tab made it
     status/<name>.exit-lag  seconds the chat still runs after /exit
+    status/<name>.exit-dialog  the screen drawn after /exit and Return, as Claude Code draws its exit dialog when
+                            background work runs, rows and trailing spaces kept. While it shows, Return exits as
+                            /exit does, Esc closes it to an empty box and logs an "exit-cancelled" event, and other
+                            keys do nothing
     status/<name>.rm-refuses  what `claude rm` prints when it refuses to remove that chat's entry
     status/<name>.rm-keeps  `claude rm` says it removed that chat's entry, but the row stays
     status/<name>.rm-wakes  an entry id and a pid. When `claude rm` removes another entry of that chat, this one
@@ -55,9 +59,10 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     late-rows/<session>.json  a row that `claude agents --json` lists from its Nth call on, as a chat that
                             starts while a check runs. N is in late-rows/after (default 2), and the calls are
                             counted in listing-calls, which the test removes when it writes the row
-    events.jsonl            start, resume, stop, rm, sent, reload, ctrl-c, interrupted, upgrade and keys, in the
-                            order they happened. A keys event holds the keys an interactive chat read in one go,
-                            so a test can tell keys typed and taken back from keys never typed
+    events.jsonl            start, resume, stop, rm, sent, reload, ctrl-c, interrupted, exit-cancelled, upgrade
+                            and keys, in the order they happened. A keys event holds the keys an interactive
+                            chat read in one go, so a test can tell keys typed and taken back from keys never
+                            typed
     version                 what `claude --version` prints
     update-fails            when present, `claude update` exits 1
     update-hangs            when present, `claude update` waits until it is gone
@@ -307,6 +312,15 @@ def draw(name, text, suggestion="", said=()):
     return status
 
 
+def draw_exit_dialog(name):
+    """Draw status/<name>.exit-dialog as it is, with its trailing spaces and blank rows, and return the status."""
+    with open(os.path.join(FOLDER, "status", name + ".exit-dialog")) as handle:
+        rows = handle.read().split("\n")
+    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows))
+    sys.stdout.flush()
+    return read(name, "idle")
+
+
 def run_command():
     """Run the command the test left in commands/<pid>.json as this chat's own child, as a chat's Bash call runs.
 
@@ -365,6 +379,7 @@ def interactive(words):
     hook_at = None  # when the Stop hook of a turn that ended runs
     wake_at = None  # when a new turn starts by itself after one that ended
     said = []  # the lines that commands such as /reload-plugins drew
+    exit_dialog = False  # whether the exit dialog of status/<name>.exit-dialog shows
     try:
         while True:
             if idle_at is not None and time.time() >= idle_at:
@@ -375,7 +390,7 @@ def interactive(words):
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("busy")
                 wake_at = None
-            was, turn = turn, draw(name, text, suggestion, said)
+            was, turn = turn, draw_exit_dialog(name) if exit_dialog else draw(name, text, suggestion, said)
             row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
             if was == "busy" and turn != "busy":
@@ -394,7 +409,17 @@ def interactive(words):
             event("keys", name=name, session=session, text=received)
             for character in received:
                 suggestion = ""  # any key takes the grey suggestion away
+                if exit_dialog and character == "\x1b":  # Esc closes the exit dialog to an empty box
+                    exit_dialog, text = False, ""
+                    event("exit-cancelled", name=name, session=session)
+                    continue
+                if exit_dialog and character not in "\r\n":
+                    continue
                 if character in "\r\n":
+                    if text == "/exit" and not exit_dialog and os.path.exists(
+                            os.path.join(FOLDER, "status", name + ".exit-dialog")):
+                        exit_dialog = True
+                        continue
                     if text == "/exit":
                         event("stop", name=name, session=session, pid=os.getpid())
                         time.sleep(float(read(name + ".exit-lag") or 0))

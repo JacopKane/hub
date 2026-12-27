@@ -516,6 +516,29 @@ def test_chats_hub_can_not_type_into_each_get_one_by_hand_line_with_their_own_re
         assert len(lines) == 1 and line in lines[0], lines
 
 
+def test_a_reload_whose_look_for_the_iterm_tab_gets_no_answer_holds_the_chat_and_reloads_it_next_round(scene):
+    error = os.path.join(scene.tools, "osascript-error.txt")
+    with given("DOCS runs in an iTerm tab, and iTerm does not answer hub's look for its tabs in time"):
+        scene.start("DOCS", "iterm")
+        with open(error, "w") as handle:
+            handle.write("execution error: iTerm2 got an error: AppleEvent timed out. (-1712)")
+    with when("hub 1.5.0 is installed and HUB's check runs twice"):
+        scene.install("1.5.0")
+        scene.check(5)
+        scene.check(10)
+    with then("DOCS's reload is held for a look that got no answer, nothing is typed, and no by-hand line comes"):
+        version, outcome, why, _until_prompt = scene.outcome("DOCS")
+        assert (version, outcome) == ("1.5.0", "HELD") and "did not answer" in why, scene.outcome("DOCS")
+        assert (scene.reloads("DOCS"), scene.typed_into("DOCS"), scene.by_hand("DOCS")) == ([], [], [])
+    with when("iTerm answers again, and the check runs"):
+        os.remove(error)
+        scene.check(15)
+    with then("DOCS reloads 1.5.0 once, still with no by-hand line"):
+        assert [line["ok"] for line in scene.reloads("DOCS")] == [True]
+        assert scene.outcome("DOCS")[:2] == ("1.5.0", "RELOADED")
+        assert scene.by_hand("DOCS") == []
+
+
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
     with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails; "
                "an idle chat is asked before a restart"):
@@ -974,8 +997,9 @@ def test_chats_on_an_older_claude_code_are_asked_once_to_restart_when_safe_and_a
     past = time.localtime(PAST_START)
     garden_jobs = (f"a monitor \"garden sensor job\" at {past.tm_mday} {time.strftime('%b %H:%M', past)} and "
                    f"a shell \"water the beds\" at {time.strftime('%H:%M', time.localtime(today))}")
-    garden_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs=garden_jobs, script=script)
-    shed_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+    garden_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs=garden_jobs, script=script)
+    shed_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs="no shell, agent or monitor",
+                    script=script)
     o_neil_line = fill(RESTART, "restart_by_hand.md", new="a newer Claude Code", old="an older Claude Code",
                        why=CASE.SHARED_NAME[0], fix=CASE.SHARED_NAME[1])
     with given("the task list is on, GARDEN is idle with a monitor and a shell it started, SHED is in a long turn and "
@@ -1101,7 +1125,8 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
                                         old="an older Claude Code", why=not_shell, fix=CASE.RESTART_BY_HAND) in lines[0]
         assert touched(scene, "LOBBY") == []
     with and_("DOCS, whose refused call came after its prompt, is asked in its next turn and not restarted"):
-        docs_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, jobs="no shell, agent or monitor", script=script)
+        docs_ask = fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="", jobs="no shell, agent or monitor",
+                        script=script)
         assert restart_asks(scene, "DOCS") == [docs_ask]
         assert touched(scene, "DOCS") == []
     with and_("GARDEN was restarted by one run of the check, and that run kept its folder"):
@@ -1118,7 +1143,7 @@ def test_chats_on_an_older_claude_code_restart_when_the_check_may_start_it(scene
         held = f"the last try at {CASE.moment_words(porch['at'], time.time())} held it, because {porch['why']}"
         assert porch_record["result"] == due_result("PORCH", held)
     with and_("SHED and O'NEIL, in their turns, are asked once, and SHED's record says it has had no answer"):
-        assert restart_asks(scene, "SHED") == [fill(RESTART, "restart_due.md", why=NEWER_CLAUDE,
+        assert restart_asks(scene, "SHED") == [fill(RESTART, "restart_due.md", why=NEWER_CLAUDE, held="",
                                                     jobs="no shell, agent or monitor", script=script)]
         assert len(restart_asks(scene, "O'NEIL")) == 1
         silent = f"it has had no answer since {CASE.moment_words(changed, time.time())}"

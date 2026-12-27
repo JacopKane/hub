@@ -241,9 +241,10 @@ def start_entry(record, item_key, attempt):
 
 def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False, handed_at=None):
     """Returns (record, sends, lines, due mark or None, wants a wake, start entry or None) for the record once handed
-    out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock. A record that went
-    late to the coordinator is a line for the coordinator, whichever chat it names. A start record sends nothing and
-    stays OUT, and gives a start entry unless its values hold wait.
+    out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock. A start record sends
+    nothing and stays OUT, and gives a start entry unless its values hold wait, also when it is the coordinator's. A
+    record that went late to the coordinator is a line for the coordinator, whichever chat it names. A record for the
+    coordinator is a line too, which wakes it unless it is an ask in its next turn.
     handed_at is the real time of this hand-out, which a kind's again compares with its chats' own times."""
     attempt = record["attempt"] + 1
     out_at = record["out_at"] if keep_out_at else (record["since"] if fresh and record["route"] == MARK else now)
@@ -252,10 +253,12 @@ def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False, hande
         values = record.get("values", {})
         due = None if fresh else {"at": now, "rows": values.get("rows", [])}
         return handed, [], [], due, due is not None, None
-    if record["chat"] in (COORDINATOR, coordinator) or record.get("late_to") == COORDINATOR:
-        return handed, [], [(coordinator, record["text"])], None, True, None
-    if record["route"] == START:
+    if record["route"] == START and record.get("late_to") != COORDINATOR:  # the coordinator's own too
         return handed, [], [], None, False, start_entry(record, item_key, attempt)
+    if record["chat"] in (COORDINATOR, coordinator) or record.get("late_to") == COORDINATOR:
+        # An ask in the coordinator's next turn waits for that turn, so only a message or a late line wakes it
+        asked = record["route"] == NEXT_TURN and record.get("late_to") != COORDINATOR
+        return handed, [], [(coordinator, record["text"])], None, not asked, None
     if record["route"] == MESSAGE:
         send = {"id": item_key, "attempt": attempt, "session": record["chat"], "text": record["text"]}
         return dict(handed, state=SENDING), [send], [], None, False, None

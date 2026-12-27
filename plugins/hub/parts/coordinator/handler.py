@@ -859,14 +859,16 @@ def answer_after_return(hook_input, flags, answer):
     answer.add_context(" ".join(needs_you_lines(board.now(), came_back, dialog_words(hook_input.get("tool_input")))))
 
 
-def old_copy_line(session, answer, came_back):
-    """Tell the user that a newer hub replaced the copy this chat runs, once and again at each return."""
+def old_copy_line(session, flags, answer, came_back):
+    """Offer the user a restart when a newer hub replaced the copy this chat runs, once and again at each return.
+
+    While restart.after_update runs, the periodic check restarts this chat itself, so there is no line."""
     from hub import apply, newest
-    if came_back is None or not apply.replaced():
+    if came_back is None or flags.runs("restart.after_update") or not apply.replaced():
         return
     told = [newest.manifest_version(files.PLUGIN_ROOT), came_back]
     if (sessions.record(session) or {}).get("old_copy_told") != told:
-        answer.add_context(part_text("old_copy.md", version=told[0]))
+        answer.add_context(part_text("old_copy_offer.md", version=told[0]))
         sessions.update(session, old_copy_told=told)
 
 
@@ -1529,7 +1531,7 @@ def handle(event, hook_input, flags, answer):
             answer_match(hook_input, flags, answer)
             came_back = user_came_back(hook_input, flags)
             task_sweep(session, flags, answer, came_back)
-            old_copy_line(session, answer, came_back)
+            old_copy_line(session, flags, answer, came_back)
             idle_sweep(event, hook_input, flags, answer)
             if flags.runs(ROADMAP):
                 logged(ROADMAP, roadmap_lines, answer, came_back)

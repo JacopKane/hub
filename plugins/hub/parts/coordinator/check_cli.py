@@ -25,6 +25,10 @@ while busy wakes the chat at the first idle check under the cap while the user i
 While the user is away, it does not hold back the wake for a new question that holds up work, and that wake's prompt
 takes the mark, so the left sweep runs with it. Skip on its alarm drops it.
 
+The mod also adds --typed while the user has text in the coordinator's prompt box. Then a start item for the
+coordinator itself, such as its own restart, holds wait, so no run stops the chat while the user types. The item
+goes out as usual at the next check with an empty box.
+
 The check also hands out due work (hub.due_work). It looks before the lock and decides under it. Just before the save,
 it leaves each line for a chat as a chat notice. The mod sends each message in "sends" and reports it with
 `check sent <id> <attempt> delivered|refused`. When a due item is late, the check raises an alarm after the lock, and
@@ -33,6 +37,7 @@ the alarm's buttons run `check decide <id> run|skip`.
 The state is in coordinator_periodic.json, under coordinator_periodic.lock. decide holds the rules and is pure.
 """
 import argparse
+import dataclasses
 import importlib.util
 import json
 import os
@@ -250,9 +255,9 @@ def verb_to_start(starts, last):
 
 def start_runs(starts, session):
     """Start one restart run for the start entries, as its own process, while no restart or reload runs: a
-    restart.py reload, or a restart.py run --due that the calling chat stays out of. With entries of both verbs,
-    they take turns from check to check. A name that two live chats share by now is left out, since --only
-    matches names."""
+    restart.py reload, or a restart.py run --due that the calling chat stays out of, unless a run entry is for the
+    calling chat itself, which the run then stops last. With entries of both verbs, they take turns from check to
+    check. A name that two live chats share by now is left out, since --only matches names."""
     if verb_to_start(starts, None) is None:
         return
     restart = loaded("hub_coordinator_check_restart", RESTART_SCRIPT)
@@ -268,13 +273,28 @@ def start_runs(starts, session):
     own = [name for name in wanted if len([row for row in live if sessions.same_name(row.get("name"), name)]) < 2]
     if own:  # one argument with =, so a name that starts with - can not read as an option; no shell, so O'NEIL is whole
         only = f"--only={','.join(own)}"
+        own_run = any(entry.get("verb") == "run" and entry.get("session") == session and entry["name"] in own
+                      for entry in starts)
         words = ["reload", only, "--caller", session] if verb == "reload" else \
-            ["run", "--due", only, "--caller", session, "--leave-caller"]
+            ["run", "--due", only, "--caller", session, *([] if own_run else ["--leave-caller"])]
         subprocess.Popen([sys.executable, "-I", RESTART_SCRIPT, *words], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def check(session, busy=False):
+def waits_while_typed(item, session):
+    """The item, holding wait when it is a start item for the coordinator chat itself."""
+    if item.get("route") != due_work.START or item.get("chat") != session:
+        return item
+    return dict(item, values={**item.get("values", {}), "wait": True})
+
+
+def typed_waits(looked, session):
+    """look's list, with the coordinator's own start items holding wait while the user types in its box."""
+    return [dataclasses.replace(each, found={key: waits_while_typed(item, session) for key, item in each.found.items()})
+            if each.found is not None else each for each in looked]
+
+
+def check(session, busy=False, typed=False):
     flags = current_flags()
     if not is_coordinator(session, flags):
         return NOT_COORDINATOR
@@ -283,7 +303,8 @@ def check(session, busy=False):
     here, came_back = presence(flags)
     questions = questions_now(at) if sweeps else []
     path = files.state_path(handler.PERIODIC_STATE)
-    looked = due_work.look(flags, read_dict(path), at)
+    found = due_work.look(flags, read_dict(path), at)
+    looked = typed_waits(found, session) if typed else found
     with files.locked(handler.PERIODIC_LOCK):
         saved = read_dict(path)
         state, woke = decide(saved, at, here, came_back, questions, period_seconds(flags), busy) \
@@ -347,8 +368,9 @@ def main(argv):
     parser.add_argument("--session", required=True)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--busy", action="store_true")
+    parser.add_argument("--typed", action="store_true")
     args = parser.parse_args(argv)
-    found = check(args.session, args.busy)
+    found = check(args.session, args.busy, args.typed)
     if args.json:
         print(json.dumps(found))
     elif found["prompt"]:

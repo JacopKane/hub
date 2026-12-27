@@ -71,6 +71,15 @@ def held_line(world, name, why, report):
         return " ".join(handle.read().split()).format(name=name, verb="restarted", why=why, report=report)
 
 
+def sent_only_the_held_line(world, name):
+    """Whether the one line typed into the chat and sent is held_line.md, which a held caller with an empty box gets."""
+    path = os.path.join(world.home.plugin, "parts", "restart", "text", "held_line.md")
+    with open(path, encoding="utf-8") as handle:
+        line = " ".join(handle.read().split())
+    return [event["text"] for event in world.events() if event["event"] == "sent" and event.get("name") == name] \
+        == [line]
+
+
 def held_why(result):
     assert result.startswith("HELD, not restarted: "), result
     return result.split(": ", 1)[1]
@@ -190,10 +199,11 @@ def test_unreleased_background_work_holds_the_caller_under_force_and_the_hard_in
     with when("HUB restarts itself"):
         started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1",
                                                      "--force-after", "0", "--hard-interrupt-after", "0.02")
-    with then("it is held with its background work named, never interrupted, and nothing reached it"):
+    with then("it is held with its background work named, never interrupted, and only the held line reached it"):
         assert results["HUB"].startswith("HELD") and "npm test still running" in results["HUB"]
         assert not [line for line in world.events(started) if line["event"] == "interrupted"]
-        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+        assert touched(world, "HUB") == ["sent"] and world.record("HUB")["pid"] == hub_pid
+        assert sent_only_the_held_line(world, "HUB")
 
 
 # rung 3: a caller that only ever streams is stopped by a hard interrupt, then restarted
@@ -448,10 +458,11 @@ def test_esc_to_interrupt_in_older_output_far_up_the_screen_never_counts_as_the_
     with when("HUB restarts itself and stays busy well past the hard-interrupt point"):
         started, report, results = world.run_to_end("--caller", SESSIONS["HUB"], "--wait", "0.1",
                                                     "--force-after", "0", "--hard-interrupt-after", "0.02")
-    with then("no Esc was pressed, HUB is held, and nothing reached it"):
+    with then("no Esc was pressed, HUB is held, and only the held line reached its box, which shows no busy line"):
         assert not interrupts(world, started)
         assert results["HUB"].startswith("HELD, not restarted")
-        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == hub_pid
+        assert touched(world, "HUB") == ["sent"] and world.record("HUB")["pid"] == hub_pid
+        assert sent_only_the_held_line(world, "HUB")
 
 
 def test_an_idle_caller_whose_last_reply_says_esc_to_interrupt_just_above_its_box_gets_no_esc(world):

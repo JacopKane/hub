@@ -238,10 +238,13 @@ def test_hubs_own_ask_for_a_restart_says_why_names_the_running_jobs_and_gives_th
         text, ask = read(RESTART, "restart_due.md"), read(RESTART, "restart_ask.md")
     with then("it is one line that fills in why, the jobs and the script path"):
         assert one_line(text)
-        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == ["why", "jobs", "script", "script", "script"]
+        assert re.findall(r"(?<!\{)\{([a-z_]+)\}(?!\})", text) == [
+            "why", "held", "jobs", "script", "script", "script"]
     with when("it is filled for a chat with a shell and a monitor, and for a chat with none"):
-        busy = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=JOBS, script=SCRIPT)
-        idle = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=NO_JOBS, script=SCRIPT)
+        busy = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", held="", jobs=JOBS,
+                    script=SCRIPT)
+        idle = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", held="", jobs=NO_JOBS,
+                    script=SCRIPT)
     with then("both read plainly, open as hub's own prompt and say why"):
         assert plain(busy) and plain(idle)
         assert busy.startswith("From hub's check of new versions, not typed by the user: this chat needs a restart, "
@@ -252,7 +255,7 @@ def test_hubs_own_ask_for_a_restart_says_why_names_the_running_jobs_and_gives_th
         assert any(busy.startswith(mark) for mark in prompts.OWN_JOBS)
         assert not prompts.typed(busy)
     with when("it is filled with the path the restart skill's ask leaves for the asking chat"):
-        same = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", jobs=JOBS,
+        same = fill(RESTART, "restart_due.md", why="a newer Claude Code is installed", held="", jobs=JOBS,
                     script="<part>/restart.py")
     with then("it gives the ready and hold answers in the ask's own words, and is asked again after a hold's time"):
         asked, own = sentences(" ".join(ask.split())), sentences(same)

@@ -1,0 +1,30 @@
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── GARDEN ─
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Background work is running
+  The following will stop when you exit:
+
+  scheduled task · runs once in 7h · Long reminder for the garden sensor job: check th…
+  scheduled task · runs once in 7h · water the tomatoes
+  scheduled task · runs once in 7h · frost check
+  scheduled task · runs once in 7h · Medium reminder: look at the shed door hinge and …
+  scheduled task · every 6 hours at :07 · reply with the single word tick
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+

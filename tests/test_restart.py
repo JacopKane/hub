@@ -1239,10 +1239,14 @@ def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(w
         wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
         ended = end_turn(world, "HUB")
         started, report, results = world.finish(begun)
-    with then("HUB is held at once, with its background work named, and nothing reached it"):
+    with then("HUB is held at once, with its background work named, and only the held line reached its empty box"):
         assert time.time() - ended < 15
         assert results["HUB"].startswith("HELD") and "npm test still running" in results["HUB"]
-        assert touched(world, "HUB") == ["stop", "resume"] and world.record("HUB")["pid"] == hub_pid
+        assert touched(world, "HUB") == ["stop", "resume", "sent"] and world.record("HUB")["pid"] == hub_pid
+        held_line = os.path.join(world.home.plugin, "parts", "restart", "text", "held_line.md")
+        with open(held_line, encoding="utf-8") as handle:
+            assert [event["text"] for event in world.events(started) if event["event"] == "sent"
+                    and event.get("name") == "HUB"] == [" ".join(handle.read().split())]
 
 
 def test_a_turn_end_marks_a_waiting_restart_without_starting_python(home):
@@ -1429,7 +1433,8 @@ def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
         assert results["DOCS"] in ("back", "back, renamed")
 
 
-def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_holds_them_only_when_iterm_can_not_answer(world):
+def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_leaves_them_to_a_restart_by_hand_when_iterm_is_missing(
+        world):
     with given("DOCS runs in an iTerm tab, WEB in a tmux pane that iTerm also lists, and HUB in tmux"):
         for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):
             world.start(name, where)
@@ -1446,13 +1451,13 @@ def test_the_plan_finds_iterm_tabs_from_what_iterm_prints_and_holds_them_only_wh
     with then("DOCS is an iTerm tab to restart in place, and WEB stays in tmux, which is looked at first"):
         assert found["DOCS"][:2] == ("iterm", "restart")
         assert found["WEB"][:2] == ("tmux", "restart")
-    with when("osascript fails"):
+    with when("osascript says iTerm is missing"):
         error = os.path.join(world.tools, "osascript-error.txt")
         with open(error, "w") as handle:
             handle.write("execution error: Can't get application \"iTerm2\". (-2700)")
         failed = planned()
-    with then("DOCS is held, and the reason names iTerm"):
-        assert failed["DOCS"][:2] == ("plain", "leave") and "iTerm tab" in failed["DOCS"][2]
+    with then("DOCS is left to a restart by hand, since it is not in an iTerm tab or tmux pane hub can find"):
+        assert failed["DOCS"][:2] == ("plain", "leave") and failed["DOCS"][2] == load_restart().NOT_TYPABLE
     with and_("WEB is still found in tmux"):
         assert failed["WEB"][:2] == ("tmux", "restart")
     with when("iTerm runs no sessions"):

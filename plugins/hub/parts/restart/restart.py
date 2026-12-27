@@ -204,6 +204,7 @@ if LIB not in sys.path:
 
 from hub import (chat_notices, closed_chats, files, idle_chats, links, mail, newest, private_chats,  # noqa: E402
                  resolve, restart_answers, scheduled_prompts, sessions, tasks)
+from hub import schedule as cron_schedule  # noqa: E402 - many functions here take a schedule string by that name
 from hub.adapters import terminal  # noqa: E402
 
 PART = "restart"
@@ -280,8 +281,8 @@ class ByHand(str):
 
 
 class UntilPrompt(str):
-    """A reason that may leave text or a command in the chat's input box, so no run tries again before its next
-    prompt."""
+    """A reason the chat's next prompt can clear, such as text or a command left in its input box, so no run tries
+    again before that prompt."""
 
 
 TYPED = UntilPrompt("text is typed in its input box")
@@ -291,7 +292,7 @@ NO_LISTING = "the chat listing (claude agents --json) failed, so it could not be
 DIALOG_OPEN = "a question dialog is open"
 DIALOG_SCREEN = "a dialog is open"
 JOBS_RUN = "background work is running and the chat did not say it may stop"
-NOT_TYPABLE = "its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place"
+NOT_TYPABLE = ByHand("its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place")
 NO_RECORD = "hub has no record of its terminal, because it started before hub ran"
 NOT_SHELL = ByHand("it was not started from a shell, so /exit would close its tab")
 NOT_SAVED = UntilPrompt("this chat's saved file is not there, so a resume could not bring it back, and hub leaves the "
@@ -308,6 +309,8 @@ UNREAD_TAB = "nothing was typed because the programs in its tab could not be rea
 TAB_MOVED = "nothing was typed because its tab changed since the plan, or it could not be found again"
 NO_CTRL_C = "nothing was typed because the Ctrl-C did not reach its tab"
 TAB_NOT_FOUND = "its tab could not be found at the last look"  # a failed lookup too, so it is looked for again
+LOOK_NOT_ANSWERED = ("its terminal did not answer when hub looked for its iTerm tab or tmux pane, so it is looked for "
+                     "again")
 NO_ANSWER = ("its tab did not answer when the resume line was typed, so the line may not have reached it. Check that "
              "it is not running first")
 NOT_STARTED = ("the chat listing (claude agents --json) failed, so hub could not tell whether it already runs again, and "
@@ -344,6 +347,9 @@ LOGS_READ = {}  # {log path: (offset, found)}: how far why_ask read each log, an
 RELAY = None  # the permission relay's store, once loaded
 AT_ONCE = (DIALOG_OPEN, DIALOG_SCREEN, TYPING, WINDOW_UNREAD, WINDOW_UNNAMED, WINDOW_TEXT, PROCESSES_UNREAD,
            USER_TYPED, REFUSED, ASKED_AGAIN, CLOSE_REFUSED)
+ANSWERED_HOLD = "it answered hold: "
+# Reasons that end a check's wait for its caller at once, since waiting longer can not make them go.
+CALLER_AT_ONCE = (USER_TYPED, REFUSED, ASKED_AGAIN)
 
 # The flags of `claude --help` in 2.1.346, with the -file forms its text names, by how many words each takes. They
 # come back with the chat.
@@ -413,9 +419,20 @@ WINDOW_NAME = re.compile(r"─+ (.+?) ─$")  # the chat's name at the right end
 RELOAD = "/reload-plugins"
 RELOAD_ECHO = f"{PROMPT} {RELOAD}"  # the line Claude Code draws for a sent /reload-plugins, below the done line
 RELOADED_LINE = "Reloaded:"  # how the line under that echo starts when the reload worked
-DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate")
+# The whole lower-case footer of Claude Code 2.1.358 is matched, so a slash menu hint does not read as a dialog.
+DIALOG = re.compile(r"Enter to (select|confirm)|Esc to (?!interrupt)\w+|↑/↓ to navigate"
+                    r"|(?i:enter to confirm · esc to cancel)")
 DRAFT = re.compile(r"\bfeedback drafts?\b")
 EXIT_DIALOG = "Background work is running"
+# The exit dialog of Claude Code 2.1.358, from its header down to its footer, which is matched in any case.
+EXIT_HEADER = [EXIT_DIALOG, "The following will stop when you exit:"]
+EXIT_OPTION_WORDS = ["Exit and stop tasks", "Move to background and exit", "Stay"]
+EXIT_OPTIONS = [f"{PROMPT} 1. {EXIT_OPTION_WORDS[0]}", f"2. {EXIT_OPTION_WORDS[1]}", f"3. {EXIT_OPTION_WORDS[2]}"]
+EXIT_OPTION_MARKS = re.compile(rf"^(?:{PROMPT}\s*)?\d+\.\s+")
+EXIT_FOOTER = "enter to confirm · esc to cancel"
+EXIT_ROW_SPLIT = " · "  # a row is kind · when · words, and only the words may hold the mark again
+EXIT_UNREAD = "the exit dialog could not be read"
+OTHER_DIALOG = "a dialog opened after /exit"
 # A count after the arrow, such as "← 2 agents", is of other background chats waiting on the user, not this chat's work.
 JOBS = re.compile(r"(?<!← )\b\d+ (background )?(shells?|agents?|tasks?|monitors?|jobs?)\b|still running")
 # The marks that open a message, a reply, a tool call or the line about the turn. A quote of one in a reply is indented.
@@ -484,6 +501,11 @@ def answers(kind="restart"):
             if still_counts(data) and counts_for(data, kind)}
 
 
+def answered_hold(answer):
+    """Why a chat that answered hold is left."""
+    return ANSWERED_HOLD + (answer.get("why") or "no reason given")
+
+
 def still_counts(data):
     """A hold with --until counts until its time. Every other answer counts for ANSWER_SECONDS."""
     until = restart_answers.number(data.get("until"))
@@ -511,17 +533,27 @@ def fresh(answered_at):
     return 0 <= age <= ANSWER_SECONDS
 
 
-def clear_answers(picked=None):
-    """Use up the answers: every one, or with picked only the answers of those sessions."""
+def clear_answers(picked=None, started=None):
+    """Use up the answers: every one, or with picked only the answers of those sessions. With started, the time the
+    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited."""
     folder = files.state_path(ANSWERS)
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         if picked is not None and name.removesuffix(".json") not in picked:
             continue
+        if started is not None and given_after(os.path.join(folder, name), started):
+            continue
         try:
             os.unlink(os.path.join(folder, name))
         except OSError:
             pass
+
+
+def given_after(path, moment):
+    """Whether the answer in this file was given after the moment. An answer that can not be read was not."""
+    answer = restart_answers.read_if_good(path)
+    given = restart_answers.number(answer.get("time")) if isinstance(answer, dict) else None
+    return given is not None and given > moment
 
 
 def picked_sessions(options, rows):
@@ -550,7 +582,9 @@ def own_session():
 # a chat's screen
 
 def tail(screen, count=40):
-    return [line.rstrip() for line in (screen or "").splitlines() if line.strip()][-count:]
+    """The screen's last count rows that are not blank, right-stripped, or all of them when count is None."""
+    lines = [line.rstrip() for line in (screen or "").splitlines() if line.strip()]
+    return lines if count is None else lines[-count:]
 
 
 def is_rule(line):
@@ -563,6 +597,71 @@ def box_start(lines):
         if lines[index].startswith(PROMPT) and is_rule(lines[index - 1]):
             return index - 1
     return None
+
+
+def exit_dialog_items(screen):
+    """The rows of the exit dialog at the bottom of the screen, as (kind, when, words) in screen order, or None when
+    the screen does not end in an exit dialog read in full: its footer, the three options with the cursor on the
+    first, one or more rows of three parts, its two header lines."""
+    lines = [line.strip() for line in tail(screen, None)]
+    if len(lines) < 7 or lines[-1].lower() != EXIT_FOOTER or lines[-4:-1] != EXIT_OPTIONS:
+        return None
+    items = []
+    for index in range(len(lines) - 5, 0, -1):
+        if lines[index - 1:index + 1] == EXIT_HEADER:
+            return items[::-1] or None
+        parts = tuple(part.strip() for part in lines[index].split(EXIT_ROW_SPLIT, 2))
+        if len(parts) != 3 or not all(parts):
+            return None
+        items.append(parts)
+    return None
+
+
+def exit_options_above_footer(lines):
+    """Whether the three rows above the footer are the exit dialog's options, with the cursor mark and the numbers
+    taken off, so the dialog can only be the exit dialog even when its other rows can not be read."""
+    lines = [line.strip() for line in lines if line.strip()]
+    if len(lines) < 4 or lines[-1].lower() != EXIT_FOOTER:
+        return False
+    return [EXIT_OPTION_MARKS.sub("", line) for line in lines[-4:-1]] == EXIT_OPTION_WORDS
+
+
+def exit_dialog_shown(screen):
+    """Whether the screen may show the exit dialog: its header in the live rows, or its options above the footer."""
+    return screen_state(screen) == "exit-dialog" or exit_options_above_footer(tail(screen, None))
+
+
+def named_rows(rows):
+    """The dialog rows as exit_meets.md lists them, such as: the scheduled task "frost check" (runs once in 7h)."""
+    return listed([f'the {kind} "{words}" ({when})' for kind, when, words in rows])
+
+
+def listed(words):
+    """The words as one list in a sentence, such as: a, b and c."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def caller_exit_answer(screen, session, jobs_may_stop):
+    """(key, why, stopped_timers) for the calling chat's screen after /exit. key is "enter", "esc" or None.
+    Return when every row is a timer of the chat's note, or when jobs may stop. Esc when a row is not, or when the
+    dialog can not be read but can only be the exit dialog. No key for any other dialog: why is then None when the
+    reader did not start, so today's dialog check goes on, else OTHER_DIALOG."""
+    if not exit_dialog_shown(screen):
+        return None, None, []
+    items = exit_dialog_items(screen)
+    if items is None:
+        if not exit_options_above_footer(tail(screen, None)):
+            return None, OTHER_DIALOG, []
+        return ("enter", None, EXIT_UNREAD) if jobs_may_stop else ("esc", EXIT_UNREAD, [])
+    found = scheduled_prompts.matches(session, items)
+    if found is not None:
+        return "enter", None, [{"id": note_id, "once": once, "schedule": schedule, "when": when, "words": words}
+                               for (note_id, once, schedule), (_kind, when, words) in zip(found, items)]
+    if jobs_may_stop:
+        return "enter", None, [{"kind": kind, "when": when, "words": words} for kind, when, words in items]
+    # The rows that fail alone, or every row when each passes alone, such as two rows that take one entry.
+    failing = [row for row in items if scheduled_prompts.matches(session, [row]) is None] or items
+    return "esc", text("exit_meets.md", items=named_rows(failing)), []
 
 
 def input_text(screen):
@@ -1135,6 +1234,63 @@ def timers_line(session):
         return ""
 
 
+ONCE_IN = re.compile(r"runs once in (\d+)([smhd])")
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+TIME_NOT_READ = "time not read"
+
+
+def due_time(once, schedule, when, after):
+    """When a one-time timer comes due, in epoch seconds: the first slot of its schedule after `after`, else `after`
+    plus the dialog's "runs once in" time, which the dialog rounds down. None for a repeating timer or one with
+    neither, and TIME_NOT_READ when the one it has can not be read."""
+    if not once:
+        return None
+    if schedule:
+        try:
+            return cron_schedule.next_slots(cron_schedule.parse_cron(schedule), after, 1)[0]
+        except ValueError:
+            return TIME_NOT_READ
+    if when is None:
+        return None
+    found = ONCE_IN.fullmatch(when.strip())
+    return after + int(found[1]) * UNIT_SECONDS[found[2]] if found else TIME_NOT_READ
+
+
+def caller_timer_words(note_id, once, schedule, shown, due):
+    """One timer as the calling chat's resume names it, such as: a one-time timer on the schedule `10 20 25 12 *`,
+    id 5eed0001, whose words start "frost check". The id lets the chat find the whole prompt it set."""
+    words = f"{timer_words(once, schedule)}, id {note_id}"
+    words += f', whose words start "{shown["words"]}"' if shown else ""
+    return words + (f", {TIME_NOT_READ}" if due == TIME_NOT_READ else "")
+
+
+def resume_timers(session, stopped, dialog_time, now):
+    """The calling chat's resume sentences about its timers. Each live timer of its note is named, with its note id,
+    and with the words the exit dialog showed when a row matched it. A one-time timer that came due while the chat was
+    down gets a resume_timer_passed.md sentence of its own, and the rest go in resume_timers.md, followed by the rows
+    the dialog showed that are no timer of the note. When the dialog could not be read, a last sentence says so and
+    asks the chat to check its timers. It starts with a space, is "" when there is nothing to name, and never raises,
+    so a resume never fails on it."""
+    try:
+        rows = stopped if isinstance(stopped, list) else []  # a dialog that could not be read matched no timer
+        shown = {row["id"]: row for row in rows if "id" in row}
+        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due), due)
+                 for note_id, once, schedule in scheduled_prompts.live_timers(session)
+                 for due in [due_time(once, schedule, (shown.get(note_id) or {}).get("when"), dialog_time)]]
+        came_due = lambda due: isinstance(due, (int, float)) and due <= now  # noqa: E731
+        passed = [words for words, due in named if came_due(due)]
+        waiting = [words for words, due in named if not came_due(due)]
+        unknown = [(row["kind"], row["when"], row["words"]) for row in rows if "kind" in row]
+        listing = waiting + ([named_rows(unknown)] if unknown else [])
+        sentences = ([text("resume_timers.md", timers=listed(listing))] if listing else []) + \
+            [text("resume_timer_passed.md", words=words) for words in passed] + \
+            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else [])
+        return " " + " ".join(sentences) if sentences else ""
+    except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentences
+        log(f"the timers of {session} could not be named: {error}")
+        return ""
+
+
 def used_outside_tool(log_path):
     """Whether the chat's log, or a log of one of its agents, holds a call of a tool from outside Claude Code (MCP).
     Only a tool call's name counts, not a list of tools the chat was shown. A log that is not there holds none.
@@ -1256,6 +1412,7 @@ def plan(options, values, rows):
     only, skip = names(options.only), names(options.skip)
     caller = options.caller or own_session()
     shutdown, auto = getattr(options, "shutdown", False), getattr(options, "auto", False)
+    due = getattr(options, "due", False)
     run_kind = "shutdown" if shutdown else "restart"
     given = answers(run_kind)
     kinds = kinds_for(values.get(f"{PART}.terminal"))
@@ -1277,13 +1434,14 @@ def plan(options, values, rows):
                  "cwd": closed_chats.resume_folder(session, (data or {}).get("cwd"), row.get("cwd")),
                  "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
+        terminal_answered = True  # whether every terminal answered the look for the chat's tab or pane
         if kind == "interactive":
             # An older hub kept the words of ps in the record, so the process itself is asked first.
             process = sessions.process_info(entry["pid"]) if data else None
             entry["flags"], entry["flags_dropped"] = split_flags((process or data or {}).get("args"))
             entry["tty"] = (data or {}).get("tty", "")
             entry["coordinator"] = bool((data or {}).get("coordinator"))
-            entry["location"] = terminal.locate(data, server, kinds) if data else None
+            entry["location"], terminal_answered = terminal.find(data, server, kinds) if data else (None, True)
             entry["terminal"] = entry["location"]["kind"] if entry["location"] else "plain"
             entry["shell"] = started_from_shell(entry["pid"])
             if auto:
@@ -1295,7 +1453,10 @@ def plan(options, values, rows):
         answered = given.get(session)
         if restart_answers.beaten(data, run_kind, answered):
             answered = None  # a refusal of a later ready of this kind took it back
-        refused = not entry["caller"] and restart_answers.refused_at(data, run_kind, answered) is not None
+        # A check's run (--due) that selects its caller treats it like any chat. A refusal holds it, and only a
+        # ready of its own lets the run stop it.
+        exempt = entry["caller"] and not due
+        refused = not exempt and restart_answers.refused_at(data, run_kind, answered) is not None
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["answered_jobs"] = answered.get("jobs") if answered else None
@@ -1318,14 +1479,16 @@ def plan(options, values, rows):
         elif data and not asking and not (isinstance(data.get("transcript_path"), str) and data["transcript_path"]):
             entry["action"], entry["why"] = "leave", NO_SAVED_PATH
         elif answered and answered["answer"] == "hold":
-            entry["action"], entry["why"] = "leave", "it answered hold: " + (answered.get("why") or "no reason given")
+            entry["action"], entry["why"] = "leave", answered_hold(answered)
         elif refused:
             entry["action"], entry["why"] = "leave", REFUSED
         elif shutdown and not entry["caller"] and restart_answers.close_refused_at(data) is not None:
             entry["action"], entry["why"] = "leave", CLOSE_REFUSED
-        elif not entry["caller"] and not answered and restart_answers.asked_again(data, run_kind, answered):
+        elif not exempt and not answered and restart_answers.asked_again(data, run_kind, answered):
             # The user typed in it after the refusal. It is asked again, and only its own ready may stop it.
             entry["action"], entry["why"] = "leave", ASKED_AGAIN
+        elif entry["caller"] and due and not answered:
+            entry["action"], entry["why"] = "leave", NOT_ANSWERED
         elif asking and (reason := why_ask(entry) if without_question else "") is not None \
                 and (given or options.verb in ("run", "shutdown")):
             # A plan before any answer shows who will be asked; a run never stops a chat that did not answer, unless
@@ -1337,7 +1500,7 @@ def plan(options, values, rows):
         elif kind == "interactive" and data is None:
             entry["action"], entry["why"] = "leave", NO_RECORD
         elif kind == "interactive" and entry["location"] is None:
-            entry["action"], entry["why"] = "leave", NOT_TYPABLE
+            entry["action"], entry["why"] = "leave", NOT_TYPABLE if terminal_answered else LOOK_NOT_ANSWERED
         elif not shutdown and not os.path.isdir(entry["cwd"]):
             entry["action"], entry["why"] = "leave", ByHand(FOLDER_GONE.format(entry["cwd"]))
         elif not shutdown and (problem := flags_problem(entry["flags"] if kind == "interactive" else [],
@@ -1935,8 +2098,9 @@ class Run:
     def refused_since(self, row):
         """REFUSED when auto mode refused the chat's ready for this kind of run after the ready the plan counted.
         CLOSE_REFUSED in a shutdown when auto mode refused the coordinator's close of it, even after the plan.
-        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Each holds the chat."""
-        if row["caller"]:
+        ASKED_AGAIN when the user typed in the chat after that refusal. Else None. Each holds the chat. A check's
+        run (--due) holds its caller for these too."""
+        if row["caller"] and not self.due():
             return None
         kind = "shutdown" if self.shutdown else "restart"
         answered = {"answer": "ready", "for": kind, "time": row.get("answered_at")} \
@@ -2343,7 +2507,8 @@ class Run:
         if row["record"] is None:
             return due.NO_RECORD_OUTCOME, NO_RECORD
         if row["location"] is None:
-            return due.NOT_TYPABLE_OUTCOME, NOT_TYPABLE
+            return (due.NOT_TYPABLE_OUTCOME, NOT_TYPABLE) if row.get("terminal_answered", True) else \
+                (due.HELD, LOOK_NOT_ANSWERED)
         why = self.wait_safe(row, time.time() + STILL + 1)
         if why in (REFUSED, ASKED_AGAIN):
             return due.REFUSED_OUTCOME, why
@@ -2621,6 +2786,28 @@ class Run:
             if row["kind"] == "interactive":
                 screen = terminal.screen(row["location"]) or ""
                 state = screen_state(screen)
+                key, why, stopped = (caller_exit_answer(screen, row.get("session"), row["jobs_may_stop"])
+                                     if row["caller"] else (None, None, []))
+                if key:
+                    files.write_text(self.path(f"{row['name']}-exit-dialog.txt"), screen)
+                    terminal.press(row["location"], key)
+                    if key == "enter":
+                        row["stopped_timers"] = stopped
+                    else:
+                        time.sleep(min(1, POLL))
+                        if exit_dialog_shown(terminal.screen(row["location"]) or ""):
+                            return ("background work showed up at exit, and the exit dialog did not close on Esc; "
+                                    "it may still exit")
+                        self.forget(row)
+                        return why
+                    time.sleep(min(1, POLL))
+                    continue
+                if why:  # a dialog the reader started on and can not read, which can be a question
+                    if unknown is None:
+                        unknown = " / ".join(tail(screen, 3)).strip()
+                        log(f"{row['name']}: {why}, nothing pressed: {unknown}")
+                    time.sleep(min(1, POLL))
+                    continue
                 if state == "dialog" and unknown is None:
                     unknown = " / ".join(tail(screen, 3)).strip()
                     log(f"{row['name']}: a dialog opened after /exit, nothing pressed: {unknown}")
@@ -2646,12 +2833,22 @@ class Run:
         return None
 
     def prompt(self, row, note):
-        # timers is "" or " " + text("resume_timers.md", timers=...), since text() drops a file's leading space.
-        timers = timers_line(row.get("session"))
+        # timers is "" or starts with a space, since text() drops a file's leading space.
         if row["caller"]:
+            timers = resume_timers(row.get("session"), row.get("stopped_timers") or [], self.dialog_time(row),
+                                   time.time())
             return text("resume_caller.md", note=note, report=self.path("report.md"), timers=timers)
+        timers = timers_line(row.get("session"))
         return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""),
                     timers=timers)
+
+    def dialog_time(self, row):
+        """When the chat's exit dialog was saved, else when it stopped, so a one-time timer's due time counts from
+        the moment the chat went down. Real time, as the file's own time is."""
+        try:
+            return os.path.getmtime(self.path(f"{row['name']}-exit-dialog.txt"))
+        except OSError:
+            return row.get("ended") or time.time()
 
     def resume(self, row, note):
         """The chat's result. It never raises, so one chat's failure leaves the next chat's resume to run."""
@@ -3071,10 +3268,12 @@ class Run:
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.finish(rows)
-        # After finish(), so the report the notice points at is there
+        # After finish(), so the report the notice points at is there. Only in a round nobody ordered.
         for row in [row for row in rows if row["caller"] and row["action"] not in TO_DO
                     and row["why"] not in CALLER_CHOSE]:
-            self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
+            # A check's run gives a caller that needs a restart by hand one by-hand line instead, so no notice
+            if self.not_ordered() and not (self.due() and isinstance(row["why"], ByHand)):
+                self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
 
     def finish(self, rows):
         """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
@@ -3087,14 +3286,33 @@ class Run:
         self.progress_end()
 
     def stop_caller(self, row, note):
+        """Stops the calling chat last and brings it back. It sets row["held"] and row["ended"], as go() does for the
+        other chats, so outcome_of can give a check's run its outcome. held is the why when the chat is held, else
+        None, also when it exited but did not come back, since alert_not_back names that. A step that fails while
+        the chat still runs and before Return was pressed on its /exit (row["sent"]) holds it with the error's type,
+        so the outcome is not RESTARTED. After that it is on its way down, and a held row would leave it with no
+        resume."""
+        row["held"] = None
+        try:
+            self.caller_steps(row, note)
+        except Exception as error:
+            if row["held"] is None and runs(row["pid"]) and not row.get("sent"):
+                row["held"] = f"a step of its restart failed ({type(error).__name__}), so this chat stays up"
+                self.results[self.key(row)] = f"HELD, not {self.verb}: {row['held']}"
+            raise
+        finally:
+            row.setdefault("ended", time.time())  # caller_steps sets it once the chat is down
+
+    def caller_steps(self, row, note):
         name = self.key(row)
         if runs(row["pid"]):
             if self.problems:
                 why = (f"an earlier step failed ({', '.join(self.problems)}), "
                        "so this chat stays up to deal with it")
+                row["held"] = why
                 self.results[name] = f"HELD, not {self.verb}: {why}"
+                self.held_notice(row, why)  # first, so the notice is there when the held line lands
                 self.held_alert(row)
-                self.held_notice(row, why)
                 return
             self.results[name] = "stopped last (the calling chat), not resumed" if self.shutdown else \
                 "restarted last (the calling chat)"
@@ -3108,10 +3326,12 @@ class Run:
                 why = None if not runs(row["pid"]) else why
             if why and runs(row["pid"]):
                 why = "it left the chat listing, so it could not be checked" if why == "gone" else why
+                row["held"] = why  # with its type, so TYPED stays UntilPrompt and NOT_SHELL stays ByHand
                 self.results[name] = f"HELD, not {self.verb}: {why}"
-                self.held_alert(row)
                 self.held_notice(row, why)
+                self.held_alert(row)
                 return
+        row["ended"] = time.time()  # the chat is down from here, and its resume counts its timers from this time
         if self.shutdown:
             self.caller_down(row)
             return
@@ -3218,7 +3438,7 @@ class Run:
                     # busy a moment later or a dialog that opened, is waited on like any other.
                     if tried_stop and (why is None or row["session"] in self.stopped or not why.endswith("taken back")):
                         return why
-                if why == "gone" or why.startswith(FINAL):
+                if why == "gone" or why.startswith(FINAL) or why in CALLER_AT_ONCE or why.startswith(ANSWERED_HOLD):
                     return why
                 if why == JOBS_RUN:
                     named = jobs_named(terminal.screen(row["location"]))
@@ -3310,26 +3530,61 @@ class Run:
 
     def held_alert(self, row):
         """Tell the user the calling chat ends HELD. Nobody reads the report while waiting on the restart, so
-        a silent hold looks like a restart that never happened. A notification only, never a tab line: the
-        chat is still up, and a line would land in its live box. Shares restart.alert.
+        a silent hold looks like a restart that never happened. Shares restart.alert. Besides the notification,
+        held_line.md goes into the chat's box, so the chat reads the held notice now and tells the user, but only
+        into an empty box of an idle chat, as type_held_line checks.
         """
         if self.values.get(f"{PART}.alert") != "on":
             return
         if terminal.notify(ALERT_TITLE, text("held_alert.md", name=row["name"], verb=self.verb)):
             log(f"{row['name']}: HELD notification shown")
+        self.type_held_line(row)
+
+    def type_held_line(self, row):
+        """Type held_line.md into the chat's box and send it. The chat is still up, so the line goes in only when
+        one look shows the box drawn and empty with the chat idle, and Return follows only when a second look
+        shows the box holding just the line, with no dialog and no turn running. When the box ends with the line
+        but holds more, the line is taken back. Else nothing more is typed. Each skip is logged."""
+        if row["kind"] != "interactive":
+            log(f"{row['name']}: held line not typed, the chat has no terminal")
+            return
+        screen = terminal.screen(row["location"]) or ""
+        if box_start(tail(screen)) is None or screen_state(screen) not in ("idle", "jobs") or input_text(screen):
+            log(f"{row['name']}: held line not typed, the box is not drawn and empty with the chat idle")
+            return
+        line = text("held_line.md")
+        if not terminal.type_into(row["location"], line, enter=False):
+            log(f"{row['name']}: held line not typed, the terminal took no text")
+            return
+        box = self.box(row, line).replace(" ", "")
+        screen = terminal.screen(row["location"]) or ""
+        drawn, state, wanted = box_start(tail(screen)) is not None, screen_state(screen), line.replace(" ", "")
+        if drawn and state not in ("dialog", "exit-dialog", "busy") and box == wanted:
+            terminal.press(row["location"], "enter")
+            log(f"{row['name']}: held line sent")
+        elif drawn and state not in ("dialog", "exit-dialog") and box.endswith(wanted):
+            for _ in line:
+                terminal.press(row["location"], "backspace")
+            log(f"{row['name']}: held line taken back, the box changed before Return")
+        else:
+            log(f"{row['name']}: held line typed but not sent, the screen changed before Return")
+
+    def due(self):
+        """Whether the due work check started this run (--due). Namespaces built by other callers may lack it."""
+        return bool(getattr(self.options, "due", False))
 
     def not_ordered(self):
-        """Whether nobody ordered this round. Namespaces built by other callers may lack the option."""
-        return bool(getattr(self.options, "not_ordered", False))
+        """Whether nobody ordered this round. Namespaces built by other callers may lack the option. A check's run
+        (--due) is never ordered."""
+        return bool(getattr(self.options, "not_ordered", False)) or self.due()
 
     def held_notice(self, row, why):
-        """In a round nobody ordered, tell the calling chat why it was not stopped, so it can tell the user.
+        """Tell the calling chat why it was not stopped, so it can tell the user. A caller held while it is
+        stopped gets it in every round. When plan() left the caller, go() calls it only in a round nobody ordered.
 
         A chat notice that hub's hooks deliver, not a line typed into its live box. It is also sent when the
         chat's reply ends while mail.at_stop runs. A notice that can not be written is logged, and the run goes on.
         """
-        if not self.not_ordered():
-            return
         line = text("held_notice.md", name=row["name"], verb=self.verb, why=why, report=self.path("report.md"))
         mark = chat_notices.AT_STOP if self.values.get(AT_STOP_FLAG) == "on" else None
         try:
@@ -3343,8 +3598,20 @@ class Run:
         return bool(row.get("kept_text")) and (row.get("box_text") or [None])[0] == row["kept_text"]
 
     def caller_why(self, row):
-        why = self.why_not_safe(row)
+        why = self.newer_than_ready(row) or self.why_not_safe(row)
         return KEPT if why in (None, TYPED) and self.kept(row) else why
+
+    def newer_than_ready(self, row):
+        """In a check's run (--due), why the calling chat is held when the user prompted it or it answered hold
+        after the ready the plan counted, else None. Only the user's own prompt counts, since the calling chat gets
+        replies of other chats while the run goes on."""
+        if not self.due() or not row.get("answered_at"):
+            return None
+        answer = restart_answers.stored(restart_answers.read_if_good).get(row["session"]) or {}
+        if answer.get("answer") == "hold" and (restart_answers.number(answer.get("time")) or 0) > row["answered_at"]:
+            return answered_hold(answer)
+        prompted = restart_answers.number((sessions.record(row["session"]) or {}).get("user_prompted"))
+        return USER_TYPED if prompted is not None and prompted > row["answered_at"] else None
 
     def settle(self, row, forcing=False):
         """None when the calling chat stays safe for SETTLE seconds after a turn end, else why not now.
@@ -3439,21 +3706,23 @@ def release_lock(descriptor):
         os.close(descriptor)
 
 
-def outcome_of(row):
+def outcome_of(row, due=False):
     """What a run did to a chat it selected, for the chat's record. The outcome is RESTARTED, HELD, or BY_HAND for a
-    reason no later run can get past. None for the calling chat, a chat the run left out and one it never reached."""
-    if row["caller"] or row["why"] == NOT_SELECTED or "ended" not in row:
+    reason no later run can get past. None for a chat the run left out and one it never reached. The calling chat
+    gets one only from a check's run (due) that selected it, so the due check reads its holds as a topic chat's."""
+    caller_left = row["caller"] and (not due or row["why"] in CALLER_CHOSE)
+    if caller_left or row["why"] == NOT_SELECTED or "ended" not in row:
         return None
     why = row["held"] or ""
     outcome = "BY_HAND" if isinstance(why, ByHand) else "HELD" if why else "RESTARTED"
     return {"outcome": outcome, "why": why, "at": row["ended"], "until_prompt": isinstance(why, UntilPrompt)}
 
 
-def record_outcomes(rows):
+def record_outcomes(rows, due=False):
     """Write each outcome to the chat's record, so the due check knows what the last run did. A chat with no record
     gets none, since sessions.update writes only a record that exists."""
     for row in rows:
-        if (outcome := outcome_of(row)) is None:
+        if (outcome := outcome_of(row, due)) is None:
             continue
         try:
             sessions.update(row["session"], restart=outcome)
@@ -3469,7 +3738,8 @@ def run(options, values, rows):
         return 1
     # The plan has read the answers. They are used up now, so a run that is cut off leaves none for the next one.
     picked = picked_sessions(options, rows)
-    clear_answers(picked)
+    # An answer given after the plan began, such as a hold that came while it read the chats, stays for the run
+    clear_answers(picked, min((row["planned_at"] for row in rows if "planned_at" in row), default=None))
     shutdown, due = getattr(options, "shutdown", False), getattr(options, "due", False)
     run_folder = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
                                       f"{'-shutdown' if shutdown else ''}{'-due' if due else ''}")
@@ -3498,14 +3768,17 @@ def run(options, values, rows):
         for session in callers:
             clear_pending(session)
         if not shutdown:
-            record_outcomes(rows)
-        clear_answers(picked)
+            record_outcomes(rows, due)
+        clear_answers(picked, restart.started)  # an answer given while the run went on is kept for the next one
         release_lock(lock)
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})
-    stopped_none = not any((outcome_of(row) or {}).get("outcome") == "RESTARTED" for row in rows)
-    if due and not restart.problems and stopped_none:
+    outcomes = [(row, (outcome_of(row, due) or {}).get("outcome")) for row in rows]
+    stopped_none = not any(outcome == "RESTARTED" for row, outcome in outcomes)
+    # A held calling chat got a notice that points at the report and the exit dialog's screen, so they stay
+    caller_held = any(row["caller"] and outcome in ("HELD", "BY_HAND") for row, outcome in outcomes)
+    if due and not restart.problems and stopped_none and not caller_held:
         shutil.rmtree(run_folder, ignore_errors=True)  # a check's run that stopped no chat leaves no folder behind
     return 0
 
@@ -3522,13 +3795,18 @@ def reload_rows(options, values, listed):
     chats = [(row, record_of(row)) for row in idle_chats.candidates(listed, mail.coordinator_name(flags),
                                                                    mail.coordinator_sessions(flags, listed))
              if row["sessionId"] != caller and (not only or selected(row["name"], only))]
+    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")]
+    # (location, whether every terminal answered the look), as plan() reads it, so reload_chat holds a chat whose
+    # terminal did not answer instead of leaving it to a reload by hand
+    looks = [terminal.find(data, server, kinds) if data and row.get("kind") != "background" else (None, True)
+             for row, data in chats]
     return [{"name": row["name"], "session": row["sessionId"], "pid": row["pid"],
              "kind": "background" if row.get("kind") == "background" else "interactive",
              "status": row.get("status"), "caller": False, "cwd": row.get("cwd"), "flags": [],
-             "location": terminal.locate(data, server, kinds) if data and row.get("kind") != "background" else None,
+             "location": location, "terminal_answered": answered,
              "tty": (data or {}).get("tty", ""), "jobs_may_stop": False, "answered_at": None,
              "planned_at": planned_at, "record": data}
-            for row, data in chats if not (data or {}).get("coordinator")]
+            for (row, data), (location, answered) in zip(chats, looks)]
 
 
 def record_of(row):
@@ -3703,6 +3981,12 @@ def answer(options):
     if path is None:
         print("hub can not tell which chat runs this. Add --session.", file=sys.stderr)
         return 1
+    try:
+        jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
+    except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
+        jobs = None
+    # After the job lookup, so the time is when the answer is stored. A run whose plan began during the lookup
+    # did not read this answer, and it keeps an answer given after its plan began.
     now = time.time()
     wanted = getattr(options, "until", None)  # only hold takes --until
     until = None if wanted is None else next_time_of_day(wanted, now)
@@ -3710,10 +3994,6 @@ def answer(options):
         print(f"hub reads --until as a time of day, such as 18:00, and {wanted} is not one. Nothing was stored.",
               file=sys.stderr)
         return 1
-    try:
-        jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
-    except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
-        jobs = None
     if options.verb == "ready":
         data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "jobs": jobs,
                 "time": now}

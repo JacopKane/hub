@@ -28,7 +28,6 @@ SHELL_SETTINGS = ("DISABLE_AUTOUPDATER", "DISABLE_UPDATES", KEY)
 # GARDEN and SHED need session ids here, but other tests start them by name. So a test that runs them adds the ids
 # to the shared table, and pytest takes them out after.
 OWN_SESSIONS = {"GARDEN": "00000000-0000-4000-8000-0000000000b2", "SHED": "00000000-0000-4000-8000-0000000000b3"}
-REFUSED = "If the restart is refused, tell the user in one line and do not try it another way."
 
 
 @pytest.fixture
@@ -188,7 +187,7 @@ def coordinator_scene(home, chats, mail_on=True, installed=True):
 
 
 @pytest.mark.parametrize("mail_on", [True, False], ids=["mail on", "mail off"])
-def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_only_itself_while_the_others_move_by_themselves(
+def test_a_newer_claude_code_while_the_coordinator_runs_leaves_no_chat_a_line_since_the_check_moves_them_all(
         home, garden_and_shed, mail_on):
     chats = Chats(home)
     try:
@@ -220,18 +219,10 @@ def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_only_itse
         else:
             with and_("with mail off there is no note"):
                 assert notes(home) == []
-        with and_("LOBBY alone holds one notice, which has it restart only itself, and GARDEN and SHED hold none"):
-            line = restart_text(home, "release_notice_coordinator_self.md", version="2.1.346")
-            [notice] = kept_notices(home, SESSIONS["LOBBY"])
-            assert notice["text"] == line
-            assert "restart this chat alone with the restart skill" in line and "`--not-ordered`" in line
-            assert REFUSED in line
-            assert kept_notices(home, SESSIONS["GARDEN"]) == kept_notices(home, SESSIONS["SHED"]) == []
-        with and_("the notice also goes out when LOBBY's reply ends while mail's at_stop runs, and not otherwise"):
-            assert notice.get("mark") == ("at_stop" if mail_on else None), notice
-        with and_("no note or notice asks the user to say restart all chats"):
-            assert not [text for text in [notice["text"], *(note["body"] for note in notes(home))]
-                        if 'Say "restart all chats"' in text]
+        with and_("no chat holds a notice, since the check restarts LOBBY too"):
+            assert [kept_notices(home, SESSIONS[name]) for name in ("LOBBY", "GARDEN", "SHED")] == [[], [], []]
+        with and_("no note asks the user to say restart all chats"):
+            assert not [note for note in notes(home) if 'Say "restart all chats"' in note["body"]]
         with and_("one desktop notification with the coordinator body went out, and the version is saved as "
                   "seen and announced"):
             if platform.system() == "Darwin":
@@ -242,9 +233,8 @@ def test_a_newer_claude_code_while_the_coordinator_runs_has_it_restart_only_itse
         with when("LOBBY takes its next prompt, and then another"):
             turn = prompt(chats, "LOBBY")
             again = prompt(chats, "LOBBY")
-        with then("the first carries the line once, and the second carries nothing new"):
-            assert turn.context.count(line) == 1, turn.context
-            assert line not in again.context
+        with then("neither carries a release line, and no new note is made"):
+            assert "Claude Code 2.1.346" not in turn.context + again.context, turn.context
             assert len(notes(home)) == (1 if mail_on else 0)
     finally:
         chats.close()
