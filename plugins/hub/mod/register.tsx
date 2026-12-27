@@ -612,7 +612,14 @@ const PAGE_ADDRESS_ONLY = new RegExp(`^${PAGE_ADDRESS.source}$`)
 const PAGE_SLUG = /^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/
 const SLUG_IN_ANSWER = /"slug"\s*:\s*"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"/
 const PAGE_MCP = 'mcp__claude-artifacts__'
-const PAGE_TOOLS = ['Artifact', ...['publish_version', 'publish_files', 'edit_version', 'delete_artifact'].map(name => PAGE_MCP + name)]
+// Written out in full, so the tool filter has the tool names' own type and plugin validate can read it.
+const PAGE_TOOLS = [
+  'Artifact',
+  'mcp__claude-artifacts__publish_version',
+  'mcp__claude-artifacts__publish_files',
+  'mcp__claude-artifacts__edit_version',
+  'mcp__claude-artifacts__delete_artifact',
+] as const
 const PAGE_STEP_TIMEOUT = 10000
 // hub notes a pages row with no room at most this often.
 const NO_ROOM_EVERY = 10 * 60 * 1000
@@ -1087,9 +1094,9 @@ const TMUX_FEATURES = '#{client_termfeatures}'
 const TMUX_TIMEOUT = 2000
 
 // One variable, read so that a refused or missing one counts as unset.
-async function envValue(read: () => unknown) {
+async function envValue(readVariable: () => unknown) {
   try {
-    return asText(await read())
+    return asText(await readVariable())
   } catch {
     return ''
   }
