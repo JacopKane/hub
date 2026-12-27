@@ -141,6 +141,47 @@ def test_a_new_chat_starts_only_in_a_folder_claude_code_trusts(home, chats):
         assert record_bytes(home) == record
 
 
+def test_with_no_folder_given_only_a_live_chat_counts_even_when_the_listing_fails(home, chats):
+    with given("SHED coordinates from the home folder, and only the shop repo is trusted"):
+        home.install()
+        home.step("set", "coordinator.name", "SHED")
+        shop = git_repo(home, "shop")
+        record = trust(home, shop)
+        started_in(home, home.root, SHED)
+    with when("the garden sensor job ran as a background chat in the shop repo and ended, and SHED gives no folder"):
+        started_in(home, shop, SENSOR)
+        chats.set_listing([chats.row("SENSOR", kind="background", session=SENSOR)])
+        found = chat_folder(home, session=SHED)
+    with then("it skips the ended chat, whose row has no pid, so it prints nothing, says so in one line and fails"):
+        assert found.returncode != 0 and found.stdout == ""
+        line = found.stderr
+        assert line.endswith("\n") and "\n" not in line[:-1] and "trust" in line
+    with when("the pump job runs live as a background chat started in the shop repo"):
+        pump = chats.start("PUMP", live=True)
+        started_in(home, shop, pump.session)
+        chats.set_listing([chats.row("PUMP", pid=pump.pid, kind="background", session=pump.session)])
+        found = chat_folder(home, session=SHED)
+    with then("it prints the shop repo"):
+        assert found.returncode == 0 and found.stdout == shop + "\n"
+    with when("the pump job's process stops, GARDEN runs live from the shop repo, and the chat listing fails"):
+        pump.end()
+        garden = chats.start("GARDEN", live=True)
+        started_in(home, shop, garden.session)
+        chats.set_listing([], exit_code=1)
+        found = chat_folder(home, session=SHED)
+    with then("it prints the shop repo from hub's own record of GARDEN"):
+        assert found.returncode == 0 and found.stdout == shop + "\n"
+    with when("GARDEN's process stops too, so hub's records of both chats name a process that no longer runs"):
+        garden.end()
+        found = chat_folder(home, session=SHED)
+    with then("no live chat is left in a trusted folder, so it prints nothing, says so in one line and fails"):
+        assert found.returncode != 0 and found.stdout == ""
+        line = found.stderr
+        assert line.endswith("\n") and "\n" not in line[:-1] and "trust" in line
+    with and_("Claude Code's trust record is never written"):
+        assert record_bytes(home) == record
+
+
 def test_the_coordinator_starts_a_new_topic_chat_in_a_trusted_folder():
     with when("the coordinator's rule for a long new topic is read"):
         with open(SKILL, encoding="utf-8") as handle:

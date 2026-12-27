@@ -627,10 +627,20 @@ def keep(chat, words):
     return 0
 
 
+def is_live_row(row):
+    """Whether a listing row is a live chat, because its process still runs or hub's own record of the chat is
+    alive. A background row with no pid is an ended chat unless that record says it still runs."""
+    return isinstance(row, dict) and (bool(closed_chats.live_names([row]))
+                                      or sessions.is_alive(sessions.record(row.get("sessionId"))))
+
+
 def live_chat_folders():
-    """The folders the live chats started in, else the folder each one runs in. Nothing when the listing fails."""
-    rows = [row for row in sessions.listing() or [] if isinstance(row, dict) and closed_chats.live_names([row])]
-    return (closed_chats.launch_folder(row.get("sessionId")) or row.get("cwd") for row in rows)
+    """The folders the live chats started in, else the folder each one runs in. When the listing fails, such as
+    when it is slow, the live chats come from hub's own records of them instead."""
+    rows = sessions.listing()
+    chats = ([(row.get("sessionId"), row.get("cwd")) for row in rows if is_live_row(row)] if rows is not None
+             else [(data["session"], data.get("cwd")) for data in sessions.records() if sessions.is_alive(data)])
+    return (closed_chats.launch_folder(session) or cwd for session, cwd in chats)
 
 
 def folders_to_try(paths):
