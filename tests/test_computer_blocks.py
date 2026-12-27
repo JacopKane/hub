@@ -22,8 +22,8 @@ from test_computer_apps import (BLOCKED_FILE, BLOCKED_LINE, BLOCKS_ACTION, SAFE_
                                 block, blocked_names, blocks_log, command_line, in_chat, last_manifest,
                                 manifest_entries, one_chat, refused, run_in_chat, serves, unblock, user_blocks, window)
 from test_computer_control import (ALLOWED, NOT_AROUND, PART, TEXTEDIT, apps_state, assert_nothing_left,
-                                   assert_refused, fake_driver, made_up_app, never_state, records, started_launcher,
-                                   text)
+                                   assert_refused, fake_driver, made_up_app, never_state, records,
+                                   ship_terminal_rows, started_launcher, text)
 from test_state_files import chats  # noqa: F401
 
 BLOCKS = "computer_control.blocks."
@@ -337,8 +337,10 @@ def entries_with(manifest, key, value):
 
 def test_the_start_text_says_every_app_works_but_the_blocked_ones_and_a_block_mid_chat_reaches_the_next_call(home):
     skill = os.path.join(home.root, ".claude", "skills", f"hub-{PART}", "SKILL.md")
-    with given("hub is installed with cua-driver and a folder of apps with Terminal, which hub's block list names"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, and a folder of apps with "
+               "Terminal"):
         home.install()
+        ship_terminal_rows(home)
         fake_driver(home)
         apps_folder(home)
     with when("a chat starts the part's server"):
@@ -398,9 +400,10 @@ def test_keys_and_a_click_by_position_in_the_foreground_reach_the_driver_with_on
 
 
 def test_a_chat_ends_the_app_it_opened_by_its_executable_and_after_a_new_daemon_quits_it_by_its_menu(home):
-    with given("hub is installed with cua-driver, a folder of apps, and Rain Gauge, whose Info.plist names no "
-               "executable"):
+    with given("a hub that ships Terminal and VS Code rows is installed with cua-driver, a folder of apps, and Rain "
+               "Gauge, whose Info.plist names no executable"):
         home.install()
+        ship_terminal_rows(home)
         fake_driver(home)
         folder = apps_folder(home)
         made_up_app(home, folder, "Rain Gauge", "com.example.raingauge", pid=61210, executable=None)
@@ -460,10 +463,12 @@ def test_a_chat_ends_the_app_it_opened_by_its_executable_and_after_a_new_daemon_
 
 
 def test_a_wrapper_into_terminal_gets_no_path_entry_and_the_manifest_holds_each_identity_once(home):
-    with given("a folder of apps with Porch Shell, whose binary links into Terminal's, Hose Timer, whose binary "
-               "is outside its .app, Frost Check on the user's never list with a binary that links to Water Plan's, "
-               "a second copy of Seed Planner in another folder, and the old list's Calculator and TextEdit"):
+    with given("a hub that ships Terminal and VS Code rows, a folder of apps with Porch Shell, whose binary links into "
+               "Terminal's, Hose Timer, whose binary is outside its .app, Frost Check on the user's never list with a "
+               "binary that links to Water Plan's, a second copy of Seed Planner in another folder, and the old "
+               "list's Calculator and TextEdit"):
         home.install()
+        ship_terminal_rows(home)
         fake_driver(home)
         folder = apps_folder(home)
         terminal_binary, water_binary = binary_of(folder, "Terminal"), binary_of(folder, WATER)
