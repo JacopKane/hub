@@ -252,7 +252,7 @@ def readable_head(command):
 def plain_words(head, cut):
     """The words and separators of the head, up to the first sign that makes the rest uncertain: a quote, a
     backslash, a $ or a backtick, a `((`, a `<(` or `>(`, whose `)` ends no command, or a `(` right after a word,
-    as in KEYS=(a b) or f(). The word that touches that sign is left out, and so is the last word of a cut head.
+    as in KEYS=(a b) or f(), or a regex after =~ that holds ]]. The word that touches that sign is left out, and so is the last word of a cut head.
     Comments are left out too, and so is the number of a redirection, as the 2 of 2>/dev/null."""
     held = None  # a word whose end is not known yet
     for part in COMMAND_PARTS.finditer(head):
@@ -262,6 +262,8 @@ def plain_words(head, cut):
             continue
         if kind == "odd" or value in ("((", "<(", ">(") or (held is not None and value.startswith("(")):
             return
+        if held == "=~" and "]]" in regex_operand(head, part.start()):
+            return
         if held is not None and not (held.isdigit() and value[0] in "<>"):
             yield held
         held = None
@@ -269,6 +271,21 @@ def plain_words(head, cut):
             yield value
     if held is not None and not cut:
         yield held
+
+
+def regex_operand(head, start):
+    """The word after =~ in a [[ ]] test, read from start as bash reads it. A | belongs to the word, and so does all
+    text inside its brackets, spaces, # and ]] too, so a ]] there does not end the test, as in [[ x =~ (]]) ]]. The
+    reading ends at a quote, a backslash, a $ or a backtick, where plain_words stops anyway."""
+    begin = len(head) - len(head[start:].lstrip(" \t"))
+    depth, index = 0, begin
+    while index < len(head):
+        sign = head[index]
+        if sign in "'\"\\$`" or (depth == 0 and sign in " \t\n;&<>)"):
+            break
+        depth += {"(": 1, ")": -1}.get(sign, 0)
+        index += 1
+    return head[begin:index]
 
 
 def named_program(commands):

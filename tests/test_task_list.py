@@ -994,6 +994,11 @@ TYPED_COMMANDS = [
     ("short options in one word, the last one taking a value", f"env -iS sk-{TYPED}-123 ./seed-order.sh",
      "seed-order.sh"),
     ("nested brackets in an array setting", f"BEDS[[]=1 sk-{TYPED}-123 ]=2 ./garden-sensor-job.sh", ""),
+    ("a ]] inside a regex group", f"[[ bed =~ ( ]] )|( sk-{TYPED}-123 ) ]] && ./water-plan.sh", ""),
+    ("a ]] after a bar in a regex", f"[[ bed =~ a|]]|sk-{TYPED}-123 ]] || ./water-plan.sh", ""),
+    ("a ]] right after a regex group", f"[[ bed =~ (a)]]|sk-{TYPED}-123 ]] || ./water-plan.sh", ""),
+    ("a # and a ]] inside a regex group", f"[[ bed =~ ( #(\n ) ]] && sk-{TYPED}-123 ) ]] || ./water-plan.sh", ""),
+    ("a regex with a bar", f"[[ bed =~ north|sk-{TYPED}-123 ]] && ./water-plan.sh", "water-plan.sh"),
 ]
 
 

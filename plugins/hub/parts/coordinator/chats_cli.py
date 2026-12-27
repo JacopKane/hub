@@ -243,8 +243,8 @@ def can_be_typed(line, flags, restart):
 
 
 def tab_unsure_line(chat):
-    return (f"The new tab for {chat['name']} did not answer, so nothing else was started. Look at that tab before "
-            "you try again.")
+    return (f"The new tab or window for {chat['name']} did not answer, so nothing else was started. Look at it "
+            "before you try again.")
 
 
 def unsure_path(session):
@@ -253,8 +253,8 @@ def unsure_path(session):
 
 def tab_held_line(chat, seconds_left):
     minutes = max(1, -(-int(seconds_left) // 60))
-    return (f"No tab was opened this time, because the new tab for {chat['name']} did not answer a short while ago. "
-            f"Look at that tab, or try again in about {minutes} minute{'' if minutes == 1 else 's'}.")
+    return (f"Nothing was started this time, because the new tab or window for {chat['name']} did not answer a short "
+            f"while ago. Look at it, or try again in about {minutes} minute{'' if minutes == 1 else 's'}.")
 
 
 def unsure_seconds_left(session, now):
@@ -285,7 +285,11 @@ def launched(chat, tab_flags, flags, restart):
     line = sessions.resume_command(row)
     tab = bool(location) and can_be_typed(line, tab_flags, restart)
     if tab:  # written before the terminal is asked, so a resume stopped while it waits still holds back the next one
-        files.write_text(unsure_path(chat["session"]), str(clock.epoch()))
+        try:
+            files.write_text(unsure_path(chat["session"]), str(clock.epoch()))
+        except OSError as error:
+            return (f"hub could not write the note that holds back a second resume of {chat['name']} "
+                    f"({type(error).__name__}), so nothing was started."), None, tab_flags, False
     opened = terminal.open_tab_result(location, line) if tab else None
     if tab and opened != "unsure":
         forget_unsure(chat["session"])
