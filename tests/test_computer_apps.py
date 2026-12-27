@@ -11,6 +11,7 @@ tests/test_computer_control.py.
 """
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -310,6 +311,29 @@ def test_an_app_whose_info_plist_does_not_parse_is_skipped_and_the_server_still_
     with then("the read goes through, and the chat ends cleanly with nothing left"):
         went_through(read)
         assert "moonrover" not in last_manifest(home)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_an_app_whose_executable_name_holds_a_nul_gets_no_executable_and_the_server_still_starts(home):
+    with given("hub is installed with cua-driver on a Mac, and the app folders hold a game whose binary Info.plist "
+               "names an executable with a NUL character in it"):
+        home.install()
+        fake_driver(home)
+        folder = apps_folder(home)
+        made_up_app(home, folder, "Star Pilot", "com.example.starpilot", pid=61208)
+        with open(os.path.join(folder, "Star Pilot.app", "Contents", "Info.plist"), "wb") as handle:
+            plistlib.dump({"CFBundleIdentifier": "com.example.starpilot", "CFBundleExecutable": "Star\0Pilot"},
+                          handle, fmt=plistlib.FMT_BINARY)
+    with when("a chat starts the part's server the way Claude Code does, and launches Seed Planner"):
+        launcher = Launcher(home)
+        started = launcher.start()
+        seeds = launcher.call("launch_app", name=SEEDS)
+    with then("the server answers, the launch goes through, and the manifest holds no executable of the game"):
+        assert "app folders" in started["instructions"]
+        went_through(seeds)
+        assert "bundle_id: com.example.starpilot" in last_manifest(home)
+        assert os.path.join("Star Pilot.app", "Contents") not in last_manifest(home)
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
 
