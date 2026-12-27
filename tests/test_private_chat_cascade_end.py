@@ -1563,6 +1563,91 @@ def test_a_claude_p_run_in_a_command_substitution_after_a_comment_with_a_closing
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_claude_p_run_after_a_hash_inside_a_word_or_an_escaped_quote_in_a_dollar_quote_at_the_top_level_or_in_a_double_quoted_command_substitution_is_private_while_a_dollar_dollar_before_a_paren_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    run = "claude -p 'sum up the seed order'"
+    for place, rows in (
+            ('"$(...)" with', (
+                ("a # right after a nested $(...)", 'x="$(echo $(whoami)#tag)"; '),
+                ("a # right after a $((...))", 'x="$(echo $((1+1))#)"; '),
+                ("a comment right after a subshell's )", "x=\"$( (cd seeds)#it's\n)\"; "),
+                ("a comment right after a case pattern's )", "x=\"$(case a in a)#it's\necho b;; esac)\"; "),
+                ("an escaped quote in a $'...' string", "x=\"$(echo $'it\\'s')\"; "),
+                ("$$ before a real $(...)", 'echo "$$$(echo seeds)"; '),
+                ("a # in a [[ =~ ]] pattern", 'x="$([[ a =~ (a|b)#c ]] && echo y)"; '),
+                ("a # comment inside backticks", 'x="$(echo `echo a #b`)"; '),
+                ("a # in a ${...} pattern", 'x="$(echo ${x/ #/})"; '),
+                ("a zsh (#i) glob flag", 'x="$(print -l /usr/(#i)BIN)"; '),
+                ("a ## in $((...))", 'x="$(( ##a ))"; '))),
+            ("a top-level command with", (
+                ("a # right after a nested $(...)", "echo $(whoami)#tag; "),
+                ("an escaped quote in a $'...' string", "echo $'it\\'s'; "),
+                ("a zsh (#i) glob flag", "print -l /usr/(#i)BIN; "),
+                ("a # in a [[ =~ ]] pattern", "[[ a =~ (a|b)#c ]]; ")))):
+        for kind, before in rows:
+            typed = before + run
+            with when(f"GARDEN's shell runs claude -p after {place} {kind}"):
+                answer = garden.tool("Bash", {"command": typed})
+            with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+                command = rewritten_command(answer)
+                assert command and command.count("env -u ") == 1, (command, answer["answers"])
+                assert command.startswith(f"{before}env -u "), command
+                assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+                assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    typed = f"cat <<EOF\n$(echo `echo a #b`)\nit's $({run})\nEOF"
+    with when("GARDEN's shell runs claude -p in an unquoted heredoc's $(...) after a $(...) with a # comment inside "
+              "backticks"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 1 and "it's $(env -u " in command, (command, answer["answers"])
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    for kind, typed in (("double quotes", f'echo "$$({run})"'), ("an unquoted heredoc", f"cat <<EOF\n$$({run})\nEOF")):
+        with when(f"GARDEN's shell types $$ right before ({run}) in {kind}, which the shell reads as its process id "
+                  "and plain text"):
+            answer = garden.tool("Bash", {"command": typed})
+        with then("hub left it as typed, since the shell starts no claude there"):
+            assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_inside_another_claude_p_runs_settings_is_left_as_typed_when_hub_takes_those_settings_out_and_is_private_when_they_stay(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    inner, task = "--settings \"$(claude -p 'list the seeds')\"", "'sum up the seed order'"
+    typed = f"claude -p {inner} --settings '{{}}' {task}"
+    with when("GARDEN's shell runs claude -p in the $(...) of one --settings of a claude -p whose last --settings "
+              "hub can read"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub made the outer claude -p private and took out both --settings, the inner start with them, so it "
+              "added no marks into the text it took out"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 1 and command.startswith("env -u "), (command, answer["answers"])
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == f"claude -p {task}", command
+        assert command.count(f'"{VARIABLE}": "{garden.session}"') == 1, command
+    typed = f"claude -p {inner} --settings \"$SEED_DIR/settings.json\" {task}"
+    with when("GARDEN's shell runs the same, but hub cannot read the last --settings, a path with a shell variable "
+              "in it"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub kept both --settings as typed and made both claude -p runs private, the inner one in its $(...)"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 2 and command.startswith("env -u "), (command, answer["answers"])
+        assert '--settings "$(env -u ' in command, command
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        assert command.count(f'"{VARIABLE}": "{garden.session}"') == 2, command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_claude_p_run_after_env_with_an_attached_or_long_unset_or_ignore_environment_and_one_whose_settings_hold_a_backslash_and_line_break_inside_double_quotes_are_private(
         home, launch):
     with given("GARDEN, started with private-chat"):
