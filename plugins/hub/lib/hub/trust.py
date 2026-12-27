@@ -1,9 +1,9 @@
 """Whether Claude Code already trusts a folder, read from its own record. hub never writes that record.
 
 Claude Code saves a trusted folder as projects["<folder>"].hasTrustDialogAccepted in .claude.json. Inside a
-git repo the key is the repo's root, and for a worktree the root of its main checkout. Outside a repo a
-trusted folder also covers the folders under it, but not a git repo nested there. Trust in the home folder
-is never saved, so home is never trusted here.
+git repo hub counts only the key of the repo's own root, and for a worktree the root of its main checkout.
+Outside a repo a trusted folder also covers the folders under it, so a git repo nested there counts only when
+its own root is trusted. Trust in the home folder is never saved, so home is never trusted here.
 """
 import json
 import os

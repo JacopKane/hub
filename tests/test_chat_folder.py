@@ -3,8 +3,9 @@
 SHED coordinates. Claude Code's trust record is a fake .claude.json in the
 test home, written the way Claude Code writes it, with made-up folders. hub
 only reads it. `chats folder` names the first folder of the ones it tries
-that the record trusts: the folders it is given, then the calling chat's
-start folder, then the start folders of the other live chats.
+that the record trusts. Given folders, it tries only those. Given none, it
+tries the calling chat's start folder, then the start folders of the other
+live chats.
 """
 import json
 import os
@@ -103,7 +104,7 @@ def test_a_new_chat_starts_only_in_a_folder_claude_code_trusts(home, chats):
         assert found.returncode == 0 and found.stdout == worktree + "\n"
     with when("SHED gives the home folder, a git repo inside the trusted garden folder, then a plain folder in it"):
         found = chat_folder(home, home.root, nested, sensor)
-    with then("it skips home and the nested repo, which Claude Code never trusts that way, and prints the plain one"):
+    with then("it skips home and the nested repo, since hub counts only a repo's own root, and prints the plain one"):
         assert found.returncode == 0 and found.stdout == sensor + "\n"
     with when("SHED gives no folder and started in the garden folder"):
         started_in(home, garden, SHED)
@@ -117,11 +118,17 @@ def test_a_new_chat_starts_only_in_a_folder_claude_code_trusts(home, chats):
         started_in(home, shop, SENSOR)
         chats.set_listing([chats.row("SENSOR", pid=os.getpid(), session=SENSOR)])
         found = chat_folder(home, scratch, session=SHED)
-    with then("it passes the scratch folder and home, and prints the shop repo the live chat started in"):
+    with then("it tries only the scratch folder SHED named, so it prints nothing, says so in one line and fails"):
+        assert found.returncode != 0 and found.stdout == ""
+        line = found.stderr
+        assert line.endswith("\n") and "\n" not in line[:-1] and "trust" in line
+    with when("SHED gives no folder"):
+        found = chat_folder(home, session=SHED)
+    with then("it passes home, where SHED started, and prints the shop repo the live chat started in"):
         assert found.returncode == 0 and found.stdout == shop + "\n"
-    with when("no folder it tries is trusted"):
+    with when("SHED gives no folder and no live chat runs in a trusted folder"):
         chats.set_listing([])
-        found = chat_folder(home, scratch, session=SHED)
+        found = chat_folder(home, session=SHED)
     with then("it prints nothing to cd into, says so in one line and fails"):
         assert found.returncode != 0 and found.stdout == ""
         line = found.stderr
@@ -137,6 +144,11 @@ def test_the_coordinator_starts_a_new_topic_chat_in_a_trusted_folder():
     with then("it starts the chat in the folder chats folder prints, and only when the step found one"):
         assert '"$({{step}} chats folder <project folder>)"' in line
         assert "&& cd \"$folder\" && claude -n" in line
+    with and_("the chat starts in a new tab or pane, not inside the coordinator's own Bash call"):
+        assert "Start it in a new tab or pane, not inside the coordinator's own Bash call" in line
+    with and_("it passes the project folder for a project topic, and no folder for a topic with no project"):
+        assert "Pass the project folder when the topic belongs to a project." in line
+        assert "For a topic with no project, give no folder, and the step uses a trusted folder that a" in line
     with and_("it says never to start one in a scratch or temp folder, and why"):
         assert "never in a new scratch or temp folder" in line and "trust window" in line
     with and_("it has no em dash"):

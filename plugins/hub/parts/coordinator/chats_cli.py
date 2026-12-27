@@ -634,7 +634,11 @@ def live_chat_folders():
 
 
 def folders_to_try(paths):
-    yield from (os.path.abspath(os.path.expanduser(path)) for path in paths)
+    """Only the paths when any are given, so a chat for one project never starts in another. Else the calling
+    chat's start folder, then the live chats' folders."""
+    if paths:
+        yield from (os.path.abspath(os.path.expanduser(path)) for path in paths)
+        return
     yield closed_chats.launch_folder(board.calling_chat())
     yield from live_chat_folders()
 
