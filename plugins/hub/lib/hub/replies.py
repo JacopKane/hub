@@ -47,7 +47,11 @@ RECORD_REASONS = ("refused", "signed_out", "wrong_account", "check_by_hand", "no
                   "locked")
 NOT_CHECKED = "NOT CHECKED"
 ADDED, THERE, NOT_ADDED = "added", "there", "not_added"
-DATE_STATES = (ADDED, THERE, NOT_ADDED)
+MOVED, REMOVED = "moved", "removed"  # a later message in the invite's own thread changed an event the watch added
+CHANGES = (MOVED, REMOVED)
+DATE_STATES = (ADDED, THERE, NOT_ADDED, MOVED, REMOVED)
+NOT_OWN = "not_own"  # hub gives this state itself, to a change of an event the watch did not add from that thread
+TOLD_ORDER = (ADDED, MOVED, REMOVED, NOT_OWN, NOT_ADDED)  # the order a note tells its dates in
 LIVE_STATUS = "live_status"
 NOT_PROVEN = "not_proven"  # hub gives this reason itself, to an added date with no event id or no read-back
 OUT_OF_WINDOW = "out_of_window"
@@ -366,10 +370,10 @@ def _record_dates(data, folders, run_day):
 
 
 def told_state(found, day, read_back, run_day):
-    """The state and reason hub tells a date by."""
-    if found["state"] != THERE and not in_window(day, run_day):
+    """The state and reason hub tells a date by. A removed date keeps the day the event had, so no window holds it."""
+    if found["state"] not in (THERE, REMOVED) and not in_window(day, run_day):
         return {"state": NOT_ADDED, "reason": OUT_OF_WINDOW}
-    if found["state"] == ADDED and not (found["event_id"] and read_back):
+    if found["state"] in (ADDED, *CHANGES) and not (found["event_id"] and read_back):
         return {"state": NOT_ADDED, "reason": NOT_PROVEN}
     return {}
 
@@ -387,7 +391,7 @@ def _year_after(day):
 
 def is_handled(found):
     """Whether a date lets its folder's marker move past it."""
-    return found["state"] in (ADDED, THERE) or found["reason"] in LASTING_REASONS
+    return found["state"] in (ADDED, THERE, *CHANGES) or found["reason"] in LASTING_REASONS
 
 
 def _day(value, field):
@@ -483,18 +487,56 @@ def not_added_key(salt, found):
     return _salted(salt, "date", *source, _plain(found["title"]), found["date"], found["reason"])
 
 
-def dates_to_tell(dates, made, told, salt):
-    """(the added dates no note named yet, the not added ones no note named yet, made and told with these added).
-    A date that is already there is never told."""
-    made, told, added, missed = dict(made), dict(told), [], []
+def made_thread_key(salt, found):
+    """The salted hash of an event the watch added and the thread it came from: its place, folder and who."""
+    return _salted(salt, "thread", found["event_id"], found["place"], found["folder"], _plain(found["who"]))
+
+
+def change_key(salt, found):
+    """A moved or removed date's salted hash: the change, the event and its day and time, so a change is told once."""
+    return _salted(salt, "change", found["state"], found["event_id"], found["date"], found["time"] or "")
+
+
+def is_own_event(found, made, threads, salt):
+    """Whether the watch added this event, from the thread this date names. hub keeps both only as salted hashes."""
+    return made_event_key(salt, found) in made and made_thread_key(salt, found) in threads
+
+
+def check_made_question(data):
+    """The thread and event that `sweep made` asks about, or Invalid."""
+    _fields(data, "", ("place", "folder", "who", "event_id"))
+    place, folder = _place(data, "")
+    _text(data["who"], "who", RAW_NAME_LIMIT)
+    _one_line_text(data["event_id"], "event_id", REF_LIMIT)
+    return {"place": place, "folder": folder, "who": data["who"], "event_id": data["event_id"]}
+
+
+def dates_to_tell(dates, kept, salt):
+    """(the dates no note named yet, in the order a note tells them, and kept with these added). kept holds the
+    job's made_events, made_threads and told_dates. A date that is already there is never told. A moved or removed
+    date of an event the watch added from that thread changes the made events with it. Any other change is told as
+    not_own, so the owner checks that event."""
+    made, threads, told = (dict(kept.get(name, {})) for name in ("made_events", "made_threads", "told_dates"))
+    tell = []
     for found in dates:
         if found["state"] == ADDED and made_event_key(salt, found) not in made:
-            made[made_event_key(salt, found)] = found["date"]
-            added.append(found)
+            made[made_event_key(salt, found)] = threads[made_thread_key(salt, found)] = found["date"]
+            tell.append(found)
+        elif found["state"] in CHANGES and change_key(salt, found) not in told:
+            told[change_key(salt, found)] = found["date"]
+            if not is_own_event(found, made, threads, salt):
+                tell.append(dict(found, state=NOT_OWN))
+                continue
+            if found["state"] == MOVED:
+                made[made_event_key(salt, found)] = threads[made_thread_key(salt, found)] = found["date"]
+            else:
+                del made[made_event_key(salt, found)], threads[made_thread_key(salt, found)]
+            tell.append(found)
         elif found["state"] == NOT_ADDED and not_added_key(salt, found) not in told:
             told[not_added_key(salt, found)] = found["date"]
-            missed.append(found)
-    return added, missed, made, told
+            tell.append(found)
+    return (sorted(tell, key=lambda found: TOLD_ORDER.index(found["state"])),
+            {"made_events": made, "made_threads": threads, "told_dates": told})
 
 
 def previews_key(salt, folders):
@@ -511,15 +553,15 @@ def _counted(name, one, many, count):
     return table_row(name, one) if count == 1 else table_row(name, many, count=count)
 
 
-def headline(new, not_checked, added=0, not_added=0):
-    """Counts only, since it can show on a locked screen. A note that tells dates names replies only when it has
-    some."""
-    dates = ([_counted("date_headline", "added", "added_many", added)] if added else []) + (
-        [_counted("date_headline", "not_added", "not_added_many", not_added)] if not_added else [])
-    replies = [] if dates and not new else [
+def headline(new, not_checked, dates=()):
+    """Counts only, since it can show on a locked screen. dates are the dates to tell, each counted by its state. A
+    note that tells dates names replies only when it has some."""
+    counts = [(state, sum(1 for found in dates if found["state"] == state)) for state in TOLD_ORDER]
+    counted = [_counted("date_headline", state, state + "_many", count) for state, count in counts if count]
+    replies = [] if counted and not new else [
         table_row("note_headline", "none") if not new else _counted("note_headline", "reply", "replies", new)]
     folders = [_counted("note_headline", "folder", "folders", not_checked)] if not_checked else []
-    return ", ".join(replies + dates + folders)
+    return ", ".join(replies + counted + folders)
 
 
 def not_checked_folders(folders):
@@ -551,6 +593,8 @@ def date_line(found, labels):
              "label": labels.get((found["place"], found["folder"]), found["folder"])}
     if found["state"] == NOT_ADDED:
         return table_row("date_row", "not_added", reason=date_reason(found), **shown)
+    if found["state"] in (*CHANGES, NOT_OWN):
+        return table_row("date_row", found["state"], **shown)
     if found.get("overlaps"):
         return table_row("date_row", "added_overlaps", other=shown_name(found["overlaps"], SHOWN_TITLE_LIMIT),
                          **shown)
@@ -578,10 +622,10 @@ def preview_lines(record_folders):
 def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=(), new_sources=(), most=None):
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
     job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
-    added first, and previews are the record's folders, for the lines on threads read only from their preview.
-    new_sources are the labels of the folders this record named first, for the line that names each once. most cuts
-    the body to that many letters at a line end, and the cut keeps the closing line, which says whose word the note
-    is."""
+    in the order dates_to_tell gives, and previews are the record's folders, for the lines on threads read only from
+    their preview. new_sources are the labels of the folders this record named first, for the line that names each
+    once. most cuts the body to that many letters at a line end, and the cut keeps the closing line, which says whose
+    word the note is."""
     closing = "\n\n" + say("note_word", job=job, chat=chat) if job and chat else ""
     lines = _note_lines(folders, new, watching, dates, previews, new_sources)
     return "\n".join(lines if most is None else fitted_lines(lines, most - len(closing))) + closing
@@ -604,10 +648,9 @@ def _note_lines(folders, new, watching, dates, previews, new_sources):
     more = len(new) - NAMES_IN_NOTE
     more_dates = len(dates) - NAMES_IN_NOTE
     shown_dates = list(dates)[:NAMES_IN_NOTE]
-    added = sum(1 for found in dates if found["state"] == ADDED)
     after = preview_lines(previews)
     return (
-        [headline(len(new), len(skipped), added, len(dates) - added), say("note_data"), ""]
+        [headline(len(new), len(skipped), dates), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
         + ([""] if new else [])

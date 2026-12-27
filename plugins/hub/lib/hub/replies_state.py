@@ -1,7 +1,8 @@
 """The reply watch's store and steps: the state file, the notes and the no-record lines.
 
     <state>/sweep/state.json     per watch job its watched folders, last records and folder markers and salted
-                                 hashes of its told dates, salted hashes of told replies, the runs that sent a
+                                 hashes of its told dates and of the events it added with their threads,
+                                 salted hashes of told replies, the runs that sent a
                                  record and the no-record lines already given
     <state>/sweep/proposal.json  whether a date watch was asked for or the owner turned it down
     <state>/sweep/state.lock     held for each change to either file
@@ -296,8 +297,8 @@ def store_record(state, event, record, at):
     job = state["jobs"].get(event["id"], {})
     watched, new_labels = watched_after(job, record)
     grew = bool(new_labels)
-    added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
-                                                      job.get("told_dates", {}), state["salt"])
+    dates, kept = replies.dates_to_tell(record["dates"], job, state["salt"])
+    added = [found for found in dates if found["state"] == replies.ADDED]
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
     to_link = [found for found in added if found.get("row") and dated_chat is not None]
     unlinked = [found for found in record["dates"] if found.get("row") and found["state"] == replies.NOT_ADDED
@@ -322,12 +323,12 @@ def store_record(state, event, record, at):
     # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
     # line leaves them out, since they come last in watched. The first note's Watching line names them all.
     new_sources = new_labels if is_date_watch(event) and not first else []
-    if first or new or grew or newly_not_checked or added or missed or new_previews:
+    if first or new or grew or newly_not_checked or dates or new_previews:
         labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked), len(added), len(missed)),
+                             replies.headline(len(new), len(not_checked), dates),
                              replies.note_body(results, new, watching=labels, job=job_name(event),
-                                               chat=files.one_line(event["target"]), dates=added + missed,
+                                               chat=files.one_line(event["target"]), dates=dates,
                                                previews=record["folders"],
                                                new_sources=new_sources, most=mail.BODY_LIMIT), at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
@@ -335,8 +336,8 @@ def store_record(state, event, record, at):
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
         "last_good_at": job.get("last_good_at") if not_checked or not results else at,
         "folders": status_rows(results, at),
-        "markers": markers_after(job.get("markers", {}), record), "made_events": made, "told_dates": told,
-        "previews": previews, "quiet": quiet, "told": loud}
+        "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
+        "told": loud}
     state["known"] = known
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
@@ -623,9 +624,9 @@ def forget_old(state, at):
 
 
 def recent_dates(job, oldest):
-    """The job's entry with only the made and told dates from oldest on. A reply watch's entry has neither."""
+    """The job's entry with only the made and told dates from oldest on. A reply watch's entry has none of them."""
     return dict(job, **{name: {key: day for key, day in job[name].items() if day >= oldest}
-                        for name in ("made_events", "told_dates") if name in job})
+                        for name in ("made_events", "made_threads", "told_dates") if name in job})
 
 
 def drop_gone_jobs(state, events):
@@ -773,6 +774,21 @@ def source_lines(dated_chat=None):
                        for chat, row, source, event in rows)
     return [replies.say("source_rows", rows=listed), replies.say("format_answers")] + \
         [replies.say("format_answers_event")] * any(event for *_, event in rows)
+
+
+def made_answer(raw, session):
+    """What `sweep made` answers: yes only when the date watch that runs in this chat added this event from this
+    thread. raw is the question's bytes. It changes nothing."""
+    try:
+        asked = replies.check_made_question(replies.parse(raw))
+    except replies.Invalid as problem:
+        raise Refused(replies.say("made_refused", why=str(problem))) from None
+    event = job_of_session(session, *schedule_now())
+    state = peek()
+    job = state["jobs"].get(event["id"], {}) if event and state else {}
+    own = bool(job) and replies.is_own_event(asked, job.get("made_events", {}), job.get("made_threads", {}),
+                                             state["salt"])
+    return replies.say("made_yes" if own else "made_no")
 
 
 # what sweep status shows

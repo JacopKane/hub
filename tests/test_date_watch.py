@@ -1027,3 +1027,120 @@ def test_a_watch_that_never_reached_the_schedule_waits_for_its_add_or_missed_a_r
         assert NOT_REACHED not in after_remove, after_remove
         assert PROPOSE_LINE not in start_text(chats)
         assert home.errors() == ""
+
+
+# A later message moves or cancels the party
+
+MOVED_DAY = "2026-12-13"
+MADE_YES = "Yes, the watch added this event from this thread."
+MADE_NO = "No, the watch did not add this event from this thread."
+
+
+def made(home, chat, who, event_id, folder=TEXTS):
+    """What `sweep made` answers when the chat asks whether the watch added this event from this thread."""
+    asked = sweep(home, chat, "made", stdin=json.dumps(
+        {"place": folder["place"], "folder": folder["folder"], "who": who, "event_id": event_id}))
+    assert asked.returncode == 0, asked.stderr
+    return asked.stdout
+
+
+def test_a_later_message_in_the_invites_thread_moves_or_cancels_only_the_watchs_own_event_and_the_note_tells_each(
+        home, chats):
+    with given("a date watch for PORCH that the owner Added, and a first run that added alex's party and sam's plant "
+               "sale, each from its own thread"):
+        lobby, porch, garden = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+        first = [added("alex", PARTY, PARTY_DAY, "evt-shed-1", time="15:00", ref="<t1@example.com>"),
+                 added("sam", "Plant sale", "2026-12-14", "evt-sale-1", ref="<t2@example.com>")]
+        assert record(home, porch, a_dated_record(run["fire"], [texts_read(2, "2026-12-07T20:40")], first)
+                      ).returncode == 0
+        done(home, porch, run["fire"])
+        notes_before = len(user_notes(home))
+
+    with when("a later run reads alex's message that moves the party to Sunday, and PORCH asks sweep made first"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        rules = format_for(home, porch)
+        from_alex = made(home, porch, "alex", "evt-shed-1")
+    with then("the date rules tell PORCH to ask first, and hub says yes for alex's own thread"):
+        assert "sweep made" in rules and "Never move or delete any other event" in rules, rules
+        assert from_alex.startswith(MADE_YES), from_alex
+    with and_("hub says no for the same event asked from sam's thread, for an event of the owner's own and for a "
+              "chat that runs no date watch"):
+        assert made(home, porch, "sam", "evt-shed-1").startswith(MADE_NO)
+        assert made(home, porch, "alex", "evt-owner-9").startswith(MADE_NO)
+        assert made(home, garden, "alex", "evt-shed-1").startswith(MADE_NO)
+    with and_("a question that is not JSON is refused with one line, and nothing is kept"):
+        broken = sweep(home, porch, "made", stdin="not json")
+        assert broken.returncode == 1 and "hub could not check this event, because" in broken.stderr, broken.stderr
+
+    with when("PORCH moves alex's party and reads it back, leaves sam's plant sale because it now has guests, leaves "
+              "the event sam's thread names because hub said no, and also reports that it removed the owner's own "
+              "event"):
+        dates = [a_date("alex", PARTY, MOVED_DAY, "moved", time="16:00", ref="<t3@example.com>",
+                        event_id="evt-shed-1", read_back=True),
+                 not_added("sam", "Plant sale", "2026-12-15", "has_guests", ref="<t4@example.com>"),
+                 not_added("sam", PARTY, MOVED_DAY, "not_own_event", time="17:00", ref="<t5@example.com>"),
+                 a_date("alex", "Dentist", "2026-12-16", "removed", time="09:00", ref="<t6@example.com>",
+                        event_id="evt-owner-9", read_back=True)]
+        sent = record(home, porch, a_dated_record(run["fire"], [texts_read(4, "2026-12-08T09:30")], dates))
+    with then("the record is kept, and one note counts the move, the change to check and the two left alone"):
+        assert sent.returncode == 0, sent.stderr
+        assert len(user_notes(home)) == notes_before + 1
+        note = newest_note(home)
+        for words in ("1 event moved in your calendar", "1 calendar change to check", "2 dates not added"):
+            assert words in json.dumps(note), (words, note)
+    with and_("its body names each one with its reason, and the owner's own event as a change to check"):
+        body = note["body"]
+        for words in (f'"{PARTY}", moved to {MOVED_DAY} 16:00, from "alex" in Text messages',
+                      '"Plant sale", 2026-12-15, from "sam" in Text messages, not added because it moves or cancels '
+                      "an event that has guests, so the watch left the event as it was",
+                      "an event the watch did not add from this thread, so the watch left the event as it was",
+                      '"Dentist", 2026-12-16 09:00, from "alex" in Text messages, changed in your calendar, but the '
+                      "watch did not add it from this thread, so check that event"):
+            assert words in body, (words, body)
+        assert "removed from your calendar" not in body
+    with and_("the state still holds no name, title or event id"):
+        for words in ("alex", "sam", PARTY, "Dentist", "evt-shed-1", "evt-owner-9"):
+            assert words not in state_text(home), words
+        done(home, porch, run["fire"])
+
+    with when("the next run reads alex's thread again, where the move is already done, and then alex's message that "
+              "cancels the party, and PORCH removes it and reads the calendar back. sam's plant sale is moved too, "
+              "but with no read-back"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        moved_on = format_for(home, porch)
+        assert made(home, porch, "alex", "evt-shed-1").startswith(MADE_YES)
+        dates = [a_date("alex", PARTY, MOVED_DAY, "moved", time="16:00", ref="<t3@example.com>",
+                        event_id="evt-shed-1", read_back=True),
+                 a_date("alex", PARTY, MOVED_DAY, "removed", time="16:00", ref="<t7@example.com>",
+                        event_id="evt-shed-1", read_back=True),
+                 a_date("sam", "Plant sale", "2026-12-21", "moved", ref="<t8@example.com>", event_id="evt-sale-1")]
+        sent = record(home, porch, a_dated_record(run["fire"], [texts_read(2, "2026-12-08T12:00")], dates))
+    with then("the marker moved past the first change, since each of its dates was handled"):
+        assert "2026-12-08T09:30" in moved_on, moved_on
+    with and_("one more note tells only the removal and the unproven move, and not the move it already told"):
+        assert sent.returncode == 0, sent.stderr
+        assert len(user_notes(home)) == notes_before + 2
+        note = newest_note(home)
+        assert "1 event removed from your calendar" in json.dumps(note), note
+        body = note["body"]
+        assert f'"{PARTY}", {MOVED_DAY} 16:00, from "alex" in Text messages, removed from your calendar' in body, body
+        assert '"Plant sale", 2026-12-21, from "sam" in Text messages, not added because the job gave no event id or ' \
+               "no read-back, so the next run tries again" in body, body
+        assert "moved to" not in body, body
+        done(home, porch, run["fire"])
+
+    with when("the run after that starts, and PORCH reads the same removal again"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        kept_back = format_for(home, porch)
+        gone = made(home, porch, "alex", "evt-shed-1")
+        again = record(home, porch, a_dated_record(run["fire"], [texts_read(1, "2026-12-08T12:00")], dates[1:2]))
+    with then("the marker stayed, since the unproven move is tried again"):
+        assert "2026-12-08T09:30" in kept_back and "2026-12-08T12:00" not in kept_back, kept_back
+    with and_("the removed event is no longer the watch's to change, and the repeat removal is told no second time"):
+        assert gone.startswith(MADE_NO), gone
+        assert again.returncode == 0, again.stderr
+        assert len(user_notes(home)) == notes_before + 2
+        done(home, porch, run["fire"])
+        assert home.errors() == ""

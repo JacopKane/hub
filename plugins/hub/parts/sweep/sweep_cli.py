@@ -7,7 +7,9 @@ coordinator's start line that proposes it stays away. --receipts-off "<sources>"
 turned read receipts off in those sources, for the browser job only. record reads one record of a watch run as JSON on stdin, at most 64 KB, and keeps it when the run is live. A
 refusal is one line on stderr and exit 1, and keeps nothing. status shows each watch job, its folders and its
 runs that ended with no record. format prints the record's format for the job's chat, with the browser and date
-rules and each folder's marker when that chat runs a date watch.
+rules and each folder's marker when that chat runs a date watch. made reads a thread and an event id as JSON on
+stdin and says whether the date watch of this chat added that event from that thread, so the watch moves or deletes
+only its own events. It changes nothing.
 
 The core step runs this only while the sweep part is on for the folder it runs in. The record step also needs
 sweep.replies in the user's own settings, since its note goes to the user.
@@ -71,6 +73,7 @@ def main(argv):
     shown = steps.add_parser("status", help="each watch job, its folders and its last good record")
     shown.add_argument("--json", action="store_true")
     steps.add_parser("format", help="print the record's format")
+    steps.add_parser("made", help="say whether the watch added this event from this thread, read as JSON on stdin")
     job_step = steps.add_parser("job", help="print how to propose a watch job and its work for the topics the user "
                                             "named, or with --browser the date watch's")
     job_step.add_argument("topics", nargs="*")
@@ -95,6 +98,8 @@ def main(argv):
             status(args.json)
         elif args.step == "job":
             print(job(args.topics, args.browser, args.profile, args.receipts_off))
+        elif args.step == "made":
+            print(replies_state.made_answer(sys.stdin.buffer.read(replies.RECORD_BYTES + 1), own_session()))
         else:
             print(replies_state.format_text(own_session()))
     except replies_state.Refused as problem:
