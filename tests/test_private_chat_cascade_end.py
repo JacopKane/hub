@@ -1497,6 +1497,35 @@ def test_a_claude_p_run_on_the_line_after_a_heredoc_inside_a_double_quoted_comma
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_claude_p_run_in_a_command_substitution_after_a_comment_with_a_closing_paren_or_in_a_case_branch_inside_an_unquoted_heredoc_is_private_while_a_plain_claude_bg_line_after_it_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    # The fake chat runs each command with bash, and the bash some systems ship (3.2) cannot parse a case inside a
+    # heredoc's $(...), while zsh and bash 5 can. So this checks hub's rewrite and does not run the command.
+    summary = os.path.join(home.root, "summary.md")
+    plain = "claude --bg 'sort the seed tray'\n"
+    for kind, substitution, start in (
+            ("a # comment that holds a )", "Frost: $(echo 3 # frost checks, see part 1)\n"
+                                            "claude -p 'count the frost checks')\n", "\nenv -u "),
+            ("a case branch", "$(case winter in\n  winter) claude -p 'plan the frost check' ;;\n"
+                              "  *) echo 'no frost check' ;;\nesac)\n", "winter) env -u ")):
+        heredoc = f"cat > {summary} <<EOF\n# Summary\n{substitution}{plain}EOF"
+        with when(f"GARDEN's shell runs claude -p in $(...) after {kind}, inside the text of an unquoted heredoc "
+                  "that also holds a plain claude --bg line"):
+            answer = garden.tool("Bash", {"command": heredoc})
+        with then("hub put the env prefix and GARDEN's settings on the claude -p only and changed nothing else"):
+            command = rewritten_command(answer)
+            assert command and command.count("env -u ") == 1 and start in command, (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == heredoc, command
+            assert f'"{VARIABLE}": "{garden.session}"' in command, command
+            assert command.endswith(f"\n{plain}EOF"), command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_claude_p_run_after_env_with_an_attached_or_long_unset_or_ignore_environment_and_one_whose_settings_hold_a_backslash_and_line_break_inside_double_quotes_are_private(
         home, launch):
     with given("GARDEN, started with private-chat"):

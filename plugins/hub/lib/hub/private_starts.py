@@ -84,35 +84,88 @@ def heredoc_start(command, place):
     return after, None if delimiter is None else (delimiter[0], after == place + 3, delimiter[1])
 
 
+WORD_ENDS = " \t\n;&|()<>"
+# Words after which the next word starts a command, so a case there opens a case.
+COMMAND_WORDS = frozenset(("!", "{", "do", "elif", "else", "if", "then", "until", "while"))
+CASE_BRANCH_ENDS = (";;&", ";;", ";&")
+
+
+def quote_end(command, place, end):
+    """Where the string that the quote at place opens ends, just past its closing quote."""
+    char, place = command[place], place + 1
+    while place < end and command[place] != char:
+        place += 2 if char == '"' and command[place] == "\\" else 1
+    return place + 1
+
+
+def word_after(command, place, end):
+    """Where the word that starts at place ends, and its text, or None as the text when a quote or a backslash is in
+    it, since such a word is no keyword. A quote inside $(...) opens a string again."""
+    start, plain = place, True
+    while place < end and command[place] not in WORD_ENDS:
+        if command[place] in "'\"\\":
+            place, plain = (place + 2 if command[place] == "\\" else quote_end(command, place, end)), False
+        else:
+            place += 1
+    return min(place, end), command[start:place] if plain else None
+
+
+def after_word(cases, word, at_command):
+    """The states of the open case commands, innermost last, and whether a command starts next, after one word. A
+    case goes from its subject to the word in, then to a pattern, which a ) ends."""
+    state = cases[-1] if cases else None
+    if state == "subject":
+        return (*cases[:-1], "in"), False
+    if state == "in":
+        return ((*cases[:-1], "pattern") if word == "in" else cases), False
+    if state == "pattern":
+        return (cases[:-1] if word == "esac" else cases), False
+    if at_command and word == "case":
+        return (*cases, "subject"), False
+    if at_command and word == "esac" and state == "body":
+        return cases[:-1], False
+    return cases, word in COMMAND_WORDS
+
+
 def substitution_end(command, place, end):
     """Where the ) that closes a $( starts, for a $( that ends at place, or end when none does before it. The text of
-    a heredoc inside is skipped, so a quote or a ) in it ends nothing."""
-    depth, heredocs = 1, []
+    a heredoc inside is skipped, so a quote or a ) in it ends nothing. A # that starts a word starts a comment, and
+    the ) that ends a case pattern, such as winter), closes nothing."""
+    depth, heredocs, cases, at_command = 1, [], (), True
     while place < end:
-        char = command[place]
-        if char == "\\":
-            place += 2
-            continue
+        char, state = command[place], cases[-1] if cases else None
+        in_pattern = state == "pattern"
+        branch_end = next((ending for ending in CASE_BRANCH_ENDS if command.startswith(ending, place)), None) \
+            if state == "body" else None
         if char == "\n" and heredocs:
-            place, heredocs = min(past_heredocs(command, place + 1, heredocs)[0], end), []
-            continue
-        if command.startswith("<<<", place):  # a here-string, not a heredoc
+            place, heredocs, at_command = min(past_heredocs(command, place + 1, heredocs)[0], end), [], True
+        elif char in " \t":
+            place += 1
+        elif branch_end:  # ;; and its kin end a case branch, so a pattern comes next
+            place, cases, at_command = place + len(branch_end), (*cases[:-1], "pattern"), True
+        elif char in "\n;&|":
+            place, at_command = place + 1, True
+        elif command.startswith("<<<", place):  # a here-string, not a heredoc
             place += 3
-            continue
-        if command.startswith("<<", place):
+        elif command.startswith("<<", place):
             place, heredoc = heredoc_start(command, place)
             heredocs = heredocs if heredoc is None else [*heredocs, heredoc]
-            continue
-        if char in "'\"":  # a quote inside $(...) opens a string again
+        elif char in "<>":
             place += 1
-            while place < end and command[place] != char:
-                place += 2 if char == '"' and command[place] == "\\" else 1
-            place += 1
-            continue
-        depth += {"(": 1, ")": -1}.get(char, 0)
-        if depth == 0:
-            return place
-        place += 1
+        elif char == "#":
+            newline = command.find("\n", place, end)
+            place = end if newline < 0 else newline
+        elif char == "(":  # a ( before a case pattern is the shell's optional one, which nests nothing
+            depth, place, at_command = depth + (0 if in_pattern else 1), place + 1, True
+        elif char == ")" and in_pattern:
+            place, cases, at_command = place + 1, (*cases[:-1], "body"), True
+        elif char == ")":
+            if depth == 1:
+                return place
+            depth, place, at_command = depth - 1, place + 1, False
+        else:
+            place, word = word_after(command, place, end)
+            cases, at_command = after_word(cases, word, at_command)
     return end
 
 
