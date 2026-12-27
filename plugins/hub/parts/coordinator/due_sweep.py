@@ -2,7 +2,10 @@
 coordinator.
 
 It is done once a coordinator prompt took that mark, so the state holds it neither as due nor as lost. The periodic
-check keeps a mark older than the period as lost, so a lost mark is not read as taken.
+check keeps a mark older than the period as lost, so a lost mark is not read as taken. A mark that a newer mark
+replaced also reads as done, and the newer one's late clock starts from the replaced one's. A late mark follows the
+newer ones and stays late until a prompt takes the one it follows, and a mark the user pressed Try again on goes out
+again whatever this says (due_work.chained).
 """
 from hub import board, files, due_work
 

@@ -517,6 +517,179 @@ def test_try_again_while_a_new_sweep_is_due_keeps_both_sweeps_rows(home, chats, 
         assert "due" not in periodic_state(home) and home.errors() == ""
 
 
+def late_marks(home):
+    """When each sweep with an alarm went out, as hours of the scenario's clock."""
+    return [(record["since"] - START) / 3600 for record in periodic_state(home).get("items", {}).values()
+            if record["state"] == "late"]
+
+
+def test_a_sweep_that_a_newer_sweep_replaced_raises_no_alarm_with_an_hourly_period(home, chats):
+    with given("the sweep runs every hour, the seed order has waited five hours, and the user is at the desk"):
+        garden = start_chats(home, chats)
+        stays_here(home)
+        home.step("set", "coordinator.task_sweep.periodic.every_hours", "1")
+        waited(home, garden, "seed order")
+        typed(chats, "good morning")
+    with when("LOBBY stays busy at every check for five hours"):
+        marks, alarms_at = [], []
+        for minute in range(0, 5 * 60 + 1, 15):
+            check(home, minute)
+            at = periodic_state(home).get("due", {}).get("at")
+            marks += [] if at is None or (at - START) / 3600 in marks else [(at - START) / 3600]
+            alarms_at += [(minute / 60, late_marks(home))] if due_alarms(home) and not alarms_at else []
+    with then("sweeps go out at 0:00, 1:00 and 3:00, as the seed order's wait backs off"):
+        assert marks == [0, 1, 3]
+    with and_("the one alarm comes at 2:00 for the 1:00 sweep, whose clock runs from the 0:00 sweep it replaced, and "
+              "none comes for the replaced sweep"):
+        assert alarms_at == [(2, [1])]
+        [late] = [record for record in periodic_state(home)["items"].values() if record["state"] == "late"]
+        assert late["out_at"] == START
+        assert len(due_alarms(home)) == 1 and home.errors() == ""
+
+
+def raised_alarms(home, seen):
+    """The late records this check raised an alarm for, each as (id, when it went late), leaving out those in seen."""
+    return [(key, record["late_at"]) for key, record in periodic_state(home).get("items", {}).items()
+            if record["state"] == "late" and (key, record["late_at"]) not in seen]
+
+
+def test_a_day_of_hourly_sweeps_that_no_prompt_takes_raises_one_alarm_two_hours_after_the_first(home, chats):
+    with given("the sweep runs every hour, the seed order has waited five hours, and the user is at the desk all day"):
+        garden = start_chats(home, chats)
+        home.step("set", "away_guard.idle_minutes", "1500")
+        home.step("set", "coordinator.task_sweep.periodic.every_hours", "1")
+        waited(home, garden, "seed order")
+        typed(chats, "good morning")
+    with when("LOBBY stays busy at a check every five minutes for 24 hours, GARDEN asks about the fence paint at 2:00, "
+              "and the user presses Skip on the band's alarm at 23:30"):
+        marks, raised, on_band = [], [], []
+        for minute in range(0, 24 * 60 + 1, 5):
+            clock_at(home, minute)
+            if minute == 2 * 60:
+                ask(home, garden, "fence paint")
+            if minute == 23 * 60 + 30:
+                on_band = due_alarms(home)
+                for alarm in on_band[:1]:  # the first alarm on the band, when there is one
+                    press(home, alarm, "Skip")
+            check(home, minute)
+            at = periodic_state(home).get("due", {}).get("at")
+            marks += [] if at is None or (at - START) / 3600 in marks else [(at - START) / 3600]
+            raised += [(minute / 60, entry) for entry in raised_alarms(home, [entry for _, entry in raised])]
+    with then("new sweeps keep coming all day, and no prompt takes any of them"):
+        assert marks == [0, 1, 3, 4, 6, 7, 10, 11, 14, 15, 18, 19, 22, 23]
+    with and_("exactly one alarm comes, at 2:00, two hours after the first sweep of the chain, and it stays on the "
+              "band until the Skip"):
+        assert [hour for hour, _ in raised] == [2]
+        assert len(on_band) == 1
+    with and_("the Skip drops the 23:00 sweep that the chain had reached, and the alarm goes"):
+        assert "due" not in periodic_state(home)
+        assert due_alarms(home) == [] and home.errors() == ""
+
+
+def test_skip_on_a_sweep_that_a_try_again_joined_keeps_the_joined_rows_due(home, chats):
+    with given("a midnight sweep for the fence paint went late, and the 4:00 sweep for the seed order is due"):
+        garden = start_chats(home, chats)
+        stays_here(home)
+        clock_at(home, -9 * HOUR)
+        ask(home, garden, "fence paint")
+        typed(chats, "good evening")
+        first = check(home, -4 * HOUR, busy=False)
+        assert rows_in(typed(chats, first["prompt"]), DIALOG) == ["fence paint"]
+        clock_at(home, -5)
+        ask(home, garden, "seed order")
+        assert "seed order" in typed(chats, "good morning")
+        assert quiet(check(home, 0))
+        assert loud_checks(home, 60, 3 * HOUR) == []
+        [fence_alarm] = due_alarms(home)
+        assert quiet(check(home, 4 * HOUR))
+    with when("the user presses Try again on the fence paint's alarm at 4:02, so its rows join the seed order sweep"):
+        clock_at(home, 4 * HOUR + 2)
+        press(home, fence_alarm, "Try again")
+        assert quiet(check(home, 4 * HOUR + 5))
+        assert sorted(row[1] for row in periodic_state(home)["due"]["rows"]) == ["fence paint", "seed order"]
+    with and_("LOBBY stays busy, the 4:00 sweep goes late at 6:00, and the user presses Skip on its alarm"):
+        assert loud_checks(home, 4 * HOUR + 10, 6 * HOUR + 10) == []
+        [seed_alarm] = due_alarms(home)
+        clock_at(home, 6 * HOUR + 12)
+        press(home, seed_alarm, "Skip")
+    with then("the skipped sweep's own row leaves, and the fence paint the user asked to try again stays due"):
+        assert due_alarms(home) == []
+        assert [row[1] for row in periodic_state(home)["due"]["rows"]] == ["fence paint"]
+    with and_("the next check gives the fence paint an open record of its own, with its own clock"):
+        assert quiet(check(home, 6 * HOUR + 15))
+        records = periodic_state(home)["items"].values()
+        assert [(record["state"], record["since"]) for record in records if record["state"] == "out"] == [
+            ("out", START + (6 * HOUR + 12) * 60)]
+    with and_("LOBBY's next prompt names the fence paint for a dialog and takes the sweep"):
+        clock_at(home, 6 * HOUR + 20)
+        assert rows_in(typed(chats, "what did I miss?"), DIALOG) == ["fence paint"]
+        assert "due" not in periodic_state(home) and home.errors() == ""
+
+
+def hourly_chain(home, chats, asked=None):
+    """The hourly sweep for the seed order goes out at 0:00 and 1:00 while LOBBY stays busy, and its one alarm comes
+    at 2:00. asked is (minute, row) when GARDEN also asks about a row then."""
+    garden = start_chats(home, chats)
+    stays_here(home)
+    home.step("set", "coordinator.task_sweep.periodic.every_hours", "1")
+    waited(home, garden, "seed order")
+    typed(chats, "good morning")
+    for minute in range(0, 2 * 60 + 1, 15):
+        if asked and minute == asked[0]:
+            clock_at(home, minute)
+            ask(home, garden, asked[1])
+        check(home, minute)
+    [alarm] = due_alarms(home)
+    return alarm
+
+
+def test_try_again_on_the_alarm_of_a_chain_whose_newest_sweep_was_lost_sends_its_rows_again(home, chats):
+    with given("hourly sweeps for the seed order went out at 0:00, 1:00 and 3:00 while LOBBY stayed busy, and the "
+               "chain's one alarm came at 2:00"):
+        alarm = hourly_chain(home, chats)
+        assert loud_checks(home, 2 * 60 + 15, 4 * HOUR + 5, every=15) == []
+        assert "due" not in periodic_state(home) and "lost" in periodic_state(home)
+    with when("the user presses Try again at 4:10, after the 3:00 sweep was lost, and LOBBY is still busy at 4:15"):
+        clock_at(home, 4 * HOUR + 10)
+        press(home, alarm, "Try again")
+        assert quiet(check(home, 4 * HOUR + 15))
+    with then("the alarm goes, and a new sweep for the seed order is due"):
+        assert due_alarms(home) == []
+        assert [row[1] for row in periodic_state(home)["due"]["rows"]] == ["seed order"]
+    with and_("the first idle check wakes LOBBY, whose prompt names the seed order for a dialog"):
+        woken = check(home, 4 * HOUR + 20, busy=False)
+        assert woken["prompt"] is not None and woken["prompt"].startswith(PERIODIC)
+        clock_at(home, 4 * HOUR + 21)
+        assert rows_in(typed(chats, woken["prompt"]), DIALOG) == ["seed order"]
+        assert "due" not in periodic_state(home) and home.errors() == ""
+
+
+@pytest.mark.parametrize("label", ["Skip", "Try again"])
+def test_the_alarm_of_a_chain_takes_on_the_rows_of_each_newer_sweep_it_follows(home, chats, label):
+    with given("hourly sweeps for the seed order went out at 0:00 and 1:00 while LOBBY stayed busy, GARDEN asked "
+               "about the fence paint at 1:15, and the chain's one alarm came at 2:00"):
+        alarm = hourly_chain(home, chats, asked=(75, "fence paint"))
+    with and_("the 2:30 sweep holds only the fence paint, and the alarm follows it"):
+        assert quiet(check(home, 2 * 60 + 30))
+        assert [row[1] for row in periodic_state(home)["due"]["rows"]] == ["fence paint"]
+        assert len(due_alarms(home)) == 1
+    with when(f"the user presses {label} on the alarm at 2:40, and LOBBY is idle at 2:45"):
+        clock_at(home, 2 * 60 + 40)
+        press(home, alarm, label)
+        idle = check(home, 2 * 60 + 45, busy=False)
+    if label == "Skip":
+        with then("the alarm goes, no sweep is due, and the idle check does not wake LOBBY"):
+            assert due_alarms(home) == []
+            assert "due" not in periodic_state(home)
+            assert quiet(idle) and wakes(home) == [] and home.errors() == ""
+    else:
+        with then("the alarm goes, and the idle check wakes LOBBY for one sweep that holds both rows"):
+            assert due_alarms(home) == []
+            assert idle["prompt"] is not None and idle["prompt"].startswith(PERIODIC)
+            assert sorted(row[1] for row in periodic_state(home)["due"]["rows"]) == ["fence paint", "seed order"]
+            assert home.errors() == ""
+
+
 STALLED_ROWS = {"now": "dig the north bed", "--waits-for": "water the beds", "--after": "fix shed door #2",
                 "other": "compost turn", "checked": "mend the fence"}
 ASKED_ROWS = ["seed order", "shed door"]  # a row only the user can decide, and the short name the # row is asked by
