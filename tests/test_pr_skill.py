@@ -939,7 +939,8 @@ def test_the_night_hold_the_skill_names_follows_a_repos_hours_and_away_guards_zo
     with when("the user turns the night hold method off"):
         home.step("off", "pr.instructions.night_hold")
     with then("the skill drops its night section, and the command holds nothing even at 23:00 in Tokyo"):
-        assert "pr-night" not in linked_skill(home)
+        # The skill writes its commands with this home's full path, and the temp folder's name may hold any word.
+        assert "pr-night" not in linked_skill(home).replace(home.root, "")
         assert not state("2026-03-02T14:00:00Z", repo)["held"]
     with and_("GitHub was never called"):
         assert calls(gh_log) == []
