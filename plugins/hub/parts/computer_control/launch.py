@@ -206,7 +206,8 @@ def app_info(app_path):
     try:
         with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as handle:
             info = plistlib.load(handle)
-    except (OSError, ValueError, plistlib.InvalidFileException):
+    except Exception:
+        # A broken file can raise an XML error, which is not a ValueError, and one bad app must not stop the server.
         return {}
     return info if isinstance(info, dict) else {}
 
