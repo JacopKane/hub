@@ -26,6 +26,8 @@
          "does": "Runs the scenarios and the smoke run before it hands back a commit for review, and names the test log."},
         {"id": "ask_before_people_text", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Gathers its open questions before code or text that people read."},
+        {"id": "small_needs", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Settles a small need of its job itself, such as a small tool in a throwaway container, and lists it under Assumed."},
         {"id": "no_public_steps", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Sends back pushes, comments and messages as the exact text, and never runs them."},
         {"id": "own_worktree", "kind": "instruction", "default": "on", "cost": "per use",

@@ -42,12 +42,22 @@ WORKFLOW = ["`agent()` call", "the agent type of its tier, or else its model and
             "A model the user asks for wins"]
 # The two agents that have the Agent tool send the whole call, so the main chat can start it as it is.
 FULL_CALL = ["stop and ask the main chat to start them", "full call", "whole prompt"]
+# The two agents that do the work settle a small need of their job, and a refused step still goes up.
+SMALL_NEEDS = ['hub\'s motto is "Autonomous AI, for the brave."', "Settle a small need of the job you were given yourself",
+               "a small tool from its official source installed inside a throwaway container",
+               "list it under Assumed in your report instead of asking",
+               "A step that a permission check, auto mode, a hook or the user refuses still goes to the main chat for "
+               "the coordinator, and you never try it another way."]
+# The worker settles only the mechanics of its plan, so its text says a small need is one of them.
+WORKER_SMALL_NEEDS = [*SMALL_NEEDS, "A small need of the plan, such as a small tool in a throwaway container, counts "
+                      "as one of its mechanics, so it is no reason to stop."]
 # The checks each tier gained, as {section: phrases its text must hold}.
 CHECKS = {
     "builder": {"test_first": [REAL_FLOW], "tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES],
-                "no_agents": ["Start no other agents, unless your brief says you may", *FULL_CALL]},
+                "no_agents": ["Start no other agents, unless your brief says you may", *FULL_CALL],
+                "small_needs": SMALL_NEEDS},
     "worker": {"tested_before_hand_back": HAND_BACK, "report_short": [PROGRESS_LINES],
-               "no_agents": ["Start no other agents.", *FULL_CALL]},
+               "no_agents": ["Start no other agents.", *FULL_CALL], "small_needs": WORKER_SMALL_NEEDS},
     "critic": {"read_only": ["You are read-only.", "run only commands that read"], "untested_is_a_finding": UNTESTED,
                "report_short": [PROGRESS_LINES]},
     "reviewer": {"untested_is_a_finding": UNTESTED, "report_short": [PROGRESS_LINES]},

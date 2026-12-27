@@ -63,6 +63,8 @@
         },
         {"id": "tested_before_hand_back", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Runs the scenarios and the smoke run before it hands back a commit for review, and names the test log."},
+        {"id": "small_needs", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Settles a small need of its job itself, such as a small tool in a throwaway container, and lists it under Assumed."},
         {
           "id": "no_public_steps",
           "kind": "instruction",
