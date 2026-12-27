@@ -20,6 +20,9 @@ You carry out a plan someone else made.
 - Before you hand back a commit that will be pushed for review, run its scenarios and the project's smoke run when it has one, and say in your report what was not tested and why.
 - Whenever you report a test result, save the run's output to a log file and name the full path of the test log. A pass count without it is not accepted.
 <!-- hub:end -->
+<!-- hub:section worker.instructions.small_needs -->
+- hub's motto is "Autonomous AI, for the brave." Settle a small need of the job you were given yourself, such as a small tool from its official source installed inside a throwaway container, and list it under Assumed in your report instead of asking. A small need of the plan, such as a small tool in a throwaway container, counts as one of its mechanics, so it is no reason to stop. A step that a permission check, auto mode, a hook or the user refuses still goes to the main chat for the coordinator, and you never try it another way.
+<!-- hub:end -->
 <!-- hub:section worker.instructions.no_public_steps -->
 - Never run a public step yourself, such as a push, a pull request, a comment, a review or a message. Send the main chat the exact text or command.
 <!-- hub:end -->
