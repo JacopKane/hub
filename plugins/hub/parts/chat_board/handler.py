@@ -12,9 +12,9 @@ it asks for a yes. That yes stays open until the agent's next event or its
 SubagentStop, whatever the chat's own thread does meanwhile. A
 permission_prompt notification has no agent id, so while a subagent waits it
 counts as that agent's. A SessionStart in a new process drops the old
-process's waits. SessionEnd removes the card and keeps the chat's task
-ledger. A card is written only when it changes, so a busy chat writes once,
-not on every tool call.
+process's waits. SessionEnd removes the card once no other window of the
+chat runs, and keeps the chat's task ledger. A card is written only when it
+changes, so a busy chat writes once, not on every tool call.
 
 list_agents_mirror: a ListAgents result the chat already has is kept as the
 board's listing, so the board needs no extra `claude agents --json` call.
@@ -182,8 +182,8 @@ def handle(event, hook_input, flags, answer):
         rows = listing_rows(hook_input.get("tool_response"))
         if rows is not None:
             board.keep_listing(rows)
-    if event == "SessionEnd":
-        board.remove_card(hook_input.get("session_id"))
+    if event == "SessionEnd" and sessions.record(hook_input.get("session_id")) is None:
+        board.remove_card(hook_input.get("session_id"))  # the record stays while another window of this chat runs
     if not flags.runs(f"{PART}.states") or event == "SessionEnd" or sessions.is_app_probe(hook_input.get("cwd")):
         return
     if event == "SessionStart":

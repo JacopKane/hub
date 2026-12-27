@@ -12,6 +12,7 @@ pid, status, sessionId and name.
 """
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -31,12 +32,13 @@ SESSIONS = {"LOBBY": "00000000-0000-4000-8000-0000000000a1", "WEB": "00000000-00
 
 
 class FakeChat:
-    def __init__(self, name, session, process, address, answer_path=None):
+    def __init__(self, name, session, process, address, answer_path=None, dispatch=None):
         self.name = name
         self.session = session
         self.process = process
         self.address = address
         self.answer_path = answer_path
+        self.dispatch = dispatch
 
     @property
     def start_context(self):
@@ -55,6 +57,15 @@ class FakeChat:
         self.process.stdin.flush()
         reply = json.loads(self.process.stdout.readline())
         return reply["code"], reply["stdout"], reply["stderr"]
+
+    def hook(self, event, data):
+        """Send one hook event from inside the chat's process, as Claude Code runs a hook: through sh, as its child.
+        The chat must run commands. Returns (exit code, stdout, stderr)."""
+        path = f"{self.answer_path[:-len('.answer.json')]}.{event}.json"
+        with open(path, "w") as handle:
+            json.dump(data, handle)
+        return self.run(["sh", "-c", f"{shlex.quote(sys.executable)} -I {shlex.quote(self.dispatch)} {event} "
+                                     f"< {shlex.quote(path)}"])
 
     def end(self):
         self.process.terminate()
@@ -109,12 +120,15 @@ class Chats:
     def tool(self, name, tool_name, tool_input, **extra):
         return self.send(name, "PreToolUse", tool_name, tool_input, **extra)
 
-    def start(self, name, title=None, live=False, inbox=False, socket_name=None, commands=False):
+    def start(self, name, title=None, live=False, inbox=False, socket_name=None, commands=False, window=None):
         """Start a chat. A live chat is a process that waits; an inbox is a real socket the test listens on.
 
         socket_name names the inbox, so a resumed chat can get a new address, as a real resume does.
         A chat with commands runs FakeChat.run commands as its own children.
+        window names one more window of the same chat: its own process, inbox and input files. The test sends
+        its events with FakeChat.hook, and send() leaves its process alone.
         """
+        label = name if window is None else f"{name}-{window}"
         data = self.input(name, "SessionStart", source="startup")
         if title is not None:
             data["session_title"] = title
@@ -123,13 +137,13 @@ class Chats:
         address = None
         env = dict(self.home.env)
         if inbox:
-            address = os.path.join(self.folder, (socket_name or name.lower()) + ".sock")
+            address = os.path.join(self.folder, (socket_name or label.lower()) + ".sock")
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(address)
             listener.listen(8)
             self.sockets.append(listener)
             env["CLAUDE_CODE_MESSAGING_SOCKET"] = address
-        input_path = os.path.join(self.home.root, f"start-{name}.json")
+        input_path = os.path.join(self.home.root, f"start-{label}.json")
         with open(input_path, "w") as handle:
             json.dump(data, handle)
         dispatch = os.path.join(self.home.plugin, "lib", "hub", "dispatch.py")
@@ -141,8 +155,9 @@ class Chats:
         if line.strip() != "ready":
             raise AssertionError(f"the fake chat {name} did not start: {line}{process.stderr.read()}")
         self.processes.append(process)
-        self.process_by_name[name] = process
-        return FakeChat(name, data["session_id"], process, address, input_path + ".answer.json")
+        if window is None:
+            self.process_by_name[name] = process
+        return FakeChat(name, data["session_id"], process, address, input_path + ".answer.json", dispatch)
 
     # the listing
 
