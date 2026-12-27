@@ -10,7 +10,9 @@ telemetry off. Before the first call goes through, it checks the daemon's
 status. The status must show bounded mode, a valid manifest approved at
 start, and the fingerprint of the manifest hub wrote. The driver builds that
 fingerprint from the file's bytes, so hub can compute the same value. Each
-call passes step_check first. When the chat ends, it stops the daemon and its
+call passes step_check first. A window read that asks for no picture gets
+include_screenshot false, since Claude Code keeps each returned picture on
+disk with the chat. When the chat ends, it stops the daemon and its
 whole process group and removes the folder, even when the driver hangs.
 
 The chat gets no tools when the part is off, on a machine that is not a Mac,
@@ -84,6 +86,9 @@ EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
 BLOCKS = "computer_control.blocks."
+# The read options that ask for a picture of the window. A read with none of them gets include_screenshot false.
+PICTURE_OPTIONS = frozenset({"include_screenshot", "screenshot_format", "screenshot_quality", "screenshot_out_file",
+                             "max_dimension", "max_image_dimension", "display_only"})
 
 
 def read_text(name):
@@ -587,6 +592,35 @@ def group_alive(group):
     return True
 
 
+def text_first(name, arguments):
+    """The arguments of a window read that names no picture option, with include_screenshot false.
+
+    The driver takes a picture at every read by default, and Claude Code keeps each picture a tool returns on disk
+    with the chat, so a read of a private window would leave its picture there. A read that asks for a picture, or
+    one with include_accessibility_tree false, which must return one, goes on as the chat wrote it."""
+    if name != "get_window_state" or PICTURE_OPTIONS & arguments.keys():
+        return arguments
+    if arguments.get("include_accessibility_tree") is False:
+        return arguments
+    return {**arguments, "include_screenshot": False}
+
+
+def listed_tools(tools):
+    """The tested tools as a chat sees them: the window read says, in its description and on include_screenshot,
+    that it returns text only unless the call asks for a picture."""
+    line = read_text("picture_on_ask.md")
+
+    def listed(tool):
+        properties = tool["inputSchema"].get("properties") or {}
+        if tool["name"] != "get_window_state" or "include_screenshot" not in properties:
+            return tool
+        option = {**properties["include_screenshot"], "description": line}
+        schema = {**tool["inputSchema"], "properties": {**properties, "include_screenshot": option}}
+        return {**tool, "description": f"{line} {tool['description']}", "inputSchema": schema}
+
+    return [listed(tool) for tool in tools]
+
+
 def refused(reason):
     return {"content": [{"type": "text", "text": f"hub refused this step. {reason} {NOT_AROUND}"}], "isError": True}
 
@@ -615,7 +649,7 @@ class Server:
         flags = read_flags()
         self.blocks, self.words = blocks_in(flags or {})
         self.driver, self.apps, self.never, self.why_not = readiness(flags)
-        self.tools = read_json("tested-driver.json")["tools"] if self.driver else []
+        self.tools = listed_tools(read_json("tested-driver.json")["tools"]) if self.driver else []
         self.schemas = {tool["name"]: tool["inputSchema"] for tool in self.tools}
         self.daemon = None
         self.terminate = None
@@ -663,7 +697,7 @@ class Server:
         barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(blocked_refusal(barred, state_folder()))
-        result, why = self.relay(name, step_check.with_elements(name, arguments, self.windows))
+        result, why = self.relay(name, step_check.with_elements(name, text_first(name, arguments), self.windows))
         if why:
             return refused(why)
         if name == "get_window_state":

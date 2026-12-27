@@ -17,6 +17,8 @@ PART = os.path.join(PLUGIN, "parts", "computer_control")
 TEXT = os.path.join(PART, "text")
 SKILL = os.path.join(PART, "skill", "SKILL.md")
 FLAG = "computer_control.blocks."
+# The one wording of the picture rule, in the server's start line, the read's listing line and the skill.
+PICTURE_RULE = "A window read brings a picture only when the call asks for one."
 # The blocks that refuse a step, then the ones whose refusal says the word the step showed.
 STEP_BLOCKS = ("permission_buttons", "payment_buttons", "send_buttons", "settings_ways", "mac_session",
                "password_fields", "shortcuts", "web_links", "force_quit")
@@ -30,7 +32,7 @@ ROW_KEYS = ["permission_buttons", "permission_prompts", "payment_buttons", "send
 LINES = {"not_around.md": set(), "instructions.md": {"blocked"}, "bash_refused.md": set(),
          "blocked_done.md": {"name"}, "unblocked_done.md": {"name"}, "reset_done.md": set(),
          "app_blocked.md": {"name", "command"}, "never_listed.md": {"name", "path"},
-         "undo_needs_words.md": {"apps", "command"}}
+         "undo_needs_words.md": {"apps", "command"}, "picture_on_ask.md": set()}
 # Ways around a refusal. A text may name one only in a sentence that says not to use it.
 AROUND = re.compile(r"\b(bash|osascript|python|another app|by position|position on the screen|claude desktop)\b",
                     re.IGNORECASE)
@@ -92,6 +94,17 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
         assert not [block for block in (*STEP_BLOCKS, "driver_in_bash", "app_words") if block in instructions]
     with and_("it names each source of a refusal that stays, so a refusal from a tool check reads as true too"):
         assert "by the block list, a check that keeps the tools working, or a block the user turned on" in instructions
+    with and_("it says the picture rule, and to ask for a picture only when the text is not enough"):
+        assert PICTURE_RULE in instructions
+        assert "include_screenshot true only when the text is not enough" in instructions
+
+    with given("the line hub puts on the window read's picture option and at the start of the read's description"):
+        picture = read("picture_on_ask.md")
+    with then("it starts with the picture rule, says how to ask for a picture and why pictures stay rare, and names "
+              "no screenshot_out_file, which hub's manifest refuses"):
+        assert picture.startswith(PICTURE_RULE)
+        assert "screenshot_out_file" not in picture
+        assert "include_screenshot true" in picture and "on disk" in picture
 
     with given("the refusal of cua-driver in a shell, for when the user turns that block on"):
         bash = read("bash_refused.md")
@@ -140,3 +153,6 @@ def test_the_block_texts_are_ready_and_no_code_reads_them_yet():
         assert "Act on its rows by `element_token`." in skill
         assert "A click by a position on the screen is not checked against the user's blocks." in skill
         assert "never by a position on the screen" not in skill
+    with and_("it says the picture rule, and asks for a picture only when the text is not enough"):
+        assert PICTURE_RULE in skill
+        assert "`include_screenshot: true`" in skill and "only when the text is not enough" in skill

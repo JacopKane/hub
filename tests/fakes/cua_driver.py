@@ -50,7 +50,13 @@ tree only. A read asked for with tree_format "both" or "elements", or with
 full_output, also gets an elements list with one entry per row of the tree:
 its element_index, element_token and role. The elements a fixture lists itself,
 such as a subrole or a placeholder, take the place of that row's entry. A read
-for the elements alone leaves out the tree.
+for the elements alone leaves out the tree. Like the real driver, a read also
+carries a picture of the window as image content unless it passes
+include_screenshot false, and a read that passes both include_screenshot and
+include_accessibility_tree false is an error. A click by x and y on a window
+whose last read in this connection had no picture is refused with
+screenshot_context_missing, as the driver's zoom and click texts say
+(tested-driver.json).
 
 These settings change its answers, as a broken or changed driver would:
   FAKE_CUA_VERSION       the version it prints (0.79.3 by default)
@@ -89,11 +95,14 @@ RECORDED_APPS = {CALCULATOR_PID: {"bundle_id": "com.apple.calculator", "executab
 INPUTS = {"click", "double_click", "right_click", "drag", "scroll", "move_cursor", "mouse_button_down",
           "mouse_button_up", "mouse_drag", "parallel_mouse_drag", "type_text", "press_key", "hotkey", "set_value",
           "bring_to_front", "set_window_frame"}
+CLICKS = {"click", "double_click", "right_click"}
 EXPIRED = {"content": [{"type": "text", "text": "Permission denied: authorization context expired"}],
            "isError": True, "structuredContent": {"code": "tool_invocation_failed", "exit_code": 1}}
 # The answer once the capability manifest's expires_after has passed (session_manifest.rs, validate_for_mode).
 MANIFEST_EXPIRED = {"content": [{"type": "text", "text": "Policy loading error: capability manifest expired"}],
                     "isError": True, "structuredContent": {"code": "tool_invocation_failed", "exit_code": 1}}
+# A window's picture as a read returns it: the 8 bytes that start every PNG file, in base64.
+PICTURE = {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
 
 
 def record(name, data):
@@ -146,9 +155,60 @@ def numbers_read(arguments):
     return {**arguments, "pid": pid} if pid is not None else arguments
 
 
+def asks_picture(arguments):
+    """Whether a window read takes a picture. The real driver takes one by default, and screenshot_out_file forces
+    one even with include_screenshot false (include_screenshot, tested-driver.json)."""
+    return arguments.get("include_screenshot") is not False or bool(arguments.get("screenshot_out_file"))
+
+
+def asks_nothing(arguments):
+    """Whether a window read turns off both the picture and the tree, which the real driver answers as an error."""
+    return arguments.get("include_accessibility_tree") is False and not asks_picture(arguments)
+
+
+def nothing_asked():
+    return {"content": [{"type": "text", "text": "include_screenshot and include_accessibility_tree cannot both be "
+                                                 "false"}], "isError": True}
+
+
+def screenshot_context_missing():
+    """The answer to a click by x and y with no picture of the window in this session (zoom, tested-driver.json)."""
+    return {"content": [{"type": "text", "text": "screenshot_context_missing: no current snapshot contains a "
+                                                 "screenshot owned by this session. Call get_window_state with "
+                                                 "include_screenshot true first."}],
+            "isError": True, "structuredContent": {"code": "screenshot_context_missing"}}
+
+
+def by_position(name, arguments):
+    """Whether a call is a click at x and y, not on a row."""
+    return name in CLICKS and arguments.get("x") is not None and not arguments.get("element_token")
+
+
+def pictured_window(pictured, arguments):
+    """Whether the window a click names had a picture at its last read. It matches by pid, and also by window_id when
+    the click names one."""
+    return any(pid == arguments.get("pid") and arguments.get("window_id") in (None, window_id)
+               for pid, window_id in pictured)
+
+
+def with_picture(answer, arguments):
+    """The read with the window's picture as image content, unless the call asked for none. With screenshot_out_file
+    the driver writes the picture to that file instead, and the answer names the file."""
+    if not asks_picture(arguments):
+        return answer
+    if arguments.get("screenshot_out_file"):
+        return {**answer, "structuredContent": {**answer["structuredContent"],
+                                                "screenshot_file_path": arguments["screenshot_out_file"]}}
+    return {**answer, "content": [*answer.get("content", []), PICTURE]}
+
+
 def shaped_read(answer, arguments):
-    """A window read in the tree_format the call asks for. A screenshot-only read has an empty tree and no elements,
-    and keeps its snapshot_id, as the real driver answers it."""
+    """A window read in the tree_format the call asks for, with its picture as the call asks. A screenshot-only read
+    has an empty tree and no elements, and keeps its snapshot_id, as the real driver answers it."""
+    return with_picture(tree_shaped(answer, arguments), arguments)
+
+
+def tree_shaped(answer, arguments):
     content = answer["structuredContent"]
     if arguments.get("include_accessibility_tree") is False:
         return {**answer, "structuredContent": {**{key: value for key, value in content.items() if key != "elements"},
@@ -377,6 +437,7 @@ class Windows:
         self.pressed = []
         self.launched = {}  # session label, or None for the connection's implicit session: the pids it launched
         self.textedit_reads = os.environ.get("FAKE_CUA_TEXTEDIT", "read").split(",")
+        self.pictured = frozenset()  # the (pid, window_id) pairs whose last read had a picture
 
     def launch(self, apps, running, arguments):
         """launch_app as the bounded daemon checks it, recording the pid under the call's session label."""
@@ -425,12 +486,13 @@ class Windows:
         if name in INPUTS and pid is None and arguments.get("window_id") is None:
             return desktop_input_refused()
         if name == "get_window_state":
-            if pid == CALCULATOR_PID:
-                return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
-                                           else "calculator_read"), arguments)
-            read = self.textedit_reads.pop(0) if len(self.textedit_reads) > 1 else self.textedit_reads[0]
-            answer = shaped_read(fixture("textedit_" + read), arguments)
-            return answer if pid in (None, TEXTEDIT_PID) else made_up_read(answer, pid, arguments.get("window_id"))
+            if asks_nothing(arguments):
+                return nothing_asked()
+            window = (pid, arguments.get("window_id"))
+            self.pictured = self.pictured | {window} if asks_picture(arguments) else self.pictured - {window}
+            return self.window_read(pid, arguments)
+        if by_position(name, arguments) and not pictured_window(self.pictured, arguments):
+            return screenshot_context_missing()
         if name == "click":
             row = (arguments.get("element_token") or ":").split(":")[1]
             self.pressed.append({"23": "Two", "25": "Add", "24": "Three", "29": "Equals"}.get(row, row))
@@ -440,6 +502,15 @@ class Windows:
         if name in ("hotkey", "press_key"):
             return fixture("hotkey")
         return {"content": [{"type": "text", "text": f"{name} done"}]}
+
+    def window_read(self, pid, arguments):
+        """The read of the window the call names, from the real reads, with its picture as the call asks."""
+        if pid == CALCULATOR_PID:
+            return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
+                                       else "calculator_read"), arguments)
+        read = self.textedit_reads.pop(0) if len(self.textedit_reads) > 1 else self.textedit_reads[0]
+        answer = shaped_read(fixture("textedit_" + read), arguments)
+        return answer if pid in (None, TEXTEDIT_PID) else made_up_read(answer, pid, arguments.get("window_id"))
 
 
 def mcp(args):

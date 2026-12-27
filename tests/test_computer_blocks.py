@@ -380,11 +380,12 @@ def test_the_start_text_says_every_app_works_but_the_blocked_ones_and_a_block_mi
 
 
 def test_keys_and_a_click_by_position_in_the_foreground_reach_the_driver_with_only_the_default_blocks(home):
-    with given("hub is installed with only the default blocks, and a chat that read TextEdit"):
+    with given("hub is installed with only the default blocks, and a chat that read TextEdit with a picture, which a "
+               "click by position needs"):
         home.install()
         fake_driver(home)
         launcher = started_launcher(home)
-        went_through(launcher.call("get_window_state", **TEXTEDIT))
+        went_through(launcher.call("get_window_state", include_screenshot=True, **TEXTEDIT))
     with when("the chat sends press_key and hotkey in the foreground, and a click by position in the foreground, "
               "to TextEdit's pid"):
         steps = [launcher.call("press_key", key="return", delivery_mode="foreground", **TEXTEDIT),
