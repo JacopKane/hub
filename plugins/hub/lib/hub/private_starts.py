@@ -203,7 +203,8 @@ def segments(command):
     never reads as a command. A # at the start of a word starts a comment. The text of a heredoc is skipped, so a
     plain line in it starts no command, and a quote in it opens no string. When its delimiter is not quoted, the
     $(...) and backtick spans in that text are still read as commands, as the shell runs them. A $(...) inside
-    double quotes is read whole, so a quote in a heredoc in it does not end the string."""
+    double quotes is read whole, so a quote in a heredoc in it does not end the string, and its commands are read
+    too, as the shell runs them."""
     found, words, place, heredocs = [], [], 0, []
     value, start = None, None
 
@@ -258,6 +259,8 @@ def segments(command):
                         continue
                     if command.startswith("$(", place):  # the shell reads a $(...) as a whole, heredocs and all
                         close = substitution_end(command, place + 2, len(command))
+                        found = [*found, *([(word, first + place + 2, last + place + 2) for word, first, last in inner]
+                                           for inner in segments(command[place + 2:close]))]
                         value, place = value + command[place:close + 1], close + 1
                         continue
                     if command[place] == "\\" and place + 1 < len(command) and command[place + 1] in '\\"$`':

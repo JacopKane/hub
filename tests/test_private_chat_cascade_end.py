@@ -1497,6 +1497,43 @@ def test_a_claude_p_run_on_the_line_after_a_heredoc_inside_a_double_quoted_comma
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_claude_p_run_inside_a_double_quoted_command_substitution_is_private_while_a_quoted_mention_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    notes = os.path.join(home.root, "notes.md")
+    runs = []
+    for kind, typed in (
+            ("a variable", f"out=\"$(claude -p 'sum up the seed order')\"\nprintf '%s\\n' \"$out\" > {notes}"),
+            ("an echo", f"echo \"Rows: $(claude -p 'count the seed rows')\" > {notes}")):
+        with when(f"GARDEN's shell runs claude -p inside \"$(...)\" in {kind}"):
+            answer = garden.tool("Bash", {"command": typed}, run=True)
+        with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+            command = rewritten_command(answer)
+            assert command and command.count("env -u ") == 1 and "$(env -u " in command, (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        with and_("the file holds the run's output, and the run carried GARDEN's marks and is listed under GARDEN "
+                  "as a -p run"):
+            with open(notes) as handle:
+                printed = re.findall(r"printed · ([\w-]+)", handle.read())
+            assert len(printed) == 1, printed
+            run = next(entry for entry in background_log(home) if entry.get("printed") == printed[0])
+            assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            assert entries.get(printed[0], {}).get("kind") == "foreground", root_record(home, garden)
+            runs = [*runs, run]
+    with when("GARDEN's shell only mentions claude -p in a double-quoted string"):
+        answer = garden.tool("Bash", {"command": "echo \"run claude -p 'sum up the seed order' later\""})
+    with then("hub left it as typed"):
+        assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the runs got no claude stop or rm, their files are gone, and GARDEN was deleted"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_claude_p_run_in_a_command_substitution_after_a_comment_with_a_closing_paren_or_in_a_case_branch_inside_an_unquoted_heredoc_is_private_while_a_plain_claude_bg_line_after_it_stays_as_typed(
         home, launch):
     with given("GARDEN, started with private-chat"):
