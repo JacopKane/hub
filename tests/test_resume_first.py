@@ -320,10 +320,10 @@ def test_two_resumes_of_one_chat_start_it_once_from_its_newest_transcript(home, 
         assert sorted(out.split(".")[0] for out, _ in answers) == ["ORDERS already runs", "ORDERS is back"]
 
 
-TAB_UNSURE = ("The new tab for GARDEN did not answer, so nothing else was started. Look at that tab before you "
-              "try again.")
-TAB_HELD = ("No tab was opened this time, because the new tab for GARDEN did not answer a short while ago. Look at "
-            "that tab, or try again in about 5 minutes.")
+TAB_UNSURE = ("The new tab or window for GARDEN did not answer, so nothing else was started. Look at it before "
+              "you try again.")
+TAB_HELD = ("Nothing was started this time, because the new tab or window for GARDEN did not answer a short while "
+            "ago. Look at it, or try again in about 5 minutes.")
 
 
 def unsure_marker(home):
@@ -435,6 +435,29 @@ def test_a_resume_stopped_while_its_new_tab_has_not_answered_still_holds_the_nex
     with then("hub says GARDEN already runs, and the hold is gone"):
         assert found.returncode == 0 and "GARDEN already runs" in found.stdout, found.stdout + found.stderr
         assert not os.path.exists(unsure_marker(home))
+
+
+def test_a_resume_that_can_not_write_its_hold_note_starts_nothing_and_says_why(home, chats):
+    garden = folder_of(home, "garden")
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    with given("LOBBY coordinates from an iTerm tab, GARDEN closed an hour ago, and its hold note can not be written"):
+        lobby_coordinates(home, chats)
+        seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+        chats.set_listing([])
+        with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json"), "w") as handle:
+            json.dump([[ITERM_TAB, "ttys099"]], handle)
+        os.makedirs(unsure_marker(home))  # a folder in its place, as a full disk would refuse the file
+        env = dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID=f"w0t0p0:{ITERM_TAB}",
+                   HUB_CHATS_RESUME_WAIT="2")
+    with when("LOBBY resumes GARDEN"):
+        refused = resume_now(home, GARDEN, env)
+    with then("no tab and no background copy is started"):
+        assert tab_scripts(home) == [] and not os.path.exists(launches)
+    with and_("hub exits 1 with one line that says why, and no traceback"):
+        assert refused.returncode == 1, refused.stdout + refused.stderr
+        assert "Traceback" not in refused.stderr, refused.stderr
+        assert refused.stderr.strip() == ("hub could not write the note that holds back a second resume of GARDEN "
+                                          "(IsADirectoryError), so nothing was started."), refused.stderr
 
 
 def schedule_module():
