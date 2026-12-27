@@ -952,9 +952,10 @@ def holds_own_work(entry):
 def end_worktree(entry):
     """Check a recorded worktree that still has its recorded shape for work of its own. When it holds none, unlock
     it and remove it and its branch, with no force flag. One with work keeps its lock, and so does one whose remove
-    fails, which hub locks again as it was, with its old reason or with none. A recorded worktree that lost that shape, such as after `git
-    switch` in it, cannot be checked for work, so it stays as it is. Returns the line for sam: why it stays, or that
-    hub removed it, with the ignored build folders that went with it."""
+    fails, which hub locks again as it was, with its old reason or with none. When git cannot list the worktrees,
+    hub does not know the lock, so it does not unlock, and a locked one stays as it was. A recorded worktree that
+    lost that shape, such as after `git switch` in it, cannot be checked for work, so it stays as it is. Returns the
+    line for sam: why it stays, or that hub removed it, with the ignored build folders that went with it."""
     recorded = {key: entry.get(key) for key in ("worktree", "branch", "repo")}
     if not isinstance(recorded["worktree"], str):
         return None
@@ -963,7 +964,8 @@ def end_worktree(entry):
     if holds_own_work(recorded):
         return WORKTREE_KEPT.format(**recorded)
     folders, lock = build_folders(recorded["worktree"]), lock_reason(recorded["repo"], recorded["worktree"])
-    git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
+    if lock is not None:  # None is also git failing to list, so hub unlocks only a lock it saw
+        git(recorded["repo"], "worktree", "unlock", recorded["worktree"])
     removed = git_run(recorded["repo"], "worktree", "remove", recorded["worktree"])
     if removed is None or removed.returncode != 0:
         if lock is not None:

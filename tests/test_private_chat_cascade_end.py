@@ -769,6 +769,51 @@ def test_a_clean_launcher_worktree_whose_remove_fails_is_locked_again_as_before_
         assert_root_deleted(home, garden, planted)
 
 
+UNLISTED_GIT = '''#!/bin/sh
+if [ -e {marker} ]; then
+  case " $* " in
+    *" worktree list "*) echo "fatal: the water plan is busy" >&2; exit 128;;
+    *" worktree remove "*) echo "fatal: the seed order is still open in it" >&2; exit 128;;
+  esac
+fi
+exec {git} "$@"
+'''
+
+
+@pytest.mark.parametrize("lock_kind", ["claude's reason", "no reason"])
+def test_a_clean_launcher_worktree_whose_remove_fails_after_git_could_not_list_the_worktrees_keeps_its_lock_as_it_was(
+        home, launch, lock_kind):
+    marker = os.path.join(home.root, "git-fails")
+    with given("a git first on PATH that, once a marker file is there, fails `git worktree list` and "
+               "`git worktree remove`"):
+        folder = os.path.join(home.root, "failing-git")
+        write_file(os.path.join(folder, "git"), UNLISTED_GIT.format(marker=shlex.quote(marker),
+                                                                     git=shutil.which("git")))
+        os.chmod(os.path.join(folder, "git"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+    with and_(f"GARDEN, started with private-chat --worktree plot, which leaves no work in it, locked with "
+              f"{lock_kind}"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        path, branch = worktree_path(home, "plot"), "worktree-plot"
+        if lock_kind == "no reason":
+            home.git("worktree", "unlock", path)
+            home.git("worktree", "lock", path)
+        lock = [line for line in worktree_blocks(home)[path] if line.startswith("locked")]
+        assert lock and (lock_kind != "no reason" or lock == ["locked"]), worktree_blocks(home)
+    with when("git starts failing, and GARDEN ends"):
+        write_file(marker, "")
+        assert garden.end() == 0
+        os.remove(marker)
+    with then("plot stays with its branch and the lock it had before the end, since hub could not tell its lock"):
+        assert os.path.isdir(path) and has_branch(home, branch), path
+        assert [line for line in worktree_blocks(home)[path] if line.startswith("locked")] == lock, \
+            worktree_blocks(home)
+    with and_("sam sees one true line with git's reason for the failed remove"):
+        line = REMOVE_FAILED.format(path=path, branch=branch, said="fatal: the seed order is still open in it")
+        assert [said for said in launcher_said(garden) if path in said] == [line], launcher_said(garden)
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_clean_launcher_worktree_stays_locked_with_a_line_while_its_chat_is_still_open_in_another_process(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot, which leaves no work in it"):
@@ -1423,6 +1468,183 @@ def test_a_claude_p_run_in_a_command_substitution_or_backticks_inside_an_unquote
     with then("the runs got no claude stop or rm, their files are gone, and GARDEN was deleted"):
         assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
         assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_on_the_line_after_a_heredoc_inside_a_double_quoted_command_substitution_whose_text_holds_a_lone_quote_is_private(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    # The fake chat runs each command with bash, and the bash some systems ship (3.2) cannot parse a heredoc inside
+    # "$(...)", while zsh and bash 5 can. So this checks hub's rewrite and does not run the command.
+    notes = os.path.join(home.root, "notes.md")
+    text = 'Sam said "water at dawn. Don\'t skip a row.\n'
+    for kind, heredoc in (("<<EOF", f"<<EOF\n{text}EOF\n"), ("<<'EOF'", f"<<'EOF'\n{text}EOF\n"),
+                          ("<<-EOF", f"<<-EOF\n\t{text}\tEOF\n")):
+        before = f"note=\"$(cat {heredoc})\"\nprintf '%s\\n' \"$note\" > {notes}\n"
+        typed = f"{before}claude -p 'sum up the water plan'"
+        with when(f"GARDEN's shell keeps a {kind} heredoc's text in a variable with \"$(...)\", writes it to a file "
+                  "and runs claude -p on the next line"):
+            answer = garden.tool("Bash", {"command": typed})
+        with then("hub rewrote it with everything before claude kept as typed and the env prefix in front of claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{before}env -u "), (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+            assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_inside_a_double_quoted_command_substitution_is_private_while_a_quoted_mention_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    notes = os.path.join(home.root, "notes.md")
+    runs = []
+    for kind, typed in (
+            ("a variable", f"out=\"$(claude -p 'sum up the seed order')\"\nprintf '%s\\n' \"$out\" > {notes}"),
+            ("an echo", f"echo \"Rows: $(claude -p 'count the seed rows')\" > {notes}")):
+        with when(f"GARDEN's shell runs claude -p inside \"$(...)\" in {kind}"):
+            answer = garden.tool("Bash", {"command": typed}, run=True)
+        with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+            command = rewritten_command(answer)
+            assert command and command.count("env -u ") == 1 and "$(env -u " in command, (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        with and_("the file holds the run's output, and the run carried GARDEN's marks and is listed under GARDEN "
+                  "as a -p run"):
+            with open(notes) as handle:
+                printed = re.findall(r"printed · ([\w-]+)", handle.read())
+            assert len(printed) == 1, printed
+            run = next(entry for entry in background_log(home) if entry.get("printed") == printed[0])
+            assert run["env"].get(VARIABLE) == garden.session and run["env"].get(SKIP_HISTORY) == "1", run["env"]
+            entries = {entry.get("id"): entry for entry in root_record(home, garden).get("children", [])}
+            assert entries.get(printed[0], {}).get("kind") == "foreground", root_record(home, garden)
+            runs = [*runs, run]
+    with when("GARDEN's shell only mentions claude -p in a double-quoted string"):
+        answer = garden.tool("Bash", {"command": "echo \"run claude -p 'sum up the seed order' later\""})
+    with then("hub left it as typed"):
+        assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("the runs got no claude stop or rm, their files are gone, and GARDEN was deleted"):
+        assert stop_and_remove_calls(home) == [], stop_and_remove_calls(home)
+        assert not [path for run in runs for path in run["files"] if os.path.exists(path)], runs
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_in_a_command_substitution_after_a_comment_with_a_closing_paren_or_in_a_case_branch_inside_an_unquoted_heredoc_is_private_while_a_plain_claude_bg_line_after_it_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    # The fake chat runs each command with bash, and the bash some systems ship (3.2) cannot parse a case inside a
+    # heredoc's $(...), while zsh and bash 5 can. So this checks hub's rewrite and does not run the command.
+    summary = os.path.join(home.root, "summary.md")
+    plain = "claude --bg 'sort the seed tray'\n"
+    for kind, substitution, start in (
+            ("a # comment that holds a )", "Frost: $(echo 3 # frost checks, see part 1)\n"
+                                            "claude -p 'count the frost checks')\n", "\nenv -u "),
+            ("a case branch", "$(case winter in\n  winter) claude -p 'plan the frost check' ;;\n"
+                              "  *) echo 'no frost check' ;;\nesac)\n", "winter) env -u ")):
+        heredoc = f"cat > {summary} <<EOF\n# Summary\n{substitution}{plain}EOF"
+        with when(f"GARDEN's shell runs claude -p in $(...) after {kind}, inside the text of an unquoted heredoc "
+                  "that also holds a plain claude --bg line"):
+            answer = garden.tool("Bash", {"command": heredoc})
+        with then("hub put the env prefix and GARDEN's settings on the claude -p only and changed nothing else"):
+            command = rewritten_command(answer)
+            assert command and command.count("env -u ") == 1 and start in command, (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == heredoc, command
+            assert f'"{VARIABLE}": "{garden.session}"' in command, command
+            assert command.endswith(f"\n{plain}EOF"), command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_after_a_hash_inside_a_word_or_an_escaped_quote_in_a_dollar_quote_at_the_top_level_or_in_a_double_quoted_command_substitution_is_private_while_a_dollar_dollar_before_a_paren_stays_as_typed(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    run = "claude -p 'sum up the seed order'"
+    for place, rows in (
+            ('"$(...)" with', (
+                ("a # right after a nested $(...)", 'x="$(echo $(whoami)#tag)"; '),
+                ("a # right after a $((...))", 'x="$(echo $((1+1))#)"; '),
+                ("a comment right after a subshell's )", "x=\"$( (cd seeds)#it's\n)\"; "),
+                ("a comment right after a case pattern's )", "x=\"$(case a in a)#it's\necho b;; esac)\"; "),
+                ("an escaped quote in a $'...' string", "x=\"$(echo $'it\\'s')\"; "),
+                ("$$ before a real $(...)", 'echo "$$$(echo seeds)"; '),
+                ("a # in a [[ =~ ]] pattern", 'x="$([[ a =~ (a|b)#c ]] && echo y)"; '),
+                ("a # comment inside backticks", 'x="$(echo `echo a #b`)"; '),
+                ("a # in a ${...} pattern", 'x="$(echo ${x/ #/})"; '),
+                ("a zsh (#i) glob flag", 'x="$(print -l /usr/(#i)BIN)"; '),
+                ("a ## in $((...))", 'x="$(( ##a ))"; '))),
+            ("a top-level command with", (
+                ("a # right after a nested $(...)", "echo $(whoami)#tag; "),
+                ("an escaped quote in a $'...' string", "echo $'it\\'s'; "),
+                ("a zsh (#i) glob flag", "print -l /usr/(#i)BIN; "),
+                ("a # in a [[ =~ ]] pattern", "[[ a =~ (a|b)#c ]]; ")))):
+        for kind, before in rows:
+            typed = before + run
+            with when(f"GARDEN's shell runs claude -p after {place} {kind}"):
+                answer = garden.tool("Bash", {"command": typed})
+            with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+                command = rewritten_command(answer)
+                assert command and command.count("env -u ") == 1, (command, answer["answers"])
+                assert command.startswith(f"{before}env -u "), command
+                assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+                assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    typed = f"cat <<EOF\n$(echo `echo a #b`)\nit's $({run})\nEOF"
+    with when("GARDEN's shell runs claude -p in an unquoted heredoc's $(...) after a $(...) with a # comment inside "
+              "backticks"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub put the env prefix and GARDEN's settings on that claude -p and changed nothing else"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 1 and "it's $(env -u " in command, (command, answer["answers"])
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    for kind, typed in (("double quotes", f'echo "$$({run})"'), ("an unquoted heredoc", f"cat <<EOF\n$$({run})\nEOF")):
+        with when(f"GARDEN's shell types $$ right before ({run}) in {kind}, which the shell reads as its process id "
+                  "and plain text"):
+            answer = garden.tool("Bash", {"command": typed})
+        with then("hub left it as typed, since the shell starts no claude there"):
+            assert rewritten_command(answer) is None, answer["answers"]
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
+def test_a_claude_p_run_inside_another_claude_p_runs_settings_is_left_as_typed_when_hub_takes_those_settings_out_and_is_private_when_they_stay(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    inner, task = "--settings \"$(claude -p 'list the seeds')\"", "'sum up the seed order'"
+    typed = f"claude -p {inner} --settings '{{}}' {task}"
+    with when("GARDEN's shell runs claude -p in the $(...) of one --settings of a claude -p whose last --settings "
+              "hub can read"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub made the outer claude -p private and took out both --settings, the inner start with them, so it "
+              "added no marks into the text it took out"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 1 and command.startswith("env -u "), (command, answer["answers"])
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == f"claude -p {task}", command
+        assert command.count(f'"{VARIABLE}": "{garden.session}"') == 1, command
+    typed = f"claude -p {inner} --settings \"$SEED_DIR/settings.json\" {task}"
+    with when("GARDEN's shell runs the same, but hub cannot read the last --settings, a path with a shell variable "
+              "in it"):
+        answer = garden.tool("Bash", {"command": typed})
+    with then("hub kept both --settings as typed and made both claude -p runs private, the inner one in its $(...)"):
+        command = rewritten_command(answer)
+        assert command and command.count("env -u ") == 2 and command.startswith("env -u "), (command, answer["answers"])
+        assert '--settings "$(env -u ' in command, command
+        assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+        assert command.count(f'"{VARIABLE}": "{garden.session}"') == 2, command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
         assert_root_deleted(home, garden, planted)
 
 
