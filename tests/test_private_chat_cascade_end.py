@@ -769,6 +769,51 @@ def test_a_clean_launcher_worktree_whose_remove_fails_is_locked_again_as_before_
         assert_root_deleted(home, garden, planted)
 
 
+UNLISTED_GIT = '''#!/bin/sh
+if [ -e {marker} ]; then
+  case " $* " in
+    *" worktree list "*) echo "fatal: the water plan is busy" >&2; exit 128;;
+    *" worktree remove "*) echo "fatal: the seed order is still open in it" >&2; exit 128;;
+  esac
+fi
+exec {git} "$@"
+'''
+
+
+@pytest.mark.parametrize("lock_kind", ["claude's reason", "no reason"])
+def test_a_clean_launcher_worktree_whose_remove_fails_after_git_could_not_list_the_worktrees_keeps_its_lock_as_it_was(
+        home, launch, lock_kind):
+    marker = os.path.join(home.root, "git-fails")
+    with given("a git first on PATH that, once a marker file is there, fails `git worktree list` and "
+               "`git worktree remove`"):
+        folder = os.path.join(home.root, "failing-git")
+        write_file(os.path.join(folder, "git"), UNLISTED_GIT.format(marker=shlex.quote(marker),
+                                                                     git=shutil.which("git")))
+        os.chmod(os.path.join(folder, "git"), 0o755)
+        home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+    with and_(f"GARDEN, started with private-chat --worktree plot, which leaves no work in it, locked with "
+              f"{lock_kind}"):
+        garden, planted = start_garden(home, launch, "--worktree", "plot")
+        path, branch = worktree_path(home, "plot"), "worktree-plot"
+        if lock_kind == "no reason":
+            home.git("worktree", "unlock", path)
+            home.git("worktree", "lock", path)
+        lock = [line for line in worktree_blocks(home)[path] if line.startswith("locked")]
+        assert lock and (lock_kind != "no reason" or lock == ["locked"]), worktree_blocks(home)
+    with when("git starts failing, and GARDEN ends"):
+        write_file(marker, "")
+        assert garden.end() == 0
+        os.remove(marker)
+    with then("plot stays with its branch and the lock it had before the end, since hub could not tell its lock"):
+        assert os.path.isdir(path) and has_branch(home, branch), path
+        assert [line for line in worktree_blocks(home)[path] if line.startswith("locked")] == lock, \
+            worktree_blocks(home)
+    with and_("sam sees one true line with git's reason for the failed remove"):
+        line = REMOVE_FAILED.format(path=path, branch=branch, said="fatal: the seed order is still open in it")
+        assert [said for said in launcher_said(garden) if path in said] == [line], launcher_said(garden)
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_clean_launcher_worktree_stays_locked_with_a_line_while_its_chat_is_still_open_in_another_process(
         home, launch):
     with given("GARDEN, started with private-chat --worktree plot, which leaves no work in it"):
