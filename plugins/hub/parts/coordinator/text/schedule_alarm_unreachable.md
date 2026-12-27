@@ -1,1 +1,1 @@
-The scheduled job {title} could not reach {target}, because {reason}.
+Could not reach {target}, because {reason}. The scheduled job is {title}.

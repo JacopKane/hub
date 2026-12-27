@@ -435,8 +435,8 @@ def test_a_closed_chat_is_reopened_by_a_detached_worker_and_closed_after_its_job
             assert [note["id"] in notice for notice in notices(home, hub.session)] == [True]
             [alarm] = alarm_of(home, "unreachable")
             assert alarm["level"] == "blocked"
-            assert alarm["text"] == ("The scheduled job Weekly report could not reach DOCS, because it did not "
-                                     "show in the chat listing within 3 minutes.")
+            assert alarm["text"] == ("Could not reach DOCS, because it did not show in the chat listing within 3 "
+                                     "minutes. The scheduled job is Weekly report.")
             assert alarm["actions"] == ["retry", "skip", "later"]
             assert alarm["check"] == {"fire": second_id}
         with when("the owner picks Skip and the worker ends late"):
@@ -1182,8 +1182,8 @@ def test_missed_slots_run_once_when_recent_are_skipped_when_old_and_wait_for_the
         assert fire(home, f"{daily}-202612160904")["state"] == "skipped"
         [alarm] = alarm_of(home, "skipped")
         assert alarm["level"] == "warning"
-        assert alarm["text"] == ("The scheduled job Daily read in WEB missed its time Wed 16 Dec 10:04 by more "
-                                 "than 12 hours, so it was skipped.")
+        assert alarm["text"] == ("Skipped in WEB, because it missed its time Wed 16 Dec 10:04 by more than 12 hours. "
+                                 "The scheduled job is Daily read.")
     with and_("a day later Wednesday's skipped warning has ended, and Thursday's missed slot has its own"):
         at(home, "2026-12-18T08:30:00Z")
         take(home, hub.session)
@@ -1246,7 +1246,8 @@ def test_a_run_that_could_not_go_out_in_time_is_checked_again_and_one_take_sends
         assert sends == []
         record = fire(home, f"{daily}-202612150904")
         assert (record["state"], record["reason"]) == ("skipped", "late")
-        assert "by more than 12 hours, so it was skipped." in alarm_of(home, "skipped")[0]["text"]
+        assert alarm_of(home, "skipped")[0]["text"] == ("Skipped in WEB, because it missed its time Tue 15 Dec 10:04 "
+                                                        "by more than 12 hours. The scheduled job is Daily read.")
 
 
 def test_a_job_goes_on_in_the_newest_closed_chat_of_its_name(home, chats):
@@ -1472,7 +1473,7 @@ def test_the_reason_a_send_was_refused_is_kept_as_one_short_line_and_told_in_the
         take(home, hub.session)
     with then("the alarm tells the reason, as far as an alarm line goes, or the likely causes when there is none"):
         [alarm] = alarm_of(home, "not_started")
-        told = f'The scheduled job Water check could not be sent to GARDEN, because "{shown}".' if shown else \
+        told = f'Not sent to GARDEN, because "{shown}". The scheduled job is Water check.' if shown else \
             "The scheduled job Water check in GARDEN has not started after 10 minutes. The chat may be busy, waiting at a permission "
         assert alarm["text"] == told[:120] and home.errors() == ""
     with when("a later try is delivered, and the chat does not start it"):
@@ -1482,6 +1483,30 @@ def test_the_reason_a_send_was_refused_is_kept_as_one_short_line_and_told_in_the
         take(home, hub.session)
     with then("the alarm says only that it has not started"):
         assert "has not started after 10 minutes" in alarm_of(home, "not_started")[0]["text"]
+
+
+def test_a_refused_send_names_its_reason_before_a_long_job_title_so_a_cut_line_still_shows_why(home, chats):
+    long_title = "Water plan for the garden sensor job that reads every bed and the rain barrel"
+    with given("GARDEN has an approved daily job whose title is near the longest a job may have"):
+        hub, _ = started(home, chats, "GARDEN")
+        added(home, hub, long_title, "GARDEN", DAILY, "Read the water plan.")
+    with when("its send is refused, and the next try 11 minutes later is refused for the same reason"):
+        at(home, "2026-12-08T09:04:10Z")
+        [send] = take(home, hub.session)["sends"]
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "refused", "--reason=a seed order is open")
+        at(home, "2026-12-08T09:15:20Z")
+        take(home, hub.session)
+        home.step_from_mod("schedule", "sent", send["fire"], "2", "refused", "--reason=a seed order is open")
+        take(home, hub.session)
+    with then("the alarm says why first and then names the job, cut at the end of the line"):
+        [alarm] = alarm_of(home, "not_started")
+        told = f'Not sent to GARDEN, because "a seed order is open". The scheduled job is {long_title}.'
+        assert len(told) > 120 and alarm["text"] == told[:120] and home.errors() == ""
+    with and_("the band row shows the whole reason, and the 40-cell line under the prompt shows where it starts"):
+        band = json.loads(home.step_from_mod("screen", "--json", "--band").stdout)["alarms"]
+        [row] = band["rows"]
+        assert row["text"] == f"⚠ {alarm['text']}" and '"a seed order is open"' in row["text"]
+        assert band["line"] == '⚠1 · Not sent to GARDEN, because "a see…'
 
 
 def coordinator_send(chats, to, message):
