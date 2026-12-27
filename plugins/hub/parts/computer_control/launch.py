@@ -221,7 +221,7 @@ def bundle_id(app_path, info=None):
 def named_binary(app_path, info):
     """The real path of the executable the Info.plist names, or None when it names none."""
     name = info.get("CFBundleExecutable")
-    if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
+    if not isinstance(name, str) or not name or "/" in name or "\x00" in name or name in (".", ".."):
         return None
     return os.path.realpath(os.path.join(app_path, "Contents", "MacOS", name))
 
