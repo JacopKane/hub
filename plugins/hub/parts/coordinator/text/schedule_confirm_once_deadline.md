@@ -1,0 +1,1 @@
+A chat asks hub to run the job {title} in the chat {target} one time, right after you pick Add, with the deadline {deadline}. A run that is late waits for your answer. Add it to the schedule? The work it sends: {work}
