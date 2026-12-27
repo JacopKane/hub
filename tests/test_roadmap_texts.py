@@ -24,6 +24,8 @@ VALUES = {
     "roadmap_count.md": (COORDINATOR_TEXT, ["count"]),
     "roadmap_cleanup.md": (COORDINATOR_TEXT, ["chats"]),
     "roadmap_check.md": (COORDINATOR_TEXT, ["steps"]),
+    "roadmap_describe.md": (COORDINATOR_TEXT, ["steps"]),
+    "roadmap_wait_check.md": (COORDINATOR_TEXT, ["steps"]),
     "roadmap_cleanup_chat.md": (COORDINATOR_TEXT, ["chat", "count", "steps", "waiting", "resume", "drop"]),
     "answer_early.md": (COORDINATOR_TEXT, ["who", "name", "chat", "waits", "look"]),
     "answer_early_look.md": (COORDINATOR_TEXT, ["name_in_shell", "chat_in_shell"]),
@@ -51,6 +53,8 @@ WORDS = {
     "next_free_many": ["ending", "chat"], "later_aside_many": ["ending", "chat"],
     "not_described_many": ["chat", "count"], "then_not_described_many": ["chat", "count"],
     "cannot_go_on_many": ["reason", "chat", "count"], "put_aside_one": [], "put_aside_many": ["count"],
+    "step_done": ["chat", "sees"], "step_done_undescribed": ["chat"], "step_dropped_news": ["chat", "sees"],
+    "step_dropped_undescribed": ["chat"], "new_question": [],
 }
 # The view's words are whole sentences that a phone wraps, and a chat's name there is an upper-case name in a
 # sentence that calls the user "you". So they skip the quote and width rules below and use only plain words.
@@ -61,7 +65,8 @@ PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 ODD = 'it\'s "quoted" {braced}\nand on two lines'
 PHONE_COLUMNS = 40
 FROM_OTHER_CHATS = ("link_refused.md", "steps_freed.md", "answer_not_freed.md", "step_freed.md", "answer_early.md",
-                    "roadmap_news.md", "roadmap_count.md", "roadmap_cleanup.md", "roadmap_check.md")
+                    "roadmap_news.md", "roadmap_count.md", "roadmap_cleanup.md", "roadmap_check.md",
+                    "roadmap_describe.md", "roadmap_wait_check.md")
 
 
 def read(folder, name):
