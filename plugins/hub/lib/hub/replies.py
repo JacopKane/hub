@@ -328,7 +328,8 @@ def _record_answers(data, folders):
 
 def _record_dates(data, folders, run_day):
     """The record's dates, each with the state hub tells it by: a date outside the window, unless it is already
-    there, is not added because of the window, and an added date with no event id or no read-back is not proven."""
+    there, moved or removed, is not added because of the window, and an added, moved or removed date with no event id
+    or no read-back is not proven."""
     dates = []
     for number, found in enumerate(_list(data.get("dates", []), "dates", ROWS_LIMIT), 1):
         where = f"date {number}"
@@ -370,8 +371,9 @@ def _record_dates(data, folders, run_day):
 
 
 def told_state(found, day, read_back, run_day):
-    """The state and reason hub tells a date by. A removed date keeps the day the event had, so no window holds it."""
-    if found["state"] not in (THERE, REMOVED) and not in_window(day, run_day):
+    """The state and reason hub tells a date by. A moved or removed date tells a change the watch already made in the
+    calendar, so no window holds it."""
+    if found["state"] not in (THERE, *CHANGES) and not in_window(day, run_day):
         return {"state": NOT_ADDED, "reason": OUT_OF_WINDOW}
     if found["state"] in (ADDED, *CHANGES) and not (found["event_id"] and read_back):
         return {"state": NOT_ADDED, "reason": NOT_PROVEN}

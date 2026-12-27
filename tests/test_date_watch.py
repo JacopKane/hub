@@ -1144,3 +1144,37 @@ def test_a_later_message_in_the_invites_thread_moves_or_cancels_only_the_watchs_
         assert len(user_notes(home)) == notes_before + 2
         done(home, porch, run["fire"])
         assert home.errors() == ""
+
+
+def test_a_move_to_a_day_more_than_a_year_out_is_told_as_moved_since_the_watch_already_moved_it(home, chats):
+    with given("a date watch for PORCH that the owner Added, and a first run that added alex's party"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+        first = [added("alex", PARTY, PARTY_DAY, "evt-shed-1", time="15:00", ref="<t1@example.com>")]
+        assert record(home, porch, a_dated_record(run["fire"], [texts_read(1, "2026-12-07T20:40")], first)
+                      ).returncode == 0
+        done(home, porch, run["fire"])
+
+    with when("a later run reads alex's message that moves the party to a day more than a year away, and PORCH, "
+              "which sweep made said yes to, moves it and reads it back"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        assert made(home, porch, "alex", "evt-shed-1").startswith(MADE_YES)
+        far = a_date("alex", PARTY, "2028-01-08", "moved", time="16:00", ref="<t2@example.com>",
+                     event_id="evt-shed-1", read_back=True)
+        sent = record(home, porch, a_dated_record(run["fire"], [texts_read(2, "2026-12-08T09:30")], [far]))
+    with then("the note tells the move as it happened, and not as a date that was not added"):
+        assert sent.returncode == 0, sent.stderr
+        note = newest_note(home)
+        assert "1 event moved in your calendar" in json.dumps(note), note
+        assert f'"{PARTY}", moved to 2028-01-08 16:00, from "alex" in Text messages' in note["body"], note["body"]
+        assert "not added" not in json.dumps(note), note
+        done(home, porch, run["fire"])
+
+    with when("a later message in alex's thread cancels the party"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        still_own = made(home, porch, "alex", "evt-shed-1")
+    with then("the moved event is still the watch's own, so the watch may remove it"):
+        assert still_own.startswith(MADE_YES), still_own
+        done(home, porch, run["fire"])
+        assert home.errors() == ""

@@ -625,13 +625,16 @@ SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours sa
              "as each mail folder, spam and junk included, and the calendar. It never reads a website through a "
              "browser, never uses a scraper and changes nothing it reads. The date watch is a schedule job too. It "
              "reads your messages in Chrome, in the profile you name, and adds to your calendar each date you agreed "
-             "to, were invited to or must act on. Every run reads every source. After each run, hub tells you once "
-             "which dates it added and which it did not, and why. The band shows an alarm when the job is late, "
-             "cannot read a folder, needs you to sign in or waits for your permission. The date watch's rules say it "
-             "never types, sends, opens a link or signs in, and leaves each unread thread unread. While you have no "
-             "date watch, the coordinator offers one when it starts. Once you turn it down, it does not offer again. "
-             "The watch runs only after you pick Add. hub reads nothing itself. It works only while the coordinator "
-             "chat runs. A sweep on demand, through reader agents, comes later | on | \"turn off the sweep\" |")
+             "to, were invited to or must act on. Every run reads every source. If a later message in the same "
+             "thread moves or cancels one of those dates, it moves or deletes the event. Its rules let it touch only "
+             "an event it added itself from that thread, and only while the event has no guests. After each run, hub "
+             "tells you once which dates it added, moved or cancelled and which it did not, and why. The band shows "
+             "an alarm when the job is late, cannot read a folder, needs you to sign in or waits for your permission. "
+             "The date watch's rules say it never types, sends, opens a link or signs in, and leaves each unread "
+             "thread unread. While you have no date watch, the coordinator offers one when it starts. Once you turn "
+             "it down, it does not offer again. The watch runs only after you pick Add. hub reads nothing itself. It "
+             "works only while the coordinator chat runs. A sweep on demand, through reader agents, comes later | on "
+             "| \"turn off the sweep\" |")
 
 
 def read(path):
