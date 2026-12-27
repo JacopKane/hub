@@ -10,9 +10,11 @@ when python runs it or when it starts a shell command, so a read of the file,
 such as `grep x lib/hub_switch.py`, is no run.
 
 The coordinator's handler uses these rules to see its own look for a closed
-chat, the chats it brought back, and its bookkeeping. Only the coordinator's
-own calls reach them, never an agent's. The same rules find another script by
-its file name, given as script, such as restart.py in a chat's refused ready.
+chat, the chats it brought back, and its bookkeeping. An agent's call never
+counts as that look. The restart handler reads the commands auto mode refused
+with them, and for a dispose or a restart it reads an agent's call too. The
+same rules find another script by its file name, given as script, such as
+restart.py in a chat's refused ready.
 """
 import re
 import shlex
@@ -24,6 +26,10 @@ ASSIGNED = re.compile(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=([^\n;&]*)")
 PYTHON = r"""(?:[^\s;&|()<>'"]*/)?python[0-9.]*(?:[ \t]+-[A-Za-z]+)*[ \t]+"""
 WORDS = r"""((?:[ \t]+[^\s;&|()<>]+)*)"""
 LOOK_VERBS = ("find", "resume")
+# Quoted or escaped text stays, in $'...' and backticks too. A # after a blank or at the line's start begins a note,
+# as in bash. The # in web#2, or one after an escaped character such as fix\(#12\), does not. An unescaped operator
+# already ends the words.
+QUOTED_OR_NOTE = re.compile(r"""(\$'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:^|[ \t]+)#.*""")
 
 
 def name_pattern(script=SCRIPT):
@@ -70,14 +76,15 @@ def step_words(command, script=SCRIPT):
 def step_args(command, script=SCRIPT):
     """The arguments of each run of the script, as the shell splits them, up to the end of that shell command. So a
     quoted name with a space in it stays one word. When the quotes do not close on the run's line, the words are
-    split as step_words splits them."""
+    split as step_words splits them. A # that starts a word outside quotes begins a note, which ends the words."""
     if not isinstance(command, str) or script not in command:
         return []
     found_args = []
     for found in run_pattern(command, script).finditer(command):
-        lexer = shlex.shlex(command[found.start(1):].split("\n", 1)[0], posix=True, punctuation_chars=OPERATORS)
+        line = QUOTED_OR_NOTE.sub(lambda part: part.group(1) or "", command[found.start(1):].split("\n", 1)[0])
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=OPERATORS)
         lexer.whitespace_split = True
-        lexer.commenters = ""  # bash keeps a # inside a word, as in web#2, so no # ends the words here
+        lexer.commenters = ""  # shlex would also cut web#2 at its #, and the note is already gone
         words = []
         try:
             for word in lexer:
@@ -85,7 +92,8 @@ def step_args(command, script=SCRIPT):
                     break  # the end of this shell command
                 words.append(word)
         except ValueError:
-            words = [unquoted(word) for word in found.group(1).split()]
+            words = [unquoted(word) for word in
+                     QUOTED_OR_NOTE.sub(lambda part: part.group(1) or "", found.group(1)).split()]
         found_args.append(words)
     return found_args
 

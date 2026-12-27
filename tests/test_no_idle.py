@@ -2151,3 +2151,62 @@ def test_a_refused_dispose_of_a_name_with_a_hash_marks_that_chat_as_the_shell_re
                 return "close_refused" in json.load(handle)
         assert {named_chats[session] for session in named_chats if marked(session)} == {"web#2", "DOCS"}
         assert home.errors() == ""
+
+
+BARN = "00000000-0000-4000-8000-0000000000d4"
+COOP = "00000000-0000-4000-8000-0000000000d5"
+
+
+def test_a_note_after_a_refused_dispose_names_no_chat(home, chats):
+    from test_restart import refuse
+
+    with given("HUB coordinates. The live chats are named GARDEN, '#1 shed', 'shed #2', SHED, done, here, "
+               "'pond #3', 'fix(#12)', LAWN, BARN and COOP"):
+        hub_coordinates(home, chats)
+        named_chats = {SESSIONS["WEB"]: "GARDEN", SESSIONS["MAIL"]: "#1 shed", SESSIONS["CI"]: "shed #2",
+                       SESSIONS["API"]: "SHED", SESSIONS["WIKI"]: "done", SESSIONS["DOCS"]: "here",
+                       SESSIONS["PAY"]: "pond #3", SESSIONS["NEWS"]: "fix(#12)", SESSIONS["LOBBY"]: "LAWN",
+                       BARN: "BARN", COOP: "COOP"}
+        for session in named_chats:
+            chats.start(session)
+        listing(chats, *(idle(chats, name, session=session) for session, name in named_chats.items()))
+
+    def marked(session):
+        with open(os.path.join(home.state, "sessions", session + ".json")) as handle:
+            return "close_refused" in json.load(handle)
+
+    with when("auto mode refuses HUB's own dispose of GARDEN and the quoted 'shed #2' and '#1 shed' with a note "
+              "after them"):
+        refuse(home, "HUB", f'{step(home)} chats dispose GARDEN "shed #2" "#1 shed" # done here')
+    with then("GARDEN, 'shed #2' and '#1 shed' alone are marked, since a # in quotes starts no note"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed"}
+    with when("auto mode refuses a dispose of SHED whose note has a quote that never closes"):
+        refuse(home, "HUB", f"{step(home)} chats dispose SHED # it isn't done here")
+    with then("SHED is marked too, and the chats named like words of the notes are not"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed", "SHED"}
+    with when("auto mode refuses a dispose of 'pond #3' and 'fix(#12)', written with an escaped blank and "
+              "escaped brackets"):
+        refuse(home, "HUB", f"{step(home)} chats dispose pond\\ #3 fix\\(#12\\)")
+    with then("'pond #3' and 'fix(#12)' are marked, since a # after an escaped character starts no note, as in "
+              "bash"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed", "SHED", "pond #3", "fix(#12)"}
+    with when("auto mode refuses a dispose of the quoted 'shed #2' and LAWN that ends in a lone backslash, which "
+              "the shell split cannot read"):
+        refuse(home, "HUB", f'{step(home)} chats dispose "shed #2" LAWN \\')
+    with then("LAWN is marked too, since the plain split still reads the names after the quoted #"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed", "SHED", "pond #3", "fix(#12)", "LAWN"}
+    with when("auto mode refuses a dispose of BARN after an ANSI-C quote that holds an escaped quote and a #"):
+        refuse(home, "HUB", f"{step(home)} chats dispose $'a\\' #b' BARN")
+    with then("BARN is marked too, since the shell keeps the # inside that quote"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed", "SHED", "pond #3", "fix(#12)", "LAWN", "BARN"}
+    with when("auto mode refuses a dispose of COOP after a backtick command that holds a #"):
+        refuse(home, "HUB", f"{step(home)} chats dispose `echo A #B` COOP")
+    with then("COOP is marked too, since bash keeps the # inside the backticks"):
+        assert {named_chats[session] for session in named_chats if marked(session)} == {
+            "GARDEN", "shed #2", "#1 shed", "SHED", "pond #3", "fix(#12)", "LAWN", "BARN", "COOP"}
+        assert home.errors() == ""
