@@ -266,6 +266,18 @@ REPLY_LINES = {
     "due_none.md": (
         ["gap"],
         "No source is due now. Mark every folder not_due, and pass `--next {gap}` to the done step."),
+    # What `sweep made` answers before the job moves or deletes an event.
+    "made_yes.md": (
+        [],
+        "Yes, the watch added this event from this thread. Move or delete it only when it has no guests, then read "
+        "it back."),
+    "made_no.md": (
+        [],
+        "No, the watch did not add this event from this thread. Leave it as it is, and mark the date not added with "
+        "the reason not_own_event."),
+    "made_refused.md": (
+        ["why"],
+        "hub could not check this event, because {why}. Leave the event as it is until a check says yes."),
 }
 # The reply watch's key=text tables: each key with the values its row fills in order and the whole row once
 # {{step}} is filled. schedule.table_text reads only the schedule part's own texts, so the next PR brings a reader
@@ -346,6 +358,9 @@ REPLY_TABLES = {
         "cancelled": ([], "it was cancelled later in the same thread"),
         "preview_only": ([], "it was seen only in a preview, and the watch leaves that thread unread"),
         "done_at_source": ([], "the watch checked it at its source and found nothing left to do"),
+        "has_guests": ([], "it moves or cancels an event that has guests, so the watch left the event as it was"),
+        "not_own_event": ([], "it moves or cancels an event the watch did not add from this thread, so the watch "
+                              "left the event as it was"),
     },
     # The reasons that keep a folder's marker where it was, so the next run tries that date again.
     "date_retry_reasons.md": {
@@ -359,6 +374,12 @@ REPLY_TABLES = {
         "added_many": (["count"], "{count} dates added to your calendar"),
         "not_added": ([], "1 date not added"),
         "not_added_many": (["count"], "{count} dates not added"),
+        "moved": ([], "1 event moved in your calendar"),
+        "moved_many": (["count"], "{count} events moved in your calendar"),
+        "removed": ([], "1 event removed from your calendar"),
+        "removed_many": (["count"], "{count} events removed from your calendar"),
+        "not_own": ([], "1 calendar change to check"),
+        "not_own_many": (["count"], "{count} calendar changes to check"),
     },
     "date_row.md": {
         "added": (["title", "when", "who", "label"], "\"{title}\", {when}, from \"{who}\" in {label}"),
@@ -368,6 +389,14 @@ REPLY_TABLES = {
         "not_added": (
             ["title", "when", "who", "label", "reason"],
             "\"{title}\", {when}, from \"{who}\" in {label}, not added because {reason}"),
+        "moved": (["title", "when", "who", "label"], "\"{title}\", moved to {when}, from \"{who}\" in {label}"),
+        "removed": (
+            ["title", "when", "who", "label"],
+            "\"{title}\", {when}, from \"{who}\" in {label}, removed from your calendar"),
+        "not_own": (
+            ["title", "when", "who", "label"],
+            "\"{title}\", {when}, from \"{who}\" in {label}, changed in your calendar, but the watch did not add it "
+            "from this thread, so check that event"),
     },
 }
 # The date watch's rules longer than one line. `sweep format` prints them, so the job's work stays under WORK_CELLS.
@@ -376,9 +405,12 @@ DATE_EXAMPLE = ('{"place": "texts", "folder": "inbox", "who": "alex", "title": "
                 '"event_id": "<the calendar\'s id for the event>", "read_back": true}')
 PREVIEW_THREADS = '[{"who": "garden club", "unread": 3}]'
 LIVE_STATUS_THREAD = '{"who": "robin", "unread": 0, "why": "live_status"}'
+# What the job pipes to `sweep made` before it moves or deletes an event.
+MADE_EXAMPLE = '{"place": "texts", "folder": "inbox", "who": "alex", "event_id": "<the event\'s id>"}'
 # The reasons a date may give for not going in. The lasting ones let the marker move, the others keep it.
 LASTING_DATE_REASONS = ["view_on_phone", "photo", "open_meetup", "not_for_owner", "behind_link", "no_date",
-                        "out_of_window", "cancelled", "preview_only", "done_at_source"]
+                        "out_of_window", "cancelled", "preview_only", "done_at_source", "has_guests",
+                        "not_own_event"]
 RETRY_DATE_REASONS = ["write_refused", "write_failed", "other"]
 RULE_TEXTS = {
     "browser_rules.md": [
@@ -437,6 +469,12 @@ RULE_TEXTS = {
         "- Never make a test event, not even to check that the calendar works.",
         "- When the details sit behind a link, add nothing. Mark the date not added with the reason behind_link, and "
         "name the site, such as example.com.",
+        "- When a later message moves or cancels a date that already has an event, ask hub first. Pipe that "
+        f"thread's place, folder and who, with the event's id, to `{STEP} sweep made` as JSON, such as {MADE_EXAMPLE}.",
+        "- Move or delete the event only when `sweep made` says yes and the event has no guests. Read it back. Then "
+        "give the date the state moved, with its new day and time, or the state removed.",
+        "- When the event has guests, leave it and mark the date not added with the reason has_guests. When `sweep "
+        "made` says no, leave it and use the reason not_own_event. Never move or delete any other event.",
         "- Never answer an invitation, add guests or send updates.",
     ],
     "format_browser.md": [
@@ -451,15 +489,17 @@ RULE_TEXTS = {
         f"too, with `\"why\": \"live_status\"`, such as {LIVE_STATUS_THREAD}.",
         "- `dates` is optional. Each entry is one date from a folder you read, such as:",
         DATE_EXAMPLE,
-        "- A date's `state` is added, there or not_added. A date with no time leaves `time` out.",
+        "- A date's `state` is added, there, not_added, moved or removed. A date with no time leaves `time` out.",
         "- A not_added date gives a `reason`. A lasting one is view_on_phone, photo, open_meetup, not_for_owner, "
-        "behind_link, no_date, out_of_window, cancelled, preview_only or done_at_source, and a behind_link date "
-        "also gives the "
-        "`site`. Use "
+        "behind_link, no_date, out_of_window, cancelled, preview_only, done_at_source, has_guests or "
+        "not_own_event, and a behind_link date also gives the `site`. Use "
         "write_refused when auto mode or the calendar refused the write, write_failed when the write failed, and "
         "other for anything else. Those keep the folder's marker where it was, so the next run tries again.",
         "- A date counts as added only with its `event_id` and `\"read_back\": true`. Without them hub tells it as "
         "not added, and the marker stays.",
+        "- A moved date gives the event's new `date` and `time`, and a removed date its old ones. `who` names the "
+        "thread, as in the date that added the event. Each counts only with the `event_id` and `\"read_back\": "
+        "true`, and only for an event the watch added from that thread.",
         "- An added date that overlaps an event already in a calendar gives that event's title in `overlaps`. A date "
         "whose thread has a voice message after it gives `\"voice_after\": true`.",
         "- A one-time code seen in a message never goes into the record.",
@@ -555,7 +595,8 @@ PART_DOES = ("Tells you each new reply that a schedule job of yours saw, once, a
 CHILD_REPLIES_DOES = ("Keeps the record of a live run of a job you added, leaves one note for what is new, and says "
                       "once when a run ended with no record.")
 COMMAND_SWEEP_DOES = ("the reply watch, with sweep job for a watch job's work, sweep record for a run's record, "
-                      "sweep status, and sweep format for the record's shape")
+                      "sweep status, sweep format for the record's shape, and sweep made for whether the watch added "
+                      "an event")
 # The coordinator's start line for the reply watch that PR 1 added. It is gone, since sweep job prints how to
 # propose a watch, so nothing is added to the start text.
 COORDINATOR_LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "reply_watch_start_line.md")
@@ -928,7 +969,9 @@ CARRIED_RULES = {
         "check every calendar you can reach", "reminders at 18:00 the evening before and two hours before",
         "no guests", "Read the event back", "the reason behind_link", "Never answer an invitation",
         "A date seen only in a preview", "a thread the browser rules keep closed", "the reason preview_only",
-        "Never make a test event, not even to check that the calendar works"],
+        "Never make a test event, not even to check that the calendar works", "sweep made`",
+        "the event has no guests", "the reason has_guests", "the reason not_own_event",
+        "Never move or delete any other event"],
     "job_dates_check.md": [
         "try the check yourself", "the reason done_at_source", "what the owner must do and what you found",
         "Ask the owner only for a step that only the owner can do", "name what you tried",
@@ -1105,7 +1148,7 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert list(REPLY_TABLES["not_checked_reasons.md"]).index("locked") == len(RECORD_REASONS)
 
 
-def test_the_slice_has_six_alarms_one_asks_for_permission_and_no_text_moves_events_or_finds_sources():
+def test_the_slice_has_six_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
     with given("the date watch's alarm texts and the texts the job and the note read"):
         alarms = sorted(name for name in os.listdir(TEXT) if name.startswith("alarm_"))
         sign_in = read(os.path.join(TEXT, "alarm_sign_in.md"))
@@ -1130,6 +1173,19 @@ def test_the_slice_has_six_alarms_one_asks_for_permission_and_no_text_moves_even
     with and_("the sign-in alarm says its page is open and waits, and names neither a prompt nor a refused write"):
         assert "sign-in page is open" in sign_in and "waits for you" in sign_in
         assert "prompt" not in sign_in and "refused" not in sign_in
-    with and_("no text of this slice moves or deletes an event or marks a source as found, which come later"):
-        later = ("moved", "removed", "move or delete", "\"found\"")
-        assert [(name, word) for name, text in slice_texts.items() for word in later if word in text] == []
+    with and_("no text of this slice marks a source as found, which comes later"):
+        assert [name for name, text in slice_texts.items() if "\"found\"" in text] == []
+    with and_("a later message may move or cancel an event, and the texts keep the plan's three limits: only an "
+              "event the watch added, only from the invite's own thread, and only with no guests"):
+        rules, fields = slice_texts["job_dates.md"], slice_texts["format_browser.md"]
+        yes, no = read(os.path.join(TEXT, "made_yes.md")), read(os.path.join(TEXT, "made_no.md"))
+        assert "moved or removed" in fields and "only for an event the watch added from that thread" in fields
+        assert "only when `sweep made` says yes and the event has no guests" in rules
+        assert "the reason has_guests" in rules and "the reason not_own_event" in rules
+        assert "Never move or delete any other event" in rules
+        assert "from this thread" in yes and "only when it has no guests" in yes
+        assert "Leave it as it is" in no and "the reason not_own_event" in no
+    with and_("the note names each kind of change, and a change hub cannot match to the watch's own event asks the "
+              "owner to check it"):
+        rows = slice_texts["date_row.md"]
+        assert "moved=" in rows and "removed from your calendar" in rows and "so check that event" in rows

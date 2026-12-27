@@ -10,7 +10,7 @@
     "UserPromptSubmit": {"tools": [], "needs": ["sweep.replies"], "coordinator_chat": true},
     "Notification": {"tools": [], "needs": ["sweep.replies"]}},
   "commands": {"sweep": {"script": "sweep_cli.py",
-    "does": "the reply watch, with sweep job for a watch job's work, sweep record for a run's record, sweep status, and sweep format for the record's shape"}},
+    "does": "the reply watch, with sweep job for a watch job's work, sweep record for a run's record, sweep status, sweep format for the record's shape, and sweep made for whether the watch added an event"}},
   "does": "Tells you each new reply that a schedule job of yours saw, once, and names each folder it could not prove it read. It works only while the coordinator chat runs.",
   "children": [
     {"id": "replies", "kind": "behavior", "default": "on", "cost": "per use",

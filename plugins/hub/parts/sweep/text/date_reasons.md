@@ -8,3 +8,5 @@ out_of_window=it is more than a day before the run or more than a year after it
 cancelled=it was cancelled later in the same thread
 preview_only=it was seen only in a preview, and the watch leaves that thread unread
 done_at_source=the watch checked it at its source and found nothing left to do
+has_guests=it moves or cancels an event that has guests, so the watch left the event as it was
+not_own_event=it moves or cancels an event the watch did not add from this thread, so the watch left the event as it was
