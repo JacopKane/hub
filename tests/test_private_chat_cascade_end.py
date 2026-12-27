@@ -1471,6 +1471,32 @@ def test_a_claude_p_run_in_a_command_substitution_or_backticks_inside_an_unquote
         assert_root_deleted(home, garden, planted)
 
 
+def test_a_claude_p_run_on_the_line_after_a_heredoc_inside_a_double_quoted_command_substitution_whose_text_holds_a_lone_quote_is_private(
+        home, launch):
+    with given("GARDEN, started with private-chat"):
+        garden, planted = start_garden(home, launch)
+    # The fake chat runs each command with bash, and the bash some systems ship (3.2) cannot parse a heredoc inside
+    # "$(...)", while zsh and bash 5 can. So this checks hub's rewrite and does not run the command.
+    notes = os.path.join(home.root, "notes.md")
+    text = 'Sam said "water at dawn. Don\'t skip a row.\n'
+    for kind, heredoc in (("<<EOF", f"<<EOF\n{text}EOF\n"), ("<<'EOF'", f"<<'EOF'\n{text}EOF\n"),
+                          ("<<-EOF", f"<<-EOF\n\t{text}\tEOF\n")):
+        before = f"note=\"$(cat {heredoc})\"\nprintf '%s\\n' \"$note\" > {notes}\n"
+        typed = f"{before}claude -p 'sum up the water plan'"
+        with when(f"GARDEN's shell keeps a {kind} heredoc's text in a variable with \"$(...)\", writes it to a file "
+                  "and runs claude -p on the next line"):
+            answer = garden.tool("Bash", {"command": typed})
+        with then("hub rewrote it with everything before claude kept as typed and the env prefix in front of claude"):
+            command = rewritten_command(answer)
+            assert command and command.startswith(f"{before}env -u "), (command, answer["answers"])
+            assert re.sub(r"env -u .*? (?=claude )| --settings '[^']*'", "", command) == typed, command
+            assert f'"{VARIABLE}": "{garden.session}"' in command, command
+    with when("GARDEN ends"):
+        assert garden.end() == 0
+    with then("GARDEN was deleted"):
+        assert_root_deleted(home, garden, planted)
+
+
 def test_a_claude_p_run_after_env_with_an_attached_or_long_unset_or_ignore_environment_and_one_whose_settings_hold_a_backslash_and_line_break_inside_double_quotes_are_private(
         home, launch):
     with given("GARDEN, started with private-chat"):

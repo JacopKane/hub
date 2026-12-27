@@ -76,13 +76,32 @@ def past_heredocs(command, place, heredocs):
     return min(end, len(command)), texts
 
 
+def heredoc_start(command, place):
+    """Where the << or <<- at place ends, and the heredoc it starts as (delimiter, strip_tabs, quoted), or None as
+    the heredoc when no word follows."""
+    after = place + 3 if command.startswith("<<-", place) else place + 2
+    delimiter = heredoc_word(command, after)
+    return after, None if delimiter is None else (delimiter[0], after == place + 3, delimiter[1])
+
+
 def substitution_end(command, place, end):
-    """Where the ) that closes a $( starts, for a $( that ends at place, or end when none does before it."""
-    depth = 1
+    """Where the ) that closes a $( starts, for a $( that ends at place, or end when none does before it. The text of
+    a heredoc inside is skipped, so a quote or a ) in it ends nothing."""
+    depth, heredocs = 1, []
     while place < end:
         char = command[place]
         if char == "\\":
             place += 2
+            continue
+        if char == "\n" and heredocs:
+            place, heredocs = min(past_heredocs(command, place + 1, heredocs)[0], end), []
+            continue
+        if command.startswith("<<<", place):  # a here-string, not a heredoc
+            place += 3
+            continue
+        if command.startswith("<<", place):
+            place, heredoc = heredoc_start(command, place)
+            heredocs = heredocs if heredoc is None else [*heredocs, heredoc]
             continue
         if char in "'\"":  # a quote inside $(...) opens a string again
             place += 1
@@ -130,7 +149,8 @@ def segments(command):
     taken away, and where it sits in the line. Words inside a quoted string stay one word, so a quoted mention
     never reads as a command. A # at the start of a word starts a comment. The text of a heredoc is skipped, so a
     plain line in it starts no command, and a quote in it opens no string. When its delimiter is not quoted, the
-    $(...) and backtick spans in that text are still read as commands, as the shell runs them."""
+    $(...) and backtick spans in that text are still read as commands, as the shell runs them. A $(...) inside
+    double quotes is read whole, so a quote in a heredoc in it does not end the string."""
     found, words, place, heredocs = [], [], 0, []
     value, start = None, None
 
@@ -168,10 +188,8 @@ def segments(command):
                 value, place = value + "<<<", place + 3
                 continue
             if command.startswith("<<", place):
-                after = place + 3 if command.startswith("<<-", place) else place + 2
-                delimiter = heredoc_word(command, after)
-                heredocs = (heredocs if delimiter is None
-                            else [*heredocs, (delimiter[0], after == place + 3, delimiter[1])])
+                after, heredoc = heredoc_start(command, place)
+                heredocs = heredocs if heredoc is None else [*heredocs, heredoc]
                 value, place = value + command[place:after], after
                 continue
             if char == "'":
@@ -184,6 +202,10 @@ def segments(command):
                 while place < len(command) and command[place] != '"':
                     if command[place:place + 2] == "\\\n":
                         place += 2
+                        continue
+                    if command.startswith("$(", place):  # the shell reads a $(...) as a whole, heredocs and all
+                        close = substitution_end(command, place + 2, len(command))
+                        value, place = value + command[place:close + 1], close + 1
                         continue
                     if command[place] == "\\" and place + 1 < len(command) and command[place + 1] in '\\"$`':
                         place += 1
