@@ -1,0 +1,1 @@
+A window read brings a picture only when the call asks for one. Pass include_screenshot true or another screenshot option only when the text is not enough, such as before a click at x and y, since Claude Code keeps each returned picture on disk with the chat. A read with include_accessibility_tree false still returns its screenshot.

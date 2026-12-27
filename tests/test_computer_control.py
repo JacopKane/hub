@@ -316,7 +316,9 @@ def test_a_step_by_row_alone_goes_to_the_window_the_row_came_from(home):
         assert not own_pid.get("isError"), text(own_pid)
         assert records(home, "calls.jsonl")[-1] == {"name": "click",
                                                     "arguments": {"element_token": ADD, "pid": TEXTEDIT["pid"]}}
-    with when("the chat clicks a point of the screen with no row and no pid"):
+    with when("the chat reads Calculator with a picture, then clicks a point of the screen with no row and no pid"):
+        pictured = launcher.call("get_window_state", include_screenshot=True, **CALCULATOR)
+        assert not pictured.get("isError"), text(pictured)
         at_point = launcher.call("click", x=120, y=80)
     with then("hub adds no pid, and the driver refuses it as input to the whole desktop"):
         assert_refused(at_point, "desktop-wide input is outside the capability manifest")
@@ -337,6 +339,75 @@ def test_a_step_by_row_alone_goes_to_the_window_the_row_came_from(home):
     with then("hub refuses it as a password field, and nothing reached the driver"):
         assert_refused(typed, "password")
         assert len(records(home, "calls.jsonl")) == calls_before
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def pictures(result):
+    return [item for item in result.get("content", []) if item.get("type") == "image"]
+
+
+def sent_read(home):
+    """The arguments of the last window read that reached the driver."""
+    return [call for call in records(home, "calls.jsonl") if call["name"] == "get_window_state"][-1]["arguments"]
+
+
+def test_a_window_read_returns_text_and_a_picture_only_when_the_chat_asks_for_one(home):
+    with given("hub is installed with cua-driver, whose reads carry a picture of the window unless asked not to"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home)
+    with when("the chat reads Calculator with no picture option"):
+        read = launcher.call("get_window_state", **CALCULATOR)
+    with then("hub asks the driver for no picture, and the answer holds the window's rows and no picture"):
+        assert not read.get("isError"), text(read)
+        assert pictures(read) == []
+        assert sent_read(home) == {**CALCULATOR, "tree_format": "both", "include_screenshot": False}
+        assert "AXButton" in read["structuredContent"]["tree_markdown"]
+    with when("the chat clicks a point of the window after that text read"):
+        blind = launcher.call("click", x=120, y=80, **CALCULATOR)
+    with then("the driver refuses it, since this session has no picture of the window, and hub passes that on"):
+        assert blind.get("isError") is True, blind
+        assert blind["structuredContent"]["code"] == "screenshot_context_missing", blind
+    with when("the chat lists the tools"):
+        read_tool = next(tool for tool in launcher.tools() if tool["name"] == "get_window_state")
+    with then("the read says it returns the text only, unless the call asks for a picture"):
+        option = read_tool["inputSchema"]["properties"]["include_screenshot"]["description"]
+        assert option.startswith("A window read brings a picture only when the call asks for one."), option
+        assert "Default true" not in option
+        assert read_tool["description"].startswith(option + " "), read_tool["description"][:300]
+    with when("the chat asks for a picture, by include_screenshot or by another picture option"):
+        asked = {"include_screenshot": launcher.call("get_window_state", include_screenshot=True, **CALCULATOR),
+                 "screenshot_format": launcher.call("get_window_state", screenshot_format="jpeg", **CALCULATOR),
+                 "max_dimension": launcher.call("get_window_state", max_dimension=400, **CALCULATOR)}
+    with then("each read reaches the driver as the chat wrote it, and its answer holds the picture"):
+        for option, result in asked.items():
+            assert not result.get("isError"), (option, text(result))
+            assert len(pictures(result)) == 1, option
+        assert "include_screenshot" not in sent_read(home)
+    with when("the chat clicks the same point after those reads"):
+        seen = launcher.call("click", x=120, y=80, **CALCULATOR)
+    with then("the click goes through"):
+        assert not seen.get("isError"), text(seen)
+    with when("the chat reads the window as a picture only, with include_accessibility_tree false"):
+        shot = launcher.call("get_window_state", include_accessibility_tree=False, **CALCULATOR)
+    with then("hub adds nothing that would make the read ask for neither, and the picture comes back"):
+        assert not shot.get("isError"), text(shot)
+        assert sent_read(home) == {**CALCULATOR, "include_accessibility_tree": False, "tree_format": "both"}
+        assert len(pictures(shot)) == 1
+    with when("the chat turns off both the picture and the tree"):
+        neither = launcher.call("get_window_state", include_accessibility_tree=False, include_screenshot=False,
+                                **CALCULATOR)
+    with then("the read reaches the driver as written, and the driver's error comes back"):
+        assert sent_read(home) == {**CALCULATOR, "include_accessibility_tree": False, "include_screenshot": False,
+                                   "tree_format": "both"}
+        assert neither.get("isError") is True and pictures(neither) == [], neither
+    with when("the chat clicks a row of its text read, then reads the window again"):
+        click = launcher.call("click", element_token=TWO, **CALCULATOR)
+        again = launcher.call("get_window_state", **CALCULATOR)
+    with then("the click goes through and the new read is text only too"):
+        assert not click.get("isError"), text(click)
+        assert sent_read(home)["include_screenshot"] is False and pictures(again) == []
         assert launcher.end() == 0
         assert_nothing_left(home)
 
@@ -696,9 +767,10 @@ def test_risky_steps_are_refused_and_the_rest_go_through(home):
         assert_refused(into_window, "password")
         assert_refused(pasted, "password")
         launcher.end()
-    with given("TextEdit shows its Save sheet after typing, as the real read shows"):
+    with given("TextEdit shows its Save sheet after typing, as the real read shows, and the chat read it with a "
+               "picture, which a click by position needs"):
         launcher = started_launcher(home, FAKE_CUA_TEXTEDIT="save_sheet")
-        launcher.call("get_window_state", **TEXTEDIT)
+        launcher.call("get_window_state", include_screenshot=True, **TEXTEDIT)
     with when("the chat clicks Delete, saves, clicks by position, opens a file and the app's own settings, presses "
               "Return on Save, and Escape with no row"):
         allowed = [launcher.call("click", element_token="s00000008:55", **TEXTEDIT),

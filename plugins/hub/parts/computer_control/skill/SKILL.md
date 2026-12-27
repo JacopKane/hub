@@ -10,7 +10,7 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach every app in the Mac'
 ## Do a task in an app
 
 1. Start the app with `launch_app`, and keep the `pid` from its answer.
-2. Find its window with `list_windows` and that `pid`, then read the window with `get_window_state`, the `pid` and the `window_id`. A call without a `pid`, such as `list_windows` by app name, reads the whole screen, so it is refused.
+2. Find its window with `list_windows` and that `pid`, then read the window with `get_window_state`, the `pid` and the `window_id`. A call without a `pid`, such as `list_windows` by app name, reads the whole screen, so it is refused. A window read brings a picture only when the call asks for one. Claude Code keeps every picture a tool returns on disk with the chat. Pass `include_screenshot: true` only when the text is not enough, such as before a click at x and y.
 3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from. A token holds only for the read it came from, so after the app shows another chat, page or window, read the window again before the next step.
 4. Read it again to check the result.
 
