@@ -271,6 +271,49 @@ def test_a_chat_reaches_an_app_nobody_added_by_its_bundle_id_and_the_manifest_fo
         assert_nothing_left(home)
 
 
+def broken_info_plist(folder, name):
+    """The made-up app's Info.plist with NUL bytes after its end, as a game store's shortcut app has it. Python's
+    plist reader fails on it with an XML error, which is not a ValueError."""
+    path = os.path.join(folder, name + ".app", "Contents", "Info.plist")
+    with open(path, "rb") as handle:
+        data = handle.read()
+    with open(path, "wb") as handle:
+        handle.write(data + b"\0\0")
+
+
+def test_an_app_whose_info_plist_does_not_parse_is_skipped_and_the_server_still_starts(home):
+    with given("hub is installed with cua-driver on a Mac, and the app folders hold a game shortcut whose Info.plist "
+               "has NUL bytes after its end"):
+        home.install()
+        fake_driver(home)
+        folder = apps_folder(home)
+        made_up_app(home, folder, "Star Pilot", "com.example.starpilot", pid=61208)
+        broken_info_plist(folder, "Star Pilot")
+    with when("a chat starts the part's server the way Claude Code does"):
+        launcher = Launcher(home)
+        started = launcher.start()
+        tools = launcher.tools()
+    with then("it answers with the tested tools, as with no broken app"):
+        assert "app folders" in started["instructions"]
+        assert {tool["name"] for tool in tools} >= {"launch_app", "get_window_state", "click"}
+    with when("the chat launches Seed Planner, and then the game"):
+        seeds = launcher.call("launch_app", name=SEEDS)
+        game = launcher.call("launch_app", name="Star Pilot")
+    with then("Seed Planner goes through, and the game, which has no readable bundle id, is not in the manifest"):
+        went_through(seeds)
+        assert "starpilot" not in last_manifest(home)
+        assert_refused(game)
+    with when("a second broken shortcut is copied in during the chat, and the chat reads TextEdit"):
+        made_up_app(home, folder, "Moon Rover", "com.example.moonrover", pid=61209)
+        broken_info_plist(folder, "Moon Rover")
+        read = launcher.call("get_window_state", **TEXTEDIT)
+    with then("the read goes through, and the chat ends cleanly with nothing left"):
+        went_through(read)
+        assert "moonrover" not in last_manifest(home)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
 def test_a_fresh_install_blocks_no_app_until_the_user_names_one(home, chats):  # noqa: F811
     with given("hub is installed fresh with cua-driver, a folder of apps with Terminal and Moss Notes, the user's "
                "one chat, no block of the user's and app_words off"):
