@@ -264,12 +264,12 @@ def take_record(raw, flags, rows):
 
 def watched_after(job, record):
     """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
-    order of the record, and whether the set grew. A folder that was not due this run is not added."""
+    order of the record, and the labels of the new ones. A folder that was not due this run is not added."""
     before = [tuple(found) for found in job.get("watched", [])]
     keys = {(place, name) for place, name, _ in before}
     added = [(found["place"], found["folder"], found["label"]) for found in record["folders"]
              if (found["place"], found["folder"]) not in keys and found["state"] != replies.NOT_DUE]
-    return [list(found) for found in before + added], bool(added)
+    return [list(found) for found in before + added], [label for _, _, label in added]
 
 
 def folder_key(found):
@@ -287,7 +287,8 @@ def store_record(state, event, record, at):
     send the same record again.
     """
     job = state["jobs"].get(event["id"], {})
-    watched, grew = watched_after(job, record)
+    watched, new_labels = watched_after(job, record)
+    grew = bool(new_labels)
     added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
                                                       job.get("told_dates", {}), state["salt"])
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
@@ -311,13 +312,17 @@ def store_record(state, event, record, at):
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
     first = not job
+    # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
+    # line leaves them out, since they come last in watched. The first note's Watching line names them all.
+    new_sources = new_labels if is_date_watch(event) and not first else []
     if first or new or grew or newly_not_checked or added or missed or new_previews:
-        labels = [label for _, _, label in watched] if first or new or grew else None
+        labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
                              replies.headline(len(new), len(not_checked), len(added), len(missed)),
                              replies.note_body(results, new, watching=labels, job=job_name(event),
                                                chat=files.one_line(event["target"]), dates=added + missed,
-                                               previews=record["folders"])[:mail.BODY_LIMIT], at)
+                                               previews=record["folders"],
+                                               new_sources=new_sources, most=mail.BODY_LIMIT), at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
@@ -675,7 +680,7 @@ def format_text(session):
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
     return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
-                        replies.say("job_dates"), marker_line, *sources])
+                        replies.say("sources"), replies.say("job_dates"), marker_line, *sources])
 
 
 def source_lines(dated_chat=None):

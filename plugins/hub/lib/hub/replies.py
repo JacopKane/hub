@@ -575,10 +575,30 @@ def preview_lines(record_folders):
     return lines
 
 
-def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=()):
+def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=(), new_sources=(), most=None):
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
     job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
-    added first, and previews are the record's folders, for the lines on threads read only from their preview."""
+    added first, and previews are the record's folders, for the lines on threads read only from their preview.
+    new_sources are the labels of the folders this record named first, for the line that names each once. most cuts
+    the body to that many letters at a line end, and the cut keeps the closing line, which says whose word the note
+    is."""
+    closing = "\n\n" + say("note_word", job=job, chat=chat) if job and chat else ""
+    lines = _note_lines(folders, new, watching, dates, previews, new_sources)
+    return "\n".join(lines if most is None else fitted_lines(lines, most - len(closing))) + closing
+
+
+def fitted_lines(lines, room):
+    """The most lines from the start that fit in room letters, with a last line that counts the lines left out.
+    Blank lines are not counted. Lines that fit whole come back as they are."""
+    def cut_at(kept):
+        return lines[:kept] + [say("note_cut", count=sum(1 for line in lines[kept:] if line))]
+    if len("\n".join(lines)) <= room:
+        return lines
+    return next((cut_at(kept) for kept in range(len(lines) - 1, -1, -1) if len("\n".join(cut_at(kept))) <= room),
+                cut_at(0))
+
+
+def _note_lines(folders, new, watching, dates, previews, new_sources):
     labels = {(folder["place"], folder["folder"]): folder["label"] for folder in folders}
     skipped = not_checked_folders(folders)
     more = len(new) - NAMES_IN_NOTE
@@ -586,7 +606,7 @@ def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previe
     shown_dates = list(dates)[:NAMES_IN_NOTE]
     added = sum(1 for found in dates if found["state"] == ADDED)
     after = preview_lines(previews)
-    return "\n".join(
+    return (
         [headline(len(new), len(skipped), added, len(dates) - added), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
@@ -598,5 +618,5 @@ def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previe
         + after
         + ([""] if after else [])
         + [not_checked_line(folder) for folder in skipped]
-        + ([say("watching", folders=", ".join(watching))] if watching else [])
-        + (["", say("note_word", job=job, chat=chat)] if job and chat else []))
+        + ([say("note_new_sources", folders=", ".join(new_sources))] if new_sources else [])
+        + ([say("watching", folders=", ".join(watching))] if watching else []))

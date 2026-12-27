@@ -674,3 +674,97 @@ def test_a_date_watch_saved_with_todays_opening_words_still_counts_as_one():
         assert state.is_date_watch({"work": work, "proposed": True})
     with and_("a reply watch with the same record step is no date watch"):
         assert not state.is_date_watch({"work": "Read the mail folders. Run sweep record before done."})
+
+
+# every source
+
+def chat_folders(count):
+    """Made-up chat sources that the watch found at run time, each read and proven empty."""
+    return [read({"place": "chat", "folder": f"room-{number}", "label": f"Garden chat {number}"})
+            for number in range(1, count + 1)]
+
+
+def test_every_source_the_watch_names_is_kept_and_each_new_one_is_named_in_one_note(home, chats):
+    with given("a date watch for PORCH that the owner Added, and its first run"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+    with then("sweep format tells PORCH to read every source this Chrome profile is signed in to, to only name a "
+              "service a message names, and to read a source with its own paced module only through it"):
+        printed = format_for(home, porch)
+        assert missing_rules(printed, "sources.md") == []
+    with when("PORCH reads only its text messages on this first run"):
+        assert record(home, porch, a_dated_record(run["fire"], [texts_read(0, "2026-12-07T20:40")])).returncode == 0
+        done(home, porch, run["fire"])
+        notes_before = len(user_notes(home))
+
+    with when("the next run reads 29 more sources this Chrome profile is signed in to, so the watch names 30, "
+              "more than the reply watch's old 20"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        found = chat_folders(29)
+        sent = record(home, porch, a_dated_record(run["fire"], [texts_read(0, "2026-12-07T21:10"), *found]))
+    with then("the record is kept and one new note names each new source on its own line, and not the old one"):
+        assert sent.returncode == 0, sent.stderr
+        assert len(user_notes(home)) == notes_before + 1
+        body = newest_note(home)["body"]
+        [named] = [line for line in body.splitlines() if line.startswith("New sources: ")]
+        assert named == "New sources: " + ", ".join(f"Garden chat {number}" for number in range(1, 30)), named
+        assert "Text messages" not in named
+    with and_("its Watching line does not name the new sources again"):
+        assert [line for line in body.splitlines() if line.startswith("Watching: ")] == ["Watching: Text messages"]
+        done(home, porch, run["fire"])
+
+    with when("a later run reads the same 30 sources and finds nothing new"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        again = record(home, porch, a_dated_record(run["fire"], [texts_read(0, "2026-12-07T21:40"), *found]))
+    with then("the record is kept and no note goes out, so each new source was named once"):
+        assert again.returncode == 0, again.stderr
+        assert len(user_notes(home)) == notes_before + 1
+        done(home, porch, run["fire"])
+
+    with when("a run reads 70 more sources with labels as long as a label may be, so the watch names 100"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        long_ones = [read({"place": "chat", "folder": f"long-{number}",
+                           "label": f"Garden club seed swap and frost check room {number:03d}".ljust(60, "x")})
+                     for number in range(70)]
+        full = record(home, porch, a_dated_record(run["fire"], [texts_read(0, "2026-12-07T22:10"), *long_ones]))
+    with then("the record is kept, and its note fits the mail's limit and still ends with whose word it is"):
+        assert full.returncode == 0, full.stderr
+        body = newest_note(home)["body"]
+        assert len(body) <= 8000, len(body)
+        assert body.endswith("hub did not read these folders itself."), body[-200:]
+        done(home, porch, run["fire"])
+        assert home.errors() == ""
+
+
+def long_label(number):
+    """A label as long as a label may be."""
+    return f"Garden club seed swap and frost check room {number:03d}".ljust(60, "x")
+
+
+def test_a_note_too_long_for_the_mail_is_cut_at_a_line_end_and_counts_the_lines_it_left_out(home, chats):
+    with given("a date watch for PORCH that the owner Added, and its first run"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+    with when("the run names 100 folders, all new, all not checked, each with a 60-letter label"):
+        folders = [not_read({"place": "chat", "folder": f"long-{number}", "label": long_label(number)},
+                            "not_reachable") for number in range(100)]
+        sent = record(home, porch, a_dated_record(run["fire"], folders))
+    with then("the record is kept, and its note fits the mail's limit and still ends with whose word it is"):
+        assert sent.returncode == 0, sent.stderr
+        body = newest_note(home)["body"]
+        assert len(body) <= 8000, len(body)
+        assert body.endswith("hub did not read these folders itself."), body[-200:]
+    with and_("no line is cut mid-way: each line that names a folder names it whole, as a full line"):
+        named = [line for line in body.splitlines() if "Garden club" in line]
+        whole = {f"{long_label(number)}: NOT CHECKED (the tool could not reach it)" for number in range(100)}
+        watching = "Watching: " + ", ".join(long_label(number) for number in range(100))
+        assert [line for line in named if line not in whole and line != watching] == [], named[-1]
+    with and_("a short last line counts the lines left out, which are the 100 folder lines and the Watching line "
+              "that did not fit"):
+        [counted] = [line for line in body.splitlines() if line.startswith("Lines left out to fit the mail limit: ")]
+        assert counted == f"Lines left out to fit the mail limit: {101 - len(named)}", counted
+        assert 0 < len(named) < 100
+        done(home, porch, run["fire"])
+        assert home.errors() == ""
