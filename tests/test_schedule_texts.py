@@ -45,10 +45,10 @@ PLACEHOLDERS = {
     "schedule_alarm_not_started.md": ["title", "target", "minutes"],
     "schedule_alarm_not_done.md": ["title", "target", "minutes"],
     "schedule_alarm_failed.md": ["title", "target", "line"],
-    "schedule_alarm_unreachable.md": ["title", "target", "reason"],
+    "schedule_alarm_unreachable.md": ["target", "reason", "title"],
     "schedule_alarm_decision.md": ["title", "target", "slot"],
-    "schedule_alarm_skipped.md": ["title", "target", "slot", "hours"],
-    "schedule_alarm_refused.md": ["title", "target", "reason"],
+    "schedule_alarm_skipped.md": ["target", "slot", "hours", "title"],
+    "schedule_alarm_refused.md": ["target", "reason", "title"],
     "schedule_note_title.md": [],
     "schedule_note_unreachable.md": ["target", "title", "fire", "reason", "fire", "fire"],
     "schedule_note_decision.md": ["title", "target", "slot", "deadline", "fire", "fire"],
@@ -202,8 +202,13 @@ def test_alarms_say_what_is_known_and_never_name_a_key_to_press():
         assert not any(re.search(r"\b(Esc|Enter|press|type)\b", line) for line in alarms.values())
     with and_("a missed dated job waits for the owner, and a plain one past the limit says it was skipped"):
         assert "waits for the owner to run or skip it." in alarms["schedule_alarm_decision.md"]
-        assert alarms["schedule_alarm_skipped.md"].endswith("by more than 12 hours, so it was skipped.")
-        assert alarms["schedule_alarm_unreachable.md"].endswith("could not reach READER, because its folder is gone.")
+        assert alarms["schedule_alarm_skipped.md"] == ("Skipped in READER, because it missed its time 2026-12-08 10:04 "
+                                                       "by more than 12 hours. The scheduled job is daily read.")
+    with and_("an alarm about a send that did not go out says why before the job's title, so a cut line keeps it"):
+        assert alarms["schedule_alarm_refused.md"] == ('Not sent to READER, because "its folder is gone". '
+                                                       "The scheduled job is daily read.")
+        assert alarms["schedule_alarm_unreachable.md"] == ("Could not reach READER, because its folder is gone. "
+                                                           "The scheduled job is daily read.")
 
 
 def test_the_coordinator_asks_the_owner_with_both_choices_when_only_the_owner_can_decide():
