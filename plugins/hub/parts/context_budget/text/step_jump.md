@@ -1,0 +1,1 @@
+This {who}'s context grew by {added}k tokens in one step, and every later step reads them again. If you need only part of what came in, take only that part next time, such as a line range, a search or an agent's summary. If you need all of it, go on.
