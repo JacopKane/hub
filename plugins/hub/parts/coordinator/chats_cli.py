@@ -4,6 +4,7 @@
     chats resume <session>
     chats dispose <session or name> [<session or name> ...]
     chats keep <session or name> '<why>'
+    chats folder [<path> ...]
 
 `chats find` lists the named chats that do not run now and were active in the
 last days (coordinator.resume_first.days), at most ten. A chat whose name the
@@ -75,6 +76,14 @@ after 12 hours at the latest (lib/hub/idle_chats.py). Only the coordinator may
 run it, only for one of its own live chats, and an empty reason is refused. It
 works with restart off too, and while another restart runs.
 
+`chats folder` prints a folder Claude Code already trusts, for a new chat to
+start in, so no trust window comes up that someone would have to press. It
+tries the paths it is given, then the folder the calling chat started in,
+then the folders the other live chats started in, and prints the first one
+Claude Code's own record trusts (lib/hub/trust.py). The home folder never
+counts, since Claude Code never saves trust there. When none is trusted it
+prints one line and fails. It only reads that record and never writes it.
+
 Only names, ids, times, folders, sizes, modes and models are read out of a
 transcript. Nothing here prints its messages.
 """
@@ -92,7 +101,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import (board, clock, closed_chats, files, idle_chats, links, resolve, restart_answers,  # noqa: E402
-                 sessions, tasks)
+                 sessions, tasks, trust)
 from hub.adapters import terminal  # noqa: E402
 
 CARRIED_MODES = ("acceptEdits", "plan", "auto")  # never bypassPermissions or dontAsk; default needs no flag
@@ -618,6 +627,27 @@ def keep(chat, words):
     return 0
 
 
+def live_chat_folders():
+    """The folders the live chats started in, else the folder each one runs in. Nothing when the listing fails."""
+    rows = [row for row in sessions.listing() or [] if isinstance(row, dict) and closed_chats.live_names([row])]
+    return (closed_chats.launch_folder(row.get("sessionId")) or row.get("cwd") for row in rows)
+
+
+def folders_to_try(paths):
+    yield from (os.path.abspath(os.path.expanduser(path)) for path in paths)
+    yield closed_chats.launch_folder(board.calling_chat())
+    yield from live_chat_folders()
+
+
+def folder(paths):
+    found = trust.first_trusted(folders_to_try(paths))
+    if not found:
+        return refused("Claude Code trusts none of the folders hub tried, so there is no folder to start a new chat "
+                       "in without its trust window.")
+    print(found)
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="chats")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -631,6 +661,8 @@ def main(argv):
     command = verbs.add_parser("keep")
     command.add_argument("chat")
     command.add_argument("why", nargs="*")
+    command = verbs.add_parser("folder")
+    command.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
     if args.verb == "find":
         return find(args.words, args.json)
@@ -638,6 +670,8 @@ def main(argv):
         return dispose(args.sessions)
     if args.verb == "keep":
         return keep(args.chat, args.why)
+    if args.verb == "folder":
+        return folder(args.paths)
     return resume(args.session)
 
 
