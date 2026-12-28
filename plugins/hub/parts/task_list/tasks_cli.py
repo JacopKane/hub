@@ -3,6 +3,7 @@
     tasks [--width N] [--plain] [--json] [--brief]
     tasks done
     tasks show <name>
+    tasks prune [--json]
 """
 import os
 import sys

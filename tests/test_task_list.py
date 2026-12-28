@@ -582,7 +582,7 @@ def test_plain_text_has_no_glyphs_and_show_done_brief_and_empty_state(tasks_on):
         assert missing.returncode == 1 and "No task is called" in missing.stdout + missing.stderr
 
 
-def test_done_tasks_go_after_seven_days(tasks_on):
+def test_done_tasks_leave_the_list_after_seven_days_and_the_daily_prune_deletes_their_files(tasks_on):
     home = tasks_on
     with given("a foreground agent that was done at noon"):
         send(home, payload(home, "PostToolUse.Agent.foreground.json"))
@@ -590,8 +590,12 @@ def test_done_tasks_go_after_seven_days(tasks_on):
     with when("the list is read eight days later"):
         home.env["HUB_NOW"] = str(NOON + 8 * 86400)
         tasks = listed(home)
-    with then("the task and its file are gone"):
-        assert tasks == [] and task_files(home) == []
+    with then("the task is gone from the list, and its file waits for the daily prune (test_task_prune.py)"):
+        assert tasks == [] and len(task_files(home)) == 1
+    with when("the prune runs"):
+        home.step("tasks", "prune")
+    with then("the file is gone"):
+        assert task_files(home) == []
 
 
 def test_the_owner_is_the_chat_title_from_the_hook_input(tasks_on):

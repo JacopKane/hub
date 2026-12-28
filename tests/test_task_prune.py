@@ -1,0 +1,241 @@
+"""The daily prune of the task list: done tasks older than seven days go, in small batches, after one copy.
+
+Each scenario writes task files the way the hooks write them, into a fresh HOME, and runs the real `tasks`
+command or the real dispatcher. Nothing is mocked.
+"""
+import fcntl
+import json
+import os
+import sys
+import tarfile
+import time
+
+from steps import and_, given, then, when
+from test_task_list import NOON, PART, listed, payload, send, store, task_files, tasks_on  # noqa: F401
+
+DAY = 86400
+COPY = "tasks-before-first-prune.tar.gz"
+STATE = "prune.json"
+BATCH = 200
+
+
+def tasks_folder(home):
+    return os.path.join(store(home), "tasks")
+
+
+def a_done_task(home):
+    """A done agent as the hooks write it, to copy with other ids and times."""
+    send(home, payload(home, "PostToolUse.Agent.foreground.json"))
+    return next(task for task in listed(home) if task["state"] == "done")
+
+
+def write_tasks(home, template, prefix, count, **changes):
+    names = []
+    for number in range(count):
+        task_id = f"{prefix}{number:05d}"
+        task = dict(template, id=task_id, source=dict(template["source"], key=task_id), **changes)
+        with open(os.path.join(tasks_folder(home), f"{task_id}.json"), "w", encoding="utf-8") as handle:
+            json.dump(task, handle)
+        names.append(f"{task_id}.json")
+    return names
+
+
+def prune_state(home):
+    path = os.path.join(store(home), STATE)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def prune(home, check=True):
+    return home.step("tasks", "prune", check=check)
+
+
+def copied_names(home):
+    with tarfile.open(os.path.join(store(home), COPY), "r:gz") as archive:
+        return sorted(member.name for member in archive if member.isfile())
+
+
+def a_store_with_every_kind(home):
+    """Old and recent done tasks, an open task older than seven days and a recent open one. Returns the names."""
+    done = a_done_task(home)
+    now = NOON + 30 * DAY
+    home.env["HUB_NOW"] = str(now)
+    return {
+        "old": write_tasks(home, done, "old", 30, ended=now - 8 * DAY, started=now - 8 * DAY - 60),
+        "unended": write_tasks(home, done, "unended", 2, ended=None),
+        "recent": write_tasks(home, done, "recent", 20, ended=now - 6 * DAY, started=now - 6 * DAY - 60),
+        "open_old": write_tasks(home, done, "openold", 3, state="running", outcome=None, ended=None,
+                                started=now - 20 * DAY),
+        "waiting": write_tasks(home, done, "waiting", 2, state="waiting_on_you", outcome=None, ended=None,
+                               started=now - 9 * DAY, kind="question"),
+        "first": [f"{done['id']}.json"],  # done 30 days before now, so it is old too
+    }
+
+
+def test_the_first_prune_copies_every_task_file_then_drops_only_done_tasks_older_than_seven_days(tasks_on):
+    home = tasks_on
+    with given("a task list with done tasks from 8 and 6 days ago, done tasks with no end time, and open tasks "
+               "that started 20 and 9 days ago"):
+        names = a_store_with_every_kind(home)
+        before = task_files(home)
+    with when("the prune runs for the first time"):
+        result = prune(home)
+    with then("one compressed copy of every task file sits beside the store, it opens, and its count matches"):
+        assert copied_names(home) == before
+        state = prune_state(home)
+        assert state["copy"]["tasks"] == len(before) and state["copy"]["file"] == os.path.join(store(home), COPY)
+        assert state["copy"]["bytes"] == os.path.getsize(os.path.join(store(home), COPY)) > 0
+        assert f"{len(before)} task files" in result.stdout and COPY in result.stdout
+    with and_("the done tasks older than seven days, and the done ones with no end time, are gone"):
+        left = set(task_files(home))
+        assert not left & set(names["old"] + names["unended"] + names["first"])
+    with and_("every open task stays, however old, and so does every done task of the last seven days"):
+        assert left == set(names["recent"] + names["open_old"] + names["waiting"])
+        assert state["pruned"] == len(names["old"] + names["unended"] + names["first"])
+        assert f"Pruned {state['pruned']} done tasks" in result.stdout
+    with when("the prune runs again, a day later, after more tasks got old"):
+        home.env["HUB_NOW"] = str(NOON + 31 * DAY)
+        copied_at = os.stat(os.path.join(store(home), COPY)).st_mtime_ns
+        prune(home)
+    with then("the copy is not made again, and the tasks done 6 days ago are still there, now 7 days old"):
+        assert os.stat(os.path.join(store(home), COPY)).st_mtime_ns == copied_at
+        assert set(task_files(home)) == set(names["recent"] + names["open_old"] + names["waiting"])
+    with when("two more days pass"):
+        home.env["HUB_NOW"] = str(NOON + 33 * DAY)
+        prune(home)
+    with then("those go too, and the open tasks stay"):
+        assert set(task_files(home)) == set(names["open_old"] + names["waiting"])
+
+
+def test_a_copy_that_fails_prunes_nothing_and_the_next_prune_tries_again(tasks_on):
+    home = tasks_on
+    with given("old done tasks, one of them a file the copy can not read"):
+        names = a_store_with_every_kind(home)
+        locked_out = os.path.join(tasks_folder(home), names["old"][0])
+        os.chmod(locked_out, 0)
+        before = task_files(home)
+    try:
+        with when("the prune runs"):
+            result = prune(home, check=False)
+    finally:
+        os.chmod(locked_out, 0o600)
+    with then("it says the copy failed, prunes nothing and leaves no copy or part of one behind"):
+        assert result.returncode == 1 and "nothing was pruned" in result.stdout + result.stderr
+        assert task_files(home) == before
+        assert not [name for name in os.listdir(store(home)) if name.endswith(".gz") or name.startswith(".copy-")]
+        assert "copy" not in prune_state(home) and prune_state(home)["pruned"] == 0
+    with when("the file can be read again and the prune runs once more"):
+        prune(home)
+    with then("the copy holds every task file, and the old done tasks are gone"):
+        assert copied_names(home) == before
+        assert not set(task_files(home)) & set(names["old"])
+
+
+# Runs tasks.py and writes down, in order, each lock and unlock and each removed file, through Python's audit hook.
+LOCK_RECORDER = '''
+import json, runpy, sys
+folder, report, script = sys.argv[1], sys.argv[2], sys.argv[3]
+events = []
+def note(event, args):
+    if event == "fcntl.flock":
+        events.append(["flock", args[1]])
+    elif event == "os.remove" and isinstance(args[0], str) and args[0].startswith(folder):
+        events.append(["remove", args[0]])
+sys.addaudithook(note)
+sys.argv = [script, *sys.argv[4:]]
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit:
+    pass
+with open(report, "w") as handle:
+    json.dump(events, handle)
+'''
+
+
+def lock_holds(events):
+    """The files removed in each hold of the lock, and the files removed while it was not held."""
+    holds, outside, held = [], [], False
+    for kind, value in events:
+        if kind == "flock":
+            held = bool(value & fcntl.LOCK_EX)
+            if held:
+                holds.append([])
+        elif held:
+            holds[-1].append(value)
+        else:
+            outside.append(value)
+    return [hold for hold in holds if hold], outside
+
+
+def test_the_prune_removes_old_tasks_in_small_batches_and_lets_the_lock_go_between_them(tasks_on, tmp_path):
+    home = tasks_on
+    with given("450 done tasks from 8 days ago and 10 open ones"):
+        done = a_done_task(home)
+        now = NOON + 30 * DAY
+        home.env["HUB_NOW"] = str(now)
+        old = write_tasks(home, done, "old", 450, ended=now - 8 * DAY)
+        still_open = write_tasks(home, done, "open", 10, state="running", outcome=None, ended=None)
+    with when("the prune runs"):
+        recorder, report = tmp_path / "locks.py", tmp_path / "locks.json"
+        recorder.write_text(LOCK_RECORDER)
+        script = os.path.join(home.plugin, "lib", "hub", "tasks.py")
+        started = time.monotonic()
+        home.run([sys.executable, "-I", str(recorder), tasks_folder(home) + os.sep, str(report), script,
+                  "--store", store(home), "prune"])
+        took = time.monotonic() - started
+    with then(f"each file went while the lock was held, at most {BATCH} in one hold, and the lock was let go "
+              "between holds"):
+        holds, outside = lock_holds(json.loads(report.read_text()))
+        assert outside == [] and len(holds) >= 3 and max(len(hold) for hold in holds) <= BATCH
+        assert sorted(os.path.basename(path) for hold in holds for path in hold) == sorted(old + [f"{done['id']}.json"])
+    with and_("only the open tasks are left, and the run with its copy took well under a hook's 15 s"):
+        assert task_files(home) == sorted(still_open) and took < 10
+        assert prune_state(home)["batches"] == len(holds)
+
+
+def wait_for_prune(home, started_after):
+    """The prune state once a prune that started at or after that time has ended."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        state = prune_state(home)
+        if (state.get("started") or 0) >= started_after and state.get("ended"):
+            return state
+        time.sleep(0.1)
+    raise AssertionError(f"no prune ended: {prune_state(home)}")
+
+
+def test_a_reply_end_starts_the_prune_once_a_day_and_the_list_only_hides_old_tasks(tasks_on):
+    home = tasks_on
+    with given("a done agent and an open one, eight days later"):
+        done = a_done_task(home)
+        still_open = write_tasks(home, done, "open", 1, state="running", outcome=None, ended=None)
+        home.env["HUB_NOW"] = str(NOON + 8 * DAY)
+    with when("the list is read"):
+        shown = listed(home)
+    with then("the old done agent is not on it, but its file stays until the prune has copied it"):
+        assert [task["id"] for task in shown] == ["open00000"]
+        assert f"{done['id']}.json" in task_files(home)
+    with when("a chat's reply ends"):
+        send(home, payload(home, "Stop.session_crons.json"))
+        state = wait_for_prune(home, NOON + 8 * DAY)
+    with then("a prune ran on its own: the copy holds every task file, the timers the reply end listed too, and "
+              "only the old done agent is gone"):
+        left = task_files(home)
+        assert copied_names(home) == sorted(left + [f"{done['id']}.json"]) and state["pruned"] == 1
+        assert still_open[0] in left and f"{done['id']}.json" not in left
+    with when("another reply ends the same day"):
+        os.remove(os.path.join(store(home), COPY))
+        write_tasks(home, done, "old", 1, ended=NOON)
+        send(home, payload(home, "Stop.session_crons.json"))
+        time.sleep(1)
+    with then("no second prune starts that day"):
+        assert prune_state(home) == state and "old00000.json" in task_files(home)
+    with when("a reply ends the next day"):
+        home.env["HUB_NOW"] = str(NOON + 9 * DAY)
+        send(home, payload(home, "Stop.session_crons.json"))
+        state = wait_for_prune(home, NOON + 9 * DAY)
+    with then("that day's prune runs, with no new copy, since the first one was made"):
+        assert "old00000.json" not in task_files(home) and not os.path.exists(os.path.join(store(home), COPY))
+        assert state["pruned"] == 1

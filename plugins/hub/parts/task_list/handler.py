@@ -7,8 +7,12 @@ from hub's record of the chat. The window is the chat's own process, from
 hub's record of the chat's windows, so a chat open in two windows closes only
 the tasks of the window that stopped or closed. The chat listing is never read
 here.
+
+The first reply end of each day starts the prune of old done tasks as its own
+process, so no hook waits for it.
 """
 import os
+import subprocess
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -18,6 +22,7 @@ if LIB not in sys.path:
 from hub import files, sessions, tasks  # noqa: E402
 
 PART = "task_list"
+TASKS_SCRIPT = os.path.join(LIB, "hub", "tasks.py")
 
 
 def owner_name(hook_input):
@@ -46,3 +51,11 @@ def handle(event, hook_input, flags, answer):
                                             lambda: windows(hook_input)))
         return
     tasks.on_event(folder, event, hook_input, owner_name(hook_input), lambda: windows(hook_input))
+    if event == "Stop" and tasks.claim_prune_day(folder):
+        start_prune(folder)
+
+
+def start_prune(folder):
+    """Run the day's prune in a process of its own that outlives the hook."""
+    subprocess.Popen([sys.executable, "-I", TASKS_SCRIPT, "--store", folder, "prune"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
