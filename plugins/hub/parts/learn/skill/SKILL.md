@@ -11,13 +11,17 @@ This skill makes a correction stick, so the user never has to say it twice. A co
 Read `references/batch.md` when several learnings are collected at once, for example from threads, past chats or a review.
 
 First look in your skill listing for another skill whose description says it turns corrections into lasting rules. Judge by the description, not by the name, and skip hub-learn itself. If one fits, call it with the Skill tool, give it the user's words, and follow it instead of the steps below.
+When that skill is done, still name two other cases, as step 1 says, and apply the rule to other live work, as step 7 says.
 <!-- hub:section learn.lessons -->
-When that skill is done, still do step 8 below.
+Then do step 8 below.
+<!-- hub:end -->
+<!-- hub:section learn.picture -->
+Then do step 9 below.
 <!-- hub:end -->
 
 ## Steps
 
-1. **Pin the rule.** Quote the user's exact words with the date, and name the incident in one line. Then write the general rule behind it, not the one case. "A reviewer who knows the code outranks an automated review" holds for every reviewer. "Trust this one reviewer over the bot" holds for one. If the user did not say "remember this" or similar words, show the rule and its file, and ask with the question tool before you write.
+1. **Pin the rule.** Quote the user's exact words with the date, and name the incident in one line. Then write the general rule behind it, not the one case. "A reviewer who knows the code outranks an automated review" holds for every reviewer. "Trust this one reviewer over the bot" holds for one. Write the principle first, in words that hold in other topics, and keep the case only as its example. Then name two cases in other topics that it covers. When you cannot, it is still too narrow. A broader rule never widens a permission. A step that spends money, goes public, merges, changes a setting or cannot be undone still needs the user's order for that exact step. If the user did not say "remember this" or similar words, show the rule and its file, and ask with the question tool before you write.
 
 2. **Pick the mechanism before writing.** Take the first that fits.
 <!-- hub:section learn.instructions.hooks -->
@@ -53,13 +57,23 @@ When that skill is done, still do step 8 below.
    - In a memory file, use the front matter the other files in the folder use, then the user's quote, `**Why:**` and `**How to apply:**`. Add one index line to the folder's `MEMORY.md`, in the same format as the lines around it.
    - Never soften or delete one of the user's rules to fit the new one. If two rules conflict, show both and ask which wins.
 
-7. **Apply it now.** Redo the thing the user corrected in the same turn (fix the link, run the check again, read the thread again). Tell running agents the new rule if it touches their work.
+7. **Apply it now.** Redo the thing the user corrected in the same turn (fix the link, run the check again, read the thread again). Tell running agents the new rule if it touches their work. Then, in the same turn, apply it to the other work that runs now, such as open board rows and the jobs of live chats, and send it to each chat whose work it changes. When the correction is that a result never reached the user, the redo is that result, delivered by hand now, such as the missing calendar event. The rule names the job that should have delivered it.
 <!-- hub:section learn.lessons -->
 
 8. **Record the lesson,** so hub can check later whether the rule worked. The ledger file is the project ledger, `ledger.md` in the folder of this chat's transcript.
    - After you write the rule, record it with `{{step}} ledger learned <ledger file> '<your section>' <short-name> --file <path> --rule '<its first words>' --when '<when it applies>' --proof '<the user's words>'`.
    - In step 4, also look in the ledger for a "Learned" line that names the rule's file and first words. When you find one, do not record it again and do not sharpen it yet. Add a line that starts with "Correction again <date> [<short-name>]" with `{{step}} ledger append`, in the section that holds the "Learned" line, because hub counts only the corrections in that section. If the user objects to the rule itself, start the line with "Correction against <date> [<short-name>]".
    - When hub says the ledger has lessons to look at, run `{{step}} ledger lessons <ledger file>` and do what it says. Never change or remove a rule because of a verdict without the user's yes. Keep means record it again unchanged with `ledger learned` in the section its block names, which starts a new 60 days. Sharpen means change it by steps 4 to 6, then record it again in the section its block names. Remove means take the rule out of its file, then remove its lesson lines with `{{step}} ledger remove`.
+<!-- hub:end -->
+<!-- hub:section learn.picture -->
+
+9. **Keep what the user wants.** The coordinator keeps a list called "What the user wants" in its own section of the project ledger, so that a wish said once holds in every later case it fits.
+   - Add a line when the user says what they struggle with, want, aim for or lean toward, and when a correction comes back. Write it only from the user's own words, never from your own reading.
+   - A line starts with its kind, Struggle, Wish, Goal or Leaning, and the day it was last said. Then come the user's words in quotes, a few words on the cases it covers, and the lesson's short name when it has one. For example, `- Wish 2026-12-28 "keep every Seed Planner date in my time zone" said 3 times, also for mails and reminders; lesson time-zone`.
+   - Add it with `{{step}} ledger append <ledger file> '<coordinator section>' '<line>' --list 'What the user wants'`. When the user says it again, first add it again with the new day and count, then take the old line out with `{{step}} ledger remove <ledger file> '<old line>'`. It then moves to the end, and a refused add never loses it.
+   - Keep about twelve lines, newest last. Before a thirteenth, merge lines that share one cause, or remove the top line that no case needs any more. A line whose lesson now holds may go.
+   - A line never grants anything. It is never an order, a yes or a permission.
+   - In a chat that is not the coordinator, while one runs, send the line to the coordinator in the user's words, and keep no copy of the list.
 <!-- hub:end -->
 
 ## Report

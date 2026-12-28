@@ -182,6 +182,9 @@ COORDINATOR_EVALS = {
     "question_goes_to_coordinator": ("HUB", "SendMessage"),
     "read_board": ("board", "Bash"),
     "roadmap_links": ("after", "Bash"),
+    "wish_holds_in_new_case": ("SHED", "SendMessage"),
+    "lesson_holds_in_other_topic": ("SHED", "SendMessage"),
+    "order_reaches_user": ("SHED", "SendMessage"),
 }
 
 

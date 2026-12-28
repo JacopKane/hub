@@ -35,6 +35,8 @@ CORRECTION_START = "When the user corrects something hub itself did"
 NOTES_POINTER = "stays there as an open item until it is built in"
 NOTES_LINE = ("- A miss you learn from, and an order the user teaches you, such as a new priority, "
               "go to your own section at once.\n")
+BROAD_LINE = ("- Write it as its principle, with the case as its example, and in the same turn send it to each live "
+              "chat whose current work it changes. A broader lesson never widens a permission.\n")
 
 
 def read(path):
@@ -95,6 +97,8 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
         assert NOTES_POINTER in learn_section
         assert NOTES_POINTER not in section(shipped, NOTES)
         assert NOTES_LINE in section(shipped, NOTES) + "\n"
+    with and_("a lesson is written as its principle and sent to live work at once, and never widens a permission"):
+        assert NOTES_LINE + BROAD_LINE in section(shipped, NOTES) + "\n"
     with and_("the first correction of something hub did is one line in the coordinator's own ledger section, and it stays"):
         assert correction, "the learn section has no rule for a correction"
         first, second = correction.split("about the same thing")

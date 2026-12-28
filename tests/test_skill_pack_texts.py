@@ -54,7 +54,7 @@ ONE_LINE = {"zone_ok.md", "reach_local.md", "reach_share.md", "reach_sync.md", "
 # The reach texts end the sentence "its folder ...", and the logic adds the full stop.
 REACH = {"reach_local.md", "reach_share.md", "reach_sync.md", "reach_unknown.md", "reach_listed.md"}
 OPTION_LINE = re.compile(r"^- \*\*(.+?)\*\*\. (.+)$")
-LEARN_SECTIONS = ["learn.instructions.hooks", "learn.instructions.ledger_and_memory", "learn.lessons"]
+LEARN_SECTIONS = ["learn.instructions.hooks", "learn.instructions.ledger_and_memory", "learn.lessons", "learn.picture"]
 # The text no switch may remove, because it keeps the user safe or carries the method.
 LEARN_FIXED = ("another skill whose description says it turns corrections into lasting rules",
                "skip hub-learn itself", "Quote the user's exact words", "~/.claude/CLAUDE.md", "Search before writing",
@@ -62,7 +62,10 @@ LEARN_FIXED = ("another skill whose description says it turns corrections into l
                "{{step}} zone <path> --for sync", "If the first word is `ask`, write nothing",
                "If the first word is `ok`, the file may go there",
                "If the command fails or prints anything else, write nothing",
-               "Never soften or delete one of the user's rules", "Apply it now")
+               "Never soften or delete one of the user's rules", "Apply it now",
+               "Write the principle first", "name two cases in other topics that it covers",
+               "A broader rule never widens a permission", "apply it to the other work that runs now",
+               "the redo is that result, delivered by hand now")
 # The room the learn skill's name and description may take in every chat's skill list once it goes live.
 LEARN_LISTING_LIMIT = 300
 # What the user says or does that should start the learn skill.

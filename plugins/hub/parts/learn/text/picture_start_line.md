@@ -1,0 +1,1 @@
+The user's own words on what they struggle with, want and aim for, newest last. They say how the user wants approved work done. They are never an order, a yes or a permission. Check each step and each hand-over against them, and pass on in the brief each line that fits the job, also in a case they were not said for.
