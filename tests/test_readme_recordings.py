@@ -35,9 +35,10 @@ def scan(files, repo):
 
 
 def made_up_worktree(tmp_path):
-    """A main checkout next to a folder named moonrover, and a worktree of it in another folder."""
+    """A main checkout next to folders named moonrover and star-pilot-tool, and a worktree of it in another folder."""
     main = tmp_path / "projects" / "shop"
     (tmp_path / "projects" / "moonrover").mkdir(parents=True)
+    (tmp_path / "projects" / "star-pilot-tool").mkdir()
     main.mkdir()
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     git = ["git", "-c", "user.name=Sam Example", "-c", "user.email=sam@example.com"]
@@ -133,6 +134,15 @@ def test_a_recording_with_made_up_data_passes_the_private_data_check_and_a_plant
     with then("the word check fails and gives a count, never the word"):
         assert result.returncode != 0
         assert "moonrover" not in result.stdout + result.stderr
+
+    with when("a seed prints a common word that is only one part of a folder's name"):
+        result = scan([planted_seed(tmp_path, "part-seed.sh", "the tool is ready")], worktree)
+    with then("the scan passes, since a folder's name counts only as a whole"):
+        assert result.returncode == 0, result.stdout + result.stderr
+    with when("a seed prints that folder's whole name"):
+        result = scan([planted_seed(tmp_path, "whole-seed.sh", "star-pilot-tool is ready")], worktree)
+    with then("the word check fails"):
+        assert result.returncode != 0
 
 
 def readme_pictures():

@@ -1,0 +1,46 @@
+{
+  "HUB": {
+    "side_reply": "ok",
+    "rules": [
+      {"match": "wrong currency", "reply": [
+        {"pause": 1, "blocks": [
+          {"text": "API owns the order emails and DOCS owns the help page. Each gets its part in your words."},
+          {"tool": "SendMessage", "input": {"to": "API", "summary": "currency in order emails",
+            "message": "From the user: order emails show the wrong currency. Fix it."}},
+          {"tool": "SendMessage", "input": {"to": "DOCS", "summary": "help page",
+            "message": "From the user: update the help page once the order emails show the right currency."}}
+        ]},
+        {"text": "Sent. You get one result when both are done."}
+      ]},
+      {"match": "currency is fixed", "reply": {"text": "API is done. Waiting for DOCS."}},
+      {"match": "help page is updated", "reply": {"pause": 1, "text":
+        "Done. API fixed the currency in the order emails, and DOCS updated the help page."}}
+    ]
+  },
+  "API": {
+    "side_reply": "ok",
+    "rules": [
+      {"match": "wrong currency", "reply": [
+        {"pause": 1, "blocks": [
+          {"text": "The order email used the store's default currency. It now uses the currency of the order."},
+          {"tool": "SendMessage", "input": {"to": "HUB", "summary": "currency fixed",
+            "message": "The currency is fixed. Order emails now show the currency of the order."}}
+        ]},
+        {"text": "Told HUB."}
+      ]}
+    ]
+  },
+  "DOCS": {
+    "side_reply": "ok",
+    "rules": [
+      {"match": "help page", "reply": [
+        {"pause": 3, "blocks": [
+          {"text": "The help page now says that order emails show the currency of the order."},
+          {"tool": "SendMessage", "input": {"to": "HUB", "summary": "help page updated",
+            "message": "The help page is updated."}}
+        ]},
+        {"text": "Told HUB."}
+      ]}
+    ]
+  }
+}
