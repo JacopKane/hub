@@ -4,6 +4,8 @@ after that. Other rows keep their 4 hours, and a round for a marked row never re
 carries along. LOBBY is the coordinator and is busy at every check. GARDEN and SHED are chats that work, and the
 scenario plays the mod, as tests/test_stalled_work.py does.
 """
+import time
+
 import pytest
 
 from chats import Chats
@@ -14,6 +16,7 @@ from test_when_to_ask import START, HOUR, typed
 
 SEED, DIG, WATER, POTS = "seed order", "dig the north bed", "water the beds", "sort the pots"
 TRAYS = "label the seed trays"
+MERGE = "merge the base branch"
 WAITED = "somebody waits for it"
 CI_WAIT = "CI on the bed sensor"
 
@@ -107,8 +110,9 @@ def test_the_mark_stays_through_writes_moves_and_later_and_a_plain_row_keeps_its
         delivered(home, found)
         [round_] = sends_between(home, 90, 90, "GARDEN")
         assert SEED in round_["text"] and WAITED in round_["text"]
-    with when("GARDEN parks the order as later"):
+    with when("the user puts the order off, and GARDEN parks it and quotes the user's words"):
         at_minute(home, 100, garden, "later", SEED)
+        at_minute(home, 100, garden, "checked", SEED, "--why", "the user said: 'after the frost'")
     with then("the parked order keeps the mark and goes quiet, with no round, late line or alarm"):
         assert rows_of(home, garden)[SEED]["state"] == "later" and rows_of(home, garden)[SEED]["waited"] is True
         minutes = list(range(120, 461, 20))
@@ -170,4 +174,50 @@ def test_a_row_whose_round_was_skipped_goes_out_at_the_next_check_once_hub_marks
     with and_("the row goes to GARDEN at the next check, as one somebody waits for"):
         [round_] = sends_between(home, 255, 255, "GARDEN")
         assert WATER in round_["text"] and WAITED in round_["text"]
+        assert home.errors() == ""
+
+
+def test_an_order_its_chat_parks_or_holds_for_a_merge_by_its_own_choice_comes_back_until_the_users_words_are_quoted(
+        home, chats):
+    later_day = time.strftime("%Y-%m-%d", time.localtime(START + 3 * 86400))
+    with given("LOBBY marks two orders of GARDEN's as ones somebody waits for, and SHED has the base branch to merge"):
+        lobby, garden, shed = started(home, chats, "GARDEN", "SHED")
+        at_minute(home, 0, shed, "add", MERGE)
+        at_minute(home, 0, lobby, "add", SEED, "--session", garden.session, "--waited")
+        at_minute(home, 0, lobby, "add", TRAYS, "--session", garden.session, "--waited")
+    with when("GARDEN, by its own choice, gives the seed order a later day and holds the trays until the merge"):
+        at_minute(home, 10, garden, "later", SEED, "--due", later_day)
+        at_minute(home, 10, garden, "add", TRAYS, "--after", f"SHED: {MERGE}")
+    with and_("GARDEN parks a plain row and holds a third order on a question to the user"):
+        at_minute(home, 10, garden, "later", POTS)
+        at_minute(home, 10, garden, "ask", "frost date", "--question", "When is the last frost?", "--option",
+                  "date given", "the beds get water", "--option", "no date yet", "the beds wait")
+        at_minute(home, 10, garden, "add", WATER, "--waited", "--after", "YOU: frost date")
+    with then("the checks in the first hour after the put-off send GARDEN nothing"):
+        assert sends_between(home, 15, 65, "GARDEN", every=25) == []
+    with when("the check runs an hour after the put-off"):
+        found = check(home, 70)
+        delivered(home, found)
+    with then("GARDEN gets one round with both put-off orders, each marked as one somebody waits for"):
+        [round_] = sends_to(found, "GARDEN")
+        assert f'"{SEED}" (1h, put off, {WAITED})' in round_["text"]
+        assert f'"{TRAYS}" (1h, put off, {WAITED})' in round_["text"]
+    with and_("the plain parked row and the order that waits on the user's answer stay out of it"):
+        assert POTS not in round_["text"] and WATER not in round_["text"]
+    with when("GARDEN does nothing for the next hour"):
+        checks_between(home, 95, 130, every=35)
+        lines = late_lines(typed(chats, "anything late?"))
+    with then("LOBBY's late line an hour after the round names both orders"):
+        assert SEED in lines["GARDEN"] and TRAYS in lines["GARDEN"]
+    with when("the user says the seeds wait for the frost, and GARDEN quotes them and starts the trays stacked"):
+        at_minute(home, 140, garden, "checked", SEED, "--why", "the user said: 'the seeds wait for the frost'")
+        at_minute(home, 140, garden, "now", TRAYS)
+    with then("no alarm names either order, and no later round does, while the seeds stay parked with their day"):
+        checks = checks_between(home, 145, 400, every=25)
+        assert rows_of(home, garden)[TRAYS]["state"] == "working"
+        assert alarms_naming(home, SEED) == [] and alarms_naming(home, TRAYS) == []
+        sent = [send["text"] for found in checks for send in sends_to(found, "GARDEN")]
+        assert [text for text in sent if SEED in text or TRAYS in text] == []
+        seed = rows_of(home, garden)[SEED]
+        assert seed["state"] == "later" and seed["due"] == later_day and seed["waited"] is True
         assert home.errors() == ""

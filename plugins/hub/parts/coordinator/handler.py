@@ -171,6 +171,7 @@ COUNTS_LOCK = os.path.join(sessions.FOLDER, "counts.lock")
 CLAIM_CHARS = 80  # of a claim in the notice and the refusal
 SWEEP_HOURS = 4  # the default of task_sweep.unchanged_hours, how long a working or queued row may stand still
 OUTSIDE_HOURS = 8  # the default of task_sweep.outside_hours, for a row that waits for something outside the board
+PUT_OFF = ", put off"  # the words for a row somebody waits for that its chat put off by its own choice
 WAITED_HOURS = 1  # the default of task_sweep.waited_hours, for a row somebody waits for
 SWEEP_HOURS_MOST = 720  # the top of the options' range, so a huge value in the file never hides a row
 SWEEP_NAMED = 5  # steps a line names, the first ones
@@ -609,14 +610,36 @@ def checked_at(task):
     return checked["at"] if isinstance(checked, dict) and isinstance(checked.get("at"), (int, float)) else 0
 
 
-def sweep_age(task, at, hours, since=0):
+def waits_on_question(task, ledgers):
+    """Whether the row waits on a row that waits on the user."""
+    def state_of(link):
+        return next((row["state"] for row in ledgers.get(link.get("session"), (0, []))[1]
+                     if row["text"] == link.get("text")), "")
+    return any(state_of(link) == "needs_you" for link in (task.get("waits") or {}).get("left", []))
+
+
+def put_off_at(task, ledgers):
+    """When its chat put off a row somebody waits for by its own choice, or 0. The chat parked it as later, or left
+    it queued to wait for other rows, and has not marked it checked since with the user's words as the reason. A
+    row that waits on a question to the user is not put off. Nor is a working row, even one on a stacked branch
+    whose base is still open."""
+    waits = task.get("waits") or {}
+    parked = task["state"] == "later"
+    held = task["state"] == "queued" and bool(waits.get("left")) and not waits_on_question(task, ledgers)
+    at = max(task["time"], waits.get("since", 0)) if parked or held else 0
+    return at if task.get("waited") and at and checked_at(task) < at else 0
+
+
+def sweep_age(task, at, hours, since=0, put_off=0):
     """How long the row stood still, what it waits for outside the board, and how long it may, as (seconds, words,
     hours). It counts from the latest of a move, the wait's start, the last checked and since, the time a round
     carried the row along before its time. Later rows, every row that waits on the user, also one with an outside
     wait, and steps that wait for other rows give (0, "", 0), since they wait by design. A step that got free counts
     from then. A row somebody waits for may stand still for waited hours, also while it waits for something
-    outside."""
+    outside, and also when its chat put it off by its own choice (put_off_at), counted from then."""
     waits = task.get("waits") or {}
+    if put_off:
+        return at - max(put_off, checked_at(task), since), PUT_OFF, hours["waited"]
     if task["state"] not in ("working", "queued") or waits.get("left"):
         return 0, "", 0
     start = max(checked_at(task), since)
@@ -634,7 +657,8 @@ def due_tasks(ledgers, at, hours, carried):
     somebody waits for first, then the oldest, with whether each stood still past its time. carried is
     {session: {row: when a round carried it along}}."""
     def aged(session, task):
-        age, wait, limit = sweep_age(task, at, hours, carried.get(session, {}).get(task["text"], 0))
+        age, wait, limit = sweep_age(task, at, hours, carried.get(session, {}).get(task["text"], 0),
+                                     put_off_at(task, ledgers))
         return age, task, wait, limit, age >= limit * 3600
     rows = {session: sorted([row for row in map(lambda task: aged(session, task), tasks) if row[3]],
                             key=lambda row: (not row[1].get("waited"), -row[0]))
