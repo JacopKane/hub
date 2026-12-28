@@ -23,7 +23,9 @@ sweep that falls due still leaves its mark, which the chat's next prompt takes, 
 work waits for an idle check. The ten-a-day cap applies only to wakes, so it does not hold back a mark. A mark left
 while busy wakes the chat at the first idle check under the cap while the user is here, unless a prompt took it.
 While the user is away, it does not hold back the wake for a new question that holds up work, and that wake's prompt
-takes the mark, so the left sweep runs with it. Skip on its alarm drops it.
+takes the mark, so the left sweep runs with it. Skip on its alarm drops the rows that sweep carried, with the rows of
+each newer sweep its alarm followed. When a Try again joined other rows to it, those stay due as a new mark from the
+time of the Skip.
 
 The mod also adds --typed while the user has text in the coordinator's prompt box. Then a start item for the
 coordinator itself, such as its own restart, holds wait, so no run stops the chat while the user types. The item

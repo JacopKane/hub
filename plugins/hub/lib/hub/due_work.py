@@ -241,13 +241,14 @@ def start_entry(record, item_key, attempt):
 
 def hand_out(record, item_key, coordinator, now, fresh, keep_out_at=False, handed_at=None):
     """Returns (record, sends, lines, due mark or None, wants a wake, start entry or None) for the record once handed
-    out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock. A start record sends
-    nothing and stays OUT, and gives a start entry unless its values hold wait, also when it is the coordinator's. A
-    record that went late to the coordinator is a line for the coordinator, whichever chat it names. A record for the
-    coordinator is a line too, which wakes it unless it is an ask in its next turn.
+    out. A fresh mark is the coordinator's own due sweep, so handing it out only starts its clock, at the out_at that
+    chain_start gave it. A start record sends nothing and stays OUT, and gives a start entry unless its values hold
+    wait, also when it is the coordinator's. A record that went late to the coordinator is a line for the coordinator,
+    whichever chat it names. A record for the coordinator is a line too, which wakes it unless it is an ask in its next
+    turn.
     handed_at is the real time of this hand-out, which a kind's again compares with its chats' own times."""
     attempt = record["attempt"] + 1
-    out_at = record["out_at"] if keep_out_at else (record["since"] if fresh and record["route"] == MARK else now)
+    out_at = record["out_at"] if keep_out_at else now
     handed = dict(record, attempt=attempt, out_at=out_at, state=OUT, handed_at=now if handed_at is None else handed_at)
     if record["route"] == MARK:
         values = record.get("values", {})
@@ -336,25 +337,80 @@ def joined_mark(current, mark, woken):
     return dict(current, rows=rows + [row for row in mark["rows"] if row not in rows], woken=woken)
 
 
+def chain_mark(record):
+    """The newest sweep a late sweep's chain reached: its own, or a newer one that went out while it was late."""
+    return record.get("chain_at", record["since"])
+
+
+def moved_on(record, mark):
+    """A late mark once its chain reaches a newer mark: it follows that mark and takes on its rows, so a Skip drops
+    them and a Try again sends them."""
+    values = record.get("values", {})
+    rows = values.get("rows", []) if isinstance(values.get("rows"), list) else []
+    newer = mark.get("rows") if isinstance(mark.get("rows"), list) else []
+    taken_on = rows + [row for row in newer if row not in rows]
+    return dict(record, chain_at=mark["at"], values=dict(values, rows=taken_on))
+
+
+def chained(records, state):
+    """Returns (records, ids that read as done, ids whose done look's own check must not decide) once the sweeps the
+    state holds are known.
+
+    The sweeps that go out while no prompt takes the one before form a chain with one clock and one alarm. A mark out
+    that a newer mark, due or lost, replaced reads as done, so no alarm comes for it, and it keeps replaced_by, the
+    newer mark's time, whose record then starts its clock from this one's. A late mark is the chain's alarm. It
+    follows each newer mark as chain_at, takes on its rows, and reads as done only once a prompt took the mark it
+    follows, so that mark is neither due nor lost. A mark the user pressed Try again on goes out again whatever look
+    says of its own sweep. look reads done before the sweep leaves its new mark, so this reads the state the sweep
+    just decided."""
+    known = {mark["at"]: mark for mark in (state.get("lost"), state.get("due"))
+             if isinstance(mark, dict) and is_time(mark.get("at"))}
+    newest = max(known, default=None)
+    marks = {key: record for key, record in records.items() if record["route"] == MARK}
+    replaced = {key: dict(record, replaced_by=newest) for key, record in marks.items()
+                if record["state"] == OUT and newest is not None and record["since"] < newest}
+    late = {key: moved_on(record, known[newest]) if chain_mark(record) in known and newest > chain_mark(record)
+            else record for key, record in marks.items() if record["state"] == LATE}
+    taken = frozenset(key for key, record in late.items() if chain_mark(record) not in known)
+    following = frozenset(key for key, record in marks.items() if record["state"] in (LATE, AGAIN))
+    return dict(records, **replaced, **late), frozenset(replaced) | taken, following
+
+
+def chain_start(record, records):
+    """A new mark with the first out_at of the marks it replaced, so the chain keeps one clock. Another record stays
+    as it is."""
+    if record["route"] != MARK:
+        return record
+    return dict(record, out_at=min([record["since"]] + [old["out_at"] for old in records.values()
+                                                       if old.get("replaced_by") == record["since"]]))
+
+
+def followed(record, records):
+    """Whether a new mark already has a late mark that follows it, which stands as its chain's one alarm."""
+    return record["route"] == MARK and any(old["route"] == MARK and old["state"] == LATE
+                                           and chain_mark(old) >= record["since"] for old in records.values())
+
+
 def decide(kinds_items, state, now, busy, coordinator, woke=False, most_wakes=10, handed_at=None):
     """The new state and what to hand out. kinds_items is look's list, state the periodic check's saved state, busy
     says the coordinator chat is not idle, coordinator is its session, woke says the sweep already woke it this run,
     and most_wakes is the cap on wakes a day. handed_at is the real time, for a check whose clock is a stand-in."""
     state = state if isinstance(state, dict) else {}
-    records = records_in(state)
+    records, chain_done, following = chained(records_in(state), state)
     looked = {entry.kind.name: entry for entry in kinds_items if entry.found is not None}
     steps = {key: ((looked[record["kind"]].kind, next_step(looked[record["kind"]].kind, key, record,
                                                            looked[record["kind"]].found.get(key),
-                                                           looked[record["kind"]].done, now,
-                                                           looked[record["kind"]].lates.get(key),
+                                                           (looked[record["kind"]].done - following) | chain_done,
+                                                           now, looked[record["kind"]].lates.get(key),
                                                            looked[record["kind"]].again))
                    if record["kind"] in looked else (None, ("keep", record, False)))
              for key, record in records.items()}
-    fresh = [(entry.kind, key, new_record(entry.kind, item, now))
-             for entry in looked.values() for key, item in entry.found.items() if key not in records]
+    new = [(entry.kind, key, chain_start(new_record(entry.kind, item, now), records))
+           for entry in looked.values() for key, item in entry.found.items() if key not in records]
+    fresh = [(kind, key, record) for kind, key, record in new if not followed(record, records)]
     handed = {key: hand_out(step[1], key, coordinator, now, False, keep_out_at=step[2], handed_at=handed_at)
               for key, (_, step) in steps.items() if step[0] == "out"}
-    handed.update({key: hand_out(record, key, coordinator, now, True, handed_at=handed_at)
+    handed.update({key: hand_out(record, key, coordinator, now, True, keep_out_at=True, handed_at=handed_at)
                    for _, key, record in fresh})
     kept = {key: step[1] for key, (_, step) in steps.items() if step[0] in ("keep", "clear", "late")}
     kept.update({key: result[0] for key, result in handed.items()})
@@ -413,14 +469,21 @@ def sent(state, item_key, attempt, outcome):
 
 def pressed(state, item_key, choice, now):
     """Returns (new state, None) once the user presses Try again (run) or Skip (skip) on a late item's alarm, or (the
-    state as it was, the reason) when the press does not count. Skip on a mark that is still due drops the mark, so
-    no prompt and no idle wake takes a skipped sweep."""
+    state as it was, the reason) when the press does not count. Skip on a mark that is still due drops the rows the
+    skipped sweep carried, so no prompt and no idle wake takes them. For a sweep whose chain moved on, that mark is the
+    newest one its chain follows, and the rows are those of each mark the chain reached. Other rows of that mark, such
+    as rows a Try again joined to it, stay due, as a mark from now that the next check gives a record of its own and
+    that no prompt went out for yet."""
     records = records_in(state)
     record = records.get(item_key)
     if record is None or record["state"] != LATE:
         return state, "not late"
     changed = dict(record, state=AGAIN) if choice == RUN else dict(record, state=SKIPPED, ended_at=now)
     due = state.get("due") if isinstance(state.get("due"), dict) else {}
-    dropped = choice == SKIP and record.get("route") == MARK and due.get("at") == record["since"]
-    kept = {key: value for key, value in state.items() if not (dropped and key == "due")}
-    return dict(kept, items=dict(records, **{item_key: changed})), None
+    skipped = choice == SKIP and record.get("route") == MARK and due.get("at") == chain_mark(record)
+    own = record.get("values", {}).get("rows", [])
+    joined = [row for row in due.get("rows", []) if row not in own] if skipped and isinstance(due.get("rows"), list) \
+        else []
+    kept = {key: value for key, value in state.items() if not (skipped and key == "due")}
+    left = {"due": dict(due, at=now, rows=joined, woken=False)} if joined else {}
+    return dict(kept, items=dict(records, **{item_key: changed}), **left), None

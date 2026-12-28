@@ -131,6 +131,9 @@ def test_a_chat_gets_its_stalled_rows_with_four_ways_to_settle_each_and_no_fixed
         assert f"`{STEP} board task ask '<row>'" in line
         assert f"`{STEP} board task later '<row>'`" in line
         assert "Write any single quote inside these as '\\''." in line
+    with and_("a row the user put off may stand still, because no check names a later row"):
+        assert (f"If the user chose to put it off, run `{STEP} board task later '<row>'`. Such a row may stand still "
+                "and raises no alarm, since no check names a later row.") in line
     with and_("a row whose name can not name a question is asked under a short name, and waits on that question"):
         assert ("A question's name has at most 6 words, and no mark inside it but ' and -. For a row whose name breaks "
                 f"this, such as one with # . / or :, ask under a short name, and run `{STEP} board task add '<row>' "
