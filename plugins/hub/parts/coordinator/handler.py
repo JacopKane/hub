@@ -188,6 +188,8 @@ UPKEEP = f"{PART}.upkeep"  # the switch of the check that hands out due work, th
 PERIODIC_STATE = "coordinator_periodic.json"  # the periodic check's wakes, and the sweep a wake left due
 PERIODIC_LOCK = "coordinator_periodic.lock"
 PERIODIC_WAKES_A_DAY = 10  # the most wakes the check sends in a day
+SUBHUB = "subhub"  # the part, and the key of the mark on a sub-hub's own record, which holds its domain
+SUBHUB_SKILLS = ("hub-subhub", "hub:subhub")
 
 
 def coordinator_name(flags):
@@ -571,6 +573,25 @@ def start_nudge(event, hook_input, flags, answer, data):
         return
     if flags.runs(f"{PART}.start_nudge"):
         answer.add_context(text(flags, "start_nudge", name=coordinator_name(flags)))
+
+
+def subhub_text(file_name, **values):
+    """A line from the subhub part's text folder, with hub's step and the values filled in."""
+    path = os.path.join(files.PARTS_DIR, SUBHUB, "text", file_name)
+    with open(path, encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip()).format(**values)
+
+
+def subhub_lines(event, flags, answer, data):
+    """In a chat whose record carries the sub-hub mark: the start line until it loads hub-subhub, and on each prompt
+    the empty-group line while the part is off or no open topic has its domain. Both are lines and block nothing."""
+    domain = (data or {}).get(SUBHUB)
+    if not isinstance(domain, str) or not domain:
+        return
+    if flags.runs(SUBHUB) and not data.get("subhub_loaded"):
+        answer.add_context(subhub_text("subhub_start.md", name=domain))
+    if event == "UserPromptSubmit" and not (flags.runs(SUBHUB) and domain_names(domain)):
+        answer.add_context(subhub_text("subhub_empty.md"))
 
 
 def schedule_start_line(flags, answer):
@@ -1354,6 +1375,55 @@ def coordinator_sessions():
     return {data.get("session") for data in sessions.records() if data.get("coordinator")}
 
 
+def topics_module():
+    """The topic list's code, loaded from its file the way away_module loads away_guard."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "topics_cli.py")
+    spec = importlib.util.spec_from_file_location("hub_coordinator_topics_cli", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def domain_names(domain):
+    """The names of the open topics in this domain. A topic list hub can not read gives none."""
+    topics_cli = topics_module()
+    try:
+        topics = topics_cli.read_topics(board.now())
+    except topics_cli.TopicError:
+        return []
+    return [item["name"] for item in topics if item["closed"] is None
+            and sessions.same_name(item.get("domain") or "", domain)]
+
+
+def live_subhubs(flags, rows):
+    """{sub-hub session: (its live chats, the chats it owns)} for each live chat whose record carries the sub-hub
+    mark. A chat in a closed topic is not in the domain, and a chat with a row that waits on the user, put off or
+    not, is not owned, so it stays the coordinator's until the user answers. Nothing while the part is off."""
+    if not flags.runs(SUBHUB) or not rows:
+        return {}
+    marked = [(data.get("session"), data[SUBHUB]) for data in sessions.records()
+              if isinstance(data.get(SUBHUB), str) and data[SUBHUB] and sessions.live_rows_of(data.get("session"), rows)]
+    if not marked:
+        return {}
+    ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
+    asking = {session for session, _ in all_waiting_rows(ledgers)}
+    found = {}
+    for subhub, domain in marked:
+        names = domain_names(domain)
+        live = {row["sessionId"] for row in rows if isinstance(row, dict) and row.get("sessionId") != subhub
+                and any(sessions.same_name(row.get("name"), name) for name in names) and sessions.live_chat(row)}
+        found[subhub] = (live, live - asking)
+    return found
+
+
+def owned_chats(flags, rows):
+    """The chats the reminders leave out: each chat a live sub-hub owns, and the sub-hub itself while its domain
+    has a live chat other than itself."""
+    subhubs = live_subhubs(flags, rows)
+    return set().union(*(owned for _, owned in subhubs.values())) | {subhub for subhub, (live, _) in subhubs.items()
+                                                                     if live}
+
+
 def idle_rows(flags, max_age=sessions.LISTING_SECONDS):
     """The rows the check may name, or None when the listing failed."""
     rows = sessions.listing(max_age=max_age)
@@ -1385,13 +1455,15 @@ def idle_prompt(hook_input, flags, answer, remind):
     prompt = hook_input.get("prompt")
 
     busy = busy_chats(flags) if remind and rows is not None else set()
+    owned = owned_chats(flags, rows) if remind and rows is not None else set()
 
     def due_chats(state):
         new_state = idle_chats.begin_prompt(state, prompt, rows, now,
-                                            typed=prompts.from_user(hook_input), busy=busy)
+                                            typed=prompts.from_user(hook_input), busy=busy,
+                                            mode=hook_input.get("permission_mode"))
         if rows is None or not remind:
             return new_state, []
-        staying = staying_chats(new_state, now)
+        staying = staying_chats(new_state, now) | owned
         new_state = idle_chats.unraised(new_state, staying, restart_answers.stay_times(), now)
         return idle_chats.due_at_prompt(new_state, rows, busy | staying, now)
 
@@ -1422,6 +1494,9 @@ def idle_send_check(hook_input, flags, answer):
     row = idle_chats.target_row(target_of(tool_input.get("to")), rows or [], title_for_address)
     if row is None or scheduled_send(hook_input, row["sessionId"]):
         return
+    subhubs = live_subhubs(flags, rows)
+    if row["sessionId"] in subhubs or any(row["sessionId"] in owned for _, owned in subhubs.values()):
+        return  # a live sub-hub, busy or idle, and each chat it owns take sends without the idle notice
     refusal = changed_idle_state(lambda state: idle_chats.checked_send(
         state, row["sessionId"], tool_input.get("message"), flagged, clock.epoch()))
     if refusal:
@@ -1512,12 +1587,13 @@ def idle_turn_end(hook_input, flags, answer):
         return
     now = clock.epoch()
     busy = busy_chats(flags)
+    owned = owned_chats(flags, rows)
 
     def change(state):
         new_state = idle_chats.refreshed(state, rows, now, busy)
         if new_state["held"]:
             return new_state, []
-        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy | staying_chats(new_state, now), now)
+        new_state, due = idle_chats.due_at_turn_end(new_state, rows, busy | owned | staying_chats(new_state, now), now)
         return (dict(new_state, held=True) if due else new_state), due
 
     due = changed_idle_state(change)
@@ -1617,6 +1693,7 @@ def handle(event, hook_input, flags, answer):
         if event == "SessionStart":
             values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))
+            values["subhub_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("subhub_loaded"))
         elif typed_skill(hook_input.get("prompt")):
             values["skill_loaded"] = True
         data = sessions.update(session, **values)
@@ -1625,6 +1702,8 @@ def handle(event, hook_input, flags, answer):
         else:
             drop_mark(session)
         start_nudge(event, hook_input, flags, answer, data)
+        if not coordinator:
+            logged(SUBHUB, subhub_lines, event, flags, answer, data)
         if event == "SessionStart" and coordinator:
             if flags.runs(ROADMAP):
                 logged(ROADMAP, forget_checks)
@@ -1645,6 +1724,8 @@ def handle(event, hook_input, flags, answer):
         skill = (hook_input.get("tool_input") or {}).get("skill")
         if tool == "Skill" and skill in (SKILL, "hub:" + PART):
             sessions.update(session, skill_loaded=True)
+        if tool == "Skill" and skill in SUBHUB_SKILLS:
+            sessions.update(session, subhub_loaded=True)
         if tool == "SendMessage":
             broadcast(hook_input, flags, answer)
         if tool == "AskUserQuestion":

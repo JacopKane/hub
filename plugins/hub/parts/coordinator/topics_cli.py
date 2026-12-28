@@ -1,7 +1,7 @@
 """The coordinator's list of open topics, each with its own badge.
 
     topics
-    topics open <topic> [--badge <emoji>]
+    topics open <topic> [--badge <emoji>] [--domain <name> | --domain none]
     topics close <topic>
 
 A topic stays on the list until `topics close`, so no status, restart or
@@ -14,8 +14,13 @@ again in that time.
 keep_topics runs, `topics` shows a topic with no news for three days as quiet,
 so the coordinator can ask whether it is finished. The step never closes one.
 
-The list holds names, badges and times only. What a topic is doing comes from
-its chat and the chat board.
+A topic can also have a domain, the name of the sub-hub that looks after its
+chat. Any topic can get one, whatever its folder. Opening a topic again without
+`--domain` keeps its domain, and `--domain none` clears it. `chats dispose` of a
+sub-hub clears its domain from every topic (without_domain).
+
+The list holds names, badges, domains and times only. What a topic is doing
+comes from its chat and the chat board.
 """
 import argparse
 import os
@@ -46,7 +51,8 @@ class TopicError(ValueError):
 
 def is_topic(item):
     return isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("badge"), str) and \
-        (item.get("closed") is None or board.is_number(item["closed"])) and board.is_number(item.get("active", 0))
+        (item.get("closed") is None or board.is_number(item["closed"])) and board.is_number(item.get("active", 0)) \
+        and (item.get("domain") is None or isinstance(item["domain"], str))
 
 
 def read_topics(at):
@@ -100,11 +106,13 @@ def badge_for(topics, found, wanted):
     return free
 
 
-def opened(topics, name, at, wanted=None):
-    """(topics with name open and active now, the opened topic)"""
+def opened(topics, name, at, wanted=None, domain=None):
+    """(topics with name open and active now, the opened topic). domain None keeps the topic's domain, and "none"
+    clears it."""
     found = named(topics, name)
+    kept = (found or {}).get("domain") if domain is None else None if domain.lower() == "none" else domain
     topic = {"name": found["name"] if found else name, "badge": badge_for(topics, found, wanted), "closed": None,
-             "active": at}
+             "active": at, **({"domain": kept} if kept else {})}
     return [topic if item is found else item for item in topics] + ([] if found else [topic]), topic
 
 
@@ -117,13 +125,24 @@ def closed(topics, name, at):
     return [topic if item is found else item for item in topics], topic
 
 
+def without_domain(topics, domain):
+    """(topics with no entry in this domain, the names of the open topics that were in it)"""
+    def in_domain(item):
+        return isinstance(item.get("domain"), str) and sessions.same_name(item["domain"], domain)
+
+    names = [item["name"] for item in topics if in_domain(item) and item["closed"] is None]
+    return [{key: value for key, value in item.items() if key != "domain"} if in_domain(item) else item
+            for item in topics], names
+
+
 def flags_run(*flag_ids):
     flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
     return [bool(flags.get(flag_id, {}).get("runs")) for flag_id in flag_ids]
 
 
 def label(topic, with_badge):
-    return f"{topic['badge']} {topic['name']}" if with_badge else topic["name"]
+    name = f"{topic['badge']} {topic['name']}" if with_badge else topic["name"]
+    return name + (f", in {topic['domain']}" if topic.get("domain") else "")
 
 
 def quiet_mark(topic, at):
@@ -139,6 +158,7 @@ def main(argv):
         command.add_argument("name", nargs="+")
         if verb == "open":
             command.add_argument("--badge")
+            command.add_argument("--domain")
     args = parser.parse_args(argv)
     at = board.now()
     with_badge, with_quiet = flags_run(BADGES_FLAG, KEEP_FLAG)
@@ -156,9 +176,16 @@ def main(argv):
         if wanted is not None and not is_badge(wanted):
             print("A badge is one to three emoji, with no letters or spaces.", file=sys.stderr)
             return 2
+        domain = getattr(args, "domain", None)
+        if domain is not None:
+            domain = board.clean(domain, cell_limit=board.NAME_CELLS)
+            if not domain:
+                print("A domain is the name of a sub-hub, or none to clear it.", file=sys.stderr)
+                return 2
         with files.locked("topics.lock"):
             topics = read_topics(at)
-            changed, topic = closed(topics, name, at) if args.verb == "close" else opened(topics, name, at, wanted)
+            changed, topic = closed(topics, name, at) if args.verb == "close" else \
+                opened(topics, name, at, wanted, domain)
             if changed != topics:
                 files.write_json(files.state_path(TOPICS), {"topics": changed})
     except TopicError as error:
