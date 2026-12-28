@@ -88,7 +88,7 @@ Under the prompt, one more row lists the claude.ai pages (artifacts) that your c
 
 ### Work goes on when a drive comes back
 
-When a chat's work stops because a drive is missing or was unplugged, the chat runs `wait drive` with the drive's name and what to continue. hub's periodic check looks every five minutes. Once the drive is mounted, it sends the work back to that chat, or to the coordinator chat when that chat has closed. A drive that was mounted when the wait began counts only after it has left and come back, and another drive with the same name does not count. Say "turn off the drive wait" to stop it.
+When a chat's work stops because a drive is missing or was unplugged, the chat runs `wait drive` with the drive's name and what to continue. hub's periodic check looks every five minutes. Once the drive is mounted, it sends the work back to that chat, or to the coordinator chat when that chat has closed. On a Mac, a wait made while the drive is mounted counts that drive only after it has left and come back, and another drive with the same name does not count. Any other wait counts the first drive with that name. Say "turn off the drive wait" to stop it.
 
 ### Each job can go to a model that fits it
 

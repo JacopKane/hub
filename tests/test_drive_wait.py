@@ -17,7 +17,7 @@ import pytest
 from chats import SESSIONS, Chats
 from conftest import PLUGIN
 from steps import and_, given, then, when
-from test_board_kinds import coordinator_on, in_chat
+from test_board_kinds import coordinator_on, in_chat, row
 from test_due_work import check, sent
 from test_when_to_ask import clock_at, typed
 
@@ -80,6 +80,9 @@ def test_a_drive_wait_with_a_quote_in_its_work_hands_garden_the_work_once_when_t
         lobby, garden = lobby_and_garden(home, chats)
         wait_id, saved = wait_for_moon(home, garden)
         assert f'When the drive "{DRIVE}" is mounted' in saved
+    with and_("GARDEN's row moves to later, waiting for the drive, so it raises no alarm while the drive is away"):
+        waiting = row(home, "GARDEN", ROW)
+        assert waiting["state"] == "later" and DRIVE in json.dumps(waiting)
     with when("the checks run while the drive is still missing"):
         quiet = [delivered(home, check(home, minute), "GARDEN") for minute in (5, 10)]
     with then("they hand out nothing"):
@@ -179,6 +182,17 @@ def test_lobby_switches_the_part_off_the_check_hands_out_nothing_and_wait_drive_
     with then("the check hands out nothing, and wait drive says to turn it on in the coordinator chat"):
         assert sends_to(found, "GARDEN") == []
         assert code == 1 and 'say "turn on the drive wait" in the coordinator chat' in out
+
+
+def test_wait_drive_fails_and_saves_no_wait_when_the_board_cannot_move_its_row_to_later(home, chats):
+    with given("LOBBY has switched the board's rows off"):
+        lobby, garden = lobby_and_garden(home, chats)
+        home.step("off", "chat_board.tasks")
+    with when("GARDEN waits for Moon Rover"):
+        code, out = wait(home, garden, "drive", DRIVE, WORK, "--row", ROW)
+    with then("wait drive fails with the board's own line and saves no wait, so the row never waits unseen"):
+        assert code == 1 and "The task list is off" in out and "is saved" not in out
+        assert wait(home, lobby, "list") == (0, "No chat waits for a drive.")
 
 
 def test_a_wait_made_while_moon_rover_is_mounted_hands_out_nothing_until_the_drive_leaves_and_comes_back(home, chats):

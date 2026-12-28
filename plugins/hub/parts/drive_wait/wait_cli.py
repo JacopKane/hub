@@ -5,11 +5,12 @@
     wait list
     wait remove <id>
 
-drive saves a wait for the calling chat and puts its row in later, waiting for the drive (board task later), so the
-row raises no alarm while the drive is away. The periodic check hands the work back once the drive mounts
-(due_drive.py). done ends a wait once its work is done, and remove ends one from any chat, the coordinator too. list
-shows the open waits, and says when a drive of that name is mounted that is not the one the wait saw. While the part is
-off, hub's step prints text/off.md instead (the command's off_text).
+drive puts the calling chat's row in later, waiting for the drive (board task later), so the row raises no alarm while
+the drive is away, and then saves the wait. When the board refuses, drive prints the board's words and saves nothing.
+The periodic check hands the work back once the drive mounts (due_drive.py). done ends a wait once its work is done,
+and remove ends one from any chat, the coordinator too. list shows the open waits, and says when a drive of that name
+is mounted that is not the one the wait saw. While the part is off, hub's step prints text/off.md instead (the
+command's off_text).
 
 `wait drive` finds its chat as `board task` does, by its parent processes, and --session names it instead.
 """
@@ -35,10 +36,12 @@ def text(name, **values):
 
 
 def put_row_in_later(wait):
-    """The wait's row as later, waiting for the drive, so it leaves the band and never falls due while it waits."""
-    subprocess.run([sys.executable, BOARD_CLI, "task", "later", wait["row"], "--waits-for",
-                    f'drive "{wait["volume"]}"', "--session", wait["session"]],
-                   capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    """The wait's row as later, waiting for the drive, so it leaves the band and never falls due while it waits.
+    Returns the board's exit code and its own words."""
+    board_run = subprocess.run([sys.executable, BOARD_CLI, "task", "later", wait["row"], "--waits-for",
+                                f'drive "{wait["volume"]}"', "--session", wait["session"]],
+                               capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    return board_run.returncode, (board_run.stderr or board_run.stdout).strip()
 
 
 def drive(arguments, now):
@@ -46,8 +49,10 @@ def drive(arguments, now):
     if not session:
         return NO_CHAT, 1
     wait = drive_waits.new_wait(session, arguments.volume, arguments.work, arguments.row, drive_waits.mounted(), now)
+    code, board_words = put_row_in_later(wait)
+    if code != 0:
+        return board_words, code
     drive_waits.save(wait)
-    put_row_in_later(wait)
     mounted_now = wait.get("volume_id") and wait.get("appeared") is not None
     return text("wait_saved_mounted" if mounted_now else "wait_saved", id=wait["id"], row=wait["row"],
                 volume=wait["volume"], work=wait["work"]), 0

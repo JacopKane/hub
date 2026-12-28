@@ -1,6 +1,6 @@
 ---
 name: hub-pr-gif
-description: Records a GIF or screenshot for a pull request body or review comment, checks every frame for private data, uploads it as a GitHub attachment and embeds it with a caption. Use it whenever a PR body or comment needs a GIF or an image.
+description: Records a GIF or screenshot for a pull request body or review comment, checks every frame for private data, uploads it to GitHub and embeds it with a caption. Use it whenever a PR body or comment needs one.
 ---
 
 # A GIF in a pull request

@@ -87,12 +87,12 @@ def test_the_start_line_tells_a_chat_how_to_wait_for_a_drive_and_how_to_see_or_e
         line = fill("start_line.md")
     with then("it reads plainly and says when to wait"):
         assert plain(line)
-        assert line.startswith("When your work stops because a drive is missing or was unplugged, run ")
+        assert line.startswith("When your work stops for a missing or unplugged drive, run ")
     with and_("the wait takes the drive's name, the work to go on with and the row, each its own word"):
         assert commands(line)[0] == ["wait", "drive", "<drive name>", "<what to continue>", "--row", "<row>"]
         assert "with any single quote inside them written as '\\''." in line
     with and_("it says who gets the work, so a chat that closed loses nothing"):
-        assert "or to the coordinator if you have closed" in line
+        assert "or to the coordinator if you closed" in line
     with and_("it names the commands that show and end a wait, which also work from the coordinator chat"):
         assert ["wait", "list"] in commands(line) and ["wait", "remove", "<id>"] in commands(line)
     with and_("it names no fixed time, since the periodic check sets when the drive is seen"):

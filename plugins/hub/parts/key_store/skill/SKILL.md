@@ -1,6 +1,6 @@
 ---
 name: hub-key-store
-description: Gives an API key, token or password to a script or command without the value reaching the chat. Use it when a command needs such a key, when a key is missing or refused, when the user pastes one in the chat, and when they ask to store, replace, list or remove keys. Not for hub's settings or keyboard keys.
+description: Gives an API key, token or password to a script or command without the value reaching the chat. Use it when a command needs a key, a key is missing or refused, the user pastes one, or asks to store, replace, list or remove keys. Not for hub's settings or keyboard keys.
 ---
 
 # Give a command its key, and see only the key's name
