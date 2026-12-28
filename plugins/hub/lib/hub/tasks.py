@@ -66,6 +66,7 @@ import tarfile
 import tempfile
 import time
 import urllib.parse
+import zlib
 
 
 def sibling(name):
@@ -102,7 +103,8 @@ TEXTS = {
     "group_held": "HELD",
     "group_done": "DONE TODAY",
     "copied": "Copied {count} task files to {path} ({size}) before the first prune.",
-    "copy_failed": "Could not copy the task files ({reason}), so nothing was pruned. The next prune tries again.",
+    "copy_failed": "Could not copy the task files ({reason}), so nothing was pruned. The next prune tries again. "
+                   "A copy that is already there but can not be read stops every prune until it is fixed.",
     "pruned": "Pruned {count} done tasks older than seven days. {left} tasks are left.",
 }
 OPEN_STATES = ("running", "waiting_on_you", "waiting_on_chat", "held")
@@ -1034,6 +1036,9 @@ class CopyFailed(Exception):
     """The copy before the first prune did not hold every task file, with the reason."""
 
 
+COPY_ERRORS = (OSError, tarfile.TarError, EOFError, zlib.error)  # raised by a copy that can not be read or written
+
+
 def old_done(task, cutoff):
     """Whether a task is done and ended before the cutoff. A done task with no end time counts as old."""
     return task.get("state") == "done" and number(task.get("ended")) < cutoff
@@ -1075,6 +1080,16 @@ def task_file_names(store):
     return sorted(name for name in listdir(store.tasks_dir) if name.endswith(".json"))
 
 
+def copied_files(path):
+    """The names of the files in a copy. It reads the copy to its very end, so a damaged byte anywhere fails the gzip
+    check instead of cutting the list short."""
+    with tarfile.open(path, "r:gz") as archive:
+        names = sorted(member.name for member in archive if member.isfile())
+        while archive.fileobj.read(1 << 20):
+            pass
+    return names
+
+
 def copy_record(final, count, at):
     return {"file": final, "tasks": count, "bytes": os.path.getsize(final), "at": at}
 
@@ -1083,17 +1098,16 @@ def copy_tasks(store):
     """Write every task file into one compressed copy beside the store, open it again and check that it holds the
     same files. Returns where the copy is, its size and its count. Raises CopyFailed and leaves no copy when any
     step fails, as when a file can not be read or went away while the copy was made. A copy that is already there
-    was checked before it got its name, so it is kept and named again. It is never replaced by one with fewer tasks."""
+    is read to its end again. If it reads well, it is kept and named again. If not, CopyFailed is raised and the copy
+    stays as it is, so every prune stops until it is fixed. A copy is never replaced by one with fewer tasks."""
     for name in listdir(store.folder):
         if name.startswith(".copy-"):  # a part copy that a stopped run left
             remove(os.path.join(store.folder, name))
     final = os.path.join(store.folder, COPY)
     if os.path.exists(final):
         try:
-            with tarfile.open(final, "r:gz") as archive:
-                count = len([member for member in archive if member.isfile()])
-            return copy_record(final, count, os.path.getmtime(final))
-        except (OSError, tarfile.TarError, EOFError) as error:
+            return copy_record(final, len(copied_files(final)), os.path.getmtime(final))
+        except COPY_ERRORS as error:
             raise CopyFailed(f"{COPY} exists but can not be read: {error}") from error
     names = task_file_names(store)
     handle, temporary = tempfile.mkstemp(dir=store.folder, prefix=".copy-", suffix=".tar.gz")
@@ -1102,12 +1116,11 @@ def copy_tasks(store):
         with tarfile.open(temporary, "w:gz") as archive:
             for name in names:
                 archive.add(os.path.join(store.tasks_dir, name), arcname=name, recursive=False)
-        with tarfile.open(temporary, "r:gz") as archive:
-            copied = sorted(member.name for member in archive if member.isfile())
+        copied = copied_files(temporary)
         if copied != names:
             raise CopyFailed(f"the copy holds {len(copied)} of {len(names)} files")
         os.replace(temporary, final)
-    except (OSError, tarfile.TarError, EOFError) as error:
+    except COPY_ERRORS as error:
         remove(temporary)
         reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
         where = os.path.basename(error.filename) if isinstance(error, OSError) and error.filename else ""

@@ -338,3 +338,44 @@ def test_a_manual_prune_while_the_day_run_holds_the_lock_makes_no_second_copy(ta
     with and_("the one copy holds every task file, and only the open tasks are left"):
         assert copied_names(home) == before and prune_state(home)["copy"]["tasks"] == len(before)
         assert task_files(home) == sorted(still_open)
+
+
+def test_a_copy_already_there_with_a_damaged_byte_stops_every_prune_until_it_is_fixed(tasks_on):
+    home = tasks_on
+    with given("40 done tasks from 8 days ago, no record of a copy, and a full copy beside the store"):
+        old, still_open = a_store_of_old_tasks(home, 40)
+        before = task_files(home)
+        path = os.path.join(store(home), COPY)
+        with tarfile.open(path, "w:gz") as archive:
+            for name in before:
+                archive.add(os.path.join(tasks_folder(home), name), arcname=name, recursive=False)
+        with open(path, "rb") as handle:
+            whole = handle.read()
+    # damage from after the gzip header and its unchecked file name to the size field at the very end
+    start = whole.index(b"\0", 10) + 1 if whole[3] & 0x08 else 10
+    offsets = sorted({start + (len(whole) - 1 - start) * step // 11 for step in range(12)})
+    said = []
+    for offset in offsets:
+        damaged = whole[:offset] + bytes([whole[offset] ^ 0xFF]) + whole[offset + 1:]
+        with open(path, "wb") as handle:
+            handle.write(damaged)
+        with when(f"byte {offset} of {len(whole)} in the copy is damaged and the prune runs"):
+            result = prune(home, check=False)
+        with then("it says the copy can not be read and deletes nothing"):
+            said.append(result.stdout + result.stderr)
+            assert result.returncode == 1 and "Traceback" not in said[-1], said[-1]
+            assert "nothing was pruned" in said[-1] and "can not be read" in said[-1], said[-1]
+            assert task_files(home) == before
+        with and_("the damaged copy stays as it was, and the state names no copy"):
+            with open(path, "rb") as handle:
+                assert handle.read() == damaged
+            assert "copy" not in prune_state(home) and prune_state(home)["pruned"] == 0
+    with then("each time it said that such a copy stops every prune until it is fixed"):
+        assert all("stops every prune until it is fixed" in words for words in said), said
+    with when("the copy is whole again and the prune runs"):
+        with open(path, "wb") as handle:
+            handle.write(whole)
+        prune(home)
+    with then("it keeps that copy, names it, and the old done tasks go"):
+        assert copied_names(home) == before and prune_state(home)["copy"]["tasks"] == len(before)
+        assert task_files(home) == sorted(still_open)
