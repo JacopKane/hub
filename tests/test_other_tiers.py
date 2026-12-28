@@ -345,13 +345,19 @@ class Transcript:
         with open(self.path, "a") as handle:
             handle.write(json.dumps(record) + "\n")
 
-    def step(self, context, model="claude-sonnet-4-6", copies=1):
-        """One model reply at a context size in tokens. copies writes the same reply on more lines."""
+    def step(self, context, model="claude-sonnet-4-6", copies=1, output=None, sidechain=None):
+        """One model reply at a context size in tokens. copies writes the same reply on more lines.
+
+        output is the reply's own output tokens. Only the last copy holds the whole count, and the earlier copies
+        hold 1, as a reply still being written would. sidechain writes the isSidechain field with that value.
+        """
         self.steps += 1
         usage = {"input_tokens": 10, "cache_read_input_tokens": context - 1010, "cache_creation_input_tokens": 1000}
-        for _ in range(copies):
-            self.write({"type": "assistant", "requestId": f"req_{self.steps}",
-                        "message": {"id": f"msg_{self.steps}", "model": model, "usage": usage}})
+        for copy in range(copies):
+            counted = usage if output is None else {**usage, "output_tokens": output if copy == copies - 1 else 1}
+            record = {"type": "assistant", "requestId": f"req_{self.steps}",
+                      "message": {"id": f"msg_{self.steps}", "model": model, "usage": counted}}
+            self.write(record if sidechain is None else {**record, "isSidechain": sidechain})
 
     def steps_at(self, count, context):
         for _ in range(count):
@@ -395,10 +401,15 @@ def budget_signals(home, flag):
     return [line["signal"] for line in home.signals() if line["flag"] == flag]
 
 
+JUMP = "context_budget.step_jump"
+
+
 def test_an_agent_is_reminded_once_each_time_its_context_crosses_a_point(home):
     with given("hub is installed with the context budget turned off, and an agent is at 135k context"):
         home.install_without("context_budget")
         assert not home.show()["flags"]["context_budget"]["runs"]
+    with and_("the step jump reminder is off, since each step here stands for many replies"):
+        home.step("off", JUMP)
         transcript = agent_transcript(home)
         transcript.step(60000)
         transcript.step(135000)
@@ -534,6 +545,7 @@ def test_the_main_chat_is_reminded_to_hand_reading_to_agents(home):
     with given("the budget is on and the main chat is at 100k"):
         home.install()
         home.step("on", "context_budget")
+        home.step("off", JUMP)  # each step here stands for many replies, and the step jump has its own scenario
         main = Transcript(main_transcript(home))
         main.step(70000)
         main.step(100000)
@@ -557,6 +569,98 @@ def test_the_main_chat_is_reminded_to_hand_reading_to_agents(home):
         main.step(340000)
     with then("the main chat is not reminded"):
         assert not tool_call(home, agent_id=None).context
+
+
+def test_a_step_that_adds_far_more_than_a_normal_read_tells_that_chat_once_and_normal_steps_stay_quiet(home):
+    with given("hub is installed and the main chat is at 20k"):
+        home.install()
+        assert home.show()["flags"][JUMP]["runs"]
+        main = Transcript(main_transcript(home))
+        main.step(20000)
+        assert not tool_call(home, agent_id=None).context
+    with when("a step adds 10k"):
+        main.step(30000)
+        small = tool_call(home, agent_id=None)
+    with then("nothing is said"):
+        assert not small.context
+    with when("the next step adds 45k"):
+        main.step(75000)
+        jumped = tool_call(home, agent_id=None)
+    with then("the chat is told it grew by 45k in one step, with the switch name, and the signal is reminded"):
+        assert jumped.context == ("This chat's context grew by 45k tokens in one step, and every later step reads "
+                                  "them again. If you need only part of what came in, take only that part next time, "
+                                  "such as a line range, a search or an agent's summary. If you need all of it, go "
+                                  f"on. ({JUMP})")
+        assert budget_signals(home, JUMP) == ["reminded"]
+    with and_("the next call with no new step says nothing again"):
+        assert not tool_call(home, agent_id=None).context
+    with when("a reply writes 8k of output, and the next step is 42k bigger only because it holds that output"):
+        main.step(77000, output=8000)
+        main.step(119000)
+        output_only = tool_call(home, agent_id=None)
+    with then("nothing is said, since the step itself added 34k"):
+        assert not output_only.context
+    with when("a large step sits only in sidechain lines of the main chat's transcript"):
+        main.step(2000, sidechain=True)
+        main.step(50000, sidechain=True)
+        main.step(119500, sidechain=False)
+        sidechain = tool_call(home, agent_id=None)
+    with then("nothing is said, since those lines are not the main chat's own steps"):
+        assert not sidechain.context
+    with when("hub first reads another main chat whose transcript already holds a 45k step"):
+        other = "00000000-0000-4000-8000-000000000002"
+        late = Transcript(main_transcript(home, other))
+        late.step(10000)
+        late.step(55000)
+        first_read = tool_call(home, agent_id=None, session=other)
+    with then("nothing is said, since that step came before hub read the chat"):
+        assert not first_read.context
+    with when("an agent whose own lines all carry isSidechain makes a call at 20k, then one step grows it by 45k"):
+        agent = agent_transcript(home)
+        agent.step(20000, sidechain=True)
+        assert not tool_call(home).context
+        agent.step(65000, sidechain=True)
+        agent_jump = tool_call(home)
+    with then("the agent gets the reminder, and it names the agent"):
+        assert agent_jump.context.startswith("This agent's context grew by 45k tokens in one step")
+        assert agent_jump.context.endswith(f"go on. ({JUMP})")
+        assert budget_signals(home, JUMP) == ["reminded", "reminded"]
+    with when("a reply is written on two lines and only the second holds its 3k output, then a step is 42k bigger"):
+        agent.step(70000, copies=2, output=3000, sidechain=True)
+        agent.step(112000, sidechain=True)
+        copies = tool_call(home)
+    with then("the reply counts once with its whole output, so the step added 39k and nothing is said"):
+        assert not copies.context
+    with when("another agent's first read finds it at 60k"):
+        fresh = agent_transcript(home, agent_id="a0000000000000003")
+        fresh.step(60000)
+        first_agent_read = tool_call(home, agent_id="a0000000000000003")
+    with then("nothing is said, since there is no step before it"):
+        assert not first_agent_read.context
+    with when("the first agent is compacted and starts again at 30k, then grows by 20k"):
+        agent.compaction()
+        agent.step(30000, sidechain=True)
+        compacted = tool_call(home)
+        agent.step(50000, sidechain=True)
+        after_compaction = tool_call(home)
+    with then("only the compaction note comes, and no jump reminder"):
+        assert "(context_budget.compaction_note)" in compacted.context and JUMP not in compacted.context
+        assert not after_compaction.context
+    with when("the user sets the jump to 60000 tokens and a step adds 45k"):
+        home.step("set", f"{JUMP}.tokens", "60000")
+        agent.step(95000, sidechain=True)
+        raised = tool_call(home)
+    with then("nothing is said"):
+        assert not raised.context
+    with when("the user switches the jump reminder off and a step adds 45k past the agent's 130k point"):
+        home.step("off", JUMP)
+        agent.step(140000, sidechain=True)
+        switched_off = tool_call(home)
+    with then("no jump reminder comes, and the rest of the budget still runs"):
+        assert JUMP not in switched_off.context
+        assert "140k context" in switched_off.context and "(context_budget.agent_tokens)" in switched_off.context
+        assert budget_signals(home, JUMP) == ["reminded", "reminded"]
+        assert not home.errors(), home.errors()
 
 
 def test_a_compacted_agent_gets_a_note_with_its_full_transcript(home):
