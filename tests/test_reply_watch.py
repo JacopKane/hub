@@ -311,7 +311,7 @@ def test_a_watch_keeps_every_folder_it_finds_25_then_50_and_refuses_folders_that
         run = its_run(home, lobby, porch, watch, result=None)
         odd = record(home, porch, a_record(run["fire"], []) | {"folders": albums(1, 1)[0]})
     with then("it is refused with a line that names the field, and nothing changed"):
-        assert odd.returncode == 1 and "folders is not a list" in odd.stderr, odd.stderr
+        assert odd.returncode == 1 and "folders is not a list of 1 or more entries" in odd.stderr, odd.stderr
         assert len(status(home, porch)["jobs"][0]["folders"]) == 50 and len(user_notes(home)) == 2
         assert home.errors() == ""
 
