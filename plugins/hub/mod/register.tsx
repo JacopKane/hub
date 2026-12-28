@@ -779,48 +779,79 @@ function alarmsColor(counts: HubAlarms['counts']) {
 // An alarm row keeps its buttons only when they leave this many cells for its text.
 const LEAST_ALARM_TEXT = 10
 
-// The buttons of one alarm row, labels lowercased as on a change row. Only the first row takes the
-// digit keys, so a key always means the worst alarm.
-function alarmButtons(row: HubAlarmRow, columns: number, digit: number | null): ShownButton[] {
+// On the terminal each alarm row's buttons take a letter after ctrl+x, row by row in the order of the buttons. The
+// step shows 3 rows of 3 buttons at most. No chord Claude Code binds after ctrl+x ends in one of these letters, so
+// the key never reaches the prompt. A bare digit is left to the event row, since an empty prompt would hand one
+// to a button before the user's words, such as "2 bugs", reach the prompt.
+const ALARM_LEAD = 'ctrl+x'
+const ALARM_LETTERS = [['g', 'l', 'n'], ['p', 'q', 't'], ['u', 'v', 'w']]
+export const ALARM_CHORDS = ALARM_LETTERS.flat().map(letter => `${ALARM_LEAD} ${letter}`)
+
+// The button each chord presses, as the terminal last drew the alarm rows.
+const chordButtons = new Map<string, ShownButton>()
+
+// The cells an alarm row's buttons take: "[ open ][ dismiss ]", or on the terminal "ctrl+x g: open  l: dismiss".
+function alarmButtonsCells(labels: string[], keyed: boolean) {
+  if (!keyed) {
+    return labels.reduce((total, label) => total + buttonCells(label), 0)
+  }
+  const keys = labels.reduce((total, label) => total + cellWidth(label) + 3, 0)
+  return labels.length === 0 ? 0 : ALARM_LEAD.length + 1 + keys + GAP.length * (labels.length - 1)
+}
+
+// The buttons of one alarm row, labels lowercased as on a change row, with their letters on the terminal.
+function alarmButtons(row: HubAlarmRow, columns: number, letters: string[] | null): ShownButton[] {
   const labels = row.buttons.map(button => button.label.toLowerCase())
-  const buttonsWidth = labels.reduce((total, label) => total + buttonCells(label), 0)
-  if (row.buttons.length > 0 && columns - buttonsWidth - GAP.length < LEAST_ALARM_TEXT) {
+  if (row.buttons.length > 0 && columns - alarmButtonsCells(labels, letters !== null) - GAP.length < LEAST_ALARM_TEXT) {
     return []
   }
   return row.buttons.map((button, place) => ({
     key: `${row.id}:${button.action}`,
     label: button.label.toLowerCase(),
-    hotkey: digit === null ? undefined : String(digit + 1 + place),
+    hotkey: letters?.[place],
     args: button.args,
     prints: button.prints,
   }))
 }
 
-function alarmLines(alarms: HubAlarms, columns: number, digit: number): AlarmLine[] {
+export function alarmLines(alarms: HubAlarms, columns: number, keyed: boolean): AlarmLine[] {
   return alarms.rows.map((row, place) => ({
     key: `alarm:${row.id}`,
     text: row.text,
     textCells: row.cells,
-    buttons: alarmButtons(row, columns, place === 0 ? digit : null),
+    buttons: alarmButtons(row, columns, keyed ? ALARM_LETTERS[place] ?? [] : null),
     typed: row.typed ?? null,
   }))
 }
 
-// The terminal's main screen, which tmux uses too, reports no clicks. Its buttons still work by key after ctrl+x
-// tab, so an alarm row there keeps them and also says what to type. Every other surface takes a click.
-function clickWorks(e: { surface: string; viewport?: { isFullscreen?: boolean } }) {
-  return e.surface !== 'terminal' || e.viewport?.isFullscreen !== false
+// The words to type that an alarm row shows after its buttons on the terminal, such as
+// "type /hub alarm dismiss 3f0a", or null. They are the fallback when a key does not work. Every other surface
+// takes a tap.
+function typedHint(alarm: AlarmLine, keyed: boolean, used: string | null) {
+  return !keyed || alarm.typed === null || used === null ? null : `type /${used} ${alarm.typed}`
 }
 
-// The words an alarm row shows after its buttons where a click cannot work, such as
-// "type /hub alarm dismiss 3f0a", or null.
-function typedHint(alarm: AlarmLine, clicks: boolean, used: string | null) {
-  return clicks || alarm.typed === null || used === null ? null : `type /${used} ${alarm.typed}`
+// Notes the chords of the alarm rows the terminal draws now, so only those press a button.
+export function noteAlarmChords(lines: AlarmLine[]) {
+  chordButtons.clear()
+  for (const button of lines.flatMap(line => line.buttons)) {
+    if (button.hotkey !== undefined) {
+      chordButtons.set(`${ALARM_LEAD} ${button.hotkey}`, button)
+    }
+  }
 }
 
-// The event row gives its digit keys up while the first alarm row holds them.
-function withoutHotkeys(buttons: ShownButton[]) {
-  return buttons.map(button => ({ ...button, hotkey: undefined }))
+// A chord the terminal drew on an alarm row presses that button, after the hook has answered, and the prompt
+// never gets the key. Any other key goes on.
+export const pressAlarmKey: Hook<'ui.key'> = ($, e, next) => {
+  const button = chordButtons.get(e.key)
+  if (button === undefined) {
+    return next(e)
+  }
+  $.clock.after(0, () => {
+    void press($, button)
+  })
+  return {}
 }
 
 function unreadText(count: number) {
@@ -880,6 +911,7 @@ function shown(
   waiting: HubRelay,
   last: HubHeldLine,
   isDialogOpen: boolean,
+  keyed: boolean,
 ): Shown | null {
   const { screen, failure } = state
   if (failure !== null) {
@@ -909,12 +941,10 @@ function shown(
   // A question dialog gets the room under the band, so only the top row stays while it is open.
   const line = isFolded || isDialogOpen ? null : found
   const tasks = isFolded || isDialogOpen ? null : foundTasks
-  const alarms = isDialogOpen ? [] : alarmLines(screen.alarms, columns, flags.first_digit)
+  const alarms = isDialogOpen ? [] : alarmLines(screen.alarms, columns, keyed)
   const prompts = waitingText(waiting)
   const label = `${flags.first_digit} hub`
   const counts = { unread: unread > 0 ? unreadText(unread) : null, alarms: alarmCountsText(screen.alarms.counts) }
-  const firstAlarmHasKeys = (alarms[0]?.buttons.length ?? 0) > 0
-  const buttons = line?.buttons ?? []
   return {
     top: topRow(columns, label, prompts, counts, chats),
     alarmsColor: alarmsColor(screen.alarms.counts),
@@ -922,7 +952,7 @@ function shown(
     moreAlarms: isDialogOpen ? null : screen.alarms.more,
     text: line?.text ?? null,
     textCells: line === null ? 0 : line.cells ?? cellWidth(line.text),
-    buttons: firstAlarmHasKeys ? withoutHotkeys(buttons) : buttons,
+    buttons: line?.buttons ?? [],
     isClash: line?.isClash === true,
     tasks,
   }
@@ -1653,6 +1683,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     typedChat = e.isInteractive
     tmuxLinks = null
+    chordButtons.clear()
     const got = await registerCommand($)
     await update($, command, () => got)
     $.clock.after(0, () => {
@@ -1862,7 +1893,13 @@ export const register: Register = on => {
     )
   })
 
+  on('ui.key', { key: ALARM_CHORDS }, pressAlarmKey)
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // Only the terminal raises ui.key, so a phone drawing the same band keeps the terminal's chords.
+    const keyed = e.surface === 'terminal'
+    if (keyed) {
+      chordButtons.clear()
+    }
     const state = await read($, band)
     showStatus($, statusLine(state, e.props.isCollapsed || e.props.hasSurvey))
     if (e.props.hasSurvey) {
@@ -1877,9 +1914,13 @@ export const register: Register = on => {
       await read($, relay),
       await read($, held),
       await read($, dialogShown),
+      keyed,
     )
     if (line === null) {
       return next(e)
+    }
+    if (keyed) {
+      noteAlarmChords(line.alarmLines)
     }
     if (line.isClash) {
       $.clock.after(0, () => {
@@ -1957,15 +1998,15 @@ export const register: Register = on => {
         </Box>,
       ]),
     ]
-    // One row per alarm, its text cut beside its buttons, then the words to type where a click cannot work and
-    // they leave the text room, then the dim "+N more" row. They never fold.
-    const clicks = clickWorks(e)
+    // One row per alarm, its text cut beside its buttons, then on the terminal the words to type where they leave
+    // the text room, then the dim "+N more" row. They never fold. The terminal draws the buttons as their ctrl+x
+    // letters, which a chord presses from the prompt.
     const used = (await read($, command)).used
     const alarmRows = [
       ...line.alarmLines.map(alarm => {
-        const alarmButtonsCells = alarm.buttons.reduce((total, button) => total + buttonCells(button.label), 0)
-        const besideButtons = alarm.buttons.length > 0 ? columns - alarmButtonsCells - GAP.length : columns
-        const hint = typedHint(alarm, clicks, used)
+        const buttonsCells = alarmButtonsCells(alarm.buttons.map(button => button.label), keyed)
+        const besideButtons = alarm.buttons.length > 0 ? columns - buttonsCells - GAP.length : columns
+        const hint = typedHint(alarm, keyed, used)
         const hintCells = hint === null ? 0 : GAP.length + cellWidth(hint)
         const shownHint = hint !== null && besideButtons - hintCells >= LEAST_ALARM_TEXT ? hint : null
         const room = besideButtons - (shownHint === null ? 0 : hintCells)
@@ -1977,9 +2018,17 @@ export const register: Register = on => {
               </Text>
             </Box>
             {alarm.buttons.length > 0 && <Text dimColor>{GAP}</Text>}
-            {alarm.buttons.map(button => (
-              <Button key={button.key} label={button.label} hotkey={button.hotkey} onPress={() => press($, button)} />
-            ))}
+            {keyed && alarm.buttons.length > 0 && <Text dimColor>{ALARM_LEAD}</Text>}
+            {keyed && alarm.buttons.length > 0 && <Text> </Text>}
+            {alarm.buttons.flatMap((button, place) => {
+              if (!keyed) {
+                return [<Button key={button.key} label={button.label} onPress={() => press($, button)} />]
+              }
+              const pressable = (
+                <Button key={button.key} plain label={button.label} hotkey={button.hotkey} onPress={() => press($, button)} />
+              )
+              return place === 0 ? [pressable] : [<Text key={`gap:${place}`}>{GAP}</Text>, pressable]
+            })}
             {shownHint !== null && <Text dimColor>{GAP}</Text>}
             {shownHint !== null && (
               <Text key="typed" dimColor wrap="truncate-end">
