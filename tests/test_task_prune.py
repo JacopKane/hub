@@ -6,6 +6,7 @@ command or the real dispatcher. Nothing is mocked.
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import time
@@ -239,3 +240,101 @@ def test_a_reply_end_starts_the_prune_once_a_day_and_the_list_only_hides_old_tas
     with then("that day's prune runs, with no new copy, since the first one was made"):
         assert "old00000.json" not in task_files(home) and not os.path.exists(os.path.join(store(home), COPY))
         assert state["pruned"] == 1
+
+
+# Runs tasks.py and, through Python's audit hook, stops it hard at the end of its first batch ("kill"), or holds it
+# for some seconds just before its first task file goes ("pause"), so a test can start a second prune meanwhile.
+STOPPER = '''
+import fcntl, os, runpy, sys, time
+folder, how, script = sys.argv[1], sys.argv[2], sys.argv[3]
+seen = []
+def note(event, args):
+    if event == "os.remove" and isinstance(args[0], str) and args[0].startswith(folder):
+        if how.startswith("pause") and not seen:
+            open(how.split(":")[1], "w").close()
+            time.sleep(3)
+        seen.append(args[0])
+    elif event == "fcntl.flock" and how == "kill" and seen and args[1] == fcntl.LOCK_UN:
+        os._exit(137)
+sys.addaudithook(note)
+sys.argv = [script, *sys.argv[4:]]
+runpy.run_path(script, run_name="__main__")
+'''
+
+
+def stopped_prune(home, tmp_path, how):
+    """The prune as its own process, run through STOPPER with how ("kill" or "pause:<file it makes>")."""
+    stopper = tmp_path / "stopper.py"
+    stopper.write_text(STOPPER)
+    script = os.path.join(home.plugin, "lib", "hub", "tasks.py")
+    return subprocess.Popen([sys.executable, "-I", str(stopper), tasks_folder(home) + os.sep, how, script,
+                             "--store", store(home), "prune"], env=home.env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def a_store_of_old_tasks(home, old_count):
+    done = a_done_task(home)
+    now = NOON + 30 * DAY
+    home.env["HUB_NOW"] = str(now)
+    old = write_tasks(home, done, "old", old_count, ended=now - 8 * DAY) + [f"{done['id']}.json"]
+    still_open = write_tasks(home, done, "open", 5, state="running", outcome=None, ended=None)
+    return old, still_open
+
+
+def test_a_prune_killed_after_its_first_batch_keeps_the_full_copy_and_the_next_run_prunes_the_rest(tasks_on,
+                                                                                                   tmp_path):
+    home = tasks_on
+    with given("450 done tasks from 8 days ago and 5 open ones"):
+        old, still_open = a_store_of_old_tasks(home, 450)
+        before = task_files(home)
+    with when(f"the first prune is killed right after its first batch of {BATCH}"):
+        killed = stopped_prune(home, tmp_path, "kill")
+        killed.communicate(timeout=60)
+    with then("it stopped part way, and the state already names the full copy"):
+        assert killed.returncode == 137
+        assert len(before) - len(task_files(home)) == BATCH
+        assert prune_state(home)["copy"]["tasks"] == len(before) and copied_names(home) == before
+    with when("the prune runs again"):
+        copied_at = os.stat(os.path.join(store(home), COPY)).st_mtime_ns
+        result = prune(home)
+    with then("the first copy stays as it was, with every task file, and the rest of the old tasks go"):
+        assert os.stat(os.path.join(store(home), COPY)).st_mtime_ns == copied_at and copied_names(home) == before
+        assert "task files" not in result.stdout
+        assert task_files(home) == sorted(still_open)
+        assert prune_state(home)["copy"]["tasks"] == len(before)
+    with when("the state loses its record of the copy, and old tasks come again"):
+        with open(os.path.join(tasks_folder(home), still_open[0]), encoding="utf-8") as handle:
+            done = json.load(handle)
+        write_tasks(home, dict(done, state="done", outcome="ok"), "later", 3, ended=NOON)
+        lost = {key: value for key, value in prune_state(home).items() if key != "copy"}
+        with open(os.path.join(store(home), STATE), "w", encoding="utf-8") as handle:
+            json.dump(lost, handle)
+        prune(home)
+    with then("the prune keeps the copy it finds, names it again, and still prunes"):
+        assert os.stat(os.path.join(store(home), COPY)).st_mtime_ns == copied_at and copied_names(home) == before
+        assert prune_state(home)["copy"]["tasks"] == len(before)
+        assert task_files(home) == sorted(still_open)
+
+
+def test_a_manual_prune_while_the_day_run_holds_the_lock_makes_no_second_copy(tasks_on, tmp_path):
+    home = tasks_on
+    with given("450 done tasks from 8 days ago and 5 open ones"):
+        old, still_open = a_store_of_old_tasks(home, 450)
+        before = task_files(home)
+    with when("the day's prune is held just before its first delete, and a manual prune starts meanwhile"):
+        paused = tmp_path / "paused"
+        day_run = stopped_prune(home, tmp_path, f"pause:{paused}")
+        deadline = time.monotonic() + 30
+        while not paused.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert paused.exists(), day_run.communicate(timeout=60)
+        copied_at = os.stat(os.path.join(store(home), COPY)).st_mtime_ns
+        manual = prune(home)
+        day_run.communicate(timeout=60)
+    with then("both end well, and the manual prune made no copy of its own"):
+        assert day_run.returncode == 0
+        assert "task files" not in manual.stdout
+        assert os.stat(os.path.join(store(home), COPY)).st_mtime_ns == copied_at
+    with and_("the one copy holds every task file, and only the open tasks are left"):
+        assert copied_names(home) == before and prune_state(home)["copy"]["tasks"] == len(before)
+        assert task_files(home) == sorted(still_open)

@@ -113,6 +113,7 @@ SOURCES = {"agent": "agent", "shell": "background shell", "monitor": "monitor", 
 KEEP_SECONDS = 7 * 86400  # a done task leaves the list after this, and the daily prune deletes its file
 PRUNE_STATE = "prune.json"  # in the store folder: the day of the last prune, what it did, and the first copy
 PRUNE_LOCK = "prune.lock"  # held while a hook claims the day's prune, so only one hook starts it
+PRUNE_RUN_LOCK = "prune-run.lock"  # held for a whole prune, so two prunes never run at once
 COPY = "tasks-before-first-prune.tar.gz"  # in the store folder, beside the tasks folder
 PRUNE_BATCH = 200  # task files deleted in one hold of the lock, so a hook that waits for it waits briefly
 PRUNE_PAUSE = 0.05  # seconds between two holds, so a waiting hook can take the lock
@@ -1074,15 +1075,27 @@ def task_file_names(store):
     return sorted(name for name in listdir(store.tasks_dir) if name.endswith(".json"))
 
 
+def copy_record(final, count, at):
+    return {"file": final, "tasks": count, "bytes": os.path.getsize(final), "at": at}
+
+
 def copy_tasks(store):
     """Write every task file into one compressed copy beside the store, open it again and check that it holds the
     same files. Returns where the copy is, its size and its count. Raises CopyFailed and leaves no copy when any
-    step fails, as when a file can not be read or went away while the copy was made."""
+    step fails, as when a file can not be read or went away while the copy was made. A copy that is already there
+    was checked before it got its name, so it is kept and named again. It is never replaced by one with fewer tasks."""
     for name in listdir(store.folder):
         if name.startswith(".copy-"):  # a part copy that a stopped run left
             remove(os.path.join(store.folder, name))
-    names = task_file_names(store)
     final = os.path.join(store.folder, COPY)
+    if os.path.exists(final):
+        try:
+            with tarfile.open(final, "r:gz") as archive:
+                count = len([member for member in archive if member.isfile()])
+            return copy_record(final, count, os.path.getmtime(final))
+        except (OSError, tarfile.TarError, EOFError) as error:
+            raise CopyFailed(f"{COPY} exists but can not be read: {error}") from error
+    names = task_file_names(store)
     handle, temporary = tempfile.mkstemp(dir=store.folder, prefix=".copy-", suffix=".tar.gz")
     os.close(handle)
     try:
@@ -1102,7 +1115,7 @@ def copy_tasks(store):
     except BaseException:
         remove(temporary)
         raise
-    return {"file": final, "tasks": len(names), "bytes": os.path.getsize(final), "at": now()}
+    return copy_record(final, len(names), now())
 
 
 def batches(items, size):
@@ -1121,14 +1134,25 @@ def prune_batch(store, task_ids, cutoff):
 
 def prune(store, batch=PRUNE_BATCH):
     """Delete the done tasks older than KEEP_SECONDS, batch by batch. Before the first prune that deletes anything,
-    one copy of every task file is made and checked, and a copy that fails means nothing is deleted. Open tasks
-    never go. Returns the saved state: the day, what was pruned, the batches, the tasks left and the copy."""
+    one copy of every task file is made and checked, and a copy that fails means nothing is deleted. The copy goes
+    into the state before the first batch, so a run that stops part way never leads to a second copy. Open
+    tasks never go. A second prune waits until the first one ends. Returns the saved state: the day, what was
+    pruned, the batches, the tasks left, the copy and whether this run made it."""
+    with open(os.path.join(store.folder, PRUNE_RUN_LOCK), "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            return prune_held(store, batch)
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def prune_held(store, batch):
     started = now()
     state = save_prune_state(store, dict(prune_state(store), day=day_of(started), started=started, ended=None,
-                                         pruned=0, batches=0, failed=None))
+                                         pruned=0, batches=0, failed=None, copied=False))
     if not isinstance(state.get("copy"), dict):
         try:
-            state = dict(state, copy=copy_tasks(store))
+            state = save_prune_state(store, dict(state, copy=copy_tasks(store), copied=True))
         except CopyFailed as failed:
             return save_prune_state(store, dict(state, ended=now(), failed=str(failed),
                                                 left=len(task_file_names(store))))
@@ -1150,13 +1174,13 @@ def size_words(size):
     return f"{size} bytes"
 
 
-def prune_words(state, copied_now):
+def prune_words(state):
     """The prune's result as plain lines."""
     if state.get("failed"):
         return TEXTS["copy_failed"].format(reason=state["failed"]) + "\n"
     copy = state.get("copy") or {}
     lines = [TEXTS["copied"].format(count=copy["tasks"], path=copy["file"], size=size_words(copy["bytes"]))] \
-        if copied_now else []
+        if state.get("copied") else []
     return "\n".join(lines + [TEXTS["pruned"].format(count=state["pruned"], left=state["left"])]) + "\n"
 
 
@@ -1340,8 +1364,8 @@ def plain_wanted(flag):
 
 def main(argv, folder=None, hook_verb=True, ended=None):
     """The task list command: the list, done, show <name>, prune, or hook, which reads one hook input from stdin.
-    ended is what refresh takes, and a setup without hub has none. A setup without hub runs prune once a day
-    itself, and hub's reply-end hook starts it."""
+    ended is what refresh takes, and a setup without hub has none. Only hub's reply-end hook starts the daily
+    prune, so a setup without hub prunes only when it runs prune itself."""
     parser = argparse.ArgumentParser(prog="/hub tasks")
     parser.add_argument("view", nargs="?", default="list", choices=["list", "done", "show", "prune", "hook"])
     parser.add_argument("rest", nargs="*")
@@ -1369,10 +1393,8 @@ def main(argv, folder=None, hook_verb=True, ended=None):
         store = Store(args.store)
         if not store_exists(store):
             return 0
-        copied_before = isinstance(prune_state(store).get("copy"), dict)
         state = prune(store)
-        sys.stdout.write(json.dumps(state, ensure_ascii=False) + "\n" if args.json
-                         else prune_words(state, not copied_before))
+        sys.stdout.write(json.dumps(state, ensure_ascii=False) + "\n" if args.json else prune_words(state))
         return 1 if state.get("failed") else 0
     tasks = refresh(Store(args.store), ended)
     plain = plain_wanted(args.plain)
