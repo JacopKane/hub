@@ -12,7 +12,8 @@ The rules the store keeps:
 - A raise that changes nothing writes nothing, so no chat rereads the file.
 - A button runs only a step from its source's fixed table in SOURCES. A producer names actions, and the store
   writes the labels. A button holds only ["alarm", "act", <id>, <action>]. act checks the action again under the
-  lock, lets go of the lock, and only then runs the step.
+  lock, lets go of the lock, and only then runs the step. A dismissal reaches a source that keeps its own record
+  of dismissals the same way, after the lock is let go.
 - Every alarm has an end time. An alarm that has ended, whose source part is off or whose run is gone leaves the
   view at once and the file at the next write. The view names when the next alarm ends or a Later runs out, so an
   idle chat rereads it then.
@@ -20,6 +21,7 @@ The rules the store keeps:
 """
 import calendar
 import functools
+import hashlib
 import json
 import os
 import re
@@ -49,6 +51,7 @@ DISMISS = "dismiss"
 OPEN = "open"
 ROW_LABELS = {LATER: LATER_LABEL, DISMISS: "Dismiss", OPEN: "Open"}
 MOST_BUTTONS = 3
+CODE_LENGTH = 4  # the short code a typed alarm step takes in place of the id
 STORE_SOURCE = "alarms"
 COORDINATOR_SOURCE = "coordinator"
 COORDINATOR_DOWN_ID = "coordinator:down"
@@ -99,6 +102,13 @@ def never_gone(check):
     return False
 
 
+def sweep_dismissed(alarm):
+    """Tell the watch that the owner dismissed one of its alarms, so a dismissed line keeps quiet after it ends."""
+    from . import replies_state
+
+    replies_state.line_dismissed(alarm["id"])
+
+
 SOURCES = {
     "schedule": {"part": "coordinator.schedule", "subject": "fire", "gone": schedule_run_gone, "actions": {
         "retry": ("Try again", ("schedule", "decide", "{subject}", "run")),
@@ -110,7 +120,8 @@ SOURCES = {
         "skip": ("Skip", ("check", "decide", "{subject}", "skip")),
     }},
     "compaction": {"part": "context_budget.compaction_loop", "subject": "session", "gone": chat_gone, "actions": {}},
-    "sweep": {"part": "sweep.replies", "subject": "job", "gone": watch_job_gone, "actions": {}},
+    "sweep": {"part": "sweep.replies", "subject": "job", "gone": watch_job_gone, "actions": {},
+              "dismissed": sweep_dismissed},
     COORDINATOR_SOURCE: {"part": "coordinator", "subject": None, "gone": never_gone, "actions": {}},
     STORE_SOURCE: {"part": None, "subject": None, "gone": never_gone, "actions": {}},
 }
@@ -209,12 +220,35 @@ def row_actions(alarm):
     return (own + added)[:MOST_BUTTONS]
 
 
+def code_of(alarm_id):
+    """A short code for an alarm, which the owner can type where a button cannot be pressed."""
+    return hashlib.sha256(alarm_id.encode()).hexdigest()[:CODE_LENGTH]
+
+
+def typed_step(alarm):
+    """The words that close the alarm when typed after the hub command, such as "alarm dismiss 3f0a", or None."""
+    closing = next((action for action in (DISMISS, LATER) if action in row_actions(alarm)), None)
+    return None if closing is None else f"alarm {closing} {code_of(alarm['id'])}"
+
+
 def with_buttons(alarm):
     """The alarm as a chat draws it: each action it offers becomes a button that runs alarm act. Open prints the
-    chat's card in the transcript, so the mod shows what it prints."""
+    chat's card in the transcript, so the mod shows what it prints. typed is the step that closes it as words."""
     return dict(alarm, buttons=[{"action": action, "label": label(alarm, action),
                                  "args": ["alarm", "act", alarm["id"], action], "prints": action == OPEN}
-                                for action in row_actions(alarm)])
+                                for action in row_actions(alarm)], typed=typed_step(alarm))
+
+
+def resolve_id(word):
+    """The id of the stored alarm a typed word names, by its id or its code. A word that names none is returned as
+    it is, so the step says no such alarm is open."""
+    stored = read_store()[0]
+    if find(stored, word) is not None:
+        return word
+    named = [alarm["id"] for alarm in stored if code_of(alarm["id"]) == word]
+    if len(named) > 1:
+        raise Refused(f"the code {word} names {len(named)} alarms, so press the button instead")
+    return named[0] if named else word
 
 
 def store_alarm(alarm_id, kind, text, now):
@@ -235,7 +269,7 @@ def open_alarms(now=None):
     stored, broken = read_store()
     if broken:
         # No buttons: a press would copy the broken file aside, then the store would refuse it again.
-        return [dict(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now), buttons=[])]
+        return [dict(store_alarm(UNREADABLE_ID, "unreadable", UNREADABLE_TEXT, now), buttons=[], typed=None)]
     parts = running_parts({alarm["source"] for alarm in stored})
     live = [alarm for alarm in reversed(stored) if still_wanted(alarm, now, parts) and shown(alarm, now)]
     ordered = sorted(live, key=lambda alarm: (RANK[alarm["level"]], -seconds_of(alarm["raised_at"])))
@@ -400,12 +434,21 @@ def marked(alarm_id, change):
 
 def dismiss(alarm_id):
     """Hide an alarm in every chat until it is raised again at a worse level. Refused for a blocked alarm,
-    which waits for its owner and can only be put off with Later."""
+    which waits for its owner and can only be put off with Later. A source that keeps its own record of dismissals
+    hears of it once the lock is let go."""
+    dismissed = []
+
     def change(alarm, now):
         if alarm["level"] == "blocked":
             raise Refused(f"the alarm {alarm_id} is blocked and waits for you, so it can only be put off with Later")
+        dismissed.append(alarm)
         return {"dismissed_at": clock.stamp(now), "updated_at": clock.stamp(now)}
-    return marked(alarm_id, change)
+    done = marked(alarm_id, change)
+    told = [(SOURCES.get(alarm["source"]) or {}).get("dismissed") for alarm in dismissed]
+    for alarm, tell in zip(dismissed, told):
+        if tell:
+            tell(alarm)
+    return done
 
 
 def later(alarm_id, hours=LATER_HOURS):
@@ -531,7 +574,7 @@ def checks_alarm(failed, now):
     """The failed setup checks as one error alarm the view adds. It is not stored and has no buttons. It leaves when
     the doctor runs again and finds no problem, or a day after the doctor's last run."""
     alarm = store_alarm(CHECKS_ID, "failed_checks", checks_text(failed), now)
-    return dict(alarm, source="checks", buttons=[])
+    return dict(alarm, source="checks", buttons=[], typed=None)
 
 
 def counts_of(alarms):
@@ -547,7 +590,7 @@ def view_row(alarm):
 
     text = f"{MARKS[alarm['level']]} {alarm['text']}"
     return {"id": alarm["id"], "level": alarm["level"], "text": text, "cells": board.cells(text),
-            "buttons": alarm["buttons"]}
+            "buttons": alarm["buttons"], "typed": alarm["typed"]}
 
 
 def short_line(shown_alarms, counts):
@@ -599,10 +642,15 @@ def band_view(failed_checks=0, now=None, checks_end=None):
 
 
 def listing(failed_checks=0, now=None):
-    """/hub alarms: every open alarm, one line each with its buttons' labels."""
+    """/hub alarms: every open alarm, one line each with its buttons' labels and the words that close it."""
+    from . import doctor
+
     now = clock.epoch() if now is None else now
     stored = open_alarms(now) + ([checks_alarm(failed_checks, now)] if failed_checks else [])
     ordered = sorted(stored, key=lambda alarm: RANK[alarm["level"]])
+    command = doctor.command_in_use()
     lines = [" ".join([f"{MARKS[alarm['level']]} {alarm['text']}",
-                       *(f"[ {button['label'].lower()} ]" for button in alarm["buttons"])]) for alarm in ordered]
+                       *(f"[ {button['label'].lower()} ]" for button in alarm["buttons"]),
+                       *([f"· type /{command} {alarm['typed']}"] if alarm["typed"] and command else [])])
+             for alarm in ordered]
     return "\n".join(lines) if lines else NONE_OPEN_TEXT

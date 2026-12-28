@@ -219,12 +219,13 @@ def alarm_command(args):
             return 0
         if not args.id:
             raise alarms.Refused(f"alarm {args.step} needs the alarm's id")
+        alarm_id = alarms.resolve_id(args.id)
         if args.step == "act":
             if not args.action:
                 raise alarms.Refused("alarm act needs the action, such as alarm act <id> retry")
-            return alarms.act(args.id, args.action)
+            return alarms.act(alarm_id, args.action)
         done = {"later": alarms.later, "dismiss": alarms.dismiss, "clear": alarms.clear_alarm,
-                "notified": alarms.mark_notified}[args.step](args.id)
+                "notified": alarms.mark_notified}[args.step](alarm_id)
     except alarms.Refused as error:
         print(f"hub: Refused: {error}", file=sys.stderr)
         return 1

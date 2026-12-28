@@ -15,7 +15,8 @@ from steps import and_, given, then, when
 from test_mail import screen_in
 from test_reply_watch import (NOT_INSTRUCTIONS, TOPICS, done, not_read, read, record, replies, row, started,
                               sweep, sweep_folder, user_notes)
-from test_schedule import alarms, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
+from test_schedule import alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
+from test_doors import mod_command
 from test_sweep_texts import CARRIED_RULES
 
 assert chats  # the fixture, used by name
@@ -514,6 +515,147 @@ def test_a_chat_that_opened_a_status_view_by_surprise_is_named_as_not_opened_and
     with then("its sweep format reads past the new marker, since a preview-only date is a lasting reason"):
         assert "2026-12-07T20:40" in format_for(home, porch)
         done(home, porch, run["fire"])
+        assert home.errors() == ""
+
+
+# scenario 8: one line per run, and a dismissal or a lasting lock keeps quiet until a source changes
+
+SHED = {"place": "shed", "folder": "inbox", "label": "Shed chat"}
+POND = {"place": "pond", "folder": "inbox", "label": "Pond chat"}
+BARN = {"place": "barn", "folder": "inbox", "label": "Barn chat"}
+WELL = {"place": "well", "folder": "inbox", "label": "Well chat"}
+
+
+def band_rows(home):
+    """The alarm rows the band draws now, as the mod reads them."""
+    printed = home.step_from_mod("screen", "--json", "--band")
+    return json.loads(printed.stdout)["alarms"]["rows"]
+
+
+def not_read_rows(home):
+    return [row for row in band_rows(home) if "could not read" in row["text"]]
+
+
+def not_due(folder):
+    return dict(folder, state="not_due")
+
+
+def a_late_run(home, lobby, porch, hours):
+    """The watch's run hours after the last step, past its next time. its_run would set the clock back to that time."""
+    at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + hours * 3600))
+    [send] = take(home, lobby.session)["sends"]
+    home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+    assert as_chat(home, porch, "schedule", "start", send["fire"]).returncode == 0
+    return send
+
+
+def a_run(home, lobby, porch, watch, folders, hours_later=0):
+    """One run of the watch that sends this record, at its next time or hours_later, and the not read lines the band
+    draws after it."""
+    run = a_late_run(home, lobby, porch, hours_later) if hours_later else its_run(home, lobby, porch, watch,
+                                                                                    result=None)
+    sent = record(home, porch, a_dated_record(run["fire"], folders))
+    assert sent.returncode == 0, sent.stderr
+    done(home, porch, run["fire"])
+    return not_read_rows(home)
+
+
+def an_old_dismissed_line(home, watch, folder):
+    """A line for one source as hub 0.20.260 and older stored it, which the owner already dismissed."""
+    path = os.path.join(home.state, "alarms", "alarms.json")
+    now = utc(home.env["HUB_TEST_NOW"])
+    old = {"id": f"sweep:{watch}:not_read:{folder['place']}/{folder['folder']}", "source": "sweep",
+           "kind": "not_read", "level": "warning", "chat": {"name": "PORCH", "session": None},
+           "text": f'The watch "Date watch" in PORCH could not read {folder["label"]}, because a step was refused.',
+           "detail": None, "actions": [], "check": {"job": watch}, "raised_at": stamp(now),
+           "updated_at": stamp(now), "ends_at": stamp(now + 20 * 3600), "dismissed_at": stamp(now),
+           "later_until": None, "notified_at": None}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        json.dump({"version": 1, "alarms": [old]}, handle)
+
+
+def failing(*extra):
+    """A run that reads Text messages, and where Shed chat and Pond chat refuse a step."""
+    return [texts_read(1, "2026-12-07T20:40"), not_read(SHED, "refused"), not_read(POND, "refused"), *extra]
+
+
+def test_one_run_gives_one_line_a_dismissal_holds_through_a_run_not_due_a_day_and_the_line_s_end_and_a_lock_is_told_once(  # noqa: E501
+        home, chats):
+    with given("a date watch for PORCH that the owner Added, and a Shed chat line that an older hub kept and the "
+               "owner dismissed"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        an_old_dismissed_line(home, watch, SHED)
+    with when("a run cannot read three sources: Shed chat and Pond chat refuse a step, Barn chat cannot be reached"):
+        first = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")))
+    with then("one line names Pond chat and Barn chat, leaves out the Shed chat the owner dismissed, and says what "
+              "to type"):
+        [line] = first
+        assert "Pond chat" in line["text"] and "Barn chat" in line["text"], line
+        assert "Shed chat" not in line["text"], line
+        typed = line["typed"]
+        assert typed.startswith("alarm dismiss ") and len(typed.split()) == 3, typed
+    with and_("/hub alarms lists the same words, under the name hub's command has where /hub is taken"):
+        assert f"· type /hub {typed}" in home.step_from_mod("alarms").stdout
+        mod_command(home, {"used": "hub-flags", "refused": {"hub": "it is the user's /hub"}})
+        assert f"· type /hub-flags {typed}" in home.step_from_mod("alarms").stdout
+        mod_command(home, {"used": "hub", "refused": {}})
+    with when("the owner types the line's words in place of a click"):
+        dismissed = home.step_from_mod(*typed.split())
+    with then("the line is gone from the band"):
+        assert dismissed.returncode == 0, dismissed.stderr
+        assert not_read_rows(home) == []
+
+    with when("the next run fails the same way"):
+        same = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")))
+    with and_("the run after it is not due for Shed chat and Barn chat"):
+        not_due_run = a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), not_due(SHED),
+                                                        not_read(POND, "refused"), not_due(BARN)])
+    with and_("a day and two hours later the sources still fail the same way"):
+        a_day_later = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")), hours_later=26)
+    with then("no line came back"):
+        assert same == [] and not_due_run == [] and a_day_later == [], (same, not_due_run, a_day_later)
+
+    with when("Barn chat reads fine once, then cannot be reached again"):
+        barn_read = a_run(home, lobby, porch, watch, failing(read(BARN, 1, empty=False)))
+        barn_again = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")))
+    with then("the good read shows nothing, and the new failure shows one line that names Barn chat alone"):
+        assert barn_read == [], barn_read
+        [barn_line] = barn_again
+        assert "Barn chat" in barn_line["text"], barn_line
+        assert "Shed chat" not in barn_line["text"] and "Pond chat" not in barn_line["text"], barn_line
+
+    with when("Well chat, a new source, is locked by a PIN, and the owner leaves the line alone for two runs"):
+        well_new = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable"), not_read(WELL, "locked")))
+        well_next = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable"),
+                                                             not_read(WELL, "locked")))
+    with and_("the line's day runs out, and the next run fails the same way"):
+        after_its_day = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable"),
+                                                                 not_read(WELL, "locked")), hours_later=26)
+    with then("Well chat joins the one line, and the line stays as it is while it lasts"):
+        [with_well] = well_new
+        assert "Well chat" in with_well["text"] and "Barn chat" in with_well["text"], with_well
+        assert [row["id"] for row in well_next] == [with_well["id"]], well_next
+    with and_("after the line's day only Barn chat, which may come back, is named again, and the PIN lock stays "
+              "quiet"):
+        [later_line] = after_its_day
+        assert "Barn chat" in later_line["text"] and "Well chat" not in later_line["text"], later_line
+
+    with when("the owner presses Dismiss on that line, and no run comes until its day is over"):
+        pressed = home.step_from_mod("alarm", "act", later_line["id"], "dismiss")
+        at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + 25 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        gone_before_the_run = all(alarm["id"] != later_line["id"] for alarm in alarms(home))
+    with and_("a run comes two hours after the line ended, and Barn chat still cannot be reached"):
+        after_the_gap = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable"),
+                                                                 not_read(WELL, "locked")), hours_later=1)
+    with then("the dismissal holds, though the store had already let go of the ended line"):
+        assert pressed.returncode == 0, pressed.stderr
+        assert gone_before_the_run, alarms(home)
+        assert after_the_gap == [], after_the_gap
+    with and_("the store never held more than one not read line for the watch, and nothing went to the error log"):
+        assert len([alarm for alarm in alarms(home) if alarm["kind"] == "not_read"]) <= 1, alarms(home)
         assert home.errors() == ""
 
 

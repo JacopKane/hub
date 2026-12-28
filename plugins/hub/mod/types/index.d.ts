@@ -67,8 +67,17 @@ export type HubAlarmLevel = 'blocked' | 'error' | 'warning'
 // to the transcript (Open prints the chat's card), so the band does not reread after it.
 export type HubAlarmButton = { action: string; label: string; args: string[]; prints: boolean }
 
-// One alarm row: its text starts with the level's mark, and cells is its width as the step counts it.
-export type HubAlarmRow = { id: string; level: HubAlarmLevel; text: string; cells: number; buttons: HubAlarmButton[] }
+// One alarm row: its text starts with the level's mark, and cells is its width as the step counts it. typed is the
+// step that closes it as words after the command, such as "alarm dismiss 3f0a", or null when none does. An older
+// step leaves it out.
+export type HubAlarmRow = {
+  id: string
+  level: HubAlarmLevel
+  text: string
+  cells: number
+  buttons: HubAlarmButton[]
+  typed?: string | null
+}
 
 // The alarm block of the screen model. rows are the worst alarms (at most 3), more the "+N more" line, line the
 // counts and the worst alarm in at most 40 cells for the question dialog and the status line. new holds the

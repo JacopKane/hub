@@ -50,10 +50,12 @@ export const COMMAND = 'hub'
 // The name the door takes when Claude Code gives /hub to something else, such as the
 // user's own skill named hub. The doctor names the clash, and the band names it only while it is new.
 const FALLBACK = 'hub-flags'
+// With immediate, /hub typed while a turn runs answers at once, so a typed alarm step never waits for the turn.
 const SPEC = {
   description: "Show hub's parts and flags, or change one, without a model turn",
   argumentHint: '[show | on <flag> | off <flag> | set <flag> <value> | undo [id] | doctor]',
-}
+  immediate: true,
+} as const
 
 const MINUTE = 60 * 1000
 // How often the band checks the age of its lines, so an old line leaves without a turn.
@@ -81,8 +83,9 @@ type Top = {
   features: boolean
 }
 
-// One alarm row, with its text, the cells the step counted for it, and the buttons that fit beside it.
-type AlarmLine = { key: string; text: string; textCells: number; buttons: ShownButton[] }
+// One alarm row, with its text, the cells the step counted for it, the buttons that fit beside it, and the
+// step that closes it as typed words, or null.
+type AlarmLine = { key: string; text: string; textCells: number; buttons: ShownButton[]; typed: string | null }
 
 // The notice's width is in cells, as the step counts them where the screen model sends a count.
 // The alarm rows sit between the top row and the notice, and never fold.
@@ -799,7 +802,20 @@ function alarmLines(alarms: HubAlarms, columns: number, digit: number): AlarmLin
     text: row.text,
     textCells: row.cells,
     buttons: alarmButtons(row, columns, place === 0 ? digit : null),
+    typed: row.typed ?? null,
   }))
+}
+
+// The terminal's main screen, which tmux uses too, reports no clicks. Its buttons still work by key after ctrl+x
+// tab, so an alarm row there keeps them and also says what to type. Every other surface takes a click.
+function clickWorks(e: { surface: string; viewport?: { isFullscreen?: boolean } }) {
+  return e.surface !== 'terminal' || e.viewport?.isFullscreen !== false
+}
+
+// The words an alarm row shows after its buttons where a click cannot work, such as
+// "type /hub alarm dismiss 3f0a", or null.
+function typedHint(alarm: AlarmLine, clicks: boolean, used: string | null) {
+  return clicks || alarm.typed === null || used === null ? null : `type /${used} ${alarm.typed}`
 }
 
 // The event row gives its digit keys up while the first alarm row holds them.
@@ -1941,11 +1957,18 @@ export const register: Register = on => {
         </Box>,
       ]),
     ]
-    // One row per alarm, its text cut beside its buttons, then the dim "+N more" row. They never fold.
+    // One row per alarm, its text cut beside its buttons, then the words to type where a click cannot work and
+    // they leave the text room, then the dim "+N more" row. They never fold.
+    const clicks = clickWorks(e)
+    const used = (await read($, command)).used
     const alarmRows = [
       ...line.alarmLines.map(alarm => {
         const alarmButtonsCells = alarm.buttons.reduce((total, button) => total + buttonCells(button.label), 0)
-        const room = alarm.buttons.length > 0 ? columns - alarmButtonsCells - GAP.length : columns
+        const besideButtons = alarm.buttons.length > 0 ? columns - alarmButtonsCells - GAP.length : columns
+        const hint = typedHint(alarm, clicks, used)
+        const hintCells = hint === null ? 0 : GAP.length + cellWidth(hint)
+        const shownHint = hint !== null && besideButtons - hintCells >= LEAST_ALARM_TEXT ? hint : null
+        const room = besideButtons - (shownHint === null ? 0 : hintCells)
         return (
           <Box key={alarm.key} flexDirection="row" width={columns}>
             <Box key="text" width={Math.max(0, Math.min(alarm.textCells, room))} flexShrink={0}>
@@ -1957,6 +1980,12 @@ export const register: Register = on => {
             {alarm.buttons.map(button => (
               <Button key={button.key} label={button.label} hotkey={button.hotkey} onPress={() => press($, button)} />
             ))}
+            {shownHint !== null && <Text dimColor>{GAP}</Text>}
+            {shownHint !== null && (
+              <Text key="typed" dimColor wrap="truncate-end">
+                {shownHint}
+              </Text>
+            )}
           </Box>
         )
       }),

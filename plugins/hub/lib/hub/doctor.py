@@ -170,6 +170,13 @@ def command_clash():
     return record if isinstance(record, dict) and record.get("refused") else None
 
 
+def command_in_use():
+    """The name hub's command has, as the mod's last session start found it: hub, or the fallback while something
+    else has /hub. None while it has neither."""
+    clash = command_clash()
+    return WANTED_COMMAND if clash is None else clash.get("used")
+
+
 def clash_text(record):
     refused = record["refused"]
     given = [f"/{name} ({reason})" for name, reason in refused.items()]
