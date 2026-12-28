@@ -14,7 +14,7 @@ import time
 import pytest
 
 from chats import SESSIONS, Chats
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN, REPO
 from steps import and_, given, then, when
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_setup_guard_texts import PRIVATE_PATH, one_line, read, row_after, table_rows
@@ -645,17 +645,18 @@ def test_the_part_has_two_texts_one_for_a_new_file_and_one_for_every_change_to_t
         assert filled(lines["change_refusal.md"]) == CHANGE_REFUSAL_LINE
 
 
-def test_the_readme_lists_state_files_as_a_part_that_starts_on_and_no_longer_as_planned():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_state_files_as_a_part_that_starts_on_and_no_longer_as_planned():
+    with given("the feature flags page the README links to, and the README"):
+        readme = read(FLAGS_PAGE)
+        front = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
         rows = table_rows(readme)
     with then("the state_files row comes right after the context_budget row, starts on and names both ways to allow a file"):
         assert row_after(rows, "| context_budget |") == STATE_FILES_ROW
     with and_("the row has no em dash"):
         assert DASH not in STATE_FILES_ROW
-    with and_("the README counts state_files as a part, and only sweeper stays planned"):
+    with and_("the flags page counts state_files as a part, only sweeper stays planned, and neither page says otherwise"):
         assert "sweeper is planned, and with it the sweep on demand." in readme
         assert "Core, 39 parts and one planned part" in readme
-        assert "Own repos are planned." not in readme
-        assert "a guard for working-state files" not in readme
+        assert "Own repos are planned." not in readme + front
+        assert "a guard for working-state files" not in readme + front

@@ -9,7 +9,7 @@ the logic.
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 TEXT = os.path.join(PLUGIN, "parts", "mail", "text")
@@ -167,9 +167,9 @@ def test_each_mail_line_is_one_plain_line_that_says_a_note_is_never_the_users_ye
             assert "never the user's yes" in read(os.path.join(TEXT, name)), name
 
 
-def test_the_readme_lists_mail_after_the_chat_board_and_the_band_names_unread_notes():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_mail_after_the_chat_board_and_the_band_names_unread_notes():
+    with given("the feature flags page the README links to"):
+        readme = read(FLAGS_PAGE)
     with when("the feature flags table is read"):
         rows = table_rows(readme)
     with then("the mail row comes right after the chat board row and says it starts on"):

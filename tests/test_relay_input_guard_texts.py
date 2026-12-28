@@ -8,7 +8,7 @@ says, so the words can be reviewed before the logic.
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, LIMITS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 LINE = os.path.join(PLUGIN, "parts", "core", "text", "kept_as_written_refusal.md")
@@ -44,11 +44,11 @@ def test_the_refusal_names_the_part_and_how_to_get_the_call_through():
         assert line.strip().format(part="chat_names") == FILLED
 
 
-def test_the_readme_lists_the_auto_mode_limit_among_the_known_limits():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_limits_page_lists_the_auto_mode_limit_among_the_known_limits():
+    with given("the known limits page the README links to"):
+        page = read(LIMITS_PAGE)
     with when("the known limits are read"):
-        limits = readme.split("## Known limits", 1)[1].split("\n## ", 1)[0]
+        limits = page.split("# Known limits", 1)[1].split("\n## ", 1)[0]
     with then("one of them says a part may not change a message or agent call in auto mode, and what hub does"):
         assert LIMIT in limits.split("\n")
         assert DASH not in LIMIT

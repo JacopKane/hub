@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from conftest import DASH, PLUGIN
+from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 from test_pr_gif import out_of_order
 
@@ -344,9 +344,9 @@ def test_a_private_word_in_a_body_is_named_by_its_line_and_never_printed(home):
     with then("the check still runs, and a notice says that it may have missed a word"):
         assert done.returncode == 0
         assert done.stdout.strip() == quoted(home, "check_clean.md") + "\n" + quoted(home, "check_words_not_read.md")
-    with and_("the option's text and the README say what is checked and what is not"):
+    with and_("the option's text and the feature flags page say what is checked and what is not"):
         core = json.loads(read(os.path.join(home.plugin, "parts", "core", "part.json")))
-        row = next(line for line in read(os.path.join(os.path.dirname(os.path.dirname(PLUGIN)), "README.md")).split("\n")
+        row = next(line for line in read(FLAGS_PAGE).split("\n")
                    if line.startswith("| core |"))
         for words in (core["children"][0]["does"], row):
             assert "pr-check" in words and "Nothing checks commits, PR titles, comments or files" in words

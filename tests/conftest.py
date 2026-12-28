@@ -38,6 +38,11 @@ import tmux_servers
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(REPO, "tests", "fixtures")
 PLUGIN = os.path.join(REPO, "plugins", "hub")
+# The README links to these pages, which hold the parts it no longer shows in full.
+FLAGS_PAGE = os.path.join(REPO, "docs", "feature-flags.md")
+FEATURES_PAGE = os.path.join(REPO, "docs", "features.md")
+LIMITS_PAGE = os.path.join(REPO, "docs", "limits.md")
+INSTALL_PAGE = os.path.join(REPO, "docs", "install.md")
 with open(os.path.join(PLUGIN, "lib", "hub", "config_name")) as _name_file:
     CONFIG_NAME = _name_file.read().strip()  # the settings and state folders' name, under ~/.config and ~/.local/state
 OLD_NAME = "hubctl"  # the name both folders had before they moved

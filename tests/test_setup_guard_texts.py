@@ -8,7 +8,7 @@ planned.
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN, REPO
 from steps import and_, given, then, when
 
 TEXT = os.path.join(PLUGIN, "parts", "setup_guard", "text")
@@ -83,15 +83,16 @@ def test_each_refusal_is_one_plain_line_that_names_the_way_on_and_the_off_switch
             assert '"turn off the setup guard" in the coordinator chat' in line, name
 
 
-def test_the_readme_lists_the_setup_guard_as_a_part_after_own_repos_and_not_as_planned():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_the_setup_guard_as_a_part_after_own_repos_and_not_as_planned():
+    with given("the feature flags page the README links to, and the README"):
+        readme = read(FLAGS_PAGE)
+        front = read(os.path.join(REPO, "README.md"))
     with when("the feature flags table is read"):
         rows = table_rows(readme)
     with then("the setup_guard row comes right after the own_repos row and says it does nothing without hub_repo"):
         assert row_after(rows, "| own_repos |") == SETUP_GUARD_ROW
     with and_("the row has no em dash"):
         assert DASH not in SETUP_GUARD_ROW
-    with and_("the README does not list the setup guard as planned, and counts it as a part"):
-        assert "setup_guard is planned" not in readme
+    with and_("neither page lists the setup guard as planned, and the flags page counts it as a part"):
+        assert "setup_guard is planned" not in readme + front
         assert "Core, 39 parts and one planned part" in readme

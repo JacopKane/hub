@@ -113,15 +113,17 @@ def test_hub_ships_no_chrome_lock_part_command_or_text(home):
         assert not [name for name in named_flags(model) if name.split(".")[0] == PART]
     with and_("the model's part count matches the parts that ship"):
         assert model["header"]["parts_total"] == len(manifests)
-    with when("every text the plugin ships, and the README, are read"):
+    with when("every text the plugin ships, the README and the pages it links to are read"):
         texts = {}
         for root, _dirs, names in os.walk(PLUGIN):
             for name in names:
                 if name.endswith((".md", ".json", ".py", ".sh", ".ts", ".tsx")):
                     with open(os.path.join(root, name), encoding="utf-8") as handle:
                         texts[os.path.relpath(os.path.join(root, name), REPO)] = handle.read().lower()
-        with open(os.path.join(REPO, "README.md"), encoding="utf-8") as handle:
-            texts["README.md"] = handle.read().lower()
+        for page in ["README.md", *(os.path.join("docs", name) for name in os.listdir(os.path.join(REPO, "docs"))
+                                    if name.endswith(".md"))]:
+            with open(os.path.join(REPO, page), encoding="utf-8") as handle:
+                texts[page] = handle.read().lower()
     with then("none names the Chrome lock, its part or its command, outside the list of removed parts"):
         named = {path: word for path, text in texts.items() for word in LOCK_WORDS if word in text}
         allowed = {os.path.join("plugins", "hub", "lib", "hub", name): "chrome_lock" for name in ("files.py", "apply.py")}

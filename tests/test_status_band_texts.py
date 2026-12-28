@@ -10,7 +10,7 @@ import json
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FEATURES_PAGE, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 DOES = ("Rows above the prompt, and one row under it. The top row shows your other chats and the features button. "
@@ -31,20 +31,20 @@ def read(path):
 
 
 def readme_cells(name):
-    rows = [line for line in read(os.path.join(REPO, "README.md")).split("\n")
+    rows = [line for line in read(FLAGS_PAGE).split("\n")
             if line.startswith("| ") and line.count("|") == 5]
     return next([cell.strip() for cell in row.split("|")[1:-1]] for row in rows
                 if row.split("|")[1].strip() == name)
 
 
-def test_the_status_band_says_what_its_rows_show_in_the_picker_the_readme_and_the_mod_fixtures():
+def test_the_status_band_says_what_its_rows_show_in_the_picker_the_flags_page_and_the_mod_fixtures():
     with given("the status band's part file"):
         part = json.loads(read(os.path.join(PLUGIN, "parts", "status_band", "part.json")))
     with then("its description says what each row shows, that the rows fold away, and that the pages row sits under the prompt"):
         assert part["does"] == DOES
         assert "A line above the prompt" not in part["does"]
         assert not part["does"].startswith("Rows above the prompt. ")
-    with and_("the README row and both mod fixtures carry the same words, with no em dash"):
+    with and_("the feature flags row and both mod fixtures carry the same words, with no em dash"):
         assert readme_cells("status_band")[1] == README_CELL
         for name in FIXTURES:
             fixture = read(os.path.join(PLUGIN, "mod", "tests", name))
@@ -65,8 +65,8 @@ def test_the_pages_row_texts_tell_where_the_row_sits_why_it_can_be_missing_and_h
         assert line == ("the pages row last had no room under the prompt 3h ago. A shorter status line or a taller window "
                         "makes room for it.")
         assert not PRIVATE_PATH.search(line) and DASH not in line
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+    with given("the page with each part in full, which the README links to"):
+        readme = read(FEATURES_PAGE)
     with then("the chat board row says it keeps the pages for two days"):
         assert "keeps the claude.ai pages (artifacts) that your chats publish, for two days" \
             in readme_cells("chat_board")[1]

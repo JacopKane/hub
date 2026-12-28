@@ -11,7 +11,7 @@ import shutil
 import sys
 
 from chats import Chats
-from conftest import PLUGIN, REPO, TOOL_CALL_MARKERS, Home
+from conftest import FLAGS_PAGE, PLUGIN, TOOL_CALL_MARKERS, Home
 from steps import and_, given, then, when
 from test_never_offered import offered_ids
 
@@ -46,8 +46,8 @@ def test_a_part_or_switch_that_starts_off_names_its_reason(home):
         assert without_a_reason([["new_part", {"default": "off"}], ["other_part", {}],
                                  ["new_part.child", {"default": "off", "off_because": " "}]]) \
             == ["new_part", "other_part", "new_part.child"]
-    with and_("the README says the same as the manifest about how each part starts"):
-        with open(os.path.join(REPO, "README.md"), encoding="utf-8") as handle:
+    with and_("the feature flags page says the same as the manifest about how each part starts"):
+        with open(FLAGS_PAGE, encoding="utf-8") as handle:
             rows = dict(re.findall(r"^\| (\w+) \|.*\| (on|off) \| [^|]+ \|$", handle.read(), re.MULTILINE))
         starts = {flag_id: data.get("default", "off") for flag_id, data in nodes if "." not in flag_id}
         assert {part: rows.get(part) for part in starts} == starts

@@ -18,7 +18,7 @@ import re
 import sys
 import types
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FEATURES_PAGE, FLAGS_PAGE, PLUGIN, REPO
 from steps import and_, given, then, when
 
 SWEEP = os.path.join(PLUGIN, "parts", "sweep")
@@ -957,7 +957,7 @@ COORDINATOR_SKILL = os.path.join(PLUGIN, "parts", "coordinator", "skill", "SKILL
 # which the watch never matches, since its work does not name `sweep record`.
 SWEEP_JOB_LINE = ("- While the sweep is on and the user asks to watch for replies, run `{{step}} sweep job <topics>` "
                   "and propose the job it prints.")
-# Where the job reads and what it never does, said the same way in the job's work and the README row.
+# Where the job reads and what it never does, said the same way in the job's work and the feature flags row.
 WHERE_IT_READS = ("own tools can reach, such as each mail folder, spam and junk included, and the calendar",
                   "website through a browser", "scraper")
 # Sites that no reply watch text names. The watch reads only what the job chat's own tools reach.
@@ -1091,14 +1091,14 @@ def test_sweep_format_prints_a_record_that_parses_and_names_the_same_reasons_as_
         assert list(REPLY_TABLES["not_checked_reasons.md"])[:7] == RECORD_REASONS
 
 
-def test_the_reply_watch_does_lines_are_plain_and_the_readme_row_opens_with_the_part_line():
+def test_the_reply_watch_does_lines_are_plain_and_the_flags_row_opens_with_the_part_line():
     with given("the does lines the next PR puts in the sweep's part.json"):
         lines = [PART_DOES, CHILD_REPLIES_DOES, COMMAND_SWEEP_DOES]
     with then("none has an em dash, a home path or a domain"):
         assert all(is_public(line) for line in lines)
     with and_("the command line starts lower case, as the other command lines do"):
         assert COMMAND_SWEEP_DOES[0].islower()
-    with and_("the README's sweep row opens with the part's first sentence, so the two never drift"):
+    with and_("the feature flags page's sweep row opens with the part's first sentence, so the two never drift"):
         assert SWEEP_ROW.startswith("| sweep | " + PART_DOES.split(". ", 1)[0] + ".")
 
 
@@ -1168,10 +1168,10 @@ def test_the_coordinator_runs_sweep_job_when_asked_to_watch_for_replies_only_whi
         assert "## Recurring jobs for other chats" in built
 
 
-def test_the_job_and_the_readme_say_the_same_about_where_the_watch_reads():
-    with given("the job's work and the README's sweep row"):
+def test_the_job_and_the_flags_page_say_the_same_about_where_the_watch_reads():
+    with given("the job's work and the feature flags page's sweep row"):
         texts = {"job_work.md": read(os.path.join(TEXT, "job_work.md")),
-                 "README": row_after(table_rows(read(os.path.join(REPO, "README.md"))), "| mail |")}
+                 "feature flags page": row_after(table_rows(read(FLAGS_PAGE)), "| mail |")}
     for name, text in texts.items():
         with then(f"{name} says the job reads every place its chat's own tools reach, spam and the calendar included"):
             assert WHERE_IT_READS[0] in text, name
@@ -1182,9 +1182,9 @@ def test_the_job_and_the_readme_say_the_same_about_where_the_watch_reads():
 
 
 def test_no_reply_watch_text_names_a_site():
-    with given("every sweep text and the README's sweep row"):
+    with given("every sweep text and the feature flags page's sweep row"):
         texts = {name: read(os.path.join(TEXT, name)) for name in os.listdir(TEXT) if name.endswith(".md")}
-        texts["README"] = row_after(table_rows(read(os.path.join(REPO, "README.md"))), "| mail |")
+        texts["feature flags page"] = row_after(table_rows(read(FLAGS_PAGE)), "| mail |")
     with then("none names LinkedIn, WhatsApp or Teams, in any case"):
         assert {name: SITE_NAME.findall(text) for name, text in texts.items() if SITE_NAME.search(text)} == {}
     with and_("the check itself catches a site name in any case"):
@@ -1271,9 +1271,10 @@ def test_the_sweep_skill_runs_on_demand_and_keeps_the_browser_account_in_the_use
         assert not PRIVATE_PATH.search(skill)
 
 
-def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
+    with given("the feature flags page and the page with each part in full, which the README links to"):
+        readme = read(FLAGS_PAGE)
+        features = read(FEATURES_PAGE)
     with when("the feature flags table is read"):
         rows = table_rows(readme)
     with then("the sweeper row comes right after the critic row and starts off"):
@@ -1286,11 +1287,11 @@ def test_the_readme_lists_the_sweep_after_mail_and_the_sweeper_after_critic():
         assert SWEEP_ROW.endswith("| on | \"turn off the sweep\" |")
     with and_("neither row has an em dash"):
         assert DASH not in SWEEPER_ROW + SWEEP_ROW
-    with and_("the README says the sweep on demand is still planned and the reply and date watches are on, and counts one "
+    with and_("the pages say the sweep on demand is still planned and the reply and date watches are on, and count one "
               "planned part"):
-        assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in readme
-        assert "The sweep's first part, the reply watch, is on." in readme
-        assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in readme
+        assert "The on-demand sweep is planned, where hub's own reader agents read your sources for you." in features
+        assert "The sweep's first part, the reply watch, is on." in features
+        assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in features
         assert "sweeper is planned, and with it the sweep on demand." in readme
         assert "Core, 39 parts and one planned part" in readme
 
@@ -1640,9 +1641,9 @@ def minutes_of(clock_time):
 
 
 def test_leave_times_ring_on_the_watchs_own_event_say_how_in_one_line_and_keep_the_start_point_out_of_notes():
-    with given("every sweep text, the README's sweep row and CONTRIBUTING.md"):
+    with given("every sweep text, the feature flags page's sweep row and CONTRIBUTING.md"):
         texts = {name: read(os.path.join(TEXT, name)) for name in os.listdir(TEXT) if name.endswith(".md")}
-        row = row_after(table_rows(read(os.path.join(REPO, "README.md"))), "| mail |")
+        row = row_after(table_rows(read(FLAGS_PAGE)), "| mail |")
         contributing = read(os.path.join(REPO, "CONTRIBUTING.md"))
     with then("only leave_reminders.md says how a reminder is set, so a change after the phone test is one line"):
         assert [name for name, text in texts.items() if "popup" in text.lower()] == ["leave_reminders.md"]
