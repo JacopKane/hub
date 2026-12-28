@@ -184,14 +184,40 @@ def test_lobby_switches_the_part_off_the_check_hands_out_nothing_and_wait_drive_
         assert code == 1 and 'say "turn on the drive wait" in the coordinator chat' in out
 
 
-def test_wait_drive_fails_and_saves_no_wait_when_the_board_cannot_move_its_row_to_later(home, chats):
+def test_the_drive_wait_needs_the_task_list_so_with_it_off_wait_drive_does_not_run_and_saves_no_wait(home, chats):
     with given("LOBBY has switched the board's rows off"):
         lobby, garden = lobby_and_garden(home, chats)
         home.step("off", "chat_board.tasks")
     with when("GARDEN waits for Moon Rover"):
         code, out = wait(home, garden, "drive", DRIVE, WORK, "--row", ROW)
-    with then("wait drive fails with the board's own line and saves no wait, so the row never waits unseen"):
-        assert code == 1 and "The task list is off" in out and "is saved" not in out
+    with then("wait drive does not run, since the drive wait needs the task list, and says how to turn it on"):
+        assert code == 1 and "The drive wait is off" in out and "is saved" not in out
+    with and_("once LOBBY switches the rows on again, no wait was saved, so no row waits unseen"):
+        home.step("on", "chat_board.tasks")
+        assert wait(home, lobby, "list") == (0, "No chat waits for a drive.")
+
+
+def test_wait_drive_saves_no_wait_when_the_board_refuses_an_empty_row(home, chats):
+    with given("GARDEN is a working chat"):
+        lobby, garden = lobby_and_garden(home, chats)
+    with when("GARDEN waits for Moon Rover with an empty row"):
+        code, out = wait(home, garden, "drive", DRIVE, WORK, "--row", "")
+    with then("wait drive fails with the board's own line and leaves no wait behind"):
+        assert code != 0 and "is saved" not in out
+        assert wait(home, lobby, "list") == (0, "No chat waits for a drive.")
+
+
+def test_a_wait_drive_whose_save_fails_leaves_gardens_row_as_it_was_and_saves_no_wait(home, chats):
+    with given("GARDEN works on its row, and the folder of drive waits cannot be written"):
+        lobby, garden = lobby_and_garden(home, chats)
+        in_chat(home, garden, "board", "task", "now", ROW)
+        with open(os.path.join(home.state, drive_waits.FOLDER), "w", encoding="utf-8") as handle:
+            handle.write("a file where the folder should be")
+    with when("GARDEN waits for Moon Rover"):
+        code, out = wait(home, garden, "drive", DRIVE, WORK, "--row", ROW)
+    with then("wait drive fails and the row still works on the band, so it never waits for a drive no wait watches"):
+        assert code != 0 and "is saved" not in out
+        assert row(home, "GARDEN", ROW)["state"] == "working"
         assert wait(home, lobby, "list") == (0, "No chat waits for a drive.")
 
 

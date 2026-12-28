@@ -6,6 +6,7 @@
   "default": "on",
   "privacy": "none",
   "runs_in": ["claude_code"],
+  "needs": ["chat_board.tasks"],
   "commands": {
     "wait": {"script": "wait_cli.py", "off_text": "text/off.md", "does": "wait drive '<drive name>' '<what to continue>' --row '<row>' waits for a drive, wait done <id> ends a wait once its work is done, wait list shows the open waits and wait remove <id> ends one"}
   },

@@ -5,8 +5,9 @@
     wait list
     wait remove <id>
 
-drive puts the calling chat's row in later, waiting for the drive (board task later), so the row raises no alarm while
-the drive is away, and then saves the wait. When the board refuses, drive prints the board's words and saves nothing.
+drive saves the wait first, then puts the calling chat's row in later, waiting for the drive (board task later), so the
+row raises no alarm while the drive is away. If the save fails, the board is never touched and the row stays as it
+was. If the board refuses, drive removes the wait again and prints the board's words.
 The periodic check hands the work back once the drive mounts (due_drive.py). done ends a wait once its work is done,
 and remove ends one from any chat, the coordinator too. list shows the open waits, and says when a drive of that name
 is mounted that is not the one the wait saw. While the part is off, hub's step prints text/off.md instead (the
@@ -49,10 +50,11 @@ def drive(arguments, now):
     if not session:
         return NO_CHAT, 1
     wait = drive_waits.new_wait(session, arguments.volume, arguments.work, arguments.row, drive_waits.mounted(), now)
+    drive_waits.save(wait)
     code, board_words = put_row_in_later(wait)
     if code != 0:
+        drive_waits.remove(wait["id"])
         return board_words, code
-    drive_waits.save(wait)
     mounted_now = wait.get("volume_id") and wait.get("appeared") is not None
     return text("wait_saved_mounted" if mounted_now else "wait_saved", id=wait["id"], row=wait["row"],
                 volume=wait["volume"], work=wait["work"]), 0
