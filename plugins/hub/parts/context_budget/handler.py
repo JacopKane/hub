@@ -14,6 +14,12 @@ to brief_point.max. Agents whose model starts with a name in skip_models get
 no hand-back reminder. After a compaction an agent gets the path of its full
 transcript.
 
+A chat or an agent is also told when one step added step_jump.tokens or more.
+A step adds the growth between two neighbouring replies, less the earlier
+reply's own output. A first read is skipped, since its steps came before hub
+read the transcript. In the main chat's transcript, sidechain lines do not
+count. That reminder asks for nothing to stop.
+
 Each hand-back reminder is judged once per agent, for the tuner. The agent
 ends within signals.HAND_BACK_STEPS more replies (followed), or it goes on
 (not_followed). An agent that is compacted or stopped before that is not
@@ -81,8 +87,11 @@ def transcript_for(hook_input):
 
 
 def replies(lines, seen):
-    """(size, model) of each new model reply in the lines, and whether a compaction is among them."""
-    found, compacted = [], False
+    """(size, model, output, sidechain) of each new model reply in the lines, and whether a compaction is among them.
+
+    output is the reply's own output tokens, the largest across the copies these lines hold.
+    """
+    found, compacted, placed = [], False, {}
     for line in lines:
         if b'"compact_boundary"' in line:
             record = loads(line)
@@ -97,13 +106,36 @@ def replies(lines, seen):
         if not isinstance(usage, dict) or message.get("model") == "<synthetic>":
             continue
         key = (str(record.get("requestId")), str(message.get("id")))
+        output = int(usage.get("output_tokens") or 0)
+        if key in placed:
+            size, model, before, sidechain = found[placed[key]]
+            found[placed[key]] = (size, model, max(before, output), sidechain)
         if key in seen:
             continue
         seen.append(key)
         size = sum(int(usage.get(name) or 0) for name in
                    ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        found.append((size, message.get("model")))
+        placed[key] = len(found)
+        found.append((size, message.get("model"), output, bool(record.get("isSidechain"))))
     return found, compacted
+
+
+def biggest_step(previous, sizes):
+    """The largest growth, in tokens, between neighbouring (size, output) replies, less the earlier one's output.
+
+    previous is the reply before the first of sizes, or None. A pair whose first size is 0 does not count, and
+    after a compaction the size falls, so that pair never counts either. 0 when no pair grew.
+    """
+    pairs = zip([previous, *sizes], sizes)
+    return max([after[0] - before[0] - before[1] for before, after in pairs if before and before[0] > 0] + [0])
+
+
+def last_counted(state):
+    """The (size, output) of the last reply the step jump check counted, or None."""
+    last = state.get("jump")
+    if isinstance(last, list) and len(last) == 2 and all(isinstance(value, int) for value in last):
+        return tuple(last)
+    return None
 
 
 def loads(line):
@@ -230,15 +262,21 @@ def check(path, hook_input, flags, answer):
         state = read_state(name)
         start_over_if_needed(state, path)
         before_size, before_steps = state.get("size", 0), state.get("steps", 0)
+        first_read = "offset" not in state  # a first read starts up to TAIL back, so its steps are old
         found, compacted = read_new(state, path, is_agent)
         if found:
             state["size"] = found[-1][0]
             state["model"] = found[-1][1] or state.get("model")
             state["steps"] += len(found)
+        own = [(size, output) for size, _, output, sidechain in found if is_agent or not sidechain]
+        jump = 0 if first_read else biggest_step(last_counted(state), own)
+        if own:
+            state["jump"] = list(own[-1])
         if is_agent:
             fired = agent_reminders(state, before_size, before_steps, bool(found), flags)
             late = settle(state, fired, compacted)
         files.write_json(files.state_path(name), state)
+    jump_reminder(jump, is_agent, flags, answer)
     if is_agent:
         if fired:
             answer.add_context(AGENT_TEXT.format(size=state["size"] // 1000, steps=state["steps"],
@@ -258,6 +296,17 @@ def check(path, hook_input, flags, answer):
         answer.signal(flag, "reminded")
     if flags.runs(STORE):
         store_reminder(os.path.dirname(path), flags, answer)
+
+
+def jump_reminder(growth, is_agent, flags, answer):
+    """Tell the chat or agent when one step added at least step_jump.tokens."""
+    flag = f"{PART}.step_jump"
+    tokens = number(flags, f"{flag}.tokens")
+    text = flags.text(flag) if tokens > 0 and growth >= tokens else ""
+    if text:
+        who = "agent" if is_agent else "chat"
+        answer.add_context(text.replace("{who}", who).replace("{added}", str(growth // 1000)) + f" ({flag})")
+        answer.signal(flag, "reminded")
 
 
 def agent_reminders(state, before_size, before_steps, grew, flags):

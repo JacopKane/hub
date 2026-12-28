@@ -58,6 +58,19 @@
       ]
     },
     {
+      "id": "step_jump",
+      "kind": "behavior",
+      "default": "on",
+      "text": "text/step_jump.md",
+      "signals": ["reminded"],
+      "cost": "per use",
+      "does": "Tells a chat or an agent when one step adds far more tokens than a normal read, since every later step reads them again. It never stops a call.",
+      "children": [
+        {"id": "tokens", "kind": "option", "type": "number", "default": 40000,
+         "does": "How many tokens one step must add, less the earlier reply's own output, before the reminder comes."}
+      ]
+    },
+    {
       "id": "brief_point",
       "kind": "behavior",
       "default": "on",

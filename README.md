@@ -121,7 +121,7 @@ On the first run, hub reads your setup on your own machine. Then a small Haiku a
 Two parts keep a chat's context small. This helps because each step of a chat reads its whole context again.
 
 - Path rules give the rules for UI, tests or docs only when a chat first reads or changes a matching file.
-- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents, and warns you and the chat when the chat keeps auto-compacting.
+- The context budget asks an agent to hand back at a safe point when its context grows big. It also asks the main chat to hand big reading jobs to agents, and warns you and the chat when the chat keeps auto-compacting. It also tells a chat when one step adds far more than a normal read.
 
 ## Install
 
@@ -221,7 +221,7 @@ hub runs inside Claude Code as a plugin, with one of your own chats as the coord
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | on | "turn off critic" |
 | sweeper | An agent that reads one source for a sweep, leaves it as it found it, and hands back what matters (Sonnet, medium effort) | off | Planned |
 | tier_rule | Start text that says which agent tier fits a job | on | "turn off the tier rule" |
-| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat at the next start. The band of every chat also shows which chat keeps compacting, until it stops. Say "turn off the compaction loop" to stop only that | on | "turn off the context budget" |
+| context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat at the next start. The band of every chat also shows which chat keeps compacting, until it stops. Say "turn off the compaction loop" to stop only that. It also tells a chat when one step adds far more than a normal read. Say "turn off the step jump reminder" to stop it | on | "turn off the context budget" |
 | state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat. While no coordinator chat runs, any chat you type in can do it | on | "turn off the state files guard" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | on | "turn off the away guard" |
 | knowledge_only | Reminds the chat to explain shared material and change nothing | on | "turn off knowledge only" |
