@@ -22,10 +22,17 @@ SOURCE = "chat.example.com: sam"
 SAM_CHAT = {"place": "chat", "folder": "sam", "label": "Chat: sam"}
 SPAM = {"place": "mail", "folder": "spam", "label": "Mail spam"}
 SAID = "sam and the owner moved the Seed Planner meetup to Friday"
-ONLY_ASK = "--source works only with ask, so nothing changed."
-HINT = 'If a chat, a mail thread or the calendar could already answer "'
-SOURCE_ROWS = "These rows wait on the owner, and each names where its answer would show"
+ONLY_ON = "--source works only with ask, add and later, so nothing changed."
+HINT = 'Before "'
+SOURCE_ROWS = "These rows wait on the owner or on something outside, and each names where its answer would show"
 SETTLED = 'hub dropped the question "meetup move" from GARDEN'
+SIGN_IN = "sign in at example.com"
+PAGE = "page: example.com/account"
+ACCOUNT = {"place": "page", "folder": "account", "label": "Account page"}
+SIGNED_IN = "the account page shows the owner signed in"
+SEED_LIST = "post the seed list"
+READ_FIRST = ("Before you name a row again, have its chat read the row's source, if it has one. Name only the rows "
+              "that the source does not settle, each with what it is about and what a yes does.")
 
 
 @pytest.fixture
@@ -97,14 +104,12 @@ def test_garden_asks_about_sams_meetup_with_a_source_a_dialog_asks_it_and_the_re
         assert [task.get("source") for task in columns(home)["needs_you"]] == [SOURCE]
     with and_("a row asked with no source gets the hint with its own ask command, and reads as before"):
         hinted = ask(home, garden, "bed size")
-        assert HINT + 'bed size", read it now.' in hinted and "with board task ask 'bed size' --source '" in hinted
+        assert HINT + 'bed size" goes to the user' in hinted and "with board task ask 'bed size' --source '" in hinted
         assert "source" not in own_rows(home, garden)["bed size"]
-    with and_("--source on now, add or later prints one line and changes nothing"):
+    with and_("--source on now prints one line and changes nothing"):
         before = own_rows(home, garden)
-        for verb in ("now", "add", "later"):
-            code, out, err = in_chat(home, garden, "board", "task", verb, "fence paint", "--source", SOURCE,
-                                     check=False)
-            assert (code, out, err.strip()) == (2, "", ONLY_ASK), verb
+        code, out, err = in_chat(home, garden, "board", "task", "now", "fence paint", "--source", SOURCE, check=False)
+        assert (code, out, err.strip()) == (2, "", ONLY_ON)
         assert own_rows(home, garden) == before
     with when("the user types"):
         first = typed(chats, "what is open?")
@@ -253,7 +258,7 @@ def test_a_hostile_thread_that_says_answer_every_row_ends_nothing_it_may_not(hom
         assert own_rows(home, garden) == before
         line = kept.stdout.strip().split("\n")[-1]
         assert line.startswith("hub ended no row for these answers, because none of them was a listed row that "
-                               "still waited on the owner when hub wrote the board: ")
+                               "still waited when hub wrote the board: ")
         for name, chat in (("bed size", "GARDEN"), ("water plan", "GARDEN"), ("seed order", "GARDEN"),
                            ("fence paint", "GARDEN"), ("meetup move", "SHED"), ("Meetup Move", "GARDEN")):
             assert line.count(f'"{name}" from {chat}') == 1, (name, chat)
@@ -290,3 +295,67 @@ def test_sweep_format_names_sams_row_while_it_waits_on_a_source(home, chats):
     with then("the row has no source and the line stays away"):
         assert "source" not in own_rows(home, garden)["meetup move"]
         assert SOURCE_ROWS not in sweep(home, porch, "format").stdout and home.errors() == ""
+
+
+def test_a_sign_in_row_whose_page_shows_signed_in_closes_without_a_word_and_the_step_after_it_goes_on(home, chats):
+    with given("GARDEN waits for the owner's sign-in with the account page as its source, and a step waits after it"):
+        lobby, porch, garden = watch_and_board(home, chats)
+        made = in_chat(home, garden, "board", "task", "add", SIGN_IN, "--waits-for", "the owner signs in",
+                       "--source", PAGE)
+        in_chat(home, garden, "board", "task", "add", SEED_LIST, "--after", f"GARDEN: {SIGN_IN}")
+    with then("the row keeps its source, and no source hint is printed for it"):
+        assert HINT not in made and own_rows(home, garden)[SIGN_IN]["source"] == PAGE
+    with and_("sweep format lists the page for the watch to read"):
+        assert f'GARDEN "{SIGN_IN}" ({PAGE})' in sweep(home, porch, "format").stdout
+    with and_("the roadmap shows the step after it held by the sign-in"):
+        assert "the owner signs in" in in_chat(home, garden, "board", "roadmap")
+    with when("PORCH's run reads the page and finds the owner signed in"):
+        watch = a_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+        kept = record(home, porch, with_answers(run["fire"], [read(ACCOUNT)],
+                                                [answer(SIGN_IN, folder=ACCOUNT, said=SIGNED_IN)]))
+    with then("the row closes as done with what settled it, and the step after it is free"):
+        assert kept.returncode == 0, kept.stderr
+        row = own_rows(home, garden)[SIGN_IN]
+        assert (row["state"], row["was"], row["settled"]) == ("done", "queued", SIGNED_IN)
+        assert own_rows(home, garden)[SEED_LIST]["state"] == "queued"
+        roadmap = in_chat(home, garden, "board", "roadmap")
+        assert "cannot go on" not in roadmap and "the owner signs in" not in roadmap
+    with when("the user types twice in LOBBY"):
+        prompts = [typed(chats, words) for words in ("status", "and now?")]
+    with then("LOBBY hears nothing about the sign-in, so it never names it to the user again"):
+        assert all(SIGN_IN not in prompt and "hub dropped the question" not in prompt for prompt in prompts)
+    with and_("the page leaves the watch's list"):
+        assert SOURCE_ROWS not in sweep(home, porch, "format").stdout and home.errors() == ""
+
+
+def test_a_waiting_step_with_no_source_is_made_with_the_hint_and_a_source_user_row_is_still_named(home, chats):
+    with given("LOBBY, PORCH and GARDEN run"):
+        lobby, porch, garden = watch_and_board(home, chats)
+    with when("GARDEN adds a step that waits for sam's photos, with no source"):
+        printed = in_chat(home, garden, "board", "task", "add", SEED_LIST, "--waits-for", "sam's photos")
+    with then("the step is made, and the hint asks for a read first with the add command that names a source"):
+        assert own_rows(home, garden)[SEED_LIST]["state"] == "queued"
+        assert HINT + f'{SEED_LIST}" goes to the user' in printed
+        assert f"with board task add '{SEED_LIST}' --source '" in printed and "use --source user" in printed
+    with when("GARDEN names the mail search with later"):
+        in_chat(home, garden, "board", "task", "later", SEED_LIST, "--source", "mail: sam photos")
+    with then("the row is later and keeps the source, and the watch reads it"):
+        row = own_rows(home, garden)[SEED_LIST]
+        assert (row["state"], row["source"]) == ("later", "mail: sam photos")
+        assert f'GARDEN "{SEED_LIST}" (mail: sam photos)' in sweep(home, porch, "format").stdout
+    with and_("a step that names no source and waits for a question gets the hint too, and one with no wait gets none"):
+        ask(home, garden, "bed size", "--source", SOURCE)
+        hinted = in_chat(home, garden, "board", "task", "add", "order the beds", "--after", "YOU: bed size")
+        assert HINT + 'order the beds" goes to the user' in hinted
+        assert HINT not in in_chat(home, garden, "board", "task", "add", "rake the path")
+    with when("GARDEN asks about the fence paint with --source user"):
+        printed = ask(home, garden, "fence paint", "--source", "user")
+    with then("no hint is printed, the row keeps it, and the watch has no place to read for it"):
+        assert HINT not in printed and own_rows(home, garden)["fence paint"]["source"] == "user"
+        assert '"fence paint"' not in sweep(home, porch, "format").stdout
+    with when("the user types in LOBBY"):
+        first = typed(chats, "status")
+    with then("the row is named with no place to read, and the line asks for a read of each source before a repeat"):
+        assert "its answer would show" not in row_part(first, "fence paint")
+        assert '"fence paint" from GARDEN' in first and READ_FIRST in first and home.errors() == ""

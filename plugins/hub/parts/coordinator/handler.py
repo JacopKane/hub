@@ -711,7 +711,7 @@ def source_part(session, task, source_asked):
     """Where a waiting row's answer would show and whether its chat read it since the last dialog that named the row,
     or "" for a row with no source. With no dialog yet, the ask counts as the read. A read that is not fresh sends
     the row to its chat first, or brings that chat back once it has ended."""
-    if not task.get("source"):
+    if not task.get("source") or task["source"].strip().lower() == board.USER_SOURCE:
         return ""
     chat, read_at = board.chat_name(session), checked_at(task)
     dialog = source_asked.get(tuple(row_key(session, task)))

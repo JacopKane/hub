@@ -403,7 +403,7 @@ def task_of(task, ledger_time):
     an ended row the state it had before (was), a row the old timer closed why it closed, any row what the user
     sees once it is done (sees) and the local day it is due (due), kept only in the "YYYY-MM-DD" form a write
     stores, an open row the mark that somebody waits for it (waited), any row the place where its answer would show
-    (source), and a dropped row what settled it there (settled)."""
+    (source), and a row that ended at its source what settled it there (settled)."""
     state = task.get("state") if task.get("state") in STORED else "queued"
     row = {"text": clean(task["text"]), "state": state,
            "time": task["time"] if is_number(task.get("time")) else ledger_time,
@@ -414,7 +414,7 @@ def task_of(task, ledger_time):
     sees = clean(task.get("sees")) if isinstance(task.get("sees"), str) else ""
     due = task.get("due") if day_of(task.get("due")) == task.get("due") else ""
     source = clean(task.get("source"), WAIT_CHARS) if isinstance(task.get("source"), str) else ""
-    settled = clean(task.get("settled")) if state == "dropped" and isinstance(task.get("settled"), str) else ""
+    settled = clean(task.get("settled")) if state in SETTLED_AS and isinstance(task.get("settled"), str) else ""
     return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {}),
             **({"due": due} if due else {}), **checked_part(task, state),
             **({"waited": True} if task.get("waited") is True and state not in ENDED else {}),
@@ -621,17 +621,30 @@ def end_row(task, state, at, **marks):
     task.update(state=state, time=at, was=task["state"], **marks)
 
 
+SETTLED_AS = ("dropped", "done")  # how a question and a waiting row end when the reply watch settles them
+USER_SOURCE = "user"  # a source that only the user can answer, which nothing reads
+
+
+def to_read(task):
+    """Whether the reply watch reads the row's source. That holds for a question with a source, and for a queued or
+    later row that waits and has one. --source user gives nothing to read."""
+    source = task.get("source") or ""
+    waits = task["state"] == "needs_you" or (task["state"] in ("queued", "later") and bool(task.get("after")))
+    return waits and bool(source) and source.strip().lower() != USER_SOURCE
+
+
 def source_rows():
-    """The rows that wait on the user and name where their answer would show, as (chat name, row, source)."""
+    """The rows whose source the reply watch reads, as (chat name, row, source)."""
     return [(chat_name(session), task["text"], task["source"]) for session, (_, tasks) in sorted(task_ledgers().items())
-            for task in tasks if task["state"] == "needs_you" and task.get("source")]
+            for task in tasks if to_read(task)]
 
 
 def settle_at_source(answers, at):
     """End each listed row that the reply watch found settled at its source, as dropped with what settled it.
 
-    An answer ends a row only when its chat and its text name an open row that waits on the user and has a source.
-    A row this step already dropped for the same words counts as done again. Every other answer is returned, in
+    An answer ends a row only when its chat and its text name a row that source_rows lists. A question is dropped,
+    and a waiting row is done, so the steps after it go on. A row this step already ended for the same words counts
+    as done again. Every other answer is returned, in
     order, as skipped. Raises TimeoutError when another writer holds the task ledgers' lock."""
     skipped = []
     with tasks_locked():
@@ -642,12 +655,11 @@ def settle_at_source(answers, at):
             rows = [(session, task) for session, tasks in ledgers.items()
                     if sessions.same_name(names[session], found["chat"]) for task in tasks
                     if task["text"] == found["row"]]
-            waiting = [(session, task) for session, task in rows
-                       if task["state"] == "needs_you" and task.get("source")]
+            waiting = [(session, task) for session, task in rows if to_read(task)]
             for session, task in waiting:
-                end_row(task, "dropped", at, settled=found["said"])
+                end_row(task, "dropped" if task["state"] == "needs_you" else "done", at, settled=found["said"])
                 changed.add(session)
-            if not waiting and not any(task["state"] == "dropped" and task.get("settled") == found["said"]
+            if not waiting and not any(task["state"] in SETTLED_AS and task.get("settled") == found["said"]
                                        for _, task in rows):
                 skipped.append(found)
         for session in sorted(changed):
