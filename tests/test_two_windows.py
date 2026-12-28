@@ -72,6 +72,26 @@ def open_two_windows(home, chats):
     return first, second
 
 
+def at_once(home, *steps):
+    """Run each step in its own thread at the same moment, and check that each one finished without an error."""
+    failures = []
+
+    def run(step):
+        try:
+            step()
+        except Exception as error:  # the main thread reports it
+            failures.append(error)
+
+    threads = [threading.Thread(target=run, args=(step,)) for step in steps]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+    assert failures == []
+    assert not any(thread.is_alive() for thread in threads)
+    assert home.errors() == ""
+
+
 def add_row(home, window, text):
     """The chat adds a row to its board line, as its Bash tool runs `hub board task add`."""
     code, out, err = window.run([sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"),
@@ -216,12 +236,8 @@ def test_both_windows_close_at_once_and_no_task_is_left_running(home, chats):
         send(home, second, "PostToolUse", "tasks", "PostToolUse.Bash.background.json")
         assert task_states(home) == {AGENT: ("running", None), SHELL: ("running", None)}
     with when("both windows close at the same moment"):
-        ending = [threading.Thread(target=send, args=(home, window, "SessionEnd", "UserPromptSubmit.json"),
-                                   kwargs={"reason": "prompt_input_exit"}) for window in (first, second)]
-        for thread in ending:
-            thread.start()
-        for thread in ending:
-            thread.join(timeout=60)
+        at_once(home, *[lambda window=window: send(home, window, "SessionEnd", "UserPromptSubmit.json",
+                                                   reason="prompt_input_exit") for window in (first, second)])
         first.end()
         second.end()
     with then("no task is left running, and restart finds no running job"):

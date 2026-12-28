@@ -17,18 +17,22 @@ One chat can be open in two windows, each its own process with the same
 session id. The record lists each window under "windows", added at its
 SessionStart or at its first UserPromptSubmit. At SessionEnd a window drops
 its own entry, and the record stays while another listed window runs. Then
-the record's own pid and start name a window that still runs. A hook finds
-its own window by its inbox address first, and by its chat process only when
-that fails, since on macOS a look at a process runs ps several times. It
-looks once per hook process (this_window). A change to the window list
-holds one lock (WINDOWS_LOCK), so two windows that close at once do not each
-keep the other in the record.
+the record's own pid and start name a window that still runs. A hook looks
+at its own process at most once (this_window): always at a start or an end,
+and at other events only when the inbox address does not match. On macOS one
+look runs ps several times, so the hook looks before it takes the lock.
+
+Every write of a record holds one lock (WINDOWS_LOCK) and reads the record
+again inside it, so two windows that close at once do not each keep the
+other in the record, and a window's prompt does not write back a window that
+just closed. Whether another listed window still runs is checked under the
+lock, and that check can run ps. Code that holds counts.lock may take this
+lock, and nothing takes another lock while it holds this one.
 
 A listing that is slow or fails returns None and writes one line to the
 doctor log, and callers then go on without it.
 """
 import calendar
-import contextlib
 import functools
 import json
 import os
@@ -297,12 +301,10 @@ def note(event, hook_input):
     if is_app_probe(hook_input.get("cwd")):
         return None
     data = read_record(path)
-    changes_windows = event == "SessionStart" or data is None or (event == "UserPromptSubmit"
-                                                                  and own_window(data) is None)
-    if changes_windows:
-        this_window()  # before the lock, since it looks at processes
-    with files.locked(WINDOWS_LOCK) if changes_windows else contextlib.nullcontext():
-        return write_record(path, session, event, hook_input, read_record(path) if changes_windows else data)
+    if event == "SessionStart" or data is None or (event == "UserPromptSubmit" and own_window(data) is None):
+        this_window()  # a window that adds itself looks at its own process before the lock
+    with files.locked(WINDOWS_LOCK):
+        return write_record(path, session, event, hook_input, read_record(path))
 
 
 def write_record(path, session, event, hook_input, data):
@@ -330,7 +332,7 @@ def close_window(path):
     """Drop this hook's window from the record at path, and remove the record unless another listed window runs.
     When the process of the window that closes can not be found, the record goes, as it did before hub kept
     windows."""
-    this_window()  # before the lock, since it looks at processes
+    this_window()  # its own process, looked at before the lock
     with files.locked(WINDOWS_LOCK):
         drop_window(path, read_record(path))
 
@@ -426,14 +428,18 @@ def other_live_windows(session):
 
 
 def update(session, **values):
-    """Set values in a chat's own record, when it has one."""
+    """Set values in a chat's own record, when it has one. It holds WINDOWS_LOCK, so it never writes back a window
+    that closed in the meantime, or a record that was removed."""
     path = record_path(session)
-    data = read_record(path) if path else None
-    if data is None:
+    if path is None:
         return None
-    data.update(values)
-    files.write_json(path, data)
-    return data
+    with files.locked(WINDOWS_LOCK):
+        data = read_record(path)
+        if data is None:
+            return None
+        data.update(values)
+        files.write_json(path, data)
+        return data
 
 
 def is_alive(data):
