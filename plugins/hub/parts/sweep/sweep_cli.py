@@ -3,7 +3,8 @@
 job prints how to propose a watch job, then its work for the topics the user named. That is how the coordinator
 learns to propose one, so its start text needs no line for it. job --browser --profile <name> prints the same for
 the date watch, which reads the owner's messages in that Chrome profile, and keeps that it was asked for, so the
-coordinator's start line that proposes it stays away. record reads one record of a watch run as JSON on stdin, at most 64 KB, and keeps it when the run is live. A
+coordinator's start line that proposes it stays away. --receipts-off "<sources>" adds the sentence that the owner
+turned read receipts off in those sources, for the browser job only. record reads one record of a watch run as JSON on stdin, at most 64 KB, and keeps it when the run is live. A
 refusal is one line on stderr and exit 1, and keeps nothing. status shows each watch job, its folders and its
 runs that ended with no record. format prints the record's format for the job's chat, with the browser and date
 rules and each folder's marker when that chat runs a date watch.
@@ -45,11 +46,17 @@ def own_session():
     return os.environ.get("CLAUDE_CODE_SESSION_ID") or board.own_session()
 
 
-def job(topics, browser, profile):
+def browser_work(profile, receipts_off):
+    """The date watch's work, and the owner's read receipts answer after it when the coordinator gave one."""
+    receipts = [replies.say("job_work_receipts_off", sources=receipts_off)] if receipts_off else []
+    return " ".join([replies.say("job_work_browser", profile=profile), *receipts])
+
+
+def job(topics, browser, profile, receipts_off):
     if not browser:
         return replies.say("job_propose") + "\n\n" + replies.say("job_work", topics=" ".join(topics))
     replies_state.mark_asked()
-    return replies.say("job_propose_browser") + "\n\n" + replies.say("job_work_browser", profile=profile)
+    return replies.say("job_propose_browser") + "\n\n" + browser_work(profile, receipts_off)
 
 
 def status(as_json):
@@ -69,6 +76,7 @@ def main(argv):
     job_step.add_argument("topics", nargs="*")
     job_step.add_argument("--browser", action="store_true", help="the date watch, which reads through Chrome")
     job_step.add_argument("--profile", help="the Chrome profile the owner uses, for --browser")
+    job_step.add_argument("--receipts-off", help="the sources where the owner turned read receipts off, for --browser")
     args = parser.parse_args(argv)
     if args.step == "job":
         profile = files.one_line(args.profile or "").strip()
@@ -76,14 +84,17 @@ def main(argv):
             job_step.error("--browser needs --profile and no topics")
         if not args.browser and (args.profile is not None or not args.topics):
             job_step.error("name the topics, or use --browser with --profile")
-        args.profile = profile
+        receipts_off = None if args.receipts_off is None else files.one_line(args.receipts_off).strip()
+        if receipts_off is not None and (not args.browser or not receipts_off):
+            job_step.error("--receipts-off needs --browser and the names of the sources")
+        args.profile, args.receipts_off = profile, receipts_off
     try:
         if args.step == "record":
             record()
         elif args.step == "status":
             status(args.json)
         elif args.step == "job":
-            print(job(args.topics, args.browser, args.profile))
+            print(job(args.topics, args.browser, args.profile, args.receipts_off))
         else:
             print(replies_state.format_text(own_session()))
     except replies_state.Refused as problem:

@@ -229,7 +229,7 @@ def _record_folders(data):
         elif state == NOT_DUE:
             _fields(folder, where, ("place", "folder", "label", "state"))
         else:
-            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ}, {NOT_READ} or {NOT_DUE}")
+            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ} or {NOT_READ}")
         label = folder["label"]
         if _text(label, _in("label", where), LABEL_LIMIT) != shown_name(label, LABEL_LIMIT):
             raise Invalid("not_text", field=_in("label", where), most=LABEL_LIMIT)
@@ -412,10 +412,10 @@ def why_not_checked(folder):
 
 def folder_results(record_folders, watched):
     """Each folder of the record, then each watched folder it leaves out, with the reason it counts as not checked
-    or an empty reason. watched is {(place, folder): label}. A folder that was not due this run is in neither."""
+    or an empty reason. watched is {(place, folder): label}."""
     named = [(folder["place"], folder["folder"]) for folder in record_folders]
     return ([{"place": folder["place"], "folder": folder["folder"], "label": folder["label"],
-              "reason": why_not_checked(folder)} for folder in record_folders if folder["state"] != NOT_DUE]
+              "reason": why_not_checked(folder)} for folder in record_folders]
             + [{"place": key[0], "folder": key[1], "label": label, "reason": NOT_NAMED}
                for key, label in watched.items() if key not in named])
 

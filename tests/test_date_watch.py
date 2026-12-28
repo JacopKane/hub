@@ -17,7 +17,7 @@ from test_reply_watch import (NOT_INSTRUCTIONS, TOPICS, done, not_read, read, re
                               sweep, sweep_folder, user_notes)
 from test_schedule import alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
 from test_doors import mod_command
-from test_sweep_texts import CARRIED_RULES
+from test_sweep_texts import CARRIED_RULES, INSTALL_STEP
 
 assert chats  # the fixture, used by name
 
@@ -767,4 +767,270 @@ def test_a_note_too_long_for_the_mail_is_cut_at_a_line_end_and_counts_the_lines_
         assert counted == f"Lines left out to fit the mail limit: {101 - len(named)}", counted
         assert 0 < len(named) < 100
         done(home, porch, run["fire"])
+        assert home.errors() == ""
+
+
+# all sources at once: every run reads every source, and a watch that does not run says so
+
+SEED_PLANNER = "the Seed Planner app"
+GARDEN_CHAT = {"place": "chat", "folder": "garden", "label": "GARDEN"}
+WORK_CHAT = {"place": "work", "folder": "team", "label": "Work chat"}
+DINNER = "Dinner at the allotment"
+NOT_REACHED = "no job for it reached the schedule"
+NOT_ADDED_ALARM = "has waited for your Add since"
+MISSED_ALARM = "missed its run at"
+
+
+def receipts_job(home, lobby, sources):
+    """What `sweep job --browser --receipts-off` prints, with the test's step swapped for one as long as an install
+    path. The test's step sits deep in pytest's temp folder, far longer than an install's."""
+    printed = sweep(home, lobby, "job", "--browser", "--profile", PROFILE, "--receipts-off", sources)
+    assert printed.returncode == 0, printed.stderr
+    how, work = printed.stdout.strip().split("\n\n", 1)
+    test_step = work.split("First run `", 1)[1].split(" sweep format`", 1)[0]
+    assert work.count(test_step) == 2, work
+    return how, work.replace(test_step, INSTALL_STEP)
+
+
+def proposed_pace(how):
+    """The bounds the propose text names, as schedule add takes them."""
+    return how.split("schedule add ", 1)[1].split("`", 1)[0].split()
+
+
+def other_sources(count):
+    return [read({"place": "chat", "folder": f"shed-{number}", "label": f"SHED room {number}"})
+            for number in range(1, count + 1)]
+
+
+def coordinator_check(home):
+    checked = home.step_from_mod("alarm", "coordinator-check")
+    assert checked.returncode == 0, checked.stderr
+    return checked
+
+
+def without_lobby(chats, porch, garden):
+    chats.set_listing([chats.row("PORCH", pid=porch.pid), chats.row("GARDEN", pid=garden.pid)])
+
+
+def with_lobby(chats, lobby, porch, garden):
+    chats.set_listing([chats.row("LOBBY", pid=lobby.pid), chats.row("PORCH", pid=porch.pid),
+                       chats.row("GARDEN", pid=garden.pid)])
+
+
+def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_refuses_not_due_and_names_a_new_source(  # noqa: E501
+        home, chats):
+    with given("LOBBY asks for the date watch with the owner's read receipts answer for one chat app"):
+        lobby, porch, _ = started(home, chats)
+        how, work = receipts_job(home, lobby, SEED_PLANNER)
+    with then("the work keeps the saved opening words, names every kind of source and the owner's answer for that "
+              "one app only, and fits in 1,000 cells under a step as long as an install path"):
+        assert work.startswith(SAVED_LEAD + PROFILE + ", from every source there"), work
+        assert "such as texts, chat apps, work chats and mail" in work
+        assert work.endswith(f"The owner turned read receipts off in {SEED_PLANNER}, so open unread threads there, "
+                             "groups too, and mark them unread again."), work
+        assert len(work) <= 1000, len(work)
+        assert replies_state().is_date_watch({"work": work})
+    with and_("the answer belongs to the browser job only, and an empty answer is refused"):
+        plain = sweep(home, lobby, "job", TOPICS, "--receipts-off", SEED_PLANNER)
+        empty = sweep(home, lobby, "job", "--browser", "--profile", PROFILE, "--receipts-off", "  ")
+        assert plain.returncode == 2 and "--receipts-off" in plain.stderr, plain.stderr
+        assert empty.returncode == 2 and "--receipts-off" in empty.stderr, empty.stderr
+
+    with when("LOBBY proposes it with the bounds the text names, and the owner Adds it"):
+        pace = proposed_pace(how)
+        assert pace == ["--every", "30m", "--min", "30m", "--max", "24h"], pace
+        added_at = utc(home.env["HUB_TEST_NOW"])
+        watch, _ = paced(home, lobby, "Date watch", "PORCH", work, *pace)
+    with then("the first run is due 30 minutes after the Add"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        assert utc(home.env["HUB_TEST_NOW"]) - added_at == 30 * 60 + 20
+    with and_("PORCH's first sweep format says to read every source, mail too, opens threads only where the job's "
+              "work says read receipts are off, reads back 14 days and gives no not_due example"):
+        rules = format_for(home, porch)
+        for words in ("Read every source", "Mail is a source too.",
+                      "unless this job's work says the owner turned read receipts off in that source",
+                      "read each one back 14 days before this run", "no folder is not_due"):
+            assert words in rules, (words, rules)
+        assert '"state": "not_due"' not in rules and "not due this run" not in rules
+
+    with when("PORCH first sends a record that skips one source as not_due, and then one with a made-up state"):
+        skipped = record(home, porch, a_dated_record(run["fire"], [
+            texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="not_due")]))
+        made_up = record(home, porch, a_dated_record(run["fire"], [
+            texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="later")]))
+    with then("both are refused, the first with the rule that every run reads every source, the second with only "
+              "read and not_read as choices, and nothing is kept"):
+        assert skipped.returncode == 1
+        assert "the folder chat garden is not_due, but every run reads every source" in skipped.stderr, skipped.stderr
+        assert made_up.returncode == 1
+        assert "is not one of read or not_read" in made_up.stderr, made_up.stderr
+        assert user_notes(home) == [] and not os.path.exists(os.path.join(sweep_folder(home), "state.json"))
+
+    with when("PORCH's record then names 22 sources, more than the old limit of 20: alex's party from a text eight "
+              "days old, sam's dinner invite to the owner in the GARDEN group chat, read in full, the garden club's "
+              "open meetup there, an unread text group read from its preview, and a work chat that shows a sign-in "
+              "page"):
+        texts = dict(texts_read(3, "2026-12-07T20:40"), preview_threads=[{"who": "garden club", "unread": 4}])
+        garden_chat = dict(read(GARDEN_CHAT, 2, empty=False), marker="2026-12-07T19:05")
+        folders = [texts, garden_chat, not_read(WORK_CHAT, "signed_out"), *other_sources(19)]
+        dates = [added("alex", PARTY, PARTY_DAY, "evt-shed-1", time="15:00", ref="<t1@example.com>"),
+                 dict(added("sam", DINNER, "2026-12-11", "evt-dinner-1", time="19:00", ref="<g1@example.com>"),
+                      place="chat", folder="garden"),
+                 dict(not_added("garden club", "Garden club meetup", "2026-12-13", "open_meetup",
+                                ref="<g2@example.com>"), place="chat", folder="garden"),
+                 not_added("garden club", "Seed swap", "2026-12-27", "preview_only", ref="<t6@example.com>")]
+        sent = record(home, porch, a_dated_record(run["fire"], folders, dates))
+        after_record = watch_alarms(home)
+    with then("the record is kept, and one note names both events with their sources and the meetup as not added"):
+        assert sent.returncode == 0, sent.stderr
+        [note] = user_notes(home)
+        body = note["body"]
+        assert "2 dates added to your calendar" in json.dumps(note), note
+        for words in (f'"{PARTY}"', "Text messages", f'"{DINNER}"', "GARDEN", '"Garden club meetup"',
+                      "it is an open group meetup", "Work chat"):
+            assert words in body, (words, body)
+    with and_("the signed out work chat raised the sign-in alarm"):
+        assert len(with_words(after_record, "needs you to sign in to Work chat")) == 1, after_record
+        done(home, porch, run["fire"])
+
+    with when("the next run starts"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        second_rules = format_for(home, porch)
+    with then("each read folder's marker moved, and every other folder is read back 14 days"):
+        for words in ("Text messages (2026-12-07T20:40)", "GARDEN (2026-12-07T19:05)",
+                      "Read any other folder back 14 days before this run"):
+            assert words in second_rules, (words, second_rules)
+    with when("this run names one more chat app"):
+        seed_planner = read({"place": "chat", "folder": "seed-planner", "label": "Seed Planner"})
+        again = record(home, porch, a_dated_record(run["fire"], [
+            texts_read(1, "2026-12-07T21:30"), dict(read(GARDEN_CHAT), marker="2026-12-07T19:05"),
+            read(WORK_CHAT), *other_sources(19), seed_planner]))
+    with then("it is kept, and the new note gives it one New sources line and clears the sign-in alarm"):
+        assert again.returncode == 0, again.stderr
+        assert len(user_notes(home)) == 2
+        assert [line for line in newest_note(home)["body"].splitlines()
+                if line.startswith("New sources: ")] == ["New sources: Seed Planner"]
+        assert watch_alarms(home) == []
+        done(home, porch, run["fire"])
+    with and_("the next run reads the new source back 14 days, since it has no marker yet"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        third_rules = format_for(home, porch)
+        assert "Seed Planner (" not in third_rules and "Read any other folder back 14 days" in third_rules
+        done(home, porch, run["fire"])
+        assert home.errors() == ""
+
+
+def test_a_watch_that_never_reached_the_schedule_waits_for_its_add_or_missed_a_run_says_so_and_the_alarm_clears(
+        home, chats):
+    with given("LOBBY asks for the date watch, and its schedule add is refused, so no job reached the schedule"):
+        lobby, porch, garden = started(home, chats)
+        how, work = browser_job(home, lobby)
+        refused = tool_call(home, "schedule", "add", "--title", "Date watch", "--target", "PORCH", "--work",
+                            work + " " + "x" * 1000, *proposed_pace(how), check=False)
+        assert refused.returncode != 0
+    with when("the owner writes to LOBBY, twice"):
+        first = chats.send("LOBBY", "UserPromptSubmit", prompt="anything new?").context
+        second = chats.send("LOBBY", "UserPromptSubmit", prompt="and now?").context
+    with then("LOBBY gets one line that says no job reached the schedule and to propose it again, and no Reject is "
+              "kept"):
+        assert NOT_REACHED in first and "Tell the owner and propose it again" in first, first
+        assert NOT_REACHED not in second, second
+        assert not os.path.exists(os.path.join(sweep_folder(home), "proposal.json"))
+    with and_("the propose line comes back at LOBBY's next start"):
+        assert PROPOSE_LINE in start_text(chats)
+
+    with when("LOBBY proposes it again, and the owner picks Do not add"):
+        _, work = browser_job(home, lobby)
+        turned_down = proposed(home, work)
+        assert take(home, lobby.session)["dialog"]["id"] == turned_down
+        home.step_from_mod("schedule", "pick", turned_down, "Do not add")
+    with then("the Reject is kept, so LOBBY stays quiet at its prompts and starts for good"):
+        assert NOT_REACHED not in chats.send("LOBBY", "UserPromptSubmit", prompt="what now?").context
+        quiet_start = start_text(chats)
+        assert PROPOSE_LINE not in quiet_start and NOT_REACHED not in quiet_start
+        with open(os.path.join(sweep_folder(home), "proposal.json")) as handle:
+            assert json.load(handle)["state"] == "rejected"
+
+    with when("the owner later asks for the watch after all, and it waits for the Add for 30 minutes plus an hour "
+              "and one minute"):
+        how, work = browser_job(home, lobby)
+        asked_at = utc(home.env["HUB_TEST_NOW"])
+        added_job = tool_call(home, "schedule", "add", "--title", "Date watch", "--target", "PORCH", "--work", work,
+                              *proposed_pace(how))
+        watch = added_job.stdout.split("The job ", 1)[1].split(" ", 1)[0]
+        at(home, stamp(asked_at + 30 * 60 + 3600 - 60))
+        coordinator_check(home)
+        too_soon = watch_alarms(home)
+        at(home, stamp(asked_at + 30 * 60 + 3600 + 60))
+        coordinator_check(home)
+        waiting = watch_alarms(home)
+        waiting_start = start_text(chats)
+    with then("the check raises the not-added alarm only once that time is past, and LOBBY's start text names it"):
+        assert too_soon == [], too_soon
+        [not_added_alarm] = waiting
+        assert NOT_ADDED_ALARM in not_added_alarm and "so it has not run yet" in not_added_alarm, not_added_alarm
+        assert NOT_ADDED_ALARM in waiting_start, waiting_start
+    with when("the owner Adds it, and the check runs"):
+        assert take(home, lobby.session)["dialog"]["id"] == watch
+        home.step_from_mod("schedule", "pick", watch, "Add")
+        added_at = utc(home.env["HUB_TEST_NOW"])
+        coordinator_check(home)
+    with then("the not-added alarm is cleared, and LOBBY's start text no longer names it"):
+        assert watch_alarms(home) == []
+        assert NOT_ADDED_ALARM not in start_text(chats)
+
+    with when("LOBBY runs and the run is more than an hour past, as just after a wake before the next take"):
+        at(home, stamp(added_at + 30 * 60 + 3600 + 120))
+        coordinator_check(home)
+        while_running = watch_alarms(home)
+    with and_("LOBBY is closed and the check runs from another chat"):
+        without_lobby(chats, porch, garden)
+        coordinator_check(home)
+        closed = watch_alarms(home)
+    with and_("another step holds the schedule's lock during the next check"):
+        holder = open(os.path.join(home.state, "schedule.lock"), "a")
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            locked_check = home.step_from_mod("alarm", "coordinator-check")
+        finally:
+            holder.close()
+    with then("nothing is raised while LOBBY runs, the missed alarm once it is closed, and the held lock changes "
+              "nothing and gives no alarm-store line"):
+        assert while_running == [], while_running
+        [missed] = closed
+        assert MISSED_ALARM in missed and "because the coordinator chat was not running" in missed, missed
+        assert "alarm store stayed locked" not in locked_check.stderr, locked_check.stderr
+        assert "the schedule stayed locked" in locked_check.stderr, locked_check.stderr
+        assert watch_alarms(home) == closed
+    with and_("LOBBY's next start names the missed run"):
+        assert MISSED_ALARM in start_text(chats)
+    with when("the owner pauses the watch, and the check runs"):
+        tool_call(home, "schedule", "pause", watch)
+        coordinator_check(home)
+    with then("a paused watch raises no missed alarm"):
+        assert watch_alarms(home) == []
+    with when("the owner resumes it, and with LOBBY still closed its next run is again more than an hour past"):
+        tool_call(home, "schedule", "pause", watch, "--off")
+        resumed_at = utc(home.env["HUB_TEST_NOW"])
+        at(home, stamp(resumed_at + 30 * 60 + 3600 + 60))
+        coordinator_check(home)
+        missed_again = watch_alarms(home)
+    with and_("LOBBY runs again, and its next take sends the run"):
+        with_lobby(chats, lobby, porch, garden)
+        sends = take(home, lobby.session)["sends"]
+        coordinator_check(home)
+    with then("the missed alarm came back, the run went out, and the take cleared the alarm"):
+        assert len(with_words(missed_again, MISSED_ALARM)) == 1, missed_again
+        assert [send["fire"] for send in sends if send["fire"].startswith(watch)], sends
+        assert watch_alarms(home) == []
+        assert MISSED_ALARM not in start_text(chats)
+
+    with when("the owner has LOBBY remove the Added watch, and then writes to LOBBY"):
+        removed = tool_call(home, "schedule", "remove", watch)
+        after_remove = chats.send("LOBBY", "UserPromptSubmit", prompt="is it gone?").context
+    with then("the remove says the job is removed, LOBBY is not told it never reached the schedule, and its next "
+              "start does not propose the watch again"):
+        assert f"The job {watch} is removed from hub's schedule." in removed.stdout, removed.stdout
+        assert NOT_REACHED not in after_remove, after_remove
+        assert PROPOSE_LINE not in start_text(chats)
         assert home.errors() == ""
