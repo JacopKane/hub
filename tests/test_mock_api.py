@@ -114,6 +114,15 @@ def results_for(reply, *texts):
     return {"role": "user", "content": content + [{"type": "text", "text": text} for text in texts]}
 
 
+def search_result(reply, *found):
+    """The user turn after a ToolSearch call, with a reference to each tool it found, and Claude Code's line."""
+    references = [{"type": "tool_reference", "tool_name": name} for name in found]
+    content = references or "No matching deferred tools found"
+    results = [{"type": "tool_result", "tool_use_id": block["id"], "content": content} for block in reply
+               if block["type"] == "tool_use"]
+    return {"role": "user", "content": results + [{"type": "text", "text": "Tool loaded."}]}
+
+
 def said(reply):
     return [block["text"] for block in reply if block["type"] == "text"]
 
@@ -151,10 +160,10 @@ def test_the_stand_in_model_plays_a_scripted_chat_step_by_step(mock):
     with then("the reply first loads it with a ToolSearch call"):
         assert calls(search) == [("ToolSearch", {"query": "select:SendMessage", "max_results": 5})]
 
-    third = second + [{"role": "assistant", "content": search}, results_for(search)]
-    with when("the ToolSearch result comes back"):
+    third = second + [{"role": "assistant", "content": search}, results_for(search, "Tool loaded.")]
+    with when("the ToolSearch result comes back, with the line Claude Code adds after it"):
         step_two = ask(url, request(third))
-    with then("the ToolSearch turn did not move the steps on, and the reply is two SendMessage calls at once"):
+    with then("neither the ToolSearch turn nor that line moved the steps on, and the reply is two SendMessage calls"):
         assert calls(step_two) == [("SendMessage", TO_API), ("SendMessage", TO_DOCS)]
 
     fourth = third + [{"role": "assistant", "content": step_two}]
@@ -182,8 +191,17 @@ def test_the_stand_in_model_plays_a_scripted_chat_step_by_step(mock):
     with then("the message matches its own rule"):
         assert said(answer) == ["API added the currency field."]
 
-    with when("a step calls a tool the request offers in no form"):
-        missing = ask(url, request(second, deferred=False))
+    with when("a request lists no deferred tools, as Claude Code's first request after a chat's message does"):
+        unlisted = ask(url, request(second, deferred=False))
+    with then("the reply still loads SendMessage with a ToolSearch call first"):
+        assert calls(unlisted) == [("ToolSearch", {"query": "select:SendMessage", "max_results": 5})]
+    searched = second + [{"role": "assistant", "content": unlisted}]
+    with and_("once ToolSearch found it, the step's two SendMessage calls follow"):
+        found = ask(url, request(searched + [search_result(unlisted, "SendMessage")], deferred=False))
+        assert calls(found) == [("SendMessage", TO_API), ("SendMessage", TO_DOCS)]
+
+    with when("ToolSearch finds nothing, so the request offers the tool in no form"):
+        missing = ask(url, request(searched + [search_result(unlisted)], deferred=False))
     with then("the reply names the missing tool, and the request log notes it"):
         assert said(missing) == ["missing tool SendMessage"]
         logged = [json.loads(path.read_text()) for path in sorted(logs.glob("req-*.json"))]

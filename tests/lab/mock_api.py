@@ -11,7 +11,8 @@ title, is a side call and gets SCRIPT["side_reply"] as text, or "ok".
 
 For the main loop, the newest text block with real words is the line the
 chat answers. System reminders and idle or delivery notices hold no real
-words, and tool results hold none either. The first rule in SCRIPT["rules"]
+words, and tool results hold none either. In a turn of tool results only a
+chat's message counts. The first rule in SCRIPT["rules"]
 whose "match" text is in that line wins. A rule's reply is one step or a
 list of steps. A step is {"text": "..."}, {"tool": "Bash", "input": {...}},
 or {"blocks": [one of those, ...]} for several blocks in one reply, and it
@@ -24,10 +25,14 @@ on. After the last step it answers "done". A line that no rule matches gets
 
 A tool counts as offered when the request lists it in "tools", or names it
 in its list of deferred tools while ToolSearch is in "tools". A deferred tool
-is loaded once an earlier ToolSearch call named it. Before the first step
+is loaded once an earlier ToolSearch call named it. Claude Code's first
+request after a chat's message lists no deferred tools, so while ToolSearch
+is in "tools" an unlisted tool gets a ToolSearch call too, and counts as
+offered once a ToolSearch result found it. Before the first step
 that calls an offered tool that is not loaded yet, the mock calls ToolSearch
 for it, and that turn is no step. A step that calls a tool the request does
-not offer gets "missing tool <name>", and the log notes the name.
+not offer, and that ToolSearch did not find, gets "missing tool <name>", and
+the log notes the name.
 """
 import itertools
 import json
@@ -49,6 +54,7 @@ counter = itertools.count(1)
 lock = threading.Lock()
 NOTICES = tuple(mark for mark in NOT_TYPED if mark.startswith("[Cross-session"))  # the idle and delivery notices
 DEFERRED_LIST = "deferred tools are now available via ToolSearch"
+CHAT_MESSAGE = "<cross-session-message"
 TOOL_NAME = re.compile(r"[A-Za-z][\w.-]*")
 
 
@@ -80,10 +86,15 @@ def is_main_loop(body):
 
 
 def tool_searches(messages):
-    """The assistant turns that hold only the mock's own ToolSearch call, and the names those calls loaded."""
-    own, loaded = set(), set()
+    """The assistant turns that hold only the mock's own ToolSearch call, the names those calls asked for, and the
+    names their results found."""
+    own, loaded, found = set(), set(), set()
     for index, message in enumerate(messages):
         if message.get("role") != "assistant":
+            for block in blocks_of(message):
+                if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+                    found.update(item.get("tool_name") for item in block["content"]
+                                 if isinstance(item, dict) and item.get("type") == "tool_reference")
             continue
         calls = [block for block in blocks_of(message) if block.get("type") == "tool_use"]
         searches = [call for call in calls if call.get("name") == "ToolSearch"]
@@ -92,7 +103,7 @@ def tool_searches(messages):
             loaded.update(name.strip() for name in query.removeprefix("select:").split(","))
         if searches and len(searches) == len(calls):
             own.add(index)
-    return own, loaded
+    return own, loaded, found
 
 
 def offered_tools(body):
@@ -122,11 +133,18 @@ def is_quiet(message):
 
 
 def newest_line(messages):
-    """(index of the user turn with the newest real words, those words), or (None, "")."""
+    """(index of the user turn with the newest real words, those words), or (None, "").
+
+    In a turn of tool results only a chat's message counts, since the other text there is Claude Code's own,
+    such as "Tool loaded." after a ToolSearch result.
+    """
     for index in range(len(messages) - 1, -1, -1):
         if messages[index].get("role") != "user":
             continue
-        words = [block["text"] for block in blocks_of(messages[index]) if has_words(block)]
+        blocks = blocks_of(messages[index])
+        results = any(block.get("type") == "tool_result" for block in blocks)
+        words = [block["text"] for block in blocks if has_words(block)
+                 and (not results or block["text"].lstrip().startswith(CHAT_MESSAGE))]
         if words:
             return index, words[-1]
     return None, ""
@@ -169,7 +187,7 @@ def pick_reply(body):
     rule = next((rule for rule in script.get("rules", []) if index is not None and rule["match"] in line), None)
     if rule is None:
         return {"text": "ok"}, None
-    own, loaded = tool_searches(messages)
+    own, loaded, found = tool_searches(messages)
     done = sum(1 for number in range(index + 1, len(messages)) if messages[number].get("role") == "assistant"
                and number not in own and not is_quiet(messages[number]))
     steps = steps_of(rule)
@@ -177,7 +195,9 @@ def pick_reply(body):
         return {"text": "done"}, None
     step = steps[done]
     ready, deferred = offered_tools(body)
-    missing = [name for name in calls_in(step) if name not in ready and name not in deferred]
+    searchable = "ToolSearch" in ready
+    missing = [name for name in calls_in(step) if name not in ready and name not in deferred
+               and not (searchable and (name in found or name not in loaded))]
     if missing:
         return {"text": f"missing tool {missing[0]}"}, missing[0]
     to_load = sorted({name for name in calls_in(step) if name not in ready and name not in loaded})
