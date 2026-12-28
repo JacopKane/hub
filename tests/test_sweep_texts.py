@@ -827,7 +827,7 @@ def test_each_sweep_line_is_one_plain_line_that_fills_exactly_its_values():
         names = sorted(name for name in os.listdir(TEXT) if name.endswith(".md"))
     with then("it holds exactly the agreed lines: the on-demand sweep's, the reply watch's, its tables and format, "
               "and the date watch's rules"):
-        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md"])
+        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md", *VOICE_TEXTS])
     for name, (values, filled) in {**NEW_LINES, **REPLY_LINES}.items():
         with when(f"{name} is read"):
             line = read(os.path.join(TEXT, name))
@@ -1180,6 +1180,8 @@ CARRIED_RULES = {
         "sent or not_sent", "overlap or too_far", "`\"gone\": true`"],
     "alarm_no_sound.md": ["Your phone will not ring", "Set an alarm yourself"],
 }
+# The watch's words for voice messages, which test_voice_texts.py pins.
+VOICE_TEXTS = ["voice_rules.md", "voice_reasons.md", "note_voice_read.md", "note_voice_not_read.md"]
 # The one wording for a refused calendar write, the same in the record fields, the retry table and the alarm.
 REFUSED_WRITE = "auto mode or the calendar refused the write"
 # A long made-up Chrome profile name, so the job's work is measured with room to spare.
