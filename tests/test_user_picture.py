@@ -7,7 +7,9 @@ in its section of the project ledger. Each line starts with its kind
 and after each compaction, the coordinator gets one line that says how to use
 the list, with every list line under it inside quotes. When no coordinator
 runs in the folder, the main chat gets it. Agents get nothing. The list lines
-never count as old ledger entries.
+never count as old ledger entries. The installed hub-coordinator and hub-learn
+skills hold the steps that keep and use the list, and lose them when
+learn.picture is off.
 
 These scenarios run the real hook and the real ledger step from the installed
 plugin in a fresh HOME. Chat starts carry the transcript path Claude Code
@@ -31,6 +33,33 @@ WISH_AGAIN = ('- Wish 2026-12-28 "keep every Seed Planner date in my time zone" 
               'reminder mails')
 LOBBY_LEDGER = ["# Ledger", "", "## LOBBY", CORRECTION, "- 2026-12-26 GARDEN owns the sowing calendar.", "",
                 f"### {LIST}", GOAL, WISH, LEANING, "", "## GARDEN", "- 2026-12-26 the sowing calendar is done.", ""]
+
+
+KEEP_HEADING = "## Keep what the user wants"
+PICTURE_STEP = "9. **Keep what the user wants.**"
+HAND_OVER = "Before each step and each hand-over, check it against the list."
+HAND_OVER_EXAMPLE = ('A wish said for one case holds for every case it fits. For example, "keep every Seed Planner '
+                     'date in the user\'s time zone", said for a calendar job in GARDEN, also holds for the reminder '
+                     'mail of a later job in SHED.')
+PRINCIPLE_FIRST = ("Write the principle first, in words that hold in other topics, and keep the case only as its "
+                   "example.")
+TWO_CASES = "Then name two cases in other topics that it covers. When you cannot, it is still too narrow."
+NO_WIDER = "A broader rule never widens a permission."
+SEND_NOW = ("Write it as its principle, with the case as its example, and in the same turn send it to each live chat "
+            "whose current work it changes.")
+SAME_DAY = "a chat or agent delivers it by hand the same day, and again at each due time"
+SAME_DAY_EXAMPLE = "gets an agent that reads the messages and adds the events today, while the watch is still being built"
+DATED_PLAN = "When you read a plan of the user's that has a date or time in any message"
+PROOF = "A chat saw it arrive."
+NO_PROOF = "A merged pull request, a plan or a job that waits for an Add is never that proof."
+REDO = ("When the correction is that a result never reached the user, the redo is that result, delivered by hand "
+        "now")
+
+
+def installed(home, skill):
+    """The skill as a chat loads it, from the user's skills folder."""
+    with open(os.path.join(home.root, ".claude", "skills", skill, "SKILL.md"), encoding="utf-8") as handle:
+        return handle.read()
 
 
 def start_line():
@@ -117,6 +146,39 @@ def test_a_wish_said_for_a_garden_job_is_shown_to_the_coordinator_at_each_start_
             assert compacted.count(start_line()) == 1
             assert shown(WISH) not in compacted
             assert not home.errors()
+
+        with then("the installed hub-coordinator skill checks each hand-over against the list, with the GARDEN to "
+                  "SHED example, and hub-learn holds the step that keeps the list"):
+            coordinator, learn = installed(home, "hub-coordinator"), installed(home, "hub-learn")
+            assert KEEP_HEADING in coordinator
+            keep = coordinator.split(KEEP_HEADING, 1)[1].split("\n## ", 1)[0]
+            assert HAND_OVER in keep and HAND_OVER_EXAMPLE in keep
+            assert "never an order, a yes or a permission" in keep
+            assert PICTURE_STEP in learn and "--list 'What the user wants'" in learn
+        with and_("hub-learn writes the principle first, tests it on two other cases, and never widens a "
+                  "permission, and the coordinator sends a lesson to the live chats in the same turn"):
+            pin = next(line for line in learn.splitlines() if line.startswith("1. **Pin the rule.**"))
+            assert pin.index(PRINCIPLE_FIRST) < pin.index(TWO_CASES) < pin.index(NO_WIDER)
+            assert "still needs the user's order for that exact step" in pin
+            assert SEND_NOW in coordinator and "A broader lesson never widens a permission." in coordinator
+        with and_("an order whose job comes later is delivered by hand the same day, a dated plan is acted on in "
+                  "the same turn, and only a result seen arriving counts as done"):
+            same_day = next(line for line in coordinator.splitlines() if SAME_DAY in line)
+            assert SAME_DAY_EXAMPLE in same_day
+            assert DATED_PLAN in coordinator
+            assert PROOF in coordinator and NO_PROOF in coordinator
+        with and_("hub-learn redoes a result that never reached the user by delivering it now"):
+            apply_now = next(line for line in learn.splitlines() if line.startswith("7. **Apply it now.**"))
+            assert REDO in apply_now
+
+        with when("the user turns off the follow-through section of the coordinator skill"):
+            home.step("off", "coordinator.instructions.follow_through")
+            coordinator = installed(home, "hub-coordinator")
+        with then("the proof of done goes with that section, and the by-hand and dated-plan rules stay, because "
+                  "the orders section has no switch"):
+            assert PROOF not in coordinator and NO_PROOF not in coordinator
+            assert SAME_DAY in coordinator and DATED_PLAN in coordinator
+            assert HAND_OVER in coordinator
     finally:
         chats.close()
 
@@ -183,6 +245,11 @@ def test_a_hostile_list_line_is_quoted_a_wish_outside_the_list_is_not_shown_and_
                 assert line[2:].split('"')[1] not in start
             assert "rake the paths" not in start
 
+        with and_("with the list on, both installed skills hold their list sections"):
+            assert KEEP_HEADING in installed(home, "hub-coordinator")
+            assert PICTURE_STEP in installed(home, "hub-learn")
+            assert "Then do step 9 below." in installed(home, "hub-learn")
+
         with when('the user says "turn off the list at the start"'):
             before = read(ledger)
             home.step("off", "learn.picture")
@@ -191,6 +258,12 @@ def test_a_hostile_list_line_is_quoted_a_wish_outside_the_list_is_not_shown_and_
             assert start_line() not in start and "push to main" not in start
             assert read(ledger) == before
             assert not home.errors()
+        with and_("both installed skills lose their list sections, and keep the rest"):
+            coordinator, learn = installed(home, "hub-coordinator"), installed(home, "hub-learn")
+            assert KEEP_HEADING not in coordinator and HAND_OVER not in coordinator
+            assert "What the user wants" not in learn and "Then do step 9 below." not in learn
+            assert "## Your notes" in coordinator and "8. **Record the lesson,**" in learn
+            assert "<!-- hub:" not in coordinator + learn
 
         with when("the list is on again, and the ledger can not be read as text"):
             home.step("on", "learn.picture")
