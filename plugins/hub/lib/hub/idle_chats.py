@@ -9,7 +9,8 @@ file:
 
     {"prompt": n, "typed": bool, "heard": [sessions], "named": [sessions], "refused": [sessions],
      "first": {session: {"message", "time"}}, "held": bool, "launching": {name: time},
-     "names": {name: {"prompt", "time"}}, "set_aside": path or None,
+     "names": {name: {"prompt", "time"}}, "set_aside": path or None, "mode": text or None,
+     "turns": [{"time", "typed", "messages": [names], "notices": [names]}],
      "chats": {session: {"name", "wait", "acted", "kind", "raised", "raised_at", "idle", "missing", "worked",
                          "kept"}}}
 
@@ -27,6 +28,11 @@ acted is the prompt in which the coordinator last gave the chat a step, asked
 the user about it, or closed it, and kind says which. raised says the chat was
 named, at a prompt or a turn end, since the user last typed or the
 coordinator last sent it a step, and raised_at when.
+
+turns holds one entry per prompt of the last TURNS_SECONDS: when it came,
+whether the user typed it, and the chat names its messages and its idle
+notices carry, apart. mode is the permission mode the last prompt's hook input
+gave. chats load reads both and never writes them.
 
 A typed prompt names every idle chat. Any other prompt names a chat that is
 not raised, when the prompt carries that chat's own message or notice, or when
@@ -91,6 +97,7 @@ MISSING_SECONDS = 60 * 60  # a chat that is not in the listing stays the coordin
 KEEP_SECONDS = 12 * 60 * 60  # a reason to stay open stands at most this long
 SAME_REPLY_SECONDS = 10  # another message to the chat this soon after a refused one comes from the same reply
 NAME_PROMPTS = 10  # prompts a launched name may take to show in the listing
+TURNS_SECONDS = 6 * 60 * 60  # how long a prompt's turn entry stays, for chats load
 BUSY_STATES = ("running", "held", "waiting_on_chat")  # a chat's own open task on the task list
 MESSAGE_FROM = re.compile(r'<cross-session-message\b[^>]*\bfrom-name="([^"]+)"')
 IDLE_NOTICE = re.compile(r'\[Cross-session idle notice\]\s*"([^"]+)"')
@@ -114,6 +121,16 @@ def clean_chat(chat):
             "idle": number(chat.get("idle")),
             "missing": number(chat.get("missing")), "worked": number(chat.get("worked")),
             "kept": clean_kept(chat.get("kept"))}
+
+
+def names_list(value):
+    return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
+
+
+def clean_turn(turn):
+    good = isinstance(turn, dict) and number(turn.get("time")) is not None
+    return {"time": turn["time"], "typed": turn.get("typed") is True, "messages": names_list(turn.get("messages")),
+            "notices": names_list(turn.get("notices"))} if good else None
 
 
 def session_list(value):
@@ -140,7 +157,10 @@ def cleaned(data):
             "names": {name: mark for name, mark in names.items() if isinstance(name, str) and isinstance(mark, dict)
                       and number(mark.get("prompt")) is not None and number(mark.get("time")) is not None},
             "chats": {session: clean_chat(chat) for session, chat in chats.items() if isinstance(session, str)},
-            "set_aside": data.get("set_aside") if isinstance(data.get("set_aside"), str) else None}
+            "set_aside": data.get("set_aside") if isinstance(data.get("set_aside"), str) else None,
+            "mode": data.get("mode") if isinstance(data.get("mode"), str) else None,
+            "turns": [turn for turn in map(clean_turn, data.get("turns") if isinstance(data.get("turns"), list)
+                                           else []) if turn]}
 
 
 def own_copy(path, name):
@@ -305,12 +325,26 @@ def heard_from(prompt_text, chats):
     return {session for session, chat in chats.items() if heard(chat)}
 
 
-def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset()):
+def turn(prompt_text, now, typed):
+    """The prompt's entry in turns: when, whether the user typed it, and whose messages and idle notices it carries."""
+    text = prompt_text if isinstance(prompt_text, str) else ""
+    return {"time": now, "typed": typed, "messages": sorted(set(MESSAGE_FROM.findall(text))),
+            "notices": sorted(set(IDLE_NOTICE.findall(text)))}
+
+
+def recent_turns(turns, now):
+    """The turns of the last TURNS_SECONDS. A turn from the future, such as after a clock change, counts as recent."""
+    return [entry for entry in turns if now - entry["time"] < TURNS_SECONDS]
+
+
+def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset(), mode=None):
     """A new prompt: count it, end the waits of chats it heard from, and, with a listing, drop chats long gone.
 
-    A typed prompt clears every raised mark, so it names every idle chat again."""
+    A typed prompt clears every raised mark, so it names every idle chat again. The prompt also adds its turn, and
+    turns older than TURNS_SECONDS drop. mode is the permission mode of the prompt's hook input, kept when given."""
     heard = heard_from(prompt_text, state["chats"])
     prompt = state["prompt"] + 1
+    turns = recent_turns(state["turns"], now) + [turn(prompt_text, now, typed)]
 
     def started(session, chat):
         return dict(chat, wait=None if session in heard else chat["wait"], raised=chat["raised"] and not typed)
@@ -318,7 +352,8 @@ def begin_prompt(state, prompt_text, rows, now, typed=True, busy=frozenset()):
     chats = {session: started(session, chat) for session, chat in state["chats"].items()}
     names = {key: mark for key, mark in state["names"].items() if prompt - mark["prompt"] <= NAME_PROMPTS}
     fresh = dict(state, prompt=prompt, typed=typed, heard=sorted(heard), named=[], refused=[], first={}, held=False,
-                 launching={}, chats=chats, names=names)
+                 launching={}, chats=chats, names=names, turns=turns,
+                 mode=mode if isinstance(mode, str) and mode else state["mode"])
     if rows is None:
         return fresh
     current = refreshed(fresh, rows, now, busy)
