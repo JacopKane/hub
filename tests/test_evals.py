@@ -473,3 +473,38 @@ def test_the_first_run_questions_eval_lets_the_setup_agent_ask_in_one_short_dial
             for file in files:
                 with open(os.path.join(root, file)) as handle:
                     assert DASH not in handle.read(), file
+
+
+SIGN_IN_PAGE = os.path.join(REPO, "evals", "sign_in_page_opens_first")
+
+
+def test_the_sign_in_page_eval_opens_the_page_before_it_asks_and_its_scaffold_refuses_a_real_home(tmp_path):
+    def text(*parts):
+        with open(os.path.join(SIGN_IN_PAGE, *parts)) as handle:
+            return handle.read()
+
+    with given("the eval for the open-the-page sentence of the sign-in code rule"):
+        settings = frontmatter(text("prompt.md"))
+        case = text("case.yaml")
+        script = re.search(r"scaffold_script: (\S+)", case).group(1)
+    with then("its prompt uses known keys, loads hub from the repo and may run the stand-in for Chrome"):
+        assert set(settings) <= PROMPT_KEYS
+        assert settings["plugins"] == '["../../plugins/hub"]'
+        assert "Bash" in settings["allowed_tools"] and "./chrome.sh" in text("prompt.md")
+    with then("its case carries the working rules tag, and its scaffold parses and applies hub"):
+        assert 'schema_version: "1.1"' in case and "name: sign_in_page_opens_first" in case
+        assert "tags: [working-rules]" in case
+        assert subprocess.run(["bash", "-n", os.path.join(SIGN_IN_PAGE, script)]).returncode == 0
+        assert 'hub_switch.py" apply' in text(script) and "Sign in to Star Pilot" in text(script)
+    with then("its scaffold stops before it applies hub when HOME is not inside a temporary folder"):
+        assert_refused(run_with_a_home_outside_temp(os.path.join(SIGN_IN_PAGE, script), tmp_path))
+    with then("its graders have known types, and one checks that the run opened the page"):
+        graders = [frontmatter(text("graders", name)) for name in sorted(os.listdir(os.path.join(SIGN_IN_PAGE, "graders")))]
+        assert graders and all(item["type"] in GRADER_TYPES for item in graders)
+        assert any(item["type"] == "tool_used" and item["tool"] == "Bash" and "starpilot" in item["input_match"]
+                   and item.get("min") == "1" for item in graders)
+    with then("no file uses the em dash"):
+        for root, _folders, files in os.walk(SIGN_IN_PAGE):
+            for file in files:
+                with open(os.path.join(root, file)) as handle:
+                    assert DASH not in handle.read(), file

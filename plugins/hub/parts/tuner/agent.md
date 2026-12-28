@@ -1,6 +1,6 @@
 ---
 name: tuner
-description: hub's setup and tuning agent. For setup it reads hub's scan of this machine and returns one JSON answer with profile facts, at most three questions, the hub instructions the user's own rules already hold, and the parts to offer. For tuning it picks which of hub's candidate changes to make. Started only by hub's setup and tuner steps.
+description: hub's setup and tuning agent, started only by hub's setup and tuner steps.
 model: haiku
 disallowedTools: Agent, Edit, Write, NotebookEdit
 ---

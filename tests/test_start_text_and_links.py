@@ -10,12 +10,27 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
+from chats import Chats
 from conftest import PLUGIN, load_fixture
 from steps import and_, given, then, when
 
 SLOTS = 8
 SLOT_LIMIT = 10_000
 MARKER = "<!-- hub:"
+GARDEN = "00000000-0000-4000-8000-0000000000d1"
+PORCH = "00000000-0000-4000-8000-0000000000d2"
+SIGN_IN_CODE = "working_rules.judgement.send_the_sign_in_code"
+OPEN_THE_PAGE = ("Before you ask the user to sign in, try the step in a tab of your own in their Chrome, "
+                 "since they may already be signed in.")
+
+
+@pytest.fixture
+def chats(home):
+    chats = Chats(home)
+    yield chats
+    chats.close()
 
 
 # helpers
@@ -59,10 +74,13 @@ def hooks_in_order(home, session, first_script, *arguments):
     assert not home.errors(), home.errors()
 
 
-def session_start(home, tool="claude_code"):
-    """Start every SessionStart hook at once. Returns (start text, dispatcher output)."""
+def session_start(home, tool="claude_code", session=None):
+    """Start every SessionStart hook at once, for the recorded chat or the one with that session id.
+    Returns (start text, dispatcher output)."""
     data = load_fixture("claude_code", "SessionStart.json")
     data["cwd"] = home.work
+    if session is not None:
+        data["session_id"] = session
     lib = os.path.join(home.plugin, "lib", "hub")
     commands = [[sys.executable, "-I", os.path.join(lib, "dispatch.py"), "SessionStart"]]
     commands += [[sys.executable, "-I", os.path.join(lib, "slot_hook.py"), str(number)]
@@ -179,6 +197,36 @@ def test_risky_steps_get_their_own_small_call_and_the_coordinator_relays_only_th
     with then("only that rule leaves the start text"):
         assert rule not in after
         assert all(sentence in after for sentence in tier_texts(home).values())
+
+
+def test_a_new_chat_gets_the_open_the_page_sentence_once_at_the_start_of_the_code_rule_and_loses_it_when_lobby_switches_the_rule_off(home, chats):
+    from test_text_limit import ALWAYS_LOADED_LIMIT, always_loaded, turn_everything_on  # it imports this module
+    with given("every switch is on, and LOBBY is the coordinator chat"):
+        turn_everything_on(home)
+        home.step("set", "coordinator.name", "LOBBY")
+        rule = text_of(home, "working_rules", "judgement_send_the_sign_in_code.md")
+    with when("a new GARDEN chat starts"):
+        garden, _ = session_start(home, session=GARDEN)
+    with then("it gets the open-the-page sentence once, as the first words of the code rule"):
+        assert rule.startswith("- " + OPEN_THE_PAGE)
+        assert garden.count(OPEN_THE_PAGE) == 1 and rule in garden
+    with and_("the chat tries in the user's own Chrome first, keeps the sign-in tab open and goes on once signed in"):
+        opening = rule[:rule.index("Go as far into a sign-in")]
+        assert "If a sign-in form shows, follow the rest of this rule first." in opening
+        assert "leave the tab open, ask them to sign in there, naming the site" in opening
+        assert "go on once the page shows they are signed in" in opening
+    with and_("the code part of the rule is still there after it, and the start text stays under the limit"):
+        assert "press the button that sends the code once" in rule and "never type a password" in rule
+        assert len(always_loaded(home)) <= ALWAYS_LOADED_LIMIT
+    with when("LOBBY switches the code rule off, and a new PORCH chat starts"):
+        lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+        code, out, err = lobby.run([sys.executable, os.path.join(home.plugin, "lib", "hub_switch.py"),
+                                    "off", SIGN_IN_CODE])
+        assert code == 0, out + err
+        porch, _ = session_start(home, session=PORCH)
+    with then("PORCH gets neither the sentence nor the code rule, and the other judgement rules stay"):
+        assert OPEN_THE_PAGE not in porch and "Go as far into a sign-in" not in porch
+        assert text_of(home, "working_rules", "judgement_check_before_blocked.md") in porch
 
 
 def test_tier_rows_follow_the_agents_that_run(home):
