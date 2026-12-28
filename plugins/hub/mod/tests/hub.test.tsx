@@ -6,7 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
-import { ALARM_CHORDS, alarmLines, keptAfterFailure, noteAlarmChords, pressAlarmKey, submitJob } from '../register'
+import { ALARM_CHORDS, alarmLines, keptAfterFailure, noteAlarmChords, pressAlarmKey, register, submitJob } from '../register'
 import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
@@ -3582,6 +3582,23 @@ test('typing "2 bugs" at the prompt reaches the prompt whole and presses no alar
     expect(alarmKeys.length).toBe(5)
     expect(alarmKeys.filter(hotkey => /^[0-9]$/.test(String(hotkey)))).toEqual([])
     await band.unmount()
+  }
+})
+
+// The test engine raises no ui.key, so the tests above call the key hook directly. This test hands the mod's
+// register a stand-in for on that keeps each hook, and checks that every alarm chord goes to the alarm key hook.
+test('the mod asks Claude Code for every alarm chord at the prompt, with the alarm key hook', () => {
+  const keyHooks: { keys: unknown; hook: unknown }[] = []
+  const keepKeyHooks = (event: string, filter: unknown, hook?: unknown) => {
+    if (event === 'ui.key') {
+      keyHooks.push({ keys: (filter as { key?: unknown }).key, hook })
+    }
+  }
+  register(keepKeyHooks as unknown as On)
+
+  const askedChords = keyHooks.filter(entry => entry.hook === pressAlarmKey).flatMap(entry => [entry.keys].flat())
+  for (const chord of ALARM_CHORDS) {
+    expect(askedChords).toContain(chord)
   }
 })
 
