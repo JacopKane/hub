@@ -39,6 +39,7 @@
 "tests/test_chat_folder.py": ["coordinator"],
 "tests/test_chat_names.py": ["chat_names"],
 "tests/test_chats_doctor.py": ["coordinator", "chat_names", "restart"],
+"tests/test_cleanup_report.py": ["repo"],
 "tests/test_commit_check.py": ["repo"],
 "tests/test_compaction_loop.py": ["context_budget"],
 "tests/test_computer_apps.py": ["computer_control"],

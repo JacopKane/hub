@@ -2384,7 +2384,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-56 scenarios.
+58 scenarios.
 
 `tests/lab/test_allow_rules.py`
 
@@ -2402,6 +2402,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - the real check takes a yes typed in the chat but not one relayed from another chat
 - under the real check only the narrow rule skips it
+
+`tests/test_cleanup_report.py`
+
+- the report finds an unused function an unread text and a thin part and skips words that wait
+- ci shows the report in a workflow of its own that no branch rule asks for
 
 `tests/test_commit_check.py`
 

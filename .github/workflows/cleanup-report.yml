@@ -1,0 +1,24 @@
+name: cleanup report
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cleanup-report-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Writes a report for a person to the job summary. It uses no model and never fails a run. It lives outside ci.yml,
+  # so ci.yml keeps only the checks the rule for main asks for.
+  cleanup-report:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: Write the cleanup report
+        run: python3 -I tests/cleanup_report.py >> "$GITHUB_STEP_SUMMARY"
