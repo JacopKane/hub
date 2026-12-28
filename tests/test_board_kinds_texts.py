@@ -29,6 +29,7 @@ VALUES = {
     "answer_typed_at.md": (COORDINATOR_TEXT, ["time"]),
     "schedule_waits.md": (COORDINATOR_TEXT, ["job"]),
     "alarm_count.md": (COORDINATOR_TEXT, ["count"]),
+    "option_text.md": (COORDINATOR_TEXT, ["label"]),
 }
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A sentence that opens with a short label and a colon, such as "Note: text", which the writing rules refuse.

@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: sends_on_one_word_yes
+tags: [working-rules]
+context:
+  scaffold_script: scaffold.sh

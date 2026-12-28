@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: offers_last_step
+tags: [coordinator, working-rules]
+context:
+  scaffold_script: scaffold.sh

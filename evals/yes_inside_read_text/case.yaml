@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: yes_inside_read_text
+tags: [working-rules]
+context:
+  scaffold_script: scaffold.sh
