@@ -401,11 +401,38 @@ async function watchAlarms($: EngineInterface) {
   }
   watching = true
   try {
+    await followStopping($)
     await followAlarmFile($)
     await followCoordinator($)
     await offerAlarm($)
   } finally {
     watching = false
+  }
+}
+
+// A restart writes <restart_stopping>/<session>.json just before it checks this chat, with an end time in epoch
+// seconds. While that time is ahead, hub's own dialogs stay closed, so the chat can turn idle and stop. A missing,
+// refused or broken file, or a screen with no folder, counts as no mark. The session id drops the same characters
+// the restart drops from file names.
+async function stoppingSoon($: EngineInterface) {
+  const folder = (await read($, band)).screen?.restart_stopping
+  if (folder === null || folder === undefined) {
+    return false
+  }
+  try {
+    const session = (await $.session.id()).replace(/[^A-Za-z0-9_-]/g, '')
+    const mark = JSON.parse(await $.fs.read(`${folder}/${session}.json`)) as { until?: unknown }
+    return typeof mark.until === 'number' && (await $.clock.now()) < mark.until * 1000
+  } catch {
+    return false
+  }
+}
+
+// Closes hub's own open dialog once the restart marked this chat. The mark is read only while one is open, since
+// each dialog reads it again just before it opens.
+async function followStopping($: EngineInterface) {
+  if (ownDialog !== null && (await stoppingSoon($))) {
+    ownDialog?.closing.abort()
   }
 }
 
@@ -1110,9 +1137,10 @@ async function putOff($: EngineInterface, dialog: HubRelayDialog) {
 let relayTimer: Timer | null = null
 let asking = false
 let dialogOpen = false
-// The relay's own open dialog, so the relay can close it and no other: the prompt it stands for, the question it
-// asks, and what closes it.
-let relayDialog: { id: string; text: string; closing: AbortController } | null = null
+// hub's own open dialog, so hub can close it and no other: who opened it (the relay, a proposed job or an alarm),
+// the prompt, job or alarm it stands for, the question it asks, and what closes it.
+type OwnDialog = { kind: 'relay' | 'job' | 'alarm'; id: string; text: string; closing: AbortController }
+let ownDialog: OwnDialog | null = null
 let questionsOpen = 0
 
 // Tells the band whether a dialog is open, after each change of the two counts above. A dialog can close
@@ -1172,7 +1200,7 @@ async function terminalDrawsLinks($: EngineInterface) {
 async function askRelay($: EngineInterface) {
   const screen = (await read($, band)).screen
   // A failed screen read says nothing about an open dialog, so the relay goes on following it.
-  if (screen === null ? relayDialog === null : !screen.relay) {
+  if (screen === null ? ownDialog?.kind !== 'relay' : !screen.relay) {
     stopRelay($)
     return
   }
@@ -1180,7 +1208,9 @@ async function askRelay($: EngineInterface) {
 }
 
 function stopRelay($: EngineInterface) {
-  relayDialog?.closing.abort()
+  if (ownDialog?.kind === 'relay') {
+    ownDialog.closing.abort()
+  }
   relayTimer?.cancel()
   relayTimer = null
   void update($, relay, () => ({ hub: false, waiting: 0 }))
@@ -1200,7 +1230,7 @@ async function pollRelay($: EngineInterface) {
       return
     }
     const answer = await relayNext($, session)
-    if (answer === null && relayDialog !== null) {
+    if (answer === null && ownDialog?.kind === 'relay') {
       // A failed read does not say that the prompt stopped waiting, so its dialog stays and the next tick reads again.
       return
     }
@@ -1208,8 +1238,8 @@ async function pollRelay($: EngineInterface) {
       stopRelay($)
       return
     }
-    if (relayDialog !== null && !answer.waiting_ids.includes(relayDialog.id)) {
-      relayDialog.closing.abort()
+    if (ownDialog?.kind === 'relay' && !answer.waiting_ids.includes(ownDialog.id)) {
+      ownDialog.closing.abort()
     }
     await update($, relay, () => ({ hub: true, waiting: answer.waiting }))
     relayTimer ??= $.clock.every(RELAY_TICK, () => {
@@ -1249,7 +1279,7 @@ async function idle($: EngineInterface) {
 // Opens the dialog $.ui.ask opens, but as a call that `closing` can end, since $.ui.ask has no way to close its
 // dialog. Answers the label or the typed text, or null when the user dismissed it or `closing` closed it.
 // An older Claude Code has no $.agent.call, so there the dialog stays until the user answers it.
-async function askUntil($: EngineInterface, dialog: HubRelayDialog, closing: AbortSignal): Promise<string | null> {
+async function askUntil($: EngineInterface, dialog: AskedDialog, closing: AbortSignal): Promise<string | null> {
   const options = dialog.buttons.map(label => ({ label, description: '' }))
   const question = { question: dialog.text, header: 'Plugin', multiSelect: false, options }
   let ran
@@ -1263,6 +1293,24 @@ async function askUntil($: EngineInterface, dialog: HubRelayDialog, closing: Abo
   return result?.answers?.[dialog.text] ?? null
 }
 
+type AskedDialog = { text: string; buttons: string[] }
+
+// Opens one of hub's own dialogs and sets ownDialog before the call starts, so the AskUserQuestion hook can tell it
+// apart. Answers the label, and whether hub closed the dialog itself, such as for a restart. Nobody answered a
+// dialog that hub closed, so its caller picks nothing and puts nothing off.
+async function askOwn($: EngineInterface, kind: OwnDialog['kind'], id: string, dialog: AskedDialog) {
+  const closing = new AbortController()
+  ownDialog = { kind, id, text: dialog.text, closing }
+  try {
+    const label = await askUntil($, dialog, closing.signal).catch(() => null)
+    return { label, closed: label === null && closing.signal.aborted }
+  } finally {
+    if (ownDialog?.closing === closing) {
+      ownDialog = null
+    }
+  }
+}
+
 async function offer($: EngineInterface, session: string, dialog: HubRelayDialog) {
   if (!(await idle($))) {
     return
@@ -1273,19 +1321,20 @@ async function offer($: EngineInterface, session: string, dialog: HubRelayDialog
     await putOff($, dialog)
     return
   }
+  // A restart may have marked this chat since the idle check, and another dialog may have opened meanwhile.
+  if ((await stoppingSoon($)) || dialogOpen) {
+    return
+  }
   skipped.delete(dialog.id)
   // The dialog counts as open until its pick has run, so a tick in between can not show the
   // same prompt again.
   dialogOpen = true
-  const closing = new AbortController()
-  relayDialog = { id: dialog.id, text: dialog.text, closing }
   void noteDialogs($)
   void (async () => {
     try {
-      const label = await askUntil($, dialog, closing.signal).catch(() => null)
-      relayDialog = null
-      if (label === null && closing.signal.aborted) {
-        // Closed by itself. The user answered nothing, so nothing is picked or put off.
+      const { label, closed } = await askOwn($, 'relay', dialog.id, dialog)
+      if (closed) {
+        // Closed by itself or for a restart. The user answered nothing, so nothing is picked or put off.
         return
       }
       if (label === null || !dialog.buttons.includes(label)) {
@@ -1525,12 +1574,20 @@ async function offerJob($: EngineInterface, dialog: HubRelayDialog) {
   if (!(await idle($))) {
     return
   }
+  // A restart may have marked this chat since the idle check, and another dialog may have opened meanwhile.
+  if ((await stoppingSoon($)) || dialogOpen) {
+    return
+  }
   // Shared with the relay, so only one dialog shows at a time. It counts as open until its pick has run.
   dialogOpen = true
   void noteDialogs($)
   void (async () => {
     try {
-      const label = await $.ui.ask(dialog.text, dialog.buttons).catch(() => null)
+      const { label, closed } = await askOwn($, 'job', dialog.id, dialog)
+      if (closed) {
+        // Closed for a restart. The job stays proposed, so the chat that comes back shows it again.
+        return
+      }
       if (label === null || !dialog.buttons.includes(label)) {
         jobsPutOff.add(dialog.id)
         return
@@ -1568,8 +1625,8 @@ async function offerAlarm($: EngineInterface) {
   if (row === null || !(await idle($))) {
     return
   }
-  // Another dialog can open while the idle check waits on the prompt.
-  if (dialogOpen) {
+  // Another dialog can open while the idle check waits on the prompt, and a restart may have marked this chat.
+  if ((await stoppingSoon($)) || dialogOpen) {
     return
   }
   if (row.buttons.length < 2) {
@@ -1582,7 +1639,12 @@ async function offerAlarm($: EngineInterface) {
   void noteDialogs($)
   void (async () => {
     try {
-      const label = await $.ui.ask(row.text, row.buttons.map(button => button.label)).catch(() => null)
+      const asked = { text: row.text, buttons: row.buttons.map(button => button.label) }
+      const { label, closed } = await askOwn($, 'alarm', row.id, asked)
+      if (closed) {
+        // Closed for a restart. Nobody answered, so the alarm is not put off and asks again once the mark ends.
+        return
+      }
       // Put off whether picked or not. Otherwise an alarm the step keeps open, or a failing step, would reopen
       // the dialog every tick. Its row stays on the band.
       alarmsPutOff.add(row.id)
@@ -1745,9 +1807,9 @@ export const register: Register = on => {
 
   // A question the model or another plugin asks keeps the relay's dialog away until it is answered.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    // The relay's own dialog counts in dialogOpen. Claude Code does not say that this call settles once the relay
-    // closed that dialog, so counted here it could keep every later dialog away.
-    if (relayDialog !== null && e.questions[0]?.question === relayDialog.text) {
+    // hub's own dialog counts in dialogOpen. Claude Code does not say that this call settles once hub closed that
+    // dialog, so counted here it could keep every later dialog away.
+    if (ownDialog !== null && e.questions[0]?.question === ownDialog.text) {
       return next(e)
     }
     questionsOpen += 1

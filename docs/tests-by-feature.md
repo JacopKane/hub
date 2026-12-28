@@ -1991,7 +1991,14 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-256 scenarios.
+264 scenarios.
+
+`plugins/hub/mod/tests/hub.test.tsx`
+
+- a restart closes the coordinator's job dialog but never the model's question, and the same dialog shows again once the mark ends
+- a restart closes the relay dialog with no pick and no Later, and the prompt shows again once the mark ends
+- a restart closes the alarm dialog, which runs no button and is not put off, so it asks again once the mark ends
+- on a Claude Code that can not close a dialog, a restart leaves the job dialog open, its answer still counts, and no new dialog opens
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2074,6 +2081,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the calling chat restarts at a safe turn end and never loses its text
 - a turn end marks a waiting restart without starting python
 - a dialog or text being typed holds a chat at once so the others come back soon
+- the coordinator s own job dialog closes for a restart and the job stays proposed
+- turn ends while the coordinator waits for its restart open no new job dialog
+- the model s own question still holds a chat and its marker goes as soon as it is held
+- a failed or killed restart hides no dialog for good
 - a chat that is down shows its command at once and one back by hand is left alone
 - typed text does not hide background work from the calling chat
 - a chat listed busy for work it released is stopped only once its turn is over

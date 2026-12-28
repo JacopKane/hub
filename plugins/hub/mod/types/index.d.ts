@@ -130,6 +130,9 @@ export type HubScreen = {
   alarms: HubAlarms
   // Whether permission_relay runs for this tool, so the mod asks `relay next`.
   relay: boolean
+  // The folder where a restart marks each chat it is about to stop, so the mod closes hub's own dialogs there.
+  // Null when the restart part does not run.
+  restart_stopping: string | null
   // The name the user gave this chat, its session, and a key for its Remote Control connection. Null while
   // the chat is not connected, its conversation does not hold the name, or remote_control.phone_names does not run.
   phone_name: { session: string; name: string; connection: string } | null

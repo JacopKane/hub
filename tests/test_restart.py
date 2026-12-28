@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -39,7 +40,7 @@ REAL_TMUX = shutil.which("tmux")
 TIMINGS = {"HUB_RESTART_POLL": "0.2", "HUB_RESTART_EXIT_WAIT": "8", "HUB_RESTART_RESUME_WAIT": "15",
            "HUB_RESTART_STILL": "1", "HUB_RESTART_CALLER_WAIT": "8", "HUB_RESTART_RENAME_WAIT": "3",
            "HUB_RESTART_SETTLE": "2", "HUB_RESTART_WATCH": "0.5", "HUB_RESTART_RECHECK": "60",
-           "HUB_RESTART_CLOSE_WAIT": "1"}
+           "HUB_RESTART_CLOSE_WAIT": "1", "HUB_RESTART_DIALOG_GRACE": "1"}
 
 
 def wait_for(check, what, seconds=30):
@@ -87,6 +88,7 @@ class World:
         self.login = os.path.join(tool_bin, "login")
         os.symlink(shutil.which("sleep"), self.login)
         self.leftover_pids = str(tmp_path / "leftover-pids")
+        self.mods = []  # the FakeMod threads of the scenario, stopped first in close()
 
     # terminals
 
@@ -286,6 +288,8 @@ class World:
         gone. The run and a background chat each leave their terminal, so ending the tmux servers does not
         end them. Each of them runs a program from the scenario's own folder, and that is how they are found.
         """
+        for mod in self.mods:
+            mod.stop()
         for _sweep in range(50):
             pids = processes_mentioning(self.folder + os.sep)
             if not pids:
@@ -1179,6 +1183,65 @@ def touched(world, name):
             and line.get("name") == name]
 
 
+class FakeMod(threading.Thread):
+    """hub's mod in one fake chat, as far as a restart can see it: the chat's status in the listing.
+
+    It looks at the chat's stopping marker, state/restart/stopping/<session>.json, every 0.1 s, and records each
+    marker it sees with the time it first saw it (marks). While a marker is live and the mod's own dialog is open,
+    it closes the dialog after closes_after seconds, which turns the chat idle (closed). With reopens, it opens its
+    dialog at each new turn end of the chat unless a live marker is there, which turns the chat waiting (opened).
+    closes_after None stands for a dialog the mod did not open, such as the model's own question: it is never
+    closed.
+    """
+
+    def __init__(self, world, name, closes_after=0.3, reopens=False):
+        super().__init__(daemon=True)
+        self.world, self.name, self.closes_after, self.reopens = world, name, closes_after, reopens
+        self.marker = os.path.join(world.home.state, "restart", "stopping", SESSIONS[name] + ".json")
+        self.marks, self.opened, self.closed = [], [], []
+        self.dialog_open = False
+        self.turn_ends = len(self.turn_end_events())
+        self.halt = threading.Event()
+        world.mods.append(self)
+        self.start()
+
+    def turn_end_events(self):
+        return [line for line in self.world.events() if line["event"] == "turn-end" and line["name"] == self.name]
+
+    def read_marker(self):
+        try:
+            with open(self.marker) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def run(self):
+        live_since = None
+        while not self.halt.wait(0.1):
+            data = self.read_marker()
+            if data and (not self.marks or self.marks[-1][1] != data):
+                self.marks.append((time.time(), data))
+            live = bool(data) and float(data.get("until") or 0) > time.time()
+            live_since = (live_since or time.time()) if live else None
+            if live and self.dialog_open and self.closes_after is not None and \
+                    time.time() - live_since >= self.closes_after:
+                self.world.status(self.name, "idle")
+                self.dialog_open = False
+                self.closed.append(time.time())
+            if self.reopens:
+                ends = len(self.turn_end_events())
+                if ends > self.turn_ends and not live:
+                    self.world.status(self.name, "waiting")
+                    self.dialog_open = True
+                    self.opened.append(time.time())
+                self.turn_ends = ends
+
+    def stop(self):
+        self.halt.set()
+        self.join(timeout=5)
+
+
 def test_the_calling_chat_restarts_at_a_safe_turn_end_and_never_loses_its_text(world):
     pending = os.path.join(world.home.state, "restart", "pending")
     world.home.env["HUB_RESTART_SETTLE"] = "6"
@@ -1301,6 +1364,130 @@ def test_a_dialog_or_text_being_typed_holds_a_chat_at_once_so_the_others_come_ba
         assert all(world.record(name)["pid"] == pids[name] for name in ("API", "DOCS"))
         assert "/exit" not in world.screen("DOCS")
         assert results["WEB"] == "back"
+
+
+def stopping_folder(world):
+    return os.path.join(world.home.state, "restart", "stopping")
+
+
+def test_the_coordinator_s_own_job_dialog_closes_for_a_restart_and_the_job_stays_proposed(world):
+    with given("API answered ready and takes 2 seconds to exit, HUB is busy, and a timed job waits for the "
+               "user's Add"):
+        for name in ("API", "HUB"):
+            world.start(name, "tmux")
+        world.answer("API", "ready")
+        world.status("API", "2", ".exit-lag")
+        set_busy(world, "HUB")
+        event = os.path.join(world.home.state, "schedule", "events", "job-tidy.json")
+        os.makedirs(os.path.dirname(event))
+        with open(event, "w") as handle:
+            json.dump({"id": "job-tidy", "title": "Tidy the notes", "target": "HUB", "session": SESSIONS["HUB"],
+                       "work": "tidy the notes", "cron": "0 9 * * *", "proposed": True}, handle)
+        with open(event, "rb") as handle:
+            saved = handle.read()
+        hub_pid = world.record("HUB")["pid"]
+    with and_("hub's mod in HUB opens the job dialog at each turn end and closes it for a live marker"):
+        mod = FakeMod(world, "HUB", reopens=True)
+    with when("HUB runs a restart, and its turn ends while API stops, so the dialog is open before HUB's marker"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        wait_for(lambda: "API: stopping" in run_log(begun), "the run to stop API")
+        end_turn(world, "HUB")
+        wait_for(lambda: mod.opened, "the job dialog to open in HUB")
+        _started, _report, results = world.finish(begun)
+    with then("HUB restarted last and came back, and API came back"):
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert results["API"] == "back"
+        assert wait_for(lambda: world.record("HUB"), "HUB's new record")["pid"] != hub_pid
+    with and_("the mod saw HUB's marker while its dialog was open, and closed that dialog"):
+        assert mod.marks and mod.opened[0] < mod.marks[0][0] <= mod.closed[0]
+        assert "HUB: not now, hub's own dialog may be closing" in run_log(begun)
+    with and_("the job is still proposed, byte for byte, and no marker is left"):
+        with open(event, "rb") as handle:
+            assert handle.read() == saved
+        assert os.listdir(stopping_folder(world)) == []
+
+
+def test_turn_ends_while_the_coordinator_waits_for_its_restart_open_no_new_job_dialog(world):
+    with given("HUB is busy, hub's mod in HUB opens its job dialog at each turn end unless a live marker is there, "
+               "and HUB's next turn starts by itself a second after its turn ends"):
+        world.start("HUB", "tmux")
+        set_busy(world, "HUB")
+        mod = FakeMod(world, "HUB", reopens=True)
+    with when("HUB runs a restart, and two of its turns end while the run waits for it"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "1")
+        wait_for(lambda: "HUB: not now, busy" in run_log(begun), "the run to look at HUB")
+        world.status("HUB", "1", ".next-turn")
+        end_turn(world, "HUB")
+        wait_for(lambda: (world.row("HUB") or {}).get("status") == "busy", "HUB to wake")
+        end_turn(world, "HUB")
+        _started, _report, results = world.finish(begun)
+    with then("no dialog opened, so HUB stopped at its second turn end and came back"):
+        assert "HUB: not now, a question dialog is open" not in run_log(begun)
+        assert mod.opened == [] and mod.marks
+        assert results["HUB"] == "restarted last (the calling chat): back"
+        assert os.listdir(stopping_folder(world)) == []
+
+
+def test_the_model_s_own_question_still_holds_a_chat_and_its_marker_goes_as_soon_as_it_is_held(world):
+    api_marker = os.path.join(stopping_folder(world), SESSIONS["API"] + ".json")
+    with given("API answered ready but its model asks a question, and HUB's model asks one too"):
+        for name in ("API", "HUB"):
+            world.start(name, "tmux")
+        world.answer("API", "ready")
+        for name in ("API", "HUB"):
+            world.status(name, "waiting")
+        pids = {name: world.record(name)["pid"] for name in ("API", "HUB")}
+    with and_("hub's mod in each chat has no dialog of its own to close"):
+        mods = {name: FakeMod(world, name, closes_after=None) for name in ("API", "HUB")}
+    with when("HUB runs a restart with a short wait"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--wait", "0.1")
+        wait_for(lambda: "API: held" in run_log(begun), "API to be held")
+        marker_left = os.path.exists(api_marker)
+        _started, _report, results = world.finish(begun)
+    with then("API waited out the short grace for hub's own dialog, then was held with its question untouched"):
+        lines = run_log(begun)
+        grace = "API: waiting, hub's own dialog may be closing"
+        assert grace in lines and lines.index(grace) < lines.index("API: held")
+        assert results["API"].startswith("HELD") and "a question dialog is open" in results["API"]
+        assert touched(world, "API") == [] and world.record("API")["pid"] == pids["API"]
+    with and_("API's marker was there while it was checked, and gone once it was held"):
+        assert mods["API"].marks and not marker_left
+    with and_("HUB is held when its wait ends, as before, and no marker is left"):
+        assert results["HUB"].startswith("HELD") and "a question dialog is open" in results["HUB"]
+        assert touched(world, "HUB") == [] and world.record("HUB")["pid"] == pids["HUB"]
+        assert mods["HUB"].marks and os.listdir(stopping_folder(world)) == []
+
+
+def test_a_failed_or_killed_restart_hides_no_dialog_for_good(world):
+    api_marker = os.path.join(stopping_folder(world), SESSIONS["API"] + ".json")
+    fails = os.path.join(world.chats, "listing-fails")
+    with given("API answered ready but is busy, and hub's mod in API records the markers it sees"):
+        world.start("API", "tmux")
+        world.answer("API", "ready")
+        set_busy(world, "API")
+        mod = FakeMod(world, "API", closes_after=None)
+    with when("a restart runs, and the chat listing starts failing once API's marker is there"):
+        begun = world.begin("--no-upgrade", "--wait", "0.1")
+        wait_for(lambda: mod.marks, "API's marker")
+        open(fails, "w").close()
+        _started, _report, results = world.finish(begun)
+        os.unlink(fails)
+    with then("API is held, and no marker file is left"):
+        assert results["API"].startswith("HELD")
+        assert os.listdir(stopping_folder(world)) == []
+    with when("the next restart is killed while it waits on busy API"):
+        world.answer("API", "ready")
+        world.begin("--no-upgrade", "--wait", "0.1")
+        wait_for(lambda: os.path.exists(api_marker), "API's marker")
+        run_pid = int(open(os.path.join(world.home.state, "restart", "lock")).read())
+        os.kill(run_pid, signal.SIGKILL)
+        wait_for(lambda: has_ended(run_pid), "the run to be gone")
+    with then("its marker stays, but it ends by the end of API's wait plus the stop's margin"):
+        with open(api_marker) as handle:
+            data = json.load(handle)
+        assert data["pid"] == run_pid
+        margin = float(TIMINGS["HUB_RESTART_SETTLE"]) * 2 + float(TIMINGS["HUB_RESTART_EXIT_WAIT"])
+        assert data["written"] + 6 <= data["until"] <= data["written"] + 6 + margin
 
 
 def test_a_chat_that_is_down_shows_its_command_at_once_and_one_back_by_hand_is_left_alone(world):
