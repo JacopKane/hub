@@ -244,6 +244,10 @@
           "does": {
             "type": "string",
             "description": "One line for the step's --help."
+          },
+          "off_text": {
+            "type": "string",
+            "description": "A text file in the part's folder that the command prints instead of the general line while the part is off."
           }
         }
       }

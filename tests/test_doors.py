@@ -634,6 +634,19 @@ def test_a_part_command_named_in_part_json_runs_through_the_step(home):
         clash = home.step("show", check=False)
     with then("the tree fails and names the clash"):
         assert clash.returncode == 1 and "undo" in clash.stderr and "core" in clash.stderr
+    with when("a command's off_text names a file outside the part's folder"):
+        home.edit_manifest("hello", lambda data: data.update(commands={"hello": {
+            "script": "hello.py", "off_text": "../hello/../../gone.md", "does": "Prints hello and its words."}}))
+        outside = home.step("show", check=False)
+    with then("the tree fails and names the off_text"):
+        assert outside.returncode == 1 and "the off_text '../hello/../../gone.md' is not a file" in outside.stderr
+    with when("a command without an off_text names a script that is gone"):
+        home.edit_manifest("hello", lambda data: data.update(commands={"hello": {
+            "script": "gone.py", "does": "Prints hello and its words."}}))
+        gone = home.step("show", check=False)
+    with then("the tree fails and names the script, and says nothing of an off_text"):
+        assert gone.returncode == 1 and "the script 'gone.py' is not a file" in gone.stderr
+        assert "off_text" not in gone.stderr and "Traceback" not in gone.stderr
 
 
 def test_the_doctor_names_broken_links_the_cost_an_untested_version_and_disable_all_hooks(home):

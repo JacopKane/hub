@@ -15,9 +15,9 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 37,
-    "parts_total": 40,
-    "start_text": 15347
+    "parts_on": 38,
+    "parts_total": 41,
+    "start_text": 15681
   },
   "strip": [
     {
@@ -299,8 +299,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "chats",
-      "parts_on": 8,
-      "parts_total": 8,
+      "parts_on": 9,
+      "parts_total": 9,
       "parts": [
         {
           "id": "chat_board",
@@ -350,6 +350,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "drive_wait",
+          "name": "drive_wait",
+          "depth": 0,
+          "does": "Lets a chat whose work stopped for a missing drive wait for it. hub's periodic check sees the drive mount and hands the work back to that chat, or to the coordinator when the chat has closed.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
           "stage": null,
           "children": []
         },

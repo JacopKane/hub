@@ -1,6 +1,6 @@
 ---
 name: hub-restart
-description: Restart the running Claude Code chats, with a Claude Code upgrade in between, and the calling chat last. Each chat is stopped only when it is idle with nothing to lose, and asked first when it could lose something. It comes back in its own tmux pane, iTerm tab or the background, under its own name and flags. Chats that are not safe are held and named in one report. It can also shut the chats down the same safe way. No chat comes back. The tab of each chat it stopped is closed when that is safe. Use for "restart all chats", "restart everything", "upgrade claude and restart", "restart WEB", "move the chats to fable at max effort", "shut down all chats", "close every chat gracefully before an update", and when another chat asks whether it may be restarted or shut down.
+description: Restart the running Claude Code chats, with a Claude Code upgrade in between and the calling chat last. Each chat stops only when that is safe, and comes back under its own name. It can also shut them down, and then no chat comes back. Use for "restart all chats", "restart everything", "upgrade claude and restart", "restart WEB", "move the chats to fable at max effort", "shut down all chats", "close every chat gracefully before an update", and when another chat asks whether it may be restarted or shut down.
 ---
 
 # Restart the chats

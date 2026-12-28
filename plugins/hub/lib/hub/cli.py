@@ -179,6 +179,15 @@ def private_chat_refusal():
         return PRIVATE_CHAT_REFUSAL_FALLBACK
 
 
+def off_line(part, spec):
+    """What a command of a part that is off says: the part's own off_text when it has one, so it can say how to turn
+    it on from the coordinator chat and in a project file."""
+    if spec.get("off_text"):
+        with open(os.path.join(files.PARTS_DIR, part.id, spec["off_text"]), encoding="utf-8") as handle:
+            return files.fill_step(handle.read().strip())
+    return f"{part.id} is off, so its command does not run. Switch it on by saying \"turn on {part.id}\"."
+
+
 def run_part_command(name, part, spec, words):
     """Run a part's own command when the part is on. Checking that reads the flags and sets nothing up.
     In a private chat only reads and commands of parts that run there go on, so nothing is stored."""
@@ -186,8 +195,7 @@ def run_part_command(name, part, spec, words):
         raise uninstall.Uninstalled(uninstall.OUT)
     flags = resolve.in_memory(os.getcwd())["claude_code"]["flags"]
     if not flags[part.id]["runs"]:
-        raise changes.ChangeError(f"{part.id} is off, so its command does not run. Switch it on by saying "
-                                  f"\"turn on {part.id}\".")
+        raise changes.ChangeError(off_line(part, spec))
     if part.data.get("in_private_chat") != tree_module.IN_PRIVATE_CHAT and not is_read(name, words) \
             and private_chats.in_calling_chat():
         raise changes.ChangeError(private_chat_refusal())

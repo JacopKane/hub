@@ -11,7 +11,8 @@ A kind with late_to COORDINATOR hands an item that is not done late_hours after 
 as a line with due_late.md, and its alarm comes late_hours after that. The item's own late_hours, when it has one,
 takes the kind's place at both steps. Its module also has late(record, now), which gives the chat's name, its
 session, what the result lacks and whether the chat has closed. An item whose chat has closed goes to the coordinator
-at once, and found marks a new one with closed.
+at once, and found marks a new one with closed. That line is the kind's closed_text, due_late.md unless the kind names
+its own, which is filled with the record's values, the chat's name and its quoted session.
 
 The check calls look before its lock, since found and done may read other files, and decide under it. decide is
 pure. It takes what look found and the saved state, and returns the new state and what to hand out.
@@ -52,7 +53,7 @@ class Kind:
     late_hours, or the item's own, after it went out raises one alarm, and a done or skipped item that found still
     returns goes out again after again_hours. title is the kind's plain name and result what its alarm says is
     missing, filled with the item's name. late_to is COORDINATOR when a late item goes to the coordinator before it
-    raises an alarm.
+    raises an alarm, and closed_text the line it gets once the item's chat has closed.
     keeps_ended keeps an ended record that found no longer returns until again_hours after it ended and until the
     item's keep_until, so the kind's found can still read it.
     follows makes an open record take its item's route, text, values, result and late_hours at each check. It keeps
@@ -72,6 +73,7 @@ class Kind:
     late_to: str = ""
     keeps_ended: bool = False
     follows: bool = False
+    closed_text: str = "parts/coordinator/text/due_late.md"  # LATE_TEXT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -119,6 +121,9 @@ KINDS = [
     Kind("restart", "restart.after_update", "parts/restart/due_restart.py", START,
          "parts/restart/text/restart_by_hand.md", 24, 24, "parts/restart/text/due_restart_title.md",
          "parts/restart/text/due_restart_result.md", follows=True),
+    Kind("drive", "drive_wait", "parts/drive_wait/due_drive.py", MESSAGE, "parts/drive_wait/text/drive_back.md", 24,
+         24, "parts/drive_wait/text/due_drive_title.md", late_to=COORDINATOR,
+         closed_text="parts/drive_wait/text/drive_back_closed.md"),
 ]
 FOLLOWED = ("result", "late_hours", "text_file")  # what an item may have of its own, which a record follows
 
@@ -169,10 +174,19 @@ def late_line(kind, late, now):
                    result=late["result"], session_in_shell=shlex.quote(late["session"]))
 
 
+def closed_line(kind, record, late):
+    """The coordinator's line for an item whose chat has closed, in the kind's own closed_text."""
+    return text_at(kind.closed_text, **dict(record.get("values", {}), chat=late["chat"],
+                                            session_in_shell=shlex.quote(late["session"])))
+
+
 def late_of(kind, functions, record, now):
-    """{text, result, closed} for an open record of a kind with late_to."""
+    """{text, result, closed} for an open record of a kind with late_to. A closed chat's record gets the kind's
+    closed_text, and every other one the late line."""
     late = functions.late(record, now)
-    return {"text": late_line(kind, late, now), "result": late["result"], "closed": bool(late["closed"])}
+    own_text = late["closed"] and kind.closed_text != LATE_TEXT
+    text = closed_line(kind, record, late) if own_text else late_line(kind, late, now)
+    return {"text": text, "result": late["result"], "closed": bool(late["closed"])}
 
 
 def rendered(kind, functions, item, now):

@@ -209,6 +209,8 @@ class Home:
             "HUB_FAKE_RUN": str(os.getpid()),
             "HUB_TEST_PROCESSES": os.path.join(fake_ps, "ps"),
             "HUB_TEST_PROC": os.path.join(root, "fake-proc"),
+            # no volume is mounted until a test writes this file, so no test sees the drives of its machine
+            "HUB_TEST_VOLUMES": os.path.join(root, "fake-volumes.json"),
             "XDG_RUNTIME_DIR": os.path.join(root, "run"),
             **{name: os.path.join(root, folder) for name, folder in XDG_FOLDERS.items()},
             # tmux sockets stay where tmux_servers looks for them
