@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand-in for an interactive `claude --session-id <id>` chat, for the private chat scenarios.
 
-claude_listing.py hands a call with --session-id to this file when $HUB_FAKE_CHAT names it, so the process the
+evals/fakes/claude_listing.py hands a call with --session-id to this file when $HUB_FAKE_CHAT names it, so the process the
 launcher starts is this one, under the same pid. It does what the lab saw Claude Code 2.1.355 do, with no model
 and no sign-in. Its Claude folder is $CLAUDE_CONFIG_DIR or ~/.claude, and its temp root is claude-<uid> in
 $CLAUDE_CODE_TMPDIR, which a test must set, so nothing lands in the real temp folder.

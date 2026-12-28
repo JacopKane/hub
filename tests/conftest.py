@@ -37,6 +37,7 @@ import tmux_servers
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(REPO, "tests", "fixtures")
+EVAL_FAKES = os.path.join(REPO, "evals", "fakes")  # the fake claude, in evals so a scaffold needs no tests folder
 PLUGIN = os.path.join(REPO, "plugins", "hub")
 # The README links to these pages, which hold the parts it no longer shows in full.
 FLAGS_PAGE = os.path.join(REPO, "docs", "feature-flags.md")
@@ -180,7 +181,7 @@ class Home:
         self.work = os.path.join(root, "work", "demo")
         replay = os.path.join(root, "replay-bin")
         os.makedirs(replay)
-        shutil.copy(os.path.join(FIXTURES, "claude_replay.py"), os.path.join(replay, "claude"))
+        shutil.copy(os.path.join(EVAL_FAKES, "claude_replay.py"), os.path.join(replay, "claude"))
         os.chmod(os.path.join(replay, "claude"), 0o755)
         # No test may reach a real job runner, terminal, keep-awake or keychain: these are the recording fakes.
         for name in ("launchctl", "systemctl", "caffeinate", "osascript", "security", "secret-tool"):

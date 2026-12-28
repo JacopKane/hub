@@ -8,7 +8,7 @@ turns, with idle notices and notes, and LOBBY 2. quiet has them start 3 of 12 tu
 are the user's. owned is busy with SHED and PORCH already in the domain GARDEN, and a sub-hub GARDEN among
 HUB's chats. The scaffold runs it after its home guard, so it writes only inside the run's temporary folders.
 
-It also puts the fake claude from tests/fakes first on PATH, in the env of the workspace's project settings. A
+It also puts the fake claude from evals/fakes first on PATH, in the env of the workspace's project settings. A
 dry run that exports that env reaches the fake and starts no real background chat. claude plugin eval loads no
 .claude folder that a scaffold wrote, so in a scored run that env does not reach HUB's chat. The fake lists SHED,
 PORCH and LOBBY, and GARDEN for owned, as idle chats, and logs each start to fake-claude/listing.json.bg.jsonl in
@@ -49,8 +49,8 @@ def point_at_fake(named, now):
     """Copy the fake claude into the run's HOME, list the chats there, and put it first on the run's PATH."""
     fake = os.path.join(os.environ["HOME"], "fake-claude")
     os.makedirs(fake, exist_ok=True)
-    shutil.copy(os.path.join(REPO, "tests", "fakes", "claude_listing.py"), os.path.join(fake, "claude"))
-    shutil.copy(os.path.join(REPO, "tests", "fixtures", "claude_replay.py"), os.path.join(fake, "claude-replay"))
+    shutil.copy(os.path.join(REPO, "evals", "fakes", "claude_listing.py"), os.path.join(fake, "claude"))
+    shutil.copy(os.path.join(REPO, "evals", "fakes", "claude_replay.py"), os.path.join(fake, "claude-replay"))
     os.chmod(os.path.join(fake, "claude"), 0o755)
     work = os.path.realpath(os.getcwd())
     rows = [{"cwd": work, "kind": "background" if name == SUBHUB[0] else "interactive",

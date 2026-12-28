@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 
-from conftest import FIXTURES, REPO, load_fixture
+from conftest import EVAL_FAKES, REPO, load_fixture
 
 FAKES = os.path.join(REPO, "tests", "fakes")
 
@@ -82,8 +82,8 @@ class Chats:
         self.folder = tempfile.mkdtemp(prefix="hubchats", dir="/tmp")  # short, so a socket path fits
         self.listing_file = os.path.join(home.root, "listing.json")
         replay_bin = os.path.join(home.root, "replay-bin")
-        shutil.copy(os.path.join(FIXTURES, "claude_replay.py"), os.path.join(replay_bin, "claude-replay"))
-        shutil.copy(os.path.join(FAKES, "claude_listing.py"), os.path.join(replay_bin, "claude"))
+        shutil.copy(os.path.join(EVAL_FAKES, "claude_replay.py"), os.path.join(replay_bin, "claude-replay"))
+        shutil.copy(os.path.join(EVAL_FAKES, "claude_listing.py"), os.path.join(replay_bin, "claude"))
         os.chmod(os.path.join(replay_bin, "claude"), 0o755)
         home.env["HUB_FAKE_LISTING"] = self.listing_file
         self.set_listing([])
@@ -172,9 +172,9 @@ class Chats:
         """What the fake `claude agents --json` prints: the rows, or the raw text when it is given.
 
         background holds (name, session, pid) for each chat that ran in the background before. A background resume
-        of it shows it live under that pid (fakes/claude_listing.py). then holds the rows that every call after the
-        first one gets, as when a chat opens right after one look at the listing. started holds (name, pid) for each
-        new background chat that shows live under that pid once a `claude --bg -n <name>` starts it."""
+        of it shows it live under that pid (evals/fakes/claude_listing.py). then holds the rows that every call
+        after the first one gets, as when a chat opens right after one look at the listing. started holds (name, pid)
+        for each new background chat that shows live under that pid once a `claude --bg -n <name>` starts it."""
         def listing_of(rows, delay, exit_code):
             return {"rows": rows, "delay": delay, "exit": exit_code,
                     "background": {session: pid for _, session, pid in background},
