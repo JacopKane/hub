@@ -425,8 +425,9 @@ def interactive(words):
                         time.sleep(float(read(name + ".exit-lag") or 0))
                         drop_row(session)
                         move_on_exit(name)
-                        # Claude Code empties the box on Return before it exits. So the last frame shows an empty
-                        # box, and the shell's prompt starts on its own line below it.
+                        # The fake empties the box on Return before it exits, because restart.py assumes real
+                        # Claude Code does. This is not checked against real Claude Code. So the last frame shows
+                        # an empty box, and the shell's prompt starts on its own line below it.
                         draw(name, "")
                         sys.stdout.write("\r\n")
                         sys.stdout.flush()
