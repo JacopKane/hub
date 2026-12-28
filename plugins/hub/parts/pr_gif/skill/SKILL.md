@@ -5,7 +5,7 @@ description: Records a GIF or screenshot for a pull request body or review comme
 
 # A GIF in a pull request
 
-A GIF lives only as a GitHub attachment inside the PR body or comment. It is never committed, because a binary in git history stays in every clone of the repo.
+A GIF lives only as a GitHub attachment inside the PR body or comment. It is never committed, because a binary in git history stays in every clone of the repo. Step 4 names the one exception, a GIF that the repo's own README shows.
 
 ## 1. When to use it
 
@@ -38,6 +38,8 @@ ffmpeg -loglevel error -i <scratch folder>/demo.gif -vf "pad=iw+32:ih+16:16:8,mp
 ## 4. Keep the file out of the repo
 
 Record into a scratch folder outside the repo and keep the file there. Never `git add` a GIF, and never add a media branch or a GIF folder to a repo. The attachment URL is the only published copy.
+
+The one exception is a GIF that the repo's own README shows, in a repo that already keeps such files in one media folder, such as `docs/media`. Commit it there with the script that recorded it, so it can be recorded again. A push is an upload too, so check every frame as in step 3 before the first push that carries it.
 
 ## 5. Upload it as a GitHub attachment
 
