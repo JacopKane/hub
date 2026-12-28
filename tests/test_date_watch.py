@@ -234,8 +234,8 @@ def test_what_did_not_go_in_is_told_once_a_refused_write_or_a_missing_read_back_
         run = its_run(home, lobby, porch, watch, result=None)
     with when("PORCH asks for the record's format in its run, before any marker was kept"):
         first_rules = format_for(home, porch)
-    with then("it prints every rule the job's work leaves to it: the browser and date rules, and to read back to the "
-              "day before the run"):
+    with then("it prints every rule the job's work leaves to it: the browser and date rules, and to read back 14 "
+              "days"):
         assert missing_rules(first_rules, "browser_rules.md", "job_dates.md", "format_no_marker.md") == []
 
     with when("PORCH records five dates it could not add: a text that says only view on your phone, an open garden "
@@ -425,7 +425,7 @@ def test_only_the_browser_job_reads_through_chrome_both_jobs_fit_and_a_reply_wat
     with then("it says to start a small auto mode chat and propose one self-paced job"):
         assert printed.returncode == 0, printed.stderr
         how, work = printed.stdout.strip().split("\n\n", 1)
-        assert "`--permission-mode auto`" in how and "schedule add --every 2h --min 30m --max 24h" in how
+        assert "`--permission-mode auto`" in how and "schedule add --every 30m --min 30m --max 24h" in how
         assert "never CronCreate, a script or a loop" in how and "picks Add" in how
     with and_("its work runs in auto mode, reads through Chrome in the named profile and fits in 1,000 cells"):
         assert work.startswith(BROWSER_LEAD), work
