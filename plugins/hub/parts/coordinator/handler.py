@@ -1262,7 +1262,7 @@ def busy_chats(flags):
     if not flags.runs("task_list"):
         return set()
     from hub import tasks
-    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).all())
+    return idle_chats.busy_sessions(tasks.Store(files.state_path("task_list")).open_tasks())
 
 
 def staying_chats(state, now):

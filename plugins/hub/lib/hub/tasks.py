@@ -41,6 +41,10 @@ close tasks:
 Each read also reads the chat transcripts from where the last read stopped,
 so a notice or a reply that no prompt hook saw still closes its task. Done tasks go
 after seven days. One lock file covers every change.
+
+<store>/index.json keeps each task file's stamp and whether it was open, so
+the hooks read only the open tasks and the files changed since. A missing or
+broken index means every file is read again.
 """
 import argparse
 import calendar
@@ -93,6 +97,7 @@ TEXTS = {
     "group_done": "DONE TODAY",
 }
 OPEN_STATES = ("running", "waiting_on_you", "waiting_on_chat", "held")
+INDEX = "index.json"  # in the store folder, with each task file's stamp and whether it is open (Store.open_tasks)
 SOURCES = {"agent": "agent", "shell": "background shell", "monitor": "monitor", "question": "question",
            "permission": "permission prompt", "message": "message", "timer": "timer"}
 
@@ -437,6 +442,42 @@ class Store:
                 found.append(task)
         return found
 
+    def open_tasks(self):
+        """The open tasks, in the order all() gives them. A busy week leaves thousands of done tasks, and reading
+        each one on every prompt and reply end took seconds. So the index keeps each file's stamp and whether it
+        was open, and a done task whose file has the same stamp is not read again. A file that any copy of hub
+        wrote since has a new stamp, so it is read and its row is written again."""
+        known = read_json(self.index_path)
+        known = known if isinstance(known, dict) else {}
+        rows = [self.index_row(entry, known.get(entry.name))
+                for entry in sorted(scan(self.tasks_dir), key=lambda entry: entry.name) if entry.name.endswith(".json")]
+        rows = [row for row in rows if row is not None]
+        index = {name: stamp for name, stamp, _task in rows}
+        if index != known:
+            with contextlib.suppress(OSError):  # the index only saves reads, so the tasks found still count
+                write_json(self.index_path, index)
+        return [task for _name, _stamp, task in rows if task is not None]
+
+    @property
+    def index_path(self):
+        return os.path.join(self.folder, INDEX)
+
+    def index_row(self, entry, known):
+        """(name, [change time, size, inode, open], the task when it is open) for one task file, or None when
+        it is gone. A file the index knows as done, with the same stamp, is not opened."""
+        try:
+            info = entry.stat()
+        except OSError:
+            return None
+        stamp = [info.st_ctime_ns, info.st_size, info.st_ino]  # change time, which cp -p or touch cannot set back
+        if known == [*stamp, False] and known[-1] is False:  # a 0 from a broken index does not count as done
+            return entry.name, known, None
+        read = read_json(entry.path)
+        task = read if isinstance(read, dict) and SAFE_ID.fullmatch(str(read.get("id", ""))) else None
+        still_open = task is not None and is_open(task)
+        # A file that could not be read counts as open, so the next look reads it again
+        return entry.name, [*stamp, still_open or read is None], task if still_open else None
+
     def sessions(self):
         found = {}
         for name in listdir(self.sessions_dir):
@@ -444,6 +485,14 @@ class Store:
             if isinstance(data, dict):
                 found[name[:-5]] = data
         return found
+
+
+def scan(folder):
+    try:
+        with os.scandir(folder) as entries:
+            return list(entries)
+    except OSError:
+        return []
 
 
 def listdir(folder):
@@ -483,7 +532,8 @@ def remove(path):
 
 
 def on_event(folder, event, hook_input, owner_name="", windows=None):
-    """Change the store for one hook event. Events that open or close no task touch no file.
+    """Change the store for one hook event. An event that opens or closes no task writes no task file.
+    Reading the open tasks may still save the index.
 
     windows, when given, returns this hook's window of the chat and the set of the chat's other windows that still
     run, each as one text. It is called at most once, and only when a task opens or a Stop, a typed prompt or a
@@ -582,7 +632,7 @@ def on_event(folder, event, hook_input, owner_name="", windows=None):
             listed = hook_input.get("background_tasks")
             if isinstance(listed, list):  # the list names only the tasks of this window
                 ids = {item.get("id") for item in listed if isinstance(item, dict)}
-                for task in store.all():
+                for task in store.open_tasks():
                     if (task.get("state") == "running" and task["owner"].get("session") == session
                             and task.get("opened_by") == thread and task["source"]["key"] not in ids
                             and of_this_window(task)):
@@ -593,7 +643,7 @@ def on_event(folder, event, hook_input, owner_name="", windows=None):
         windows()  # before the lock, since it looks at processes
         with store.locked():
             read_transcripts(store)
-            for task in store.all():
+            for task in store.open_tasks():
                 if is_open(task) and task["owner"].get("session") == session and of_this_window(task):
                     close_left(store, task)
 
@@ -664,7 +714,7 @@ def close_waits(store, session, prompt):
         names |= {name.lower() for name in match.groups() if name}
     if not names:
         return
-    for task in store.all():
+    for task in store.open_tasks():
         if (task.get("kind") == "wait" and is_open(task) and task["owner"].get("session") == session
                 and str(task.get("waits_on", "")).lower() in names):
             close(store, task["id"], "ok", only_open=True)
@@ -672,7 +722,7 @@ def close_waits(store, session, prompt):
 
 def close_questions(store, session, thread, of_this_window):
     """Close one thread's open questions in this window: ok when the transcript holds the answer, else gone."""
-    for task in store.all():
+    for task in store.open_tasks():
         if (task.get("kind") == "question" and is_open(task) and task["owner"].get("session") == session
                 and task.get("opened_by") == thread and of_this_window(task)):
             if settle(task):
@@ -732,7 +782,7 @@ def follow_timers(store, session, crons, owner, hook_input, of_this_window):
         timer.update(state="held", owner=owner, title=text(cron.get("prompt"), 200) or key,
                      detail=text(cron.get("schedule"), 100), recurring=cron.get("recurring") is True)
         store.put(timer)
-    for task in store.all():
+    for task in store.open_tasks():
         if (task.get("kind") == "timer" and is_open(task) and task["owner"].get("session") == session
                 and task["id"] not in listed and of_this_window(task)):
             close(store, task["id"], "stopped" if task.get("recurring") else "ok", only_open=True)
@@ -931,7 +981,7 @@ def seconds_of(stamp):
 
 def left_open(store, ended):
     """The ids of the open tasks whose chat ended. ended(session) says so, and each chat is asked about once."""
-    found = [(task["id"], (task.get("owner") or {}).get("session")) for task in store.all() if is_open(task)]
+    found = [(task["id"], (task.get("owner") or {}).get("session")) for task in store.open_tasks() if is_open(task)]
     gone = {session for session in {session for _, session in found} if session and ended(session)}
     return {task_id for task_id, session in found if session in gone}
 
@@ -944,7 +994,7 @@ def refresh(store, ended=None):
     left = left_open(store, ended) if ended else set()  # before the lock, since it looks at processes
     with store.locked():
         read_transcripts(store)
-        for task in store.all():
+        for task in store.open_tasks():
             if task["id"] in left and is_open(task):
                 close_left(store, task)
         kept, cutoff = [], now() - KEEP_SECONDS
