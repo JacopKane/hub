@@ -95,6 +95,9 @@ TEXTS = {
     "group_waits": "WAITS ON A CHAT",
     "group_held": "HELD",
     "group_done": "DONE TODAY",
+    "copied": "Copied {count} task files to {path} ({size}) before the first prune.",
+    "copy_failed": "Could not copy the task files ({reason}), so nothing was pruned. The next prune tries again.",
+    "pruned": "Pruned {count} done tasks older than seven days. {left} tasks are left.",
 }
 OPEN_STATES = ("running", "waiting_on_you", "waiting_on_chat", "held")
 INDEX = "index.json"  # in the store folder, with each task file's stamp and whether it is open (Store.open_tasks)
