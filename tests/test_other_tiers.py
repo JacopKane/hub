@@ -349,7 +349,8 @@ class Transcript:
         """One model reply at a context size in tokens. copies writes the same reply on more lines.
 
         output is the reply's own output tokens. Only the last copy holds the whole count, and the earlier copies
-        hold 1, as a reply still being written would. sidechain writes the isSidechain field with that value.
+        hold 1. This is a made-up case that checks the largest count is taken. In real transcripts every copy holds
+        the same count. sidechain writes the isSidechain field with that value.
         """
         self.steps += 1
         usage = {"input_tokens": 10, "cache_read_input_tokens": context - 1010, "cache_creation_input_tokens": 1000}
@@ -652,7 +653,8 @@ def test_a_step_that_adds_far_more_than_a_normal_read_tells_that_chat_once_and_n
         raised = tool_call(home)
     with then("nothing is said"):
         assert not raised.context
-    with when("the user switches the jump reminder off and a step adds 45k past the agent's 130k point"):
+    with when("the user sets the jump back to 40000, switches it off, and a step adds 45k past the agent's 130k point"):
+        home.step("set", f"{JUMP}.tokens", "40000")
         home.step("off", JUMP)
         agent.step(140000, sidechain=True)
         switched_off = tool_call(home)
