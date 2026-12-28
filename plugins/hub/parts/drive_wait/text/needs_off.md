@@ -1,0 +1,1 @@
+The drive wait needs the chat board's task list, and the task list is off, so hub keeps no wait for a drive. Say "turn on chat_board.tasks" in the coordinator chat, or run `{{step}} on chat_board.tasks`.

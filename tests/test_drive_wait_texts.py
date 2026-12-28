@@ -199,6 +199,23 @@ def test_with_the_part_off_the_wait_says_how_to_turn_it_on_from_the_coordinator_
         assert "a .hub/hub.local.json that git does not track" in line
 
 
+def test_with_the_task_list_off_the_wait_names_the_task_list_and_how_to_turn_it_on():
+    with given("the line `wait drive` prints when the drive wait is on but the task list it needs is off"):
+        text = read("needs_off.md")
+    with then("it is one plain line with no value to fill"):
+        assert one_line(text) and VALUE.findall(text) == []
+        line = fill("needs_off.md")
+        assert plain(line)
+    with and_("it says the drive wait needs the task list, and nothing waits while that is off"):
+        assert sentences(line)[0] == ("The drive wait needs the chat board's task list, and the task list is off, so "
+                                      "hub keeps no wait for a drive.")
+    with and_("it names the task list, not the drive wait, as the thing to turn on, from the coordinator chat too"):
+        assert sentences(line)[1] == (f"Say \"turn on chat_board.tasks\" in the coordinator chat, or run `{STEP} on "
+                                      "chat_board.tasks`.")
+        assert commands(line) == [["on", "chat_board.tasks"]]
+        assert "turn on the drive wait" not in line
+
+
 def test_wait_drive_says_the_wait_is_saved_and_when_the_work_comes_back_with_the_drive_missing_or_mounted():
     with given("the two replies of `wait drive`, one for a drive that is missing and one for a drive mounted now"):
         missing, mounted = read("wait_saved.md"), read("wait_saved_mounted.md")
@@ -288,7 +305,7 @@ def test_every_drive_wait_text_is_one_line_with_no_dash_no_private_path_and_no_r
     with given("every text of the drive wait"):
         assert names == sorted([
             "drive_back.md", "drive_back_closed.md", "due_drive_result.md", "due_drive_title.md", "list_empty.md",
-            "list_row.md", "off.md", "other_drive.md", "start_line.md", "unknown_id.md", "wait_done.md",
+            "list_row.md", "needs_off.md", "off.md", "other_drive.md", "start_line.md", "unknown_id.md", "wait_done.md",
             "wait_removed.md", "wait_saved.md", "wait_saved_mounted.md"])
     for name in names:
         text = read(name)
