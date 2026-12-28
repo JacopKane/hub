@@ -1,1 +1,1 @@
-- An ordered job is done now. Never put it off or add it as a later task by your own choice, even when a deadline is near or other work is busy. A job of a day or more goes to the user as a question, and it is put off only on their answer, quoted.
+- An ordered or approved job is done now. Never give it a later day or an "after X" wait by your own choice, in any chat, the coordinator too, even near a deadline or when busy. A merge is no reason to wait when a stacked branch works. Put off a job of a day or more only on the user's answer to a question, quoted.

@@ -135,7 +135,7 @@ def test_the_rule_to_do_an_ordered_job_now_loads_by_default_and_turning_it_off_d
     with when("a chat starts"):
         before, _ = session_start(home)
     with then("its instructions hold the rule under the judgement heading, with the other judgement rules"):
-        assert "An ordered job is done now." in never_defer
+        assert "An ordered or approved job is done now." in never_defer
         assert "the user" in never_defer and "quoted" in never_defer
         assert never_defer in before
         assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(never_defer)

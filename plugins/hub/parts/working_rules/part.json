@@ -429,7 +429,7 @@
           "default": "on",
           "text": "text/judgement_never_defer_ordered_jobs.md",
           "cost": "start text",
-          "does": "Does an ordered job now, and puts off a job of a day or more only on the user's answer."
+          "does": "Does an ordered job now, with no later day or wait of its own choosing, and puts off a job of a day or more only on the user's answer."
         },
         {
           "id": "review_your_diff",
