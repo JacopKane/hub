@@ -64,12 +64,22 @@ const TYPED: PromptOrigin = { kind: 'composer' }
 const USERS_HUB = '"/hub" refused: it is the user\'s /hub'
 
 // Starts a session whose step answers with `answer`, and returns the argument lists it got.
-// `taken` maps a command name to the refusal Claude Code gives when something else has it.
-async function start($: Engine, on: On, answer: (args: string[]) => Answer, taken: Record<string, string> = {}) {
+// `taken` maps a command name to the refusal Claude Code gives when something else has it. `registered` gets
+// each command hub registers, with whether it runs mid-turn.
+async function start(
+  $: Engine,
+  on: On,
+  answer: (args: string[]) => Answer,
+  taken: Record<string, string> = {},
+  registered: { name: string; immediate?: boolean }[] = [],
+) {
   const calls: string[][] = []
   const clock = mock.clock(on, { now: DAY9_NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('command.register', (_, e) => (e.name in taken ? { deny: taken[e.name] } : { value: { command: e.name } }))
+  on('command.register', (_, e) => {
+    registered.push({ name: e.name, immediate: e.immediate })
+    return e.name in taken ? { deny: taken[e.name] } : { value: { command: e.name } }
+  })
   on('process.run', (_, e) => {
     calls.push([...e.argv])
     return { value: answer(e.argv.slice(3)) }
@@ -3418,6 +3428,51 @@ test('/hub alarms only reads, so it answers a request that did not come from the
 
   const result = await $.command.run({ command: 'hub', args: 'alarms', origin: { kind: 'peer' } })
   expect(result.text).toBe(listing.trimEnd())
+})
+
+// A warning row as the step sends it now, with the words that close it, and a row no typed step closes.
+const TYPED_ID = 'sweep:date-watch-e427:not_read:6d5ea41d'
+const TYPED_ROW = { ...WARNING_ROW, id: TYPED_ID, buttons: [alarmButton(TYPED_ID, 'dismiss', 'Dismiss')], typed: 'alarm dismiss 3f0a' }
+const UNTYPED_ROW = { ...BLOCKED_ROW, typed: null }
+const TYPED_ALARMS = { ...ALARMS, rows: [UNTYPED_ROW, TYPED_ROW], more: null }
+
+test('on the main screen an alarm row keeps its buttons and keys and also says what to type, and /hub runs those words at once', async ($, on) => {
+  const registered: { name: string; immediate?: boolean }[] = []
+  const calls = await start($, on, alarmAnswer(() => withAlarms(TYPED_ALARMS)), {}, registered)
+  const rowOf = async (ui: Awaited<ReturnType<Engine['ui']['mount']>>, id: string) =>
+    drawnText(await ui.find({ type: 'Box', key: `alarm:${id}` }))
+  const keysOf = async (ui: Awaited<ReturnType<Engine['ui']['mount']>>) =>
+    (await ui.findAll({ type: 'Button' })).map(button => [button.props.label, button.props.hotkey])
+  const firstRowTakesTheDigits = [['features', 'f'], ['run now', '2'], ['later', '3'], ['dismiss', undefined], ['undo', undefined]]
+
+  // Where a click works, the fullscreen terminal, a desktop, VS Code and a phone, the rows keep their buttons alone.
+  const clicked = [
+    ['terminal', { columns: 120, rows: 40, isFullscreen: true }],
+    ['desktop', undefined],
+    ['vscode', undefined],
+    ['mobile', undefined],
+  ] as const
+  for (const [surface, viewport] of clicked) {
+    const ui = await $.ui.mount({ ...wide(120), surface, ...(viewport ? { viewport } : {}) })
+    expect(await rowOf(ui, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  [ dismiss ]`)
+    expect(await keysOf(ui)).toEqual(firstRowTakesTheDigits)
+    await ui.unmount()
+  }
+
+  // On the main screen, which tmux uses too, no click arrives, so the row also names the words to type. The first
+  // alarm row keeps the digit keys that ctrl+x tab reaches, and a row with no words keeps its buttons as they are.
+  const mainScreen = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen: false } })
+  expect(await rowOf(mainScreen, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  [ dismiss ]  type /hub alarm dismiss 3f0a`)
+  expect(await rowOf(mainScreen, UNTYPED_ROW.id)).toBe(`${UNTYPED_ROW.text}  [ run now ][ later ]`)
+  expect(await keysOf(mainScreen)).toEqual(firstRowTakesTheDigits)
+  await mainScreen.press({ key: `${TYPED_ROW.id}:dismiss` })
+  expect(stepArgs(calls).slice(-2)).toEqual([`alarm act ${TYPED_ROW.id} dismiss`, 'screen --json --band'])
+  await mainScreen.unmount()
+
+  // /hub is registered to run while a turn is in flight, and the words from the phone run the alarm step.
+  expect(registered).toEqual([{ name: 'hub', immediate: true }])
+  await $.command.run({ command: 'hub', args: TYPED_ROW.typed, origin: { kind: 'bridge' } })
+  expect(stepArgs(calls).slice(-2)).toEqual(['alarm dismiss 3f0a', 'screen --json --band'])
 })
 
 // The alarm watch looks at the alarm file's time every 5 seconds, and at the coordinator's heartbeat.

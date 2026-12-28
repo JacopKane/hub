@@ -18,12 +18,17 @@ step that stopped between two saves is finished at the next record or prompt, un
 A record counts only for a run of an Added watch job that its chat started and has not ended. The schedule's
 own files say which runs those are, and this module never changes them.
 
-A date watch also raises the sweep source's band alarms: a folder not read or signed out and a refused calendar
-write when its record comes in, after the state lock is let go; a prompt that waits in its chat; and a watch with no
-good record for longer than its longest gap plus an hour, from `alarm coordinator-check`. Each record replaces the
-job's alarms with its own, so a good record clears them all.
+A date watch also raises the sweep source's band alarms: when its record comes in, after the state lock is let go,
+one line that names the sources it could not read, a sign-in alarm for each signed out one and one for a refused
+calendar write; a prompt that waits in its chat; and a watch with no good record for longer than its longest gap
+plus an hour, from `alarm coordinator-check`. Each record replaces the job's alarms with its own, so a good record
+clears them all. A source stays off the line while it fails as before, once the owner dismissed a line that named
+it, or once a line named it for a reason that lasts, such as a lock, and that line ended. The job's entry keeps
+those sources under "quiet" and the last line's under "told".
 """
 import contextlib
+import hashlib
+import json
 import os
 import secrets
 import time
@@ -279,6 +284,7 @@ def store_record(state, event, record, at):
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
     added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
                                                       job.get("told_dates", {}), state["salt"])
+    quiet, loud = quiet_after(event, job, results, stored_lines(event, at))
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
     first = not job
@@ -295,12 +301,12 @@ def store_record(state, event, record, at):
         "last_good_at": job.get("last_good_at") if not_checked or not results else at,
         "folders": status_rows(job.get("folders", []), results, record["folders"], at),
         "markers": markers_after(job.get("markers", {}), record), "made_events": made, "told_dates": told,
-        "previews": previews}
+        "previews": previews, "quiet": quiet, "told": loud}
     state["known"] = known
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
-    return record_alarms(event, record, results)
+    return record_alarms(event, record, results, loud)
 
 
 def status_rows(before, results, record_folders, at):
@@ -341,26 +347,115 @@ def watch_alarm(event, kind, level, text_name, key="", **values):
             "chat": {"name": chat, "session": event.get("session")}, "subject": event["id"]}
 
 
-def folder_alarm(event, found):
-    label = files.one_line(found["label"])
-    if found["reason"] == replies.REASONS["signed_out"]:
-        return watch_alarm(event, "sign_in", "blocked", "alarm_sign_in", folder_key(found), label=label)
-    return watch_alarm(event, "not_read", "warning", "alarm_not_read", folder_key(found), label=label,
-                       reason=found["reason"])
+def sign_in_alarm(event, found):
+    return watch_alarm(event, "sign_in", "blocked", "alarm_sign_in", folder_key(found),
+                       label=files.one_line(found["label"]))
 
 
 def permission_alarm(event):
     return watch_alarm(event, "permission", "blocked", "alarm_permission")
 
 
-def record_alarms(event, record, results):
-    """The alarms a date watch's record calls for: one per folder it could not prove it read, the sign-in alarm for
-    a signed out one, and the permission alarm when a calendar write was refused. None for any other watch."""
+# The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
+# step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
+# too. Either stays quiet until that source reads, or fails for another reason. A source not due this run keeps it.
+LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
+LINE_KIND = "not_read"
+LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
+
+
+def failing_sources(results):
+    """{folder key: reason} for each source the run could not prove it read. A signed out one has its own alarm."""
+    return {folder_key(found): found["reason"] for found in results
+            if found["reason"] and found["reason"] != replies.REASONS["signed_out"]}
+
+
+def stored_lines(event, now):
+    """What the alarm store holds of the watch's not read lines: the ids it has dismissed, and the ids that still
+    show. A line of an older hub names one source, and its id ends in that source's key. Reads without the lock."""
+    line_prefix = alarm_prefix(event) + LINE_KIND + ":"
+    lines = [alarm for alarm in alarms.read_store()[0] if alarm["id"].startswith(line_prefix)]
+    return {"prefix": line_prefix,
+            "dismissed": {alarm["id"] for alarm in lines if alarm["dismissed_at"]},
+            "live": {alarm["id"] for alarm in lines
+                     if not alarm["dismissed_at"] and alarms.seconds_of(alarm["ends_at"]) > now}}
+
+
+def line_id(event, loud):
+    digest = hashlib.sha256(json.dumps(sorted(loud.items())).encode()).hexdigest()[:8]
+    return f"{alarm_prefix(event)}{LINE_KIND}:{digest}"
+
+
+def quiet_after(event, job, results, lines):
+    """(quiet, loud): the sources that stay quiet after this run, and the ones its line names, each {key: reason}.
+
+    A quiet source stays quiet while it fails for the same reason or is not due. The sources of the last line join
+    them once the owner dismissed that line, and the lasting ones also once that line has ended."""
+    failing = failing_sources(results)
+    checked = {folder_key(found) for found in results}
+
+    def unchanged(sources):
+        return {key: reason for key, reason in sources.items() if key not in checked or failing.get(key) == reason}
+    told = unchanged(job.get("told", {}))
+    told_id = line_id(event, job["told"]) if job.get("told") else None
+    dismissed = told_id in lines["dismissed"]
+    ended = told_id is not None and not dismissed and told_id not in lines["live"]
+    older_dismissed = {line[len(lines["prefix"]):] for line in lines["dismissed"]}
+    quiet = {**unchanged(job.get("quiet", {})),
+             **(told if dismissed else {}),
+             **({key: reason for key, reason in told.items() if reason in LASTING_SOURCE_REASONS} if ended else {}),
+             **{key: reason for key, reason in failing.items() if key in older_dismissed}}
+    return quiet, {key: reason for key, reason in failing.items() if quiet.get(key) != reason}
+
+
+def line_dismissed(alarm_id):
+    """Keep the sources of a dismissed not read line quiet in the job's entry, since the alarm store lets go of the
+    line once it ends, and the next run can come later than that. Any other alarm, or a busy state, changes nothing.
+    The next run still finds a dismissal that the store holds."""
+    if f":{LINE_KIND}:" not in alarm_id:
+        return
+    try:
+        with held():
+            state = load()
+            jobs = (state or new_state())["jobs"]
+            named = [event_id for event_id, job in jobs.items()
+                     if job.get("told") and line_id({"id": event_id}, job["told"]) == alarm_id]
+            for event_id in named:
+                jobs[event_id] = dict(jobs[event_id], quiet={**jobs[event_id].get("quiet", {}),
+                                                             **jobs[event_id]["told"]})
+            if named:
+                save(state)
+    except (Refused, OSError) as error:
+        log_error(error)
+
+
+def names_within(labels, cells=LABELS_CELLS):
+    """The labels as "A, B and C", or "A, B and 3 more" when all of them do not fit in cells."""
+    def joined(shown, rest):
+        words = shown + ([f"{rest} more"] if rest else [])
+        return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+    fits = [count for count in range(len(labels), 0, -1)
+            if len(joined(labels[:count], len(labels) - count)) <= cells]
+    count = fits[0] if fits else 1
+    return joined(labels[:count], len(labels) - count)
+
+
+def not_read_line(event, results, loud):
+    labels = [files.one_line(found["label"]) for found in results if folder_key(found) in loud]
+    wanted = watch_alarm(event, LINE_KIND, "warning", "alarm_not_read", labels=names_within(labels))
+    return dict(wanted, alarm_id=line_id(event, loud))
+
+
+def record_alarms(event, record, results, loud):
+    """The alarms a date watch's record calls for: one line that names the sources it could not read and that do
+    not keep quiet, the sign-in alarm for each signed out one, and the permission alarm when a calendar write was
+    refused. None for any other watch."""
     if not is_date_watch(event):
         return None
     refused = any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
-    return [folder_alarm(event, found) for found in results if found["reason"]] + \
-        [permission_alarm(event)] * refused
+    signed_out = [found for found in results if found["reason"] == replies.REASONS["signed_out"]]
+    return [not_read_line(event, results, loud)] * bool(loud) + \
+        [sign_in_alarm(event, found) for found in signed_out] + [permission_alarm(event)] * refused
 
 
 def log_error(error):

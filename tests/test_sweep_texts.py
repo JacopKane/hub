@@ -206,8 +206,8 @@ REPLY_LINES = {
         "In {label}, these chats were not opened because of a live status, and only their previews were read: "
         "{threads}."),
     "alarm_not_read.md": (
-        ["job", "chat", "label", "reason"],
-        "The watch {job} in {chat} could not read {label}, because {reason}."),
+        ["job", "chat", "labels"],
+        "The watch {job} in {chat} could not read {labels}. Its note says why."),
     "alarm_sign_in.md": (
         ["job", "chat", "label"],
         "The watch {job} in {chat} needs you to sign in to {label}. Its sign-in page is open and waits for you."),
@@ -1046,7 +1046,8 @@ def test_the_slice_has_six_alarms_one_asks_for_permission_and_no_text_moves_even
         assert "A prompt waits" in permission and REFUSED_WRITE in permission
     with and_("each alarm, filled for a short job and chat, fits in the 120 cells the alarm store keeps"):
         filled = {name: read(os.path.join(TEXT, name)).strip().format(
-            job='"Date watch"', chat="PORCH", label="Text messages", since="2026-12-07 20:40",
+            job='"Date watch"', chat="PORCH", label="Text messages", labels="Text messages, Shed chat and 3 more",
+            since="2026-12-07 20:40",
             due="2026-12-07 21:10", reason="a PIN or a passcode locked it") for name in alarms}
         assert {name: len(text) for name, text in filled.items() if len(text) > 120} == {}
     with and_("the alarm, the record fields and the retry table name a refused write in the same words"):
