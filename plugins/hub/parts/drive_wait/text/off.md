@@ -1,0 +1,1 @@
+The drive wait is off, so hub keeps no wait for a drive. If it is off for you, say "turn on the drive wait" in the coordinator chat. If this project's .hub/hub.json turns it off, turn it on in that file, or for you alone in a .hub/hub.local.json that git does not track.
