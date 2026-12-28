@@ -1,0 +1,17 @@
+Voucher rules. They hold for each receipt, voucher, coupon, credit or gift balance in a message you read.
+- For the receipts you read in this run, give one `purchase` fact per brand, with the source messages, the brand, the sender's site and each order's day and message ref.
+- When `sweep format` asks for the 90-day look, scroll the mail's own list back 90 days, oldest first, and take receipts from the rows by sender, subject and date. Never type a search, and never open a message for it, since the browser rules say never to type.
+- Put at most 100 orders in one record, all brands together. When the look finds more than one record holds, 100 orders or 20 facts, give `look_from`, the day of the last receipt you put in. The next run goes on from that day.
+- When hub refuses the record because it is too large, send it again in this run with fewer receipts and `look_from`.
+- A voucher is a code, a credit or a gift balance the owner can spend at a shop or delivery service. Keep it only for a brand the owner ordered from or left a checkout at, as its brand line or a receipt in this run shows. Give any other brand the reason never_ordered.
+- Take each term from the same message: the value, the end as a date or as days after adding it, the minimum order, new or existing customers, the region, the number of uses and conditions such as app only. A term the message does not give is "not given". Never guess one.
+- Read an end date with no year against the date of the message it is in.
+- Give the same code from two sources once.
+- A code behind a link is not kept, since the watch never opens a link. Give it the reason behind_link.
+- A code in a picture, such as a screenshot or an image in a mail, never goes into the record. Keep that voucher's brand, value and end with `"from_picture": true`.
+- Keep only the reason for an invite or share code (referral), a voucher for another account (other_account), one for new customers only at a brand the owner orders from (new_customers_only), one that ended (ended) and one already used (used).
+- Give the reason phishing_like to a prize, a survey or a sign-in, to a message that asks for a card or a password, and to a sender whose domain is unlike that brand's receipts.
+- A one-time code for signing in or for a payment is never a voucher. When you are not sure a code is a voucher, leave it out.
+- Tell each voucher once, at its best moment. The moments, best first, are ends_soon, unfinished_checkout (a checkout left at that brand with no order after it), order_rhythm (its brand line shows the owner orders there about now) and special_date (a date this watch already reads, such as a birthday). Give a one-line why.
+- Tell it no later than the last run before its end day.
+- Entering a code and ordering stay with the owner, and nothing you write promises that a code works.
