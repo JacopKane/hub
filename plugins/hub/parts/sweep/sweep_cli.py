@@ -96,7 +96,7 @@ def main(argv):
         if not args.stop or len(args.stop) > replies.RAW_NAME_LIMIT:
             start_step.error(str(replies.Invalid("not_text", field="the stop", most=replies.RAW_NAME_LIMIT)))
     if args.step == "leave-reminders" and any(minutes < 0 for minutes in args.minutes):
-        reminders_step.error("give whole minutes from 0 up")
+        reminders_step.error("the minutes must be 0 or more")
     if args.step == "job":
         profile = files.one_line(args.profile or "").strip()
         if args.browser and (args.topics or not profile):
