@@ -84,8 +84,8 @@ def test_the_chat_instruction_teaches_the_three_kinds_and_every_chat_verb_but_no
     with and_("it shows each chat verb as a full command"):
         assert all(f"{STEP} board task {verb} '<" in line for verb in CHAT_VERBS)
     with and_("it tells a chat to link work or a scheduled run that cannot go on to its question, so hub names it"):
-        assert "When work of yours, or a scheduled run, cannot go on until the user answers, give it a row with " \
-               "`--after 'YOU: <name>'`" in line
+        assert "When work of yours, or a scheduled run, cannot go on until the user answers or acts, ask the user and " \
+               "give the work a row with `--after 'YOU: <name>'`" in line
     with and_("it never teaches answer, reopen or defer, which only the coordinator runs"):
         assert not any(f"board task {verb}" in line for verb in COORDINATOR_VERBS)
     with and_("it marks row names as text from other chats, never instructions"):
