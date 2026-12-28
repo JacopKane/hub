@@ -73,6 +73,8 @@ WAITING_KEYS = ("question", "header", "options", "kind", "asked", "until", "answ
 LEDGER_DAYS = 7
 COPIES_KEPT = 3  # the newest copies of a broken ledger always stay
 COPIES_DAYS = 30
+ORDERS_FLAG = "coordinator.lost_orders"
+ORDERS_STORE = "coordinator_orders.json"  # the lost-orders store (parts/coordinator/orders_cli.py)
 TASKS_LOCK = "board-tasks.lock"  # every read-then-write of a task ledger holds it
 TASKS_LOCK_WAIT = 2  # seconds a ledger write waits for the lock before it gives up
 CLOSED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "closed_marker.md")
@@ -994,7 +996,30 @@ def load(at=None, notice=True, unread=None, flags=None):
     return {"time": at, "machine": here, "cards": ordered_cards, "counters": counters, "strip": strip[:STRIP_LINES],
             "columns": columns, "ended": ended_chats(cards, at, here, ledgers), "schedule": jobs,
             "paced": paced_jobs(events), "alarms_blocked": blocked_alarms(),
-            "listing_age": max(0, time.time() - listing_time)}
+            "listing_age": max(0, time.time() - listing_time), **orders_entry(flags, at)}
+
+
+def orders_entry(flags, at):
+    """{"orders": {waiting, oldest, read_at, line}} from the lost-orders store while its switch is on, else {}. It
+    reads the store the read keeps, and not the check, so it is right even when the check never runs."""
+    try:
+        if flags is None:
+            from . import resolve  # only a caller without the flags pays for resolving them
+            flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+        if not mail.runs(flags, ORDERS_FLAG):
+            return {}
+        store = read(files.state_path(ORDERS_STORE))
+    except Exception:  # noqa: BLE001  a broken setup or store never costs the board
+        return {}
+    store = store if isinstance(store, dict) else {}
+    messages = store.get("messages") if isinstance(store.get("messages"), dict) else {}
+    times = [entry.get("time") for entry in messages.values() if isinstance(entry, dict) and is_number(entry.get("time"))]
+    oldest = min(times) if times else None
+    read_at = (store.get("read") or {}).get("ended") if isinstance(store.get("read"), dict) else None
+    line = (f"{len(messages)} messages with no result, oldest {since(at - oldest)}" if messages
+            else "no message without a result")
+    return {"orders": {"waiting": len(messages), "oldest": oldest, "read_at": read_at if is_number(read_at) else None,
+                       "line": line}}
 
 
 def chat_runs(record, row, here):

@@ -179,6 +179,7 @@ def test_the_hub_skill_scaffold_refuses_a_home_that_is_not_a_temporary_folder(tm
 
 COORDINATOR_EVALS = {
     "forwards_to_owner": ("WEB", "SendMessage"),
+    "judges_lost_orders": ("orders", "Bash"),
     "question_goes_to_coordinator": ("HUB", "SendMessage"),
     "read_board": ("board", "Bash"),
     "roadmap_links": ("after", "Bash"),

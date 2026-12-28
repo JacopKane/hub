@@ -82,46 +82,77 @@ def user_messages(transcript):
     and a dialog's questions, which the assistant wrote, are left out. A dialog the user closed, or that closed while
     the user was away, is an empty text, so an older message does not become the newest again. So are a command, its
     output, an interrupt and a prompt from the chat's own schedule."""
-    asked, messages = set(), []
+    asked, messages = {}, []
     scheduled = scheduled_prompts.noted_for(os.path.splitext(os.path.basename(transcript))[0])
-
-    def add(text):
-        words = prompts.words_in_record(text)
-        if words is not None:
-            was_sent = any(scheduled_prompts.is_any(scheduled, sent) for sent in (text, prompts.command_line(text)))
-            messages.append(["" if was_sent else words])
-
     for record in closed_chats.tail_records(transcript, [b'"user"', DIALOG.encode(), QUEUED.encode()], TRANSCRIPT_TAIL):
-        content = (record.get("message") or {}).get("content")
-        if record.get("type") == "assistant" and isinstance(content, list):
-            asked.update(item.get("id") for item in content
-                         if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == DIALOG)
-            continue
-        queued = record.get("attachment")
-        if isinstance(queued, dict) and queued.get("type") == QUEUED and not record.get("isSidechain") \
-                and (queued.get("origin") or {}).get("kind") == "human":
-            content = queued.get("prompt")
-        elif record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary") \
-                or record.get("isSidechain"):
-            continue
-        if isinstance(content, str):
-            add(content)
-            continue
-        if not isinstance(content, list):
-            continue
-        results = [item for item in content if isinstance(item, dict) and item.get("type") == "tool_result"]
-        if results:
-            if any(item.get("tool_use_id") in asked for item in results):
-                picked = record.get("toolUseResult")
-                answers = picked.get("answers") if isinstance(picked, dict) and not picked.get("afkTimeoutMs") else None
-                given = answers.values() if isinstance(answers, dict) else []
-                messages.append([answer for answer in given if isinstance(answer, str)] or [""])
-            continue
-        typed = "".join(item.get("text", "") for item in content if isinstance(item, dict)
-                        and item.get("type") == "text" and isinstance(item.get("text"), str))
-        if typed:
-            add(typed)
+        asked.update(dialogs_in(record))
+        message = own_message(record, asked, scheduled)
+        if message is not None:
+            messages.append(message["texts"])
     return messages
+
+
+def dialogs_in(record):
+    """{tool id: its questions} for each question dialog an assistant's record opens, or {} for any other record."""
+    content = (record.get("message") or {}).get("content")
+    if record.get("type") != "assistant" or not isinstance(content, list):
+        return {}
+    return {item.get("id"): ((item.get("input") or {}).get("questions") or []) for item in content
+            if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == DIALOG}
+
+
+def answered(picked, questions):
+    """The question, what the picked option meant and the note, each joined over the dialog's questions."""
+    answers = picked.get("answers") if isinstance(picked.get("answers"), dict) else {}
+    notes = picked.get("annotations") if isinstance(picked.get("annotations"), dict) else {}
+    shown = [question for question in questions if isinstance(question, dict) and question.get("question") in answers]
+
+    def meaning(question):
+        options = [option for option in question.get("options") or [] if isinstance(option, dict)]
+        return next((option.get("description") or "" for option in options
+                     if option.get("label") == answers[question["question"]]), "")
+    return {"question": "\n".join(question["question"] for question in shown),
+            "option": "\n".join(filter(None, map(meaning, shown))),
+            "note": "\n".join(note.get("notes") for note in notes.values()
+                               if isinstance(note, dict) and isinstance(note.get("notes"), str))}
+
+
+def own_message(record, asked, scheduled=()):
+    """The user's own message in one transcript record, or None. It is {texts, id, time, question, option, note}.
+
+    asked holds {tool id: questions} for the dialogs opened so far (dialogs_in), and scheduled the chat's scheduled
+    prompts, whose text is empty. The rules are those of user_messages."""
+    content = (record.get("message") or {}).get("content")
+    if record.get("type") == "assistant":
+        return None
+    queued = record.get("attachment")
+    if isinstance(queued, dict) and queued.get("type") == QUEUED and not record.get("isSidechain") \
+            and (queued.get("origin") or {}).get("kind") == "human":
+        content = queued.get("prompt")
+    elif record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary") \
+            or record.get("isSidechain"):
+        return None
+    found = {"id": record.get("uuid"), "time": record.get("timestamp"), "question": "", "option": "", "note": ""}
+    if isinstance(content, list) and any(isinstance(item, dict) and item.get("type") == "tool_result"
+                                         for item in content):
+        results = [item for item in content if isinstance(item, dict) and item.get("type") == "tool_result"]
+        if not any(item.get("tool_use_id") in asked for item in results):
+            return None
+        picked = record.get("toolUseResult")
+        answers = picked.get("answers") if isinstance(picked, dict) and not picked.get("afkTimeoutMs") else None
+        given = [answer for answer in (answers.values() if isinstance(answers, dict) else []) if isinstance(answer, str)]
+        questions = [question for item in results for question in asked.get(item.get("tool_use_id")) or []]
+        return dict(found, texts=given or [""], **(answered(picked, questions) if given else {}))
+    if isinstance(content, list):
+        content = "".join(item.get("text", "") for item in content if isinstance(item, dict)
+                          and item.get("type") == "text" and isinstance(item.get("text"), str)) or None
+    if not isinstance(content, str):
+        return None
+    words = prompts.words_in_record(content)
+    if words is None:
+        return None
+    was_sent = any(scheduled_prompts.is_any(scheduled, sent) for sent in (content, prompts.command_line(content)))
+    return dict(found, texts=["" if was_sent else words])
 
 
 def user_texts(transcript):
