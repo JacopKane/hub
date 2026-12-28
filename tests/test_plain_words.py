@@ -216,7 +216,7 @@ def does_texts(node):
         yield from does_texts(child)
 
 
-def test_no_user_facing_text_names_hubctl(home):
+def test_no_user_facing_text_names_the_old_command_line_tool(home):
     for path in user_facing_files():
         with open(path) as handle:
             assert "hubctl" not in handle.read().casefold(), path
