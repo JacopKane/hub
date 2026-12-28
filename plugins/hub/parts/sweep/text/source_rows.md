@@ -1,0 +1,1 @@
+These rows wait on the owner, and each names where its answer would show: {rows}. Read each of those places at every run, even when it is not due. While any row is listed, pick a shorter `--next` for the done step, inside the job's own bounds. When a place you read settles a row, add it to the record's `answers`.

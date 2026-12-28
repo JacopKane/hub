@@ -117,6 +117,9 @@ BAD_DUE = '--due takes a date such as "2026-12-28", or none, so the row has no n
 SEES_HINT = ('"{name}" has no --sees yet, so the map can not say what the user gets from it. Give it one now: '
              "{command} --sees '<what the user gets, a noun phrase such as the new seed tray>'. "
              "Add --due YYYY-MM-DD too when the user can expect it on a known day.")
+SOURCE_HINT = ('If a chat, a mail thread or the calendar could already answer "{name}", read it now. Then name that '
+               "place with {command} --source '<where the answer would show, such as mail: the venue thread>', so hub "
+               "reads it again before each repeat.")  # the next change prints it beside SEES_HINT
 AFTER_VERBS = ("add", "later", "ask")
 OUTSIDE_VERBS = AFTER_VERBS + ("now",)  # the verbs --waits-for works with
 NO_AFTER = ("--after and --waits-for take a value. --after works with add, later and ask, and --waits-for with those "
@@ -124,6 +127,7 @@ NO_AFTER = ("--after and --waits-for take a value. --after works with add, later
 NEEDS_WHY = ("board task checked needs the row and --why with the reason, such as "
              "board task checked \"fix login\" --why \"CI still runs\".")
 WHY_ONLY_CHECKED = "--why works only with checked, so nothing changed."
+SOURCE_ONLY_ASK = "--source works only with ask, so nothing changed."  # the next change prints it
 NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
 NO_WAITS_LEFT = '"{name}" waits for nothing now.'
