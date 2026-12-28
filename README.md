@@ -15,9 +15,9 @@ claude plugin install hub@hub
 
 hub is early software for macOS and Linux, and an update can break things. The current version is in [plugin.json](plugins/hub/.claude-plugin/plugin.json).
 
-![A terminal replay. The user asks HUB to put the DJ sets in mix order. HUB passes it to the MUSIC chat, shows its question, and the user picks "Show it". The result says that 529 lists were checked, 437 were rewritten, 92 were already in order and 0 differences were found.](docs/media/real-job.gif)
+![A terminal recording of three chats. The user writes to HUB, "Order emails show the wrong currency. Fix it, and update the help page." HUB sends the currency fix to API and the help page to DOCS. Both answer, and HUB shows one result. API fixed the currency in the order emails, and DOCS updated the help page.](docs/media/routing.gif)
 
-*A real job. You ask the coordinator, it passes the work to the chat that owns it, and only the question and the result come back.*
+*One request reaches the two chats that own the work, and one result comes back. The chats are invented and the model's replies are scripted.*
 
 ## What works today and what is planned
 
