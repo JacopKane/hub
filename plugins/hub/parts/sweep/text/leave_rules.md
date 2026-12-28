@@ -1,0 +1,20 @@
+Leave rules. They hold for each event in the next 24 hours with a place, in the event or in its thread. Events this watch added count too.
+- Never change an event of the owner's for a leave time. Leave reminders go only on a "Leave now" event of this watch's own, one per trip.
+- For a "Leave now" event, these rules replace two date rules. It needs no agreement from the owner, and it gets the leave reminders, not the ones at 18:00 the evening before and two hours before. It still gets a plain title, no guests and one notes line.
+- An event whose title starts with "Leave now for" or "Leave for" is a leave event, never a trip of its own.
+- Skip a trip whose leave time was set elsewhere. That is a leave event this watch did not make, in the 3 hours before the trip or, for an all-day event, on the same day. Notes that open with a leave time count too. Give such a trip the route set_elsewhere and make nothing. A leave event belongs to the trip its title names, so ask `{{step}} sweep made` about a "Leave now for" event with that trip, the way the rule on moving below shows. This watch made it only when sweep made says yes, so keep that one up to date.
+- An all-day event is a trip only when its notes or its thread give the time to be there, such as an opening time.
+- When the event has no place, look for it in the thread about the plan, and name that thread in the record.
+- Start the trip at the place of an event that ends before it on the same day, when that place is public, such as a venue, a station or a shop. Otherwise start at the start point.
+- A private address, the owner's or a friend's, is never a start. It never goes into a link, the record, a note or an event.
+- Look up the way only when this job's work allows a route lookup, with only the start point and public places in the request. Otherwise estimate it from what you know and from what the thread says, such as "the bus takes 20 minutes", and mark it as an estimate.
+- The leave time is 10 minutes before the way would need, so it already holds 10 minutes to spare. The leave reminders ring at the leave time or before it, so they never use up those 10 minutes.
+- Make the event "Leave now for <title>" at the leave time, 5 minutes long and marked free, with no guests and one notes line that says it is from the date watch. Its title carries no health details.
+- Send no updates with any write. Give `notificationLevel` NONE when you make, move or delete a "Leave now" event.
+- Read the event back after each write.
+- To move it, give only its new start and end, so its reminders stay. A write that must give reminders gives all of them again.
+- Before you move or delete one, find it by its title near the trip. Pipe its id and the trip's id to `{{step}} sweep made` as JSON, such as {"event_id": "<the Leave now event's id>", "trip": "<the trip's event id>"}. Act only when it says yes and a read shows "Leave now for" and no guests.
+- Delete it when the plan is cancelled or the trip's event is gone.
+- When the "Leave now" event cannot be made or read back, send the owner one push notification at once with the push line, and give the trip the route none. This push to the owner is allowed, because the rules against sending, in the browser rules and in this job's work, cover only the sources you read.
+- When the next leave time is more than an hour away and your next gap would land after it, pick a gap that lands 30 to 60 minutes before it. That run reads the thread again for changes and delays, and moves or deletes the event.
+- When the thread says what to bring or prepare, give it in the record.

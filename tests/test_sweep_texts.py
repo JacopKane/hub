@@ -278,6 +278,35 @@ REPLY_LINES = {
     "made_refused.md": (
         ["why"],
         "hub could not check this event, because {why}. Leave the event as it is until a check says yes."),
+    # The leave times' one-line texts: the one line that says how a "Leave now" event rings, the coordinator's asks
+    # for the start point and for whether the phone rang, the start point step's answer, the push line and the
+    # alarm for a trip the phone will not ring for.
+    "leave_reminders.md": (
+        ["minutes"],
+        "Give each \"Leave now\" event popup reminders at {minutes} minutes before its start, and no other reminder."),
+    "start_point_ask.md": (
+        [],
+        "Leave times start from a stop near the owner's home. Ask the owner once which stop to use, or whether the "
+        f"one you set is right, and never ask for a home address. Then run `{STEP} sweep start-point '<the stop>'`."),
+    "start_point_kept.md": (
+        [],
+        "hub kept the start point for leave times. It never goes into a note, a mail, an alarm or the status, and "
+        "the watch uses it from its next run."),
+    "leave_sound_ask.md": (
+        ["times", "route", "route"],
+        "Leave times are not proven to reach the owner's phone yet. Ask the owner once whether the phone rang at "
+        f"{{times}}, then run `{STEP} sweep sound {{route}} yes` or `{STEP} sweep sound {{route}} no`."),
+    "leave_rang_no.md": (
+        [],
+        "Send the owner one push notification with the push line at once for every trip with a leave time, even when "
+        "its \"Leave now\" event was made and read back, because the owner said leave reminders did not ring on the "
+        "phone. Give its answer in `push`."),
+    "leave_push.md": (
+        ["leave_at", "title"],
+        "Leave by {leave_at} for \"{title}\". hub could not set a reminder that rings on your phone, so set an alarm."),
+    "alarm_no_sound.md": (
+        ["title", "leave_at"],
+        "Your phone will not ring to leave for \"{title}\" at {leave_at}. Set an alarm yourself."),
 }
 # The reply watch's key=text tables: each key with the values its row fills in order and the whole row once
 # {{step}} is filled. schedule.table_text reads only the schedule part's own texts, so the next PR brings a reader
@@ -398,6 +427,60 @@ REPLY_TABLES = {
             "\"{title}\", {when}, from \"{who}\" in {label}, changed in your calendar, but the watch did not add it "
             "from this thread, so check that event"),
     },
+    # The leave times' tables: the note's lines for each trip, the headline, which counts only, since it can show
+    # on a locked screen, and the start point line that `sweep format` prints for the job.
+    "leave_row.md": {
+        "leave_stop": (
+            ["leave_at", "title", "when", "minutes"],
+            "Leave by {leave_at} for \"{title}\" at {when}. The way takes about {minutes} minutes from your start "
+            "point."),
+        "leave_before": (
+            ["leave_at", "title", "when", "minutes"],
+            "Leave by {leave_at} for \"{title}\" at {when}. The way takes about {minutes} minutes from the event "
+            "before it."),
+        "estimate": ([], "This is an estimate."),
+        "changed": (
+            ["leave_at", "title", "before"],
+            "Now leave by {leave_at} for \"{title}\", not {before}, because the way or the time changed."),
+        "place_from_chat": (
+            ["title", "place", "who", "label"],
+            "The place of \"{title}\", {place}, comes from \"{who}\" in {label}, not from the calendar."),
+        "bring": (["title", "bring"], "For \"{title}\", bring or prepare: {bring}."),
+        "overlaps": (["title", "when", "other"], "\"{title}\" at {when} overlaps \"{other}\"."),
+        "too_far": (
+            ["title", "when", "gap", "other", "minutes"],
+            "\"{title}\" at {when} starts {gap} minutes after \"{other}\" ends, and the way takes about {minutes} "
+            "minutes."),
+        "no_start": (["title", "when"], "\"{title}\" at {when} has no leave time, because no start point is set."),
+        "set_elsewhere": (
+            ["title"],
+            "The leave time for \"{title}\" is already in your calendar, so the watch added no \"Leave now\" event."),
+        "gone": (["title"], "\"{title}\" was cancelled or is gone, so its \"Leave now\" event was deleted."),
+        "not_set": (
+            ["title", "leave_at"],
+            "Your phone will not ring to leave for \"{title}\" at {leave_at}, because its \"Leave now\" event could "
+            "not be set. Set an alarm yourself."),
+        "rang_no": (
+            ["title", "leave_at"],
+            "Your phone will not ring to leave for \"{title}\" at {leave_at}, because you said leave reminders did "
+            "not ring. Check the calendar app's sound on your phone, and set an alarm yourself."),
+        "not_proven": ([], "Leave reminders are not proven to ring on your phone yet."),
+    },
+    "leave_headline.md": {
+        "set": ([], "1 leave time in your calendar"),
+        "set_many": (["count"], "{count} leave times in your calendar"),
+        "changed": ([], "1 leave time changed"),
+        "changed_many": (["count"], "{count} leave times changed"),
+        "no_ring": ([], "1 trip your phone will not ring for"),
+        "no_ring_many": (["count"], "{count} trips your phone will not ring for"),
+    },
+    "start_point_line.md": {
+        "stop": (["stop"], "The start point is {stop}. Never name it in the record, a note or an event."),
+        "none": (
+            [],
+            "No start point is set yet. A trip with no public event before it gets no leave time, and its start is "
+            "missing."),
+    },
 }
 # The date watch's rules longer than one line. `sweep format` prints them, so the job's work stays under WORK_CELLS.
 DATE_EXAMPLE = ('{"place": "texts", "folder": "inbox", "who": "alex", "title": "Birthday at the shed", '
@@ -412,6 +495,14 @@ LASTING_DATE_REASONS = ["view_on_phone", "photo", "open_meetup", "not_for_owner"
                         "out_of_window", "cancelled", "preview_only", "done_at_source", "has_guests",
                         "not_own_event"]
 RETRY_DATE_REASONS = ["write_refused", "write_failed", "other"]
+# The leave times' examples: one trip from a chat's place, read back with its reminders, and one clash.
+LEAVE_EXAMPLE = ('{"event_id": "<the trip\'s event id>", "title": "Seed Planner", "date": "2026-03-07", '
+                 '"time": "16:00", "place": "the seed shop", "place_from": "chat", "who": "sam", '
+                 '"label": "Text messages", "start": "stop", "minutes": 35, "estimate": true, "leave_at": "15:15", '
+                 '"route": "leave_event", "leave_event_id": "<the Leave now event\'s id>", '
+                 '"reminders_read_back": [10, 0], "push": "none", "bring": "seed trays"}')
+CLASH_EXAMPLE = '{"with": "Seed swap", "kind": "too_far", "gap": 15}'
+LEAVE_MADE_EXAMPLE = '{"event_id": "<the Leave now event\'s id>", "trip": "<the trip\'s event id>"}'
 RULE_TEXTS = {
     "browser_rules.md": [
         "Browser rules. They hold for every source, text message chats included. Leave each source as you found it.",
@@ -555,6 +646,71 @@ RULE_TEXTS = {
         "sees.",
         "- When this setup has its own paced module for a source, read that source only through that module.",
     ],
+    # The leave times' rules and record fields, which `sweep format` prints while leave times run.
+    "leave_rules.md": [
+        "Leave rules. They hold for each event in the next 24 hours with a place, in the event or in its thread. "
+        "Events this watch added count too.",
+        "- Never change an event of the owner's for a leave time. Leave reminders go only on a \"Leave now\" event "
+        "of this watch's own, one per trip.",
+        "- For a \"Leave now\" event, these rules replace two date rules. It needs no agreement from the owner, and "
+        "it gets the leave reminders, not the ones at 18:00 the evening before and two hours before. It still gets a "
+        "plain title, no guests and one notes line.",
+        "- An event whose title starts with \"Leave now for\" or \"Leave for\" is a leave event, never a trip of its "
+        "own.",
+        "- Skip a trip whose leave time was set elsewhere. That is a leave event this watch did not make, in the 3 "
+        "hours before the trip or, for an all-day event, on the same day. Notes that open with a leave time count "
+        "too. Give such a trip the route set_elsewhere and make nothing. A leave event belongs to the trip its "
+        f"title names, so ask `{STEP} sweep made` about a \"Leave now for\" event with that trip, the way the rule "
+        "on moving below shows. This watch made it only when sweep made says yes, so keep that one up to date.",
+        "- An all-day event is a trip only when its notes or its thread give the time to be there, such as an "
+        "opening time.",
+        "- When the event has no place, look for it in the thread about the plan, and name that thread in the record.",
+        "- Start the trip at the place of an event that ends before it on the same day, when that place is public, "
+        "such as a venue, a station or a shop. Otherwise start at the start point.",
+        "- A private address, the owner's or a friend's, is never a start. It never goes into a link, the record, a "
+        "note or an event.",
+        "- Look up the way only when this job's work allows a route lookup, with only the start point and public "
+        "places in the request. Otherwise estimate it from what you know and from what the thread says, such as "
+        "\"the bus takes 20 minutes\", and mark it as an estimate.",
+        "- The leave time is 10 minutes before the way would need, so it already holds 10 minutes to spare. The leave "
+        "reminders ring at the leave time or before it, so they never use up those 10 minutes.",
+        "- Make the event \"Leave now for <title>\" at the leave time, 5 minutes long and marked free, with no "
+        "guests and one notes line that says it is from the date watch. Its title carries no health details.",
+        "- Send no updates with any write. Give `notificationLevel` NONE when you make, move or delete a \"Leave "
+        "now\" event.",
+        "- Read the event back after each write.",
+        "- To move it, give only its new start and end, so its reminders stay. A write that must give reminders "
+        "gives all of them again.",
+        "- Before you move or delete one, find it by its title near the trip. Pipe its id and the trip's id to "
+        f"`{STEP} sweep made` as JSON, such as {LEAVE_MADE_EXAMPLE}. Act only when it says yes and a read shows "
+        "\"Leave now for\" and no guests.",
+        "- Delete it when the plan is cancelled or the trip's event is gone.",
+        "- When the \"Leave now\" event cannot be made or read back, send the owner one push notification at once "
+        "with the push line, and give the trip the route none. This push to the owner is allowed, because the rules "
+        "against sending, in the browser rules and in this job's work, cover only the sources you read.",
+        "- When the next leave time is more than an hour away and your next gap would land after it, pick a gap that "
+        "lands 30 to 60 minutes before it. That run reads the thread again for changes and delays, and moves or "
+        "deletes the event.",
+        "- When the thread says what to bring or prepare, give it in the record.",
+    ],
+    "format_leaves.md": [
+        "For leave times, a record may also hold `leaves`. Each entry is one trip, such as:",
+        LEAVE_EXAMPLE,
+        "- `minutes` is how long the way takes. `estimate` is false only when a route lookup gave it.",
+        "- `start` is stop, before or missing. A trip whose start is missing gives no `leave_at`, and its `route` and "
+        "`push` are none.",
+        "- `place_from` is event or chat. A place from a chat gives that thread's `who` and `label`. `place` is a "
+        "public name, such as a venue or a station. A home is \"a private place\", never its address.",
+        "- `route` is leave_event when the \"Leave now\" event was made and read back, none when it was not, and "
+        "set_elsewhere when the trip already had a leave time. A leave_event trip gives `leave_event_id` and "
+        "`reminders_read_back`, the reminder minutes the read-back shows, or [] when it shows none.",
+        "- `push` is sent or not_sent, as the push notification answered, or none when you sent none.",
+        "- `bring` is optional, and names in a few words what the thread says to bring or prepare.",
+        f"- `clash` is optional, such as {CLASH_EXAMPLE}. Its `kind` is overlap or too_far. A too_far clash gives the "
+        "minutes between the end of the other event and this one in `gap`.",
+        "- A trip whose plan was cancelled, or whose event is gone, gives `\"gone\": true` once its \"Leave now\" "
+        "event is deleted and read back as gone.",
+    ],
 }
 # The reasons a record may give for a folder it could not read, in the order format.md names them.
 RECORD_REASONS = ["refused", "signed_out", "wrong_account", "check_by_hand", "not_reachable", "no_tool", "other"]
@@ -628,8 +784,13 @@ SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours sa
              "to, were invited to or must act on. Every run reads every source. If a later message in the same "
              "thread moves or cancels one of those dates, it moves or deletes the event. Its rules let it touch only "
              "an event it added itself from that thread, and only while the event has no guests. After each run, hub "
-             "tells you once which dates it added, moved or cancelled and which it did not, and why. The band shows "
-             "an alarm when the job is late, cannot read a folder, needs you to sign in or waits for your permission. "
+             "tells you once which dates it added, moved or cancelled and which it did not, and why. For each event in "
+             "the next 24 hours with a place, in the event or in its thread, it also adds a \"Leave now\" event of its "
+             "own at the time to leave, with reminders for your phone, and never changes your own events. It times the "
+             "trip with a route lookup when one is available, and otherwise with an estimate that it marks as one. "
+             "When that event cannot be set, hub tells you at once, and the band shows an alarm until the leave "
+             "time. The band shows an alarm when the job is late, cannot read a folder, needs you to sign in or "
+             "waits for your permission. "
              "The date watch's rules say it never types, sends, opens a link or signs in, and leaves each unread "
              "thread unread. While you have no date watch, the coordinator offers one when it starts. Once you turn "
              "it down, it does not offer again. The watch runs only after you pick Add. hub reads nothing itself. It "
@@ -997,6 +1158,27 @@ CARRIED_RULES = {
     "alarm_not_added.md": ["has waited for your Add since {since}", "has not run yet"],
     "alarm_missed.md": ["missed its run at {due}", "the coordinator chat was not running"],
     "watch_not_reached.md": ["no job for it reached the schedule", "Tell the owner and propose it again"],
+    "leave_rules.md": [
+        "Never change an event of the owner's", "only on a \"Leave now\" event of this watch's own",
+        "these rules replace two date rules", "\"Leave now for\" or \"Leave for\" is a leave event",
+        "never a trip of its own", "in the 3 hours before the trip", "Notes that open with a leave time count too",
+        "in the event or in its thread", "a leave event this watch did not make",
+        "belongs to the trip its title names", "about a \"Leave now for\" event with that trip",
+        "This watch made it only when sweep made says yes", "it already holds 10 minutes to spare",
+        "they never use up those 10 minutes", "This push to the owner is allowed",
+        "in the browser rules and in this job's work",
+        "the route set_elsewhere", "look for it in the thread about the plan", "when that place is public",
+        "A private address, the owner's or a friend's, is never a start", "never goes into a link",
+        "only when this job's work allows a route lookup", "mark it as an estimate", "10 minutes before the way",
+        "5 minutes long and marked free", "no guests", "no health details", "`notificationLevel` NONE",
+        "Read the event back after each write", "give only its new start and end", "`{{step}} sweep made`",
+        "Act only when it says yes", "one push notification at once", "30 to 60 minutes before it"],
+    "format_leaves.md": [
+        "`leaves`", "`estimate` is false only when a route lookup gave it", "stop, before or missing",
+        "never its address", "leave_event", "set_elsewhere", "`reminders_read_back`", "or [] when it shows none",
+        "its `route` and `push` are none",
+        "sent or not_sent", "overlap or too_far", "`\"gone\": true`"],
+    "alarm_no_sound.md": ["Your phone will not ring", "Set an alarm yourself"],
 }
 # The one wording for a refused calendar write, the same in the record fields, the retry table and the alarm.
 REFUSED_WRITE = "auto mode or the calendar refused the write"
@@ -1151,23 +1333,25 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert list(REPLY_TABLES["not_checked_reasons.md"]).index("locked") == len(RECORD_REASONS)
 
 
-def test_the_slice_has_six_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
+def test_the_slice_has_seven_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
     with given("the date watch's alarm texts and the texts the job and the note read"):
         alarms = sorted(name for name in os.listdir(TEXT) if name.startswith("alarm_"))
         sign_in = read(os.path.join(TEXT, "alarm_sign_in.md"))
         permission = read(os.path.join(TEXT, "alarm_permission.md"))
         slice_texts = {name: read(os.path.join(TEXT, name)) for name in (
             "job_dates.md", "format_browser.md", "date_row.md", "date_headline.md", "job_work_browser.md")}
-    with then("there are six alarms: not read, sign-in, permission, late, waiting for the Add and a missed run"):
-        assert alarms == ["alarm_late.md", "alarm_missed.md", "alarm_not_added.md", "alarm_not_read.md",
-                          "alarm_permission.md", "alarm_sign_in.md"]
+    with then("there are seven alarms: not read, sign-in, permission, late, waiting for the Add, a missed run and a "
+              "trip the phone will not ring for"):
+        assert alarms == ["alarm_late.md", "alarm_missed.md", "alarm_no_sound.md", "alarm_not_added.md",
+                          "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md"]
     with and_("a prompt nobody answered and a refused calendar write raise the same permission alarm"):
         assert "A prompt waits" in permission and REFUSED_WRITE in permission
     with and_("each alarm, filled for a short job and chat, fits in the 120 cells the alarm store keeps"):
         filled = {name: read(os.path.join(TEXT, name)).strip().format(
             job='"Date watch"', chat="PORCH", label="Text messages", labels="Text messages, Shed chat and 3 more",
             since="2026-12-07 20:40",
-            due="2026-12-07 21:10", reason="a PIN or a passcode locked it") for name in alarms}
+            due="2026-12-07 21:10", reason="a PIN or a passcode locked it",
+            title="Seed Planner", leave_at="15:15") for name in alarms}
         assert {name: len(text) for name, text in filled.items() if len(text) > 120} == {}
     with and_("the alarm, the record fields and the retry table name a refused write in the same words"):
         retry = read(os.path.join(TEXT, "date_retry_reasons.md"))
@@ -1192,3 +1376,84 @@ def test_the_slice_has_six_alarms_one_asks_for_permission_moves_keep_three_limit
               "owner to check it"):
         rows = slice_texts["date_row.md"]
         assert "moved=" in rows and "removed from your calendar" in rows and "so check that event" in rows
+
+
+# The leave times' texts that reach the owner or the coordinator, where the start point must never show.
+LEAVE_SHOWN = ("leave_row.md", "leave_headline.md", "alarm_no_sound.md", "leave_push.md", "start_point_ask.md",
+               "start_point_kept.md", "leave_sound_ask.md")
+
+
+def minutes_of(clock_time):
+    hours, minutes = clock_time.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def test_leave_times_ring_on_the_watchs_own_event_say_how_in_one_line_and_keep_the_start_point_out_of_notes():
+    with given("every sweep text, the README's sweep row and CONTRIBUTING.md"):
+        texts = {name: read(os.path.join(TEXT, name)) for name in os.listdir(TEXT) if name.endswith(".md")}
+        row = row_after(table_rows(read(os.path.join(REPO, "README.md"))), "| mail |")
+        contributing = read(os.path.join(REPO, "CONTRIBUTING.md"))
+    with then("only leave_reminders.md says how a reminder is set, so a change after the phone test is one line"):
+        assert [name for name, text in texts.items() if "popup" in text.lower()] == ["leave_reminders.md"]
+        assert "popup" not in (row + contributing).lower() and "10 minutes before" not in row
+    with and_("filled with the default minutes, it gives popups at 10 and 0 minutes and no other reminder"):
+        line = texts["leave_reminders.md"].strip().format(minutes="10 and 0")
+        assert line == ("Give each \"Leave now\" event popup reminders at 10 and 0 minutes before its start, and no "
+                        "other reminder.")
+    with when("the example trip, its clash and the sweep made question are read as JSON"):
+        trip = json.loads(LEAVE_EXAMPLE)
+        clash = json.loads(CLASH_EXAMPLE)
+        made = json.loads(LEAVE_MADE_EXAMPLE)
+    with then("the trip leaves 10 minutes before the way needs, as the rules say, and marks its time an estimate"):
+        assert minutes_of(trip["time"]) - trip["minutes"] - 10 == minutes_of(trip["leave_at"])
+        assert "The leave time is 10 minutes before the way would need" in texts["leave_rules.md"]
+        assert trip["estimate"] is True and trip["start"] == "stop"
+    with and_("its reminders were read back on its own event, and it names only made-up people and places"):
+        assert trip["route"] == "leave_event" and trip["leave_event_id"] and trip["reminders_read_back"] == [10, 0]
+        assert (trip["who"], trip["title"], clash["with"]) == ("sam", "Seed Planner", "Seed swap")
+    with and_("each route the rules give is a route the record fields name"):
+        fields = texts["format_leaves.md"]
+        assert all(f"the route {route}" in texts["leave_rules.md"] for route in ("set_elsewhere", "none"))
+        assert "`route` is leave_event when" in fields and "none when it was not, and set_elsewhere" in fields
+    with and_("a too_far clash gives the gap that its note line fills"):
+        assert clash["kind"] == "too_far" and clash["gap"] == 15
+        assert "{gap}" in REPLY_TABLES["leave_row.md"]["too_far"][1]
+    with and_("sweep made is asked about the Leave now event for its trip before any move or delete"):
+        assert set(made) == {"event_id", "trip"}
+        assert "Before you move or delete one" in texts["leave_rules.md"]
+    with and_("an earlier trip's Leave now event belongs to that trip, so it never skips the next trip"):
+        skip_rule = next(line for line in texts["leave_rules.md"].splitlines() if line.startswith("- Skip a trip"))
+        assert "A leave event belongs to the trip its title names, so ask `{{step}} sweep made` about a \"Leave now " \
+            "for\" event with that trip" in skip_rule
+        assert "does not say yes for it" not in skip_rule
+    with and_("the push rule names both places that forbid sending, the browser rules and the job's work"):
+        assert "Never type, send" in texts["browser_rules.md"] and "Never type, send" in texts["job_work_browser.md"]
+        assert "in the browser rules and in this job's work, cover only the sources you read" in \
+            texts["leave_rules.md"]
+    with and_("the two date rules that leave events replace still hold for every other event"):
+        replaced = "reminders at 18:00 the evening before and two hours before"
+        assert replaced in texts["job_dates.md"] and replaced.replace("reminders at", "the ones at") in \
+            texts["leave_rules.md"]
+        assert "Add an event only for what the owner agreed to" in texts["job_dates.md"]
+        assert "It needs no agreement from the owner" in texts["leave_rules.md"]
+    with and_("the start point fills only the line sweep format prints for the job, and no note, alarm or ask"):
+        assert [name for name, text in texts.items() if "{stop}" in text] == ["start_point_line.md"]
+        assert all("{stop}" not in texts[name] for name in LEAVE_SHOWN)
+    with and_("the headline counts only, since it can show on a locked screen"):
+        assert {value for values, _row in REPLY_TABLES["leave_headline.md"].values() for value in values} == {"count"}
+    with and_("after the owner said leave reminders did not ring, the job pushes every trip with the push line"):
+        assert "one push notification at once with the push line" in texts["leave_rules.md"]
+        assert "push notification with the push line at once for every trip" in texts["leave_rang_no.md"]
+        assert "even when its \"Leave now\" event was made and read back" in texts["leave_rang_no.md"]
+    with and_("the coordinator's ask, filled, runs the sound step for the route with a yes or a no"):
+        ask = texts["leave_sound_ask.md"].strip().replace("{{step}}", STEP).format(
+            times="15:05 and 15:15", route="leave_event")
+        assert f"`{STEP} sweep sound leave_event yes` or `{STEP} sweep sound leave_event no`" in ask
+    with and_("the README says a route lookup times the trip when one is available, else a marked estimate, and that "
+              "the watch never changes your own events"):
+        assert ("It times the trip with a route lookup when one is available, and otherwise with an estimate that it "
+                "marks as one.") in row
+        assert "never changes your own events" in row
+    with and_("CONTRIBUTING says why the leave switch starts on, and the three parts that start on stay three"):
+        assert "Three parts start on although they change something outside hub." in contributing
+        assert "The switch `sweep.leave_times` starts on too" in contributing

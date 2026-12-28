@@ -1,0 +1,1 @@
+Leave times start from a stop near the owner's home. Ask the owner once which stop to use, or whether the one you set is right, and never ask for a home address. Then run `{{step}} sweep start-point '<the stop>'`.
