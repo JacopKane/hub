@@ -4,9 +4,10 @@ A paused topic must not depend on one chat's memory, so the coordinator
 writes its wait in the ledger. A test result needs its log, a fact the user
 gets needs its source, and a choice of direction needs a page. A file the
 user keeps must outlive the session, and a commit in a public repo must not
-show the user's time zone. A browser tab a chat opened closes once its
-work there is done. Each rule sits once, next to its neighbours, and
-leaves with its own switch or its section's switch.
+show the user's time zone. A browser tab a chat used closes once its
+work there is done, a tab the user handed over too. Each rule sits once,
+next to its neighbours, and leaves with its own switch or its section's
+switch.
 """
 import os
 import re
@@ -73,12 +74,15 @@ def test_every_chat_asks_for_the_test_log_shows_directions_as_a_page_and_keeps_f
         folder = texts["working_rules.delivery.lasting_folder"]
         assert "keep or forward" in folder and "such as Downloads" in folder
         assert "never in the session's scratch folder" in folder and "cleared" in folder
-    with and_("a tab is closed once its work is done, kept only with a reason, and never one the user opened"):
+    with and_("every tab the job used closes before the report, one the user handed over too, kept only with a reason"):
         tabs = texts["tier_rule.close_tabs"]
-        assert "Close each browser tab you opened as soon as your work there is done" in tabs
-        assert "a form you submitted" in tabs and "recorded its confirmation" in tabs
-        assert "the user may need to see it" in tabs and "which tab it is and why" in tabs
-        assert "Never close a tab the user opened or typed in." in tabs
+        assert tabs.startswith("Before you report, close every tab you used, each when its work ends")
+        assert "That includes a tab the user handed over for the job." in tabs
+        assert "Close it yourself and never ask the user to." in tabs
+        assert "For a form, record its confirmation first." in tabs
+        assert "only while the user must see it, and say which and why" in tabs
+        assert "Never close one with unsaved typed text, or the user's tabs for other work." in tabs
+        assert "the user opened" not in tabs
         assert "every agent brief" in tabs
     for flag, text in texts.items():
         with when(f"the user turns {flag} off and the next chat starts"):
