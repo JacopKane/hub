@@ -9,7 +9,10 @@ refusal is one line on stderr and exit 1, and keeps nothing. status shows each w
 runs that ended with no record. format prints the record's format for the job's chat, with the browser and date
 rules and each folder's marker when that chat runs a date watch. made reads a thread and an event id as JSON on
 stdin and says whether the date watch of this chat added that event from that thread, so the watch moves or deletes
-only its own events. It changes nothing.
+only its own events, or reads a "Leave now" event's id and its trip's event id and says whether the watch made that
+event for that trip. It changes nothing. start-point '<stop>' keeps the stop that leave times start from,
+leave-reminders <minutes>... the minutes before a "Leave now" event at which it rings, and sound <route> yes|no the
+owner's answer whether the phone rang by that route.
 
 The core step runs this only while the sweep part is on for the folder it runs in. The record step also needs
 sweep.replies in the user's own settings, since its note goes to the user.
@@ -80,7 +83,20 @@ def main(argv):
     job_step.add_argument("--browser", action="store_true", help="the date watch, which reads through Chrome")
     job_step.add_argument("--profile", help="the Chrome profile the owner uses, for --browser")
     job_step.add_argument("--receipts-off", help="the sources where the owner turned read receipts off, for --browser")
+    start_step = steps.add_parser("start-point", help="keep the stop that leave times start from")
+    start_step.add_argument("stop")
+    reminders_step = steps.add_parser("leave-reminders", help="keep the minutes before a Leave now event that ring")
+    reminders_step.add_argument("minutes", nargs="+", type=int)
+    sound_step = steps.add_parser("sound", help="keep the owner's answer whether the phone rang by this route")
+    sound_step.add_argument("route", choices=[replies.LEAVE_EVENT])
+    sound_step.add_argument("answer", choices=["yes", "no"])
     args = parser.parse_args(argv)
+    if args.step == "start-point":
+        args.stop = files.one_line(args.stop).strip()
+        if not args.stop or len(args.stop) > replies.RAW_NAME_LIMIT:
+            start_step.error(str(replies.Invalid("not_text", field="the stop", most=replies.RAW_NAME_LIMIT)))
+    if args.step == "leave-reminders" and any(minutes < 0 for minutes in args.minutes):
+        reminders_step.error("give whole minutes from 0 up")
     if args.step == "job":
         profile = files.one_line(args.profile or "").strip()
         if args.browser and (args.topics or not profile):
@@ -100,8 +116,14 @@ def main(argv):
             print(job(args.topics, args.browser, args.profile, args.receipts_off))
         elif args.step == "made":
             print(replies_state.made_answer(sys.stdin.buffer.read(replies.RECORD_BYTES + 1), own_session()))
+        elif args.step == "start-point":
+            print(replies_state.keep_start_point(args.stop))
+        elif args.step == "leave-reminders":
+            print(replies_state.keep_reminders(args.minutes))
+        elif args.step == "sound":
+            replies_state.keep_sound_answer(args.route, args.answer)
         else:
-            print(replies_state.format_text(own_session()))
+            print(replies_state.format_text(own_session(), user_flags()))
     except replies_state.Refused as problem:
         print(str(problem), file=sys.stderr)
         return 1
