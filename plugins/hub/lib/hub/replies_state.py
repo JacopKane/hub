@@ -399,7 +399,7 @@ def permission_alarm(event):
 
 # The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
 # step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
-# too. Either stays quiet until that source reads, or fails for another reason. A source not due this run keeps it.
+# too. Either stays quiet until that source reads, or fails for another reason.
 LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
 LINE_KIND = "not_read"
 LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
@@ -430,8 +430,8 @@ def line_id(event, loud):
 def quiet_after(event, job, results, lines):
     """(quiet, loud): the sources that stay quiet after this run, and the ones its line names, each {key: reason}.
 
-    A quiet source stays quiet while it fails for the same reason or is not due. The sources of the last line join
-    them once the owner dismissed that line, and the lasting ones also once that line has ended."""
+    A quiet source stays quiet while it fails for the same reason. The sources of the last line join them once the
+    owner dismissed that line, and the lasting ones also once that line has ended."""
     failing = failing_sources(results)
     checked = {folder_key(found) for found in results}
 

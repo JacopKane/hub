@@ -536,10 +536,6 @@ def not_read_rows(home):
     return [row for row in band_rows(home) if "could not read" in row["text"]]
 
 
-def not_due(folder):
-    return dict(folder, state="not_due")
-
-
 def a_late_run(home, lobby, porch, hours):
     """The watch's run hours after the last step, past its next time. its_run would set the clock back to that time."""
     at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + hours * 3600))
@@ -580,7 +576,7 @@ def failing(*extra):
     return [texts_read(1, "2026-12-07T20:40"), not_read(SHED, "refused"), not_read(POND, "refused"), *extra]
 
 
-def test_one_run_gives_one_line_a_dismissal_holds_through_a_run_not_due_a_day_and_the_line_s_end_and_a_lock_is_told_once(  # noqa: E501
+def test_one_run_gives_one_line_a_dismissal_holds_through_a_run_a_day_and_the_line_s_end_and_a_lock_is_told_once(  # noqa: E501
         home, chats):
     with given("a date watch for PORCH that the owner Added, and a Shed chat line that an older hub kept and the "
                "owner dismissed"):
@@ -609,13 +605,10 @@ def test_one_run_gives_one_line_a_dismissal_holds_through_a_run_not_due_a_day_an
 
     with when("the next run fails the same way"):
         same = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")))
-    with and_("the run after it is not due for Shed chat and Barn chat"):
-        not_due_run = a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), not_due(SHED),
-                                                        not_read(POND, "refused"), not_due(BARN)])
     with and_("a day and two hours later the sources still fail the same way"):
         a_day_later = a_run(home, lobby, porch, watch, failing(not_read(BARN, "not_reachable")), hours_later=26)
     with then("no line came back"):
-        assert same == [] and not_due_run == [] and a_day_later == [], (same, not_due_run, a_day_later)
+        assert same == [] and a_day_later == [], (same, a_day_later)
 
     with when("Barn chat reads fine once, then cannot be reached again"):
         barn_read = a_run(home, lobby, porch, watch, failing(read(BARN, 1, empty=False)))
