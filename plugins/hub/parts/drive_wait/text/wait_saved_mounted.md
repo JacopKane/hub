@@ -1,0 +1,1 @@
+Wait {id} is saved, and the row "{row}" waits for the drive. The drive "{volume}" is mounted now, so hub sends "{work}" to this chat only after the drive has left and is mounted again, or to the coordinator if this chat has closed.

@@ -197,3 +197,102 @@ def test_with_the_part_off_the_wait_says_how_to_turn_it_on_from_the_coordinator_
     with and_("a project that turns it off is turned on in its own file, or for this user alone"):
         assert "If this project's .hub/hub.json turns it off, turn it on in that file" in line
         assert "a .hub/hub.local.json that git does not track" in line
+
+
+def test_wait_drive_says_the_wait_is_saved_and_when_the_work_comes_back_with_the_drive_missing_or_mounted():
+    with given("the two replies of `wait drive`, one for a drive that is missing and one for a drive mounted now"):
+        missing, mounted = read("wait_saved.md"), read("wait_saved_mounted.md")
+    with then("each is one line, and its values are the wait's id, the row, the drive and the work"):
+        for text in (missing, mounted):
+            assert one_line(text)
+            assert VALUE.findall(text) == ["id", "row", "volume", "work"]
+            assert not FIXED_TIME.search(text)
+    with when("both are filled for GARDEN's wait on Moon Rover"):
+        values = {"id": WAIT_ID, "row": ROW, "volume": VOLUME, "work": WORK}
+        missing_line, mounted_line = fill("wait_saved.md", **values), fill("wait_saved_mounted.md", **values)
+    with then("both read plainly and open with the saved wait and its row"):
+        for line in (missing_line, mounted_line):
+            assert plain(line)
+            assert sentences(line)[0] == f"Wait {WAIT_ID} is saved, and the row \"{ROW}\" waits for the drive."
+            assert line.endswith("or to the coordinator if this chat has closed.")
+    with and_("a missing drive brings the work back when it is mounted"):
+        assert sentences(missing_line)[1] == (f"When the drive \"{VOLUME}\" is mounted, hub sends \"{WORK}\" to this "
+                                              "chat, or to the coordinator if this chat has closed.")
+    with and_("a drive mounted now brings the work back only after it has left and is mounted again"):
+        assert sentences(mounted_line)[1] == (f"The drive \"{VOLUME}\" is mounted now, so hub sends \"{WORK}\" to "
+                                              "this chat only after the drive has left and is mounted again, or to "
+                                              "the coordinator if this chat has closed.")
+
+
+def test_wait_done_and_wait_remove_each_say_what_ended():
+    with given("the replies of `wait done` and `wait remove`"):
+        done, removed = read("wait_done.md"), read("wait_removed.md")
+    with then("each is one line with exactly its values"):
+        assert one_line(done) and VALUE.findall(done) == ["id"]
+        assert one_line(removed) and VALUE.findall(removed) == ["chat", "id", "volume", "work"]
+    with when("GARDEN ends its wait"):
+        line = fill("wait_done.md", id=WAIT_ID)
+    with then("the reply says hub sends nothing more for it"):
+        assert plain(line)
+        assert line == f"Wait {WAIT_ID} is done, so hub sends nothing more for it."
+    with when("the coordinator removes GARDEN's wait"):
+        line = fill("wait_removed.md", chat="GARDEN", id=WAIT_ID, volume=VOLUME, work=WORK)
+    with then("the reply names whose wait it was, and what hub no longer waits for"):
+        assert plain(line)
+        assert line == (f"GARDEN's wait {WAIT_ID} is removed, so hub no longer waits for the drive \"{VOLUME}\" to go "
+                        f"on with \"{WORK}\".")
+
+
+def test_an_empty_list_and_an_unknown_id_each_get_one_plain_line():
+    with given("the reply of `wait list` with no open wait"):
+        text = read("list_empty.md")
+    with then("it is one plain line with no value"):
+        assert one_line(text) and VALUE.findall(text) == []
+        assert fill("list_empty.md") == "No chat waits for a drive."
+    with given("the reply of `wait done` or `wait remove` for an id no open wait has"):
+        text = read("unknown_id.md")
+    with then("it is one line, and its values are the command and the id"):
+        assert one_line(text) and VALUE.findall(text) == ["verb", "id"]
+    with when("GARDEN runs `wait done` a second time, after its wait already ended"):
+        line = fill("unknown_id.md", verb="done", id=WAIT_ID)
+    with then("it reads plainly and says nothing changed"):
+        assert plain(line)
+        assert sentences(line)[0] == (f"`{STEP} wait done` found no open wait with the id \"{WAIT_ID}\", so nothing "
+                                      "changed.")
+    with and_("it says why a wait that ended is gone, and where the open ones are"):
+        assert sentences(line)[1] == (f"A wait that is done or removed is no longer open, and `{STEP} wait list` "
+                                      "shows the ones that are.")
+        assert ["wait", "list"] in commands(line)
+
+
+def test_a_late_drive_wait_names_its_kind_and_the_work_not_done_in_one_short_alarm():
+    with given("the plain name and the result of the drive kind"):
+        title_file, result_file = read("due_drive_title.md"), read("due_drive_result.md")
+    with then("both are one short line, and the result's values are the drive and the work"):
+        assert one_line(title_file) and one_line(result_file)
+        assert title_file.strip() == "Drive wait"
+        assert VALUE.findall(result_file) == ["volume", "work"]
+    with when("the coordinator's alarm is filled with them for GARDEN"):
+        result = fill("due_drive_result.md", volume=VOLUME, work=WORK)
+        alarm = " ".join(open(os.path.join(PLUGIN, "parts", "coordinator", "text", "due_alarm.md"),
+                              encoding="utf-8").read().split()).format(
+            kind=title_file.strip(), chat="GARDEN", since="14:05", result=result)
+    with then("it reads as one plain line"):
+        assert plain(alarm)
+        assert alarm == (f"\"Drive wait\" for GARDEN is late since 14:05, the drive \"{VOLUME}\" was mounted, but "
+                         f"\"{WORK}\" is not done yet.")
+
+
+def test_every_drive_wait_text_is_one_line_with_no_dash_no_private_path_and_no_receiver_named():
+    names = sorted(os.listdir(TEXT))
+    with given("every text of the drive wait"):
+        assert names == sorted([
+            "drive_back.md", "drive_back_closed.md", "due_drive_result.md", "due_drive_title.md", "list_empty.md",
+            "list_row.md", "off.md", "other_drive.md", "start_line.md", "unknown_id.md", "wait_done.md",
+            "wait_removed.md", "wait_saved.md", "wait_saved_mounted.md"])
+    for name in names:
+        text = read(name)
+        with then(f"{name} is one line with no em dash and no private path, so a push of it passes the scan"):
+            assert one_line(text) and DASH not in text and not PRIVATE_PATH.search(text)
+        with and_(f"{name} names no chat by its own name, so each name comes from the logic that sends it"):
+            assert "HUB" not in text and "GARDEN" not in text and "LOBBY" not in text
