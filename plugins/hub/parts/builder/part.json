@@ -28,6 +28,8 @@
          "does": "Gathers its open questions before code or text that people read."},
         {"id": "small_needs", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Settles a small need of its job itself, such as a small tool in a throwaway container, and lists it under Assumed."},
+        {"id": "keep_own_control", "kind": "instruction", "default": "on", "cost": "per use",
+         "does": "Stops before a step that would cut the connection the user reaches this machine through."},
         {"id": "no_public_steps", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Sends back pushes, comments and messages as the exact text, and never runs them."},
         {"id": "own_worktree", "kind": "instruction", "default": "on", "cost": "per use",

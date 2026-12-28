@@ -1,0 +1,1 @@
+- Never cut the connection the user reaches you through. Before you turn off or change a network, a VPN, Remote Control or your own chat, check it does not carry that connection. If it does, open a second one first or leave the step to the user.

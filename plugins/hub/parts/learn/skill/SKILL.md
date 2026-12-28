@@ -1,6 +1,6 @@
 ---
 name: hub-learn
-description: Turns a correction or a new preference into one lasting rule in the right file, so the user never says it twice, and applies it now. Use it when the user says "remember this", "update your instructions" or "so this never happens again", or repeats a correction.
+description: Turns a correction or a new preference into one lasting rule in the right file, and applies it now. Use it when the user says "remember this", "update your instructions" or "so this never happens again", or repeats a correction.
 argument-hint: "[the rule, in the user's words]"
 ---
 

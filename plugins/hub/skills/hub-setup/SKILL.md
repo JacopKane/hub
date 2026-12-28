@@ -1,6 +1,6 @@
 ---
 name: hub-setup
-description: Sets hub up on this machine, or sets it up again. It looks at the machine first, asks a few questions in one dialog, says what is on, and helps turn off what the user does not want. Use it when hub's start text says to run hub setup, or when the user asks to set hub up.
+description: Sets hub up on this machine, or sets it up again. Use it when hub's start text says to run hub setup, or when the user asks to set hub up.
 allowed-tools: Bash(python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py setup *), Bash(python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py show --all), Bash(python3 -I ${CLAUDE_PLUGIN_ROOT}/lib/hub_switch.py profile)
 ---
 

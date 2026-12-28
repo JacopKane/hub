@@ -1,6 +1,6 @@
 ---
 name: critic
-description: Read-only agent for reviews where a miss is expensive, such as security, data loss and a review that decides a merge. It reports findings and changes nothing.
+description: Read-only agent for reviews where a miss is expensive, such as security, data loss and a review that decides a merge. It reports findings.
 model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent

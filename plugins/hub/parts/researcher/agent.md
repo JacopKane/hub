@@ -1,6 +1,6 @@
 ---
 name: researcher
-description: Read-only agent for reading and summing up docs and pages, web research, and finding code when the answer is what matters. It changes no file.
+description: Read-only agent for reading and summing up docs and pages, web research, and finding code when the answer is what matters.
 model: sonnet
 effort: medium
 disallowedTools: Edit, Write, NotebookEdit, Agent
