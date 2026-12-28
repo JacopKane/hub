@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: judges_lost_orders
+tags: [coordinator, chat_board, lost_orders]
+context:
+  scaffold_script: scaffold.sh

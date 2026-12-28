@@ -433,7 +433,9 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "Everything else goes on the list." in dialogs and "one line at the end of each status" in dialogs
         assert "Never ask whether to open one" in relay and "Open a blocking dialog only when" not in shipped
     with and_("the installed skill holds the section, which has no em dash"):
-        assert orders in installed() and DASH not in orders
+        step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
+        built = orders.replace("{{step}}", step_words)
+        assert built in installed() and DASH not in orders
     with when("the user turns the section off"):
         home.step("off", owed)
     with then("only that section leaves"):
@@ -442,7 +444,7 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
     with when("the user turns it on again"):
         home.step("on", owed)
     with then("the section is back"):
-        assert orders in installed()
+        assert built in installed()
 
 
 def test_a_change_to_hub_is_done_only_when_it_works_in_the_coordinator_chat_itself(home):

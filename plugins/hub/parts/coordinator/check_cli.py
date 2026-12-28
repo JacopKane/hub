@@ -36,6 +36,15 @@ it leaves each line for a chat as a chat notice. The mod sends each message in "
 `check sent <id> <attempt> delivered|refused`. When a due item is late, the check raises an alarm after the lock, and
 the alarm's buttons run `check decide <id> run|skip`.
 
+While coordinator.lost_orders is on, the check starts `orders read` as its own process, so it reads no new lines of
+a chat file itself and never waits for the read.
+
+The check keeps its own health in the state. It marks when it starts and when it ends, so a check that never ended,
+as when it ran out of time, counts as failed at the next start. A kind of due work whose look failed counts as failed
+too, and so does a read of the user's messages that failed or never ended (in the read's own store). Before any due
+work, the check raises one alarm for each of these that failed at least FAILING_TIMES in a row over FAILING_HOURS. A
+day with no check raises nothing, since only a run counts. The alarm ends once its part works again.
+
 The state is in coordinator_periodic.json, under coordinator_periodic.lock. decide holds the rules and is pure.
 """
 import argparse
@@ -52,6 +61,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import alarms, board, chat_notices, clock, due_work, files, mail, needs_you, resolve, sessions  # noqa: E402
+from hub.clock import local as zoned_time  # noqa: E402  by name, since the privacy scan takes the dotted call for a host name
 
 EVERY_HOURS = 4  # the default of task_sweep.periodic.every_hours
 EVERY_HOURS_RANGE = (1, 24)
@@ -62,6 +72,10 @@ NOT_COORDINATOR = {"coordinator": False, "prompt": None}
 ALARM_SOURCE = "due"
 ALARM_PREFIX = "due:"
 ALARM_LEVEL = "warning"
+FAILING_PREFIX = "coordinator:failing:"  # then check, orders (the read) or due-<kind>
+FAILING_HOURS = 24
+FAILING_TIMES = 3
+ORDERS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orders_cli.py")
 
 
 def loaded(name, path):
@@ -128,7 +142,8 @@ def decide(state, now, here, came_back, questions, period, busy=False):
     mark = open_mark(state, now, period)
     lost = lost_mark(state, mark)
     kept = {"wakes": wakes, "woken": woken, "last_sweep": last_sweep, **({"due": mark} if mark else {}),
-            **({"lost": lost} if lost else {}), **({"items": state["items"]} if "items" in state else {})}
+            **({"lost": lost} if lost else {}),
+            **{key: state[key] for key in ("items", "health") if key in state}}
     capped = len([at for at in wakes if now - at < DAY_SECONDS]) >= handler.PERIODIC_WAKES_A_DAY
     left = mark is not None and mark.get("woken") is False  # left while busy, so no prompt went out for it yet
     if left and here and not busy and not capped:  # wakes once idle
@@ -153,6 +168,52 @@ def decide(state, now, here, came_back, questions, period, busy=False):
     if busy:
         return dict(kept, woken=dict(woken, **woken_now), **sweep), False
     return dict(kept, woken=dict(woken, **woken_now), wakes=wakes + [now], **sweep), True
+
+
+def failed_again(entry, since):
+    """A failure entry {fails, since} once one more run failed. since is when the first failure in the row began."""
+    entry = entry if isinstance(entry, dict) else {}
+    fails = entry["fails"] if isinstance(entry.get("fails"), int) else 0
+    return {"fails": fails + 1, "since": entry["since"] if is_time(entry.get("since")) else since}
+
+
+def started_health(health, now):
+    """The health once a check starts at now. The last check counts as failed when it started and never ended, as
+    when it ran out of time, and as working when it ended."""
+    health = health if isinstance(health, dict) else {}
+    last_start, last_end = health.get("started"), health.get("ended")
+    kept = {key: health[key] for key in ("kinds", "raised", "ended") if key in health}
+    if not is_time(last_start):
+        return dict(kept, started=now)
+    if is_time(last_end) and last_end >= last_start:
+        return dict(kept, started=now)
+    return dict(kept, started=now, check=failed_again(health.get("check"), last_start))
+
+
+def looked_health(health, looked, now):
+    """The health once look ran: a kind whose look failed counts one more failure, and a kind that worked drops out."""
+    kinds = health.get("kinds") if isinstance(health.get("kinds"), dict) else {}
+    return dict(health, kinds={entry.kind.name: failed_again(kinds.get(entry.kind.name), now)
+                               for entry in looked if entry.found is None})
+
+
+def read_failure(read):
+    """The read's own failure entry from its store, or None while it works."""
+    read = read if isinstance(read, dict) else {}
+    fails = read.get("fails")
+    return {"fails": fails, "since": read.get("failing_since")} \
+        if isinstance(fails, int) and fails > 0 and is_time(read.get("failing_since")) else None
+
+
+def failing(health, read, now):
+    """{alarm name: failure entry} for each part that failed at least FAILING_TIMES in a row over FAILING_HOURS: the
+    whole check (check), the read of the user's messages (orders) and each kind of due work (due-<kind>)."""
+    kinds = health.get("kinds") if isinstance(health.get("kinds"), dict) else {}
+    entries = {"check": health.get("check"), "orders": read_failure(read),
+               **{f"due-{name}": entry for name, entry in kinds.items()}}
+    return {name: entry for name, entry in entries.items()
+            if isinstance(entry, dict) and isinstance(entry.get("fails"), int) and is_time(entry.get("since"))
+            and entry["fails"] >= FAILING_TIMES and now - entry["since"] >= FAILING_HOURS * 3600}
 
 
 # reading the board, the away state and the flags
@@ -283,6 +344,67 @@ def start_runs(starts, session):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def start_orders_read():
+    """Start `orders read` as its own process, which the check does not wait for. While a read runs, a new one ends at
+    once, and the next check starts the read again."""
+    try:
+        subprocess.Popen([sys.executable, "-I", ORDERS_SCRIPT, "read"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as error:
+        log_error("orders read", error)
+
+
+def orders_read_state(flags):
+    """The read's own state from its store while coordinator.lost_orders is on, else None. Before the first read it
+    is {}."""
+    if not mail.runs(flags, board.ORDERS_FLAG):
+        return None
+    read = read_dict(files.state_path(board.ORDERS_STORE)).get("read")
+    return read if isinstance(read, dict) else {}
+
+
+def health_marked(change):
+    """Apply change(health) -> health to the check's health under the lock, and return the new health."""
+    path = files.state_path(handler.PERIODIC_STATE)
+    with files.locked(handler.PERIODIC_LOCK):
+        state = read_dict(path)
+        health = change(state.get("health") if isinstance(state.get("health"), dict) else {})
+        board.write(path, dict(state, health=health))
+    return health
+
+
+def failing_text(name, entry):
+    """The failure alarm's line, with the part's plain name and when its failures began."""
+    if name.startswith("due-"):
+        kind = due_work.kind_named(name[len("due-"):])
+        what = handler.part_text("failing_kind.md", kind=due_work.text_at(kind.title) if kind else name[len("due-"):])
+    else:
+        what = handler.part_text(f"failing_{name}.md")
+    return handler.part_text("failing_alarm.md", what=what, since=zoned_time(entry["since"]).strftime("%a %H:%M"))
+
+
+def raise_failing(found):
+    """One alarm for each part in found, with no buttons, since only a fix of the part ends it."""
+    for name, entry in found.items():
+        try:
+            alarms.raise_alarm(FAILING_PREFIX + name, alarms.COORDINATOR_SOURCE, "failing", "error",
+                               failing_text(name, entry))
+        except (alarms.Refused, TimeoutError, OSError, KeyError, ValueError) as error:
+            log_error("alarm", error)
+
+
+def ended_check(health, read, at, raised):
+    """Save the end mark, with the parts that still fail, and end the failure alarm of each raised part that works
+    again. The read ends its own alarm too, once it works."""
+    still = failing(health, read, at)
+    health_marked(lambda last: dict(last, ended=at, raised=sorted(still)))
+    for name in sorted(set(raised) - set(still)):
+        try:
+            alarms.clear_alarm(FAILING_PREFIX + name)
+        except (TimeoutError, OSError) as error:
+            log_error("alarm", error)
+
+
 def waits_while_typed(item, session):
     """The item, holding wait when it is a start item for the coordinator chat itself."""
     if item.get("route") != due_work.START or item.get("chat") != session:
@@ -301,6 +423,12 @@ def check(session, busy=False, typed=False):
     if not is_coordinator(session, flags):
         return NOT_COORDINATOR
     at = board.now()
+    health = health_marked(lambda last: started_health(last, at))
+    read = orders_read_state(flags)
+    raised = failing(health, read, at)
+    raise_failing(raised)  # before any due work, so a check that runs out of time each time still says so
+    if read is not None:
+        start_orders_read()
     sweeps = mail.runs(flags, handler.PERIODIC)
     here, came_back = presence(flags)
     questions = questions_now(at) if sweeps else []
@@ -309,6 +437,8 @@ def check(session, busy=False, typed=False):
     looked = typed_waits(found, session) if typed else found
     with files.locked(handler.PERIODIC_LOCK):
         saved = read_dict(path)
+        saved = dict(saved, health=looked_health(saved.get("health") if isinstance(saved.get("health"), dict)
+                                                 else health, found, at))
         state, woke = decide(saved, at, here, came_back, questions, period_seconds(flags), busy) \
             if sweeps else (saved, False)
         decided = due_work.decide(looked, state, at, busy, session, woke=woke,
@@ -319,6 +449,7 @@ def check(session, busy=False, typed=False):
     raise_late(decided.alarms, session)
     clear_alarms(decided.cleared)
     start_runs(decided.starts, session)
+    ended_check(decided.state.get("health") or {}, read, at, set(health.get("raised") or []) | set(raised))
     return {"coordinator": True, "prompt": wake_prompt(woke or decided.swept) if woke or decided.wake else None,
             "sends": decided.sends}
 

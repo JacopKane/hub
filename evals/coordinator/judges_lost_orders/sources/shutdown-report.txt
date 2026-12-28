@@ -1,0 +1,4 @@
+Shutdown report, 2026-12-21 23:40
+
+GARDEN exited. Its tab was closed.
+HUB stays open.

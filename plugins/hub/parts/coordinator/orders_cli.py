@@ -1,0 +1,490 @@
+"""Give every message the user types one result, so no order is lost.
+
+    orders read [--from <seconds since 1970>]
+    orders list [--json]
+    orders result <message id> none|done|cancelled|parked|open [--row <row>] [--chat <chat>] [--by <message id>]
+                  [--proof <text>]
+
+read goes through the saved chats, projects/<folder>/<session>.jsonl, from a byte position saved for each file, and
+keeps each new message of the user's own words that has no result yet. It reads line by line, so a chat file of any
+size costs only its new lines. A last line with no line end is still being written, so it waits for the next read. A
+file shorter than its saved position was replaced, and is read again from its start. Agents, other chats, scheduled
+prompts, hub's own prompts, claude -p runs and private chats are left out. The first read sets the cutoff, from
+--from or the time now. Older messages count as judged. Only one read runs at a time, and a second one ends at once.
+A read that started and never ended, as when it crashed, counts as failed at the start of the next one.
+
+list prints the agent's brief and the slice, the oldest messages with no result, with the question, the option's meaning and the note
+of a pick, and for a short reply what the chat said before it. It also prints the orders to look at again, whose row
+ended, was parked or is missing since their last result, and the open and parked orders by id and row, so a cancel
+typed days later can name the order it cancels.
+
+result saves one result and moves the row in the same step, through board task, which is safe to repeat. open writes
+the row in the chat, or puts it back to queued. A parked row that waits for something outside the board is left as it
+is. parked and cancelled need --by, the message with the user's words. done needs --proof that shows where the user
+got the result, such as the calendar event, the sent message, the file or the job run that delivered it. A pull
+request, a plan or a proposed job is not a proof.
+
+The store, coordinator_orders.json in hub's state folder, holds message ids, byte positions, results and row names,
+and none of the user's words. list reads the words again from the chat files. Every change of the store holds a short
+lock. Exit 0 when done, 1 when refused, 2 for a wrong call, with the reason on stderr.
+"""
+import argparse
+import datetime
+import glob
+import importlib.util
+import json
+import os
+import sys
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+
+from hub import alarms, board, closed_chats, files, needs_you, private_chats, resolve, scheduled_prompts, sessions  # noqa: E402
+from hub import user_words  # noqa: E402
+
+SWITCH = board.ORDERS_FLAG
+STORE = board.ORDERS_STORE
+STORE_LOCK = "coordinator_orders.lock"
+STORE_LOCK_WAIT = 10  # seconds a change of the store waits for another one
+READ_LOCK = "coordinator_orders_read.lock"
+FAILING_ALARM = "coordinator:failing:orders"
+RESULTS = ("none", "done", "cancelled", "parked", "open")
+KEPT = ("open", "parked")  # the results whose row is looked at again
+SLICE = 40  # messages one slice holds
+SHORT_REPLY = 120  # a reply this short is shown with what the chat said before it
+SAID_CHARS = 600  # what the chat said before a short reply is cut to this many characters
+# A line is parsed only when it may hold the user's words, a question dialog or the chat's own text.
+WANTED = (b'"user"', user_words.QUEUED.encode(), user_words.DIALOG.encode(), b'"assistant"')
+LEFT_OUT_SOURCES = ("sdk", "system")
+BOARD_CLI = os.path.join(files.PARTS_DIR, "chat_board", "board_cli.py")
+BRIEF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "due_orders_brief.md")
+
+SWITCHED_OFF = f'The lost-orders check is off, so nothing was read. The user can turn it on by saying "turn on {SWITCH}".'
+UNKNOWN_ID = "No message has the id {id}, so nothing was saved. orders list prints the ids."
+NEEDS_BY = "A {result} result needs --by, the id of the message with the user's own words, so nothing was saved."
+NEEDS_PROOF = ("A done result needs --proof that shows where the user got the result, such as the calendar event, the "
+               "sent message, the file or the job run that delivered it. A pull request, a plan or a proposed job "
+               "is not a proof, so the order stays open and nothing was saved.")
+NEEDS_ROW = "An open result needs --row, the row's name, and --chat, the chat it goes to, so nothing was saved."
+NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing was saved. /hub board lists the chats."
+NOT_SAVED = "The row did not change, so the result was not saved. Run orders result again."
+BUSY = "Another step was saving a result, so nothing was saved. Run orders result again."
+CUTOFF_KEPT = "The cutoff is set already, so --from was left out."
+
+
+class Refused(Exception):
+    """A result the step does not save, with the line that says why."""
+
+
+# the store
+
+def store_path():
+    return files.state_path(STORE)
+
+
+def loaded():
+    """The store, or a new one when it is missing or damaged, with every key in place."""
+    try:
+        data = files.read_object(store_path())
+    except (OSError, ValueError):
+        data = {}
+    for key in ("files", "asked", "last_said", "messages", "results", "read"):
+        if not isinstance(data.get(key), dict):
+            data[key] = {}
+    return data
+
+
+def saved(data):
+    files.write_json(store_path(), data)
+
+
+def store_locked():
+    return files.locked(STORE_LOCK, wait=STORE_LOCK_WAIT)
+
+
+def switched_on():
+    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    return bool(flags.get(SWITCH, {}).get("runs"))
+
+
+# reading the chat files
+
+def seconds_of(stamp):
+    """Seconds since 1970 for a record's ISO time, or None."""
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def chat_files():
+    """The chat files at the top level of each project folder. An agent's own file sits deeper and is left out."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(closed_chats.projects_folder(), "*", "*.jsonl"))):
+        session = os.path.splitext(os.path.basename(path))[0]
+        if session and not sessions.SAFE_ID.search(session):
+            found.append((path, session))
+    return found
+
+
+def by_the_user(record):
+    """Whether no other source wrote the record: no claude -p run, no prompt of hub's or the schedule's, no other
+    chat. A record with no origin counts, since older typed records have none."""
+    if record.get("entrypoint") == "sdk-cli" or record.get("promptSource") in LEFT_OUT_SOURCES:
+        return False
+    origin = record.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+        return False
+    return record.get("turnOrigin") in (None, "human")
+
+
+def has_text(record):
+    content = (record.get("message") or {}).get("content")
+    return isinstance(content, list) and any(isinstance(item, dict) and item.get("type") == "text"
+                                             and str(item.get("text") or "").strip() for item in content)
+
+
+def answered_tools(record):
+    content = (record.get("message") or {}).get("content")
+    return [item.get("tool_use_id") for item in content if isinstance(item, dict) and item.get("type") == "tool_result"] \
+        if isinstance(content, list) else []
+
+
+def record_at(path, offset):
+    """The record on the line that starts at that byte offset, or None."""
+    if offset is None:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(offset)
+            return json.loads(handle.readline())
+    except (OSError, ValueError):
+        return None
+
+
+def read_file(path, session, store, cutoff, skip_old=False):
+    """Read one chat file from its saved position. Returns its new position, its open dialogs, the offset of the
+    chat's last text, the new messages, and whether the file was read again from its start. Raises OSError when the
+    file can not be read. skip_old starts a file with no saved position at its end, for the read that sets the cutoff
+    to now, since all it holds is older."""
+    status = os.stat(path)
+    position = store["files"].get(path)
+    asked = dict(store["asked"].get(path) or {})
+    last_said = store["last_said"].get(path)
+    if position is None and skip_old:
+        return status.st_size, {}, None, {}, False
+    restarted = position is not None and position > status.st_size
+    if position is None or restarted:
+        position, asked, last_said = 0, {}, None
+    dialogs, found = {}, {}
+    scheduled = scheduled_prompts.noted_for(session)
+    with open(path, "rb") as handle:
+        handle.seek(position)
+        offset = position
+        for line in handle:
+            if not line.endswith(b"\n"):
+                break
+            here, offset = offset, offset + len(line)
+            if not any(mark in line for mark in WANTED):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if record.get("type") == "assistant":
+                opened = user_words.dialogs_in(record)
+                dialogs.update(opened)
+                asked.update(dict.fromkeys(opened, here))
+                if has_text(record):
+                    last_said = here
+                continue
+            tools = [tool for tool in answered_tools(record) if tool in asked]
+            for tool in tools:
+                if tool not in dialogs:
+                    dialogs.update(user_words.dialogs_in(record_at(path, asked[tool]) or {}))
+            if not by_the_user(record):
+                continue
+            message = user_words.own_message(record, dialogs, scheduled)
+            if message is None or not message.get("id") or not "".join(message["texts"]).strip():
+                continue
+            moment = seconds_of(message.get("time"))
+            if moment is None or moment < cutoff:
+                continue
+            found[message["id"]] = {"file": path, "offset": here, "time": moment, "session": session,
+                                    "asked": asked[tools[0]] if tools else None, "before": last_said}
+            for tool in tools:
+                asked.pop(tool, None)
+    return offset, asked, last_said, found, restarted
+
+
+def started_read(before, started):
+    """The read's state once a read starts. When the last read started and never ended, as when it crashed or was
+    stopped, it counts as failed. The check counts a check of its own that never ended the same way."""
+    last_start, last_end = before.get("started"), before.get("ended")
+    if not isinstance(last_start, (int, float)) or (isinstance(last_end, (int, float)) and last_end >= last_start):
+        return dict(before, started=started)
+    return dict(before, started=started, ok=False, fails=(before.get("fails") or 0) + 1,
+                failing_since=before.get("failing_since") or last_start)
+
+
+def read_command(arguments):
+    if not switched_on():
+        print(SWITCHED_OFF, file=sys.stderr)
+        return 1
+    try:
+        with files.locked(READ_LOCK, wait=0):
+            return read_all(arguments)
+    except TimeoutError:
+        return 0  # another read runs, and it takes the same lines
+
+
+def read_all(arguments):
+    started = board.now()
+    with store_locked():
+        data = loaded()
+        skip_old = data.get("cutoff") is None and arguments.start is None
+        if data.get("cutoff") is None:
+            data["cutoff"] = float(arguments.start) if arguments.start is not None else started
+        elif arguments.start is not None:
+            print(CUTOFF_KEPT, file=sys.stderr)
+        data["read"] = started_read(data["read"], started)
+        saved(data)
+    cutoff, done, failed = data["cutoff"], {}, []
+    for path, session in chat_files():
+        if private_chats.is_private(session):
+            continue
+        try:
+            done[path] = read_file(path, session, data, cutoff, skip_old)
+        except OSError:
+            failed.append(path)
+    ended = board.now()
+    with store_locked():
+        data = loaded()
+        for path, (position, asked, last_said, found, restarted) in done.items():
+            if restarted:  # the file was replaced, so its old places are gone
+                data["messages"] = {key: value for key, value in data["messages"].items() if value.get("file") != path}
+            data["files"][path] = position
+            data["asked"][path] = asked
+            if last_said is not None:
+                data["last_said"][path] = last_said
+            data["messages"].update({key: value for key, value in found.items() if key not in data["results"]})
+        before = data["read"]
+        fails = (before.get("fails") or 0) + 1 if failed else 0
+        data["read"] = {"started": started, "ended": ended, "ok": not failed, "fails": fails,
+                        "failing_since": (before.get("failing_since") or started) if failed else None,
+                        "failed": len(failed)}
+        saved(data)
+    if not failed:
+        alarms.clear_alarm(FAILING_ALARM)
+    return 0
+
+
+# the slice and the orders to look at again
+
+def words_of(entry):
+    """The user's words of a saved message, read again from its chat file: {words, question, option, note, said}."""
+    record = record_at(entry.get("file"), entry.get("offset")) or {}
+    dialog = record_at(entry.get("file"), entry.get("asked")) or {}
+    message = user_words.own_message(record, user_words.dialogs_in(dialog)) if record else None
+    if message is None:
+        return {"words": "", "question": "", "option": "", "note": "", "said": "", "readable": False}
+    words = "\n".join(text for text in message["texts"] if text)
+    said = ""
+    if len(words) <= SHORT_REPLY and not message.get("question"):
+        before = record_at(entry.get("file"), entry.get("before")) or {}
+        content = (before.get("message") or {}).get("content")
+        said = "".join(item.get("text") or "" for item in content if isinstance(item, dict)
+                       and item.get("type") == "text") if isinstance(content, list) else ""
+        said = said[-SAID_CHARS:]
+    return {"words": words, "question": message.get("question") or "", "option": message.get("option") or "",
+            "note": message.get("note") or "", "said": said, "readable": True}
+
+
+def shown(message_id, entry):
+    session = entry.get("session") or ""
+    return {"id": message_id, "chat": board.chat_name(session), "session": session, "time": entry.get("time"),
+            **words_of(entry)}
+
+
+def newest_row(tasks, name):
+    """The row of that name in a chat's tasks, an open one first, else the newest, or None."""
+    rows = [task for task in tasks if task.get("text") == name] or \
+           [task for task in tasks if needs_you.same_name(task.get("text") or "", name)]
+    open_rows = [task for task in rows if board.is_open(task)]
+    return max(open_rows or rows, key=lambda task: task.get("time") or 0) if rows else None
+
+
+def looks_again(result, row):
+    """Whether a saved result needs one more look: its row ended, was parked or went missing since the result."""
+    if row is None:
+        return True
+    since = (row.get("time") or 0) > (result.get("at") or 0)
+    if result.get("result") == "parked":
+        return since and row.get("state") != "later"
+    if row.get("state") == "later":
+        return since and not (row.get("after") or {}).get("outside")
+    return since and not board.is_open(row)
+
+
+def look_again(data, ledgers):
+    found = []
+    for message_id, result in sorted(data["results"].items(), key=lambda item: item[1].get("at") or 0):
+        if result.get("result") not in KEPT or not result.get("row"):
+            continue
+        row = newest_row(ledgers.get(board.safe(result.get("session") or ""), (None, []))[1], result["row"])
+        if looks_again(result, row):
+            found.append(dict(shown(message_id, result), result=result["result"], row=result["row"],
+                              state=row.get("state") if row else "missing"))
+    return found
+
+
+def oldest_first(data):
+    """The messages with no result, as (id, entry), oldest first. A slice is the first SLICE of them."""
+    return sorted(data["messages"].items(), key=lambda item: item[1].get("time") or 0)
+
+
+def listing(data):
+    waiting = oldest_first(data)
+    kept = [(message_id, result) for message_id, result in data["results"].items() if result.get("result") in KEPT]
+    return {"waiting": len(waiting), "slice": [shown(message_id, entry) for message_id, entry in waiting[:SLICE]],
+            "look_again": look_again(data, board.task_ledgers()),
+            "open": [{"id": message_id, "result": result["result"], "row": result.get("row") or "",
+                      "chat": board.chat_name(result.get("session") or ""), "session": result.get("session") or ""}
+                     for message_id, result in sorted(kept, key=lambda item: item[1].get("time") or 0)],
+            "read": data["read"]}
+
+
+def plain_message(message):
+    moment = datetime.datetime.fromtimestamp(message["time"] or 0).strftime("%Y-%m-%d %H:%M")
+    lines = [f'{message["id"]}  {message["chat"]}  {moment}']
+    for label in ("said", "question", "option", "words", "note"):
+        if message.get(label):
+            lines.append(f"  {label}: " + message[label].replace("\n", "\n    "))
+    if message.get("row"):
+        lines.append(f'  row: {message["row"]} ({message.get("state")}), result {message.get("result")}')
+    return "\n".join(lines)
+
+
+def brief():
+    """The agent's brief, which the plain list prints first."""
+    with open(BRIEF, encoding="utf-8") as handle:
+        return files.fill_step(handle.read().strip())
+
+
+def list_command(arguments):
+    listed = listing(loaded())
+    if arguments.json:
+        print(json.dumps(listed, ensure_ascii=False))
+        return 0
+    parts = [brief(), f'{listed["waiting"]} messages with no result.'] + \
+        [plain_message(message) for message in listed["slice"]]
+    if listed["look_again"]:
+        parts += ["Orders to look at again:"] + [plain_message(message) for message in listed["look_again"]]
+    if listed["open"]:
+        parts += ["Open and parked orders:"] + [f'{order["id"]}  {order["result"]}  "{order["row"]}" ({order["chat"]})'
+                                                 for order in listed["open"]]
+    print("\n\n".join(parts))
+    return 0
+
+
+# saving a result
+
+def board_cli():
+    spec = importlib.util.spec_from_file_location("hub_board_cli", BOARD_CLI)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def row_step(verb, row, session):
+    if board_cli().main(["task", verb, row, "--session", session]) != 0:
+        raise Refused(NOT_SAVED)
+
+
+def moved_row(arguments, entry, session):
+    """Move the row the result names. Returns the row's name, or "" for a result with no row."""
+    row = board.clean(arguments.row) if arguments.row else entry.get("row") or ""
+    if not row or not session:
+        if arguments.result == "open":
+            raise Refused(NEEDS_ROW)
+        return row
+    found = newest_row(board.ledger(session), row)
+    if arguments.result == "open":
+        waits_outside = found is not None and found.get("state") == "later" and (found.get("after") or {}).get("outside")
+        if not waits_outside:
+            row_step("add", row, session)
+    elif arguments.result == "parked":
+        row_step("later", row, session)
+    elif found is not None and board.is_open(found) and arguments.result in ("done", "cancelled"):
+        row_step("done" if arguments.result == "done" else "drop", row, session)
+    return row
+
+
+def session_of(arguments, entry):
+    if arguments.chat is None:
+        return entry.get("session") if entry.get("row") or arguments.row else ""
+    found = board_cli().chat_sessions(arguments.chat)
+    if not found:
+        raise Refused(NO_SUCH_CHAT.format(name=board.clean(arguments.chat, 40)))
+    return found[0]
+
+
+def result_command(arguments):
+    if arguments.result in ("parked", "cancelled") and not arguments.by:
+        print(NEEDS_BY.format(result=arguments.result), file=sys.stderr)
+        return 2
+    if arguments.result == "done" and not board.clean(arguments.proof or ""):
+        print(NEEDS_PROOF, file=sys.stderr)
+        return 2
+    try:
+        with store_locked():
+            data = loaded()
+            known = {**data["results"], **data["messages"]}
+            entry = known.get(arguments.id)
+            for message_id in [arguments.id, *([arguments.by] if arguments.by else [])]:
+                if message_id not in known:
+                    raise Refused(UNKNOWN_ID.format(id=board.clean(message_id, 80)))
+            session = session_of(arguments, entry)
+            row = moved_row(arguments, entry, session)
+            location = {key: entry.get(key) for key in ("file", "offset", "time", "asked", "before")}
+            data["results"][arguments.id] = dict(location, result=arguments.result, at=board.now(), by=arguments.by,
+                                                 proof=board.clean(arguments.proof) if arguments.proof else None,
+                                                 row=row, session=session or entry.get("session") or "")
+            data["messages"].pop(arguments.id, None)
+            saved(data)
+    except Refused as refusal:
+        print(str(refusal), file=sys.stderr)
+        return 1
+    except TimeoutError:
+        print(BUSY, file=sys.stderr)
+        return 1
+    return 0
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="orders", description="Give every message the user types one result.")
+    steps = top.add_subparsers(dest="step", required=True)
+    read = steps.add_parser("read", help="read the new lines of the saved chats")
+    read.add_argument("--from", dest="start", type=float, help="the cutoff, seconds since 1970, only on the first read")
+    shown_list = steps.add_parser("list", help="print the slice, the orders to look at again and the open orders")
+    shown_list.add_argument("--json", action="store_true")
+    result = steps.add_parser("result", help="save one result and move its row")
+    result.add_argument("id")
+    result.add_argument("result", choices=RESULTS)
+    result.add_argument("--row")
+    result.add_argument("--chat")
+    result.add_argument("--by")
+    result.add_argument("--proof")
+    return top
+
+
+def main(argv):
+    arguments = parser().parse_args(argv)
+    return {"read": read_command, "list": list_command, "result": result_command}[arguments.step](arguments)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
