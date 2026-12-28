@@ -687,8 +687,10 @@ def holds_up(session, task, held):
 
 
 def new_row_text(session, task, held):
-    """One waiting row in full: its name, chat, question and options, why it needs a look before its turn, and
-    the steps it holds up."""
+    """One waiting row in full: its name, chat, question and options, why it needs a look before its turn, the
+    steps it holds up, and, on an approval row, each option that sends a text. The text never goes into the line,
+    so a row takes the same room for a long text as for a short one. The coordinator reads the text whole in
+    board --json."""
     options = ", ".join(f'"{option["label"]}" ({option["leads"]})' if option.get("leads") else f'"{option["label"]}"'
                         for option in task.get("options", []))
     question = board.clean(task.get("question"), NEEDS_YOU_CHARS)
@@ -696,8 +698,11 @@ def new_row_text(session, task, held):
     look = f", and it needs a look first, because {reason}" if reason else ""
     steps = holds_up(session, task, held)
     blocks = f", and it holds up {steps}" if steps else ""
+    sends = task.get("kind") == "approval"
+    texts = "".join(" " + part_text("option_text.md", label=option["label"])
+                    for option in task.get("options", []) if sends and option.get("preview"))
     return (f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options '
-            f'{options}{look}{blocks}')
+            f'{options}{look}{blocks}{texts}')
 
 
 def named_in(rows, words):
