@@ -46,7 +46,10 @@ installed (see uninstall.is_out), and ensure_fresh raises Uninstalled.
 Apply is stale when resolved.json is missing, a settings file, the profile or
 a manifest changed since, the plugin copy moved, a recorded link is gone or
 points into a folder that is neither the state folder nor the plugin copy,
-or an apply stopped partway and left a step marked in the record.
+or an apply stopped partway and left a step marked in the record. A link in
+another Claude Code settings folder points into that folder's own plugin
+copy, so it counts as stale only when that settings folder is gone (see
+links.py).
 At session start the dispatcher and the eight slot hooks start at once. The
 first to take the lock applies, and the others then find it fresh.
 """
@@ -318,12 +321,20 @@ def is_fresh(data):
     if damaged:
         return False  # an apply writes the record again
     roots = (files.state_dir(), files.PLUGIN_ROOT)
-    # Before setup, a link the user deleted waits for setup's own apply (see links.pin_deleted).
-    # A link whose root is another folder points into an earlier state folder, or a plugin copy that moved.
-    # One this copy tried to change and could not waits for the next apply, or every hook would apply again.
-    return all((os.path.lexists(entry["path"]) or not set_up) and "state" not in entry
-               and (entry["type"] != "link" or entry.get("root") in roots
-                    or entry.get("not_written_by") == files.PLUGIN_ROOT) for entry in entries)
+
+    def is_fresh_entry(entry):
+        # A link of another settings folder points into that folder's plugin copy, and waits for its own apply.
+        elsewhere = links.other_folder(entry)
+        if elsewhere:
+            return os.path.isdir(elsewhere)
+        # Before setup, a link the user deleted waits for setup's own apply (see links.pin_deleted).
+        # A link whose root is another folder points into an earlier state folder, or a plugin copy that moved.
+        # One this copy tried to change and could not waits for the next apply, or every hook would apply again.
+        return ((os.path.lexists(entry["path"]) or not set_up)
+                and (entry["type"] != "link" or entry.get("root") in roots
+                     or entry.get("not_written_by") == files.PLUGIN_ROOT))
+
+    return all("state" not in entry and is_fresh_entry(entry) for entry in entries)
 
 
 def ensure_fresh(session=None):
