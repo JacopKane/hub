@@ -2,8 +2,9 @@
 """Stand-in for `claude` that serves `claude agents --json` from a file the test writes.
 
 $HUB_FAKE_LISTING holds {"rows": [...], "delay": seconds, "exit": code}, and "raw" prints
-its text in place of the rows.
-Each listing call adds a line to the same path plus ".calls". `--version`
+its text in place of the rows. "then" holds the listing for every later call, which replaces this one as soon
+as one call has read its rows.
+Each listing call adds a line to the same path plus ".calls" once it has read its rows. `--version`
 prints the same path plus ".version" when the test wrote one. A `--bg` launch
 adds {"args", "cwd"} as one JSON line to the same path plus ".launches" and
 starts nothing, so a test can see how a chat was brought back. "background" in
@@ -192,10 +193,14 @@ if os.environ.get("HUB_FAKE_BG") == "1":
 
 if sys.argv[1:] == ["agents", "--json"]:
     path = os.environ["HUB_FAKE_LISTING"]
-    with open(path + ".calls", "a") as handle:
-        handle.write("call\n")
     with open(path) as handle:
         listing = json.load(handle)
+    if "then" in listing:  # the rows are read, so the next call already gets the listing that follows
+        with open(path + ".new", "w") as handle:
+            json.dump(listing["then"], handle)
+        os.replace(path + ".new", path)
+    with open(path + ".calls", "a") as handle:  # counted once the rows are read, so a test can wait on the count
+        handle.write("call\n")
     time.sleep(listing.get("delay", 0))
     if listing.get("exit"):
         print("claude agents: failed", file=sys.stderr)
