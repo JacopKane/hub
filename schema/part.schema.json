@@ -248,6 +248,10 @@
           "off_text": {
             "type": "string",
             "description": "A text file in the part's folder that the command prints instead of the general line while the part is off."
+          },
+          "needs_text": {
+            "type": "string",
+            "description": "A text file in the part's folder that the command prints while the part is on but a flag in its needs is off. It names that flag."
           }
         }
       }

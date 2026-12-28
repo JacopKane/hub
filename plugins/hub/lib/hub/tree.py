@@ -232,11 +232,12 @@ def _check_commands(node, problems, where, part_dir):
                             "take that name")
         elif not name.replace("_", "a").replace("-", "a").isalnum() or name != name.lower():
             problems.append(f"{where}: {node.id}: the command {name!r} must be lowercase words")
-        if not isinstance(spec, dict) or not {"script", "does"} <= set(spec) <= {"script", "does", "off_text"}:
+        if not isinstance(spec, dict) or not {"script", "does"} <= set(spec) <= {"script", "does", "off_text",
+                                                                               "needs_text"}:
             problems.append(f"{where}: {node.id}: commands.{name} needs a script and a does line, and nothing else "
-                            "but an off_text")
+                            "but an off_text and a needs_text")
             continue
-        for field in [field for field in ("script", "off_text") if field in spec]:
+        for field in [field for field in ("script", "off_text", "needs_text") if field in spec]:
             path = os.path.normpath(os.path.join(part_dir, str(spec[field])))
             if not path.startswith(os.path.normpath(part_dir) + os.sep) or not os.path.isfile(path):
                 problems.append(f"{where}: {node.id}: commands.{name}: the {field} {spec[field]!r} is not a file "

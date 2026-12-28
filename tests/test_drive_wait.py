@@ -184,14 +184,16 @@ def test_lobby_switches_the_part_off_the_check_hands_out_nothing_and_wait_drive_
         assert code == 1 and 'say "turn on the drive wait" in the coordinator chat' in out
 
 
-def test_the_drive_wait_needs_the_task_list_so_with_it_off_wait_drive_does_not_run_and_saves_no_wait(home, chats):
-    with given("LOBBY has switched the board's rows off"):
+def test_the_drive_wait_needs_the_task_list_so_with_it_off_wait_drive_names_it_and_saves_no_wait(home, chats):
+    with given("LOBBY has switched the board's rows off, and the drive wait itself is still on"):
         lobby, garden = lobby_and_garden(home, chats)
         home.step("off", "chat_board.tasks")
     with when("GARDEN waits for Moon Rover"):
         code, out = wait(home, garden, "drive", DRIVE, WORK, "--row", ROW)
-    with then("wait drive does not run, since the drive wait needs the task list, and says how to turn it on"):
-        assert code == 1 and "The drive wait is off" in out and "is saved" not in out
+    with then("wait drive does not run, and names the task list and its switch, not the drive wait"):
+        assert code == 1 and "is saved" not in out
+        assert "The drive wait needs the chat board's task list, and the task list is off" in out
+        assert "on chat_board.tasks`" in out and "The drive wait is off" not in out
     with and_("once LOBBY switches the rows on again, no wait was saved, so no row waits unseen"):
         home.step("on", "chat_board.tasks")
         assert wait(home, lobby, "list") == (0, "No chat waits for a drive.")
