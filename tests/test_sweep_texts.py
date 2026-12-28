@@ -512,7 +512,7 @@ RULE_TEXTS = {
         "sign-in page, put it in the record as not read, with the reason signed_out.",
         "- Mail is a source too. Read it with this chat's own mail tools when it has them, else in Chrome.",
         "- Give each source its own folder in the record, with a short place such as \"chat\" and the label the owner "
-        "sees. hub refuses a record that would bring the watch past 100 folders.",
+        "sees.",
         "- When this setup has its own paced module for a source, read that source only through that module.",
     ],
 }
@@ -943,7 +943,7 @@ CARRIED_RULES = {
     "sources.md": [
         "Read every source", "this Chrome profile is signed in to", "or one that a mail or a text message names",
         "own site yourself, never through a link in the message", "the reason signed_out", "Mail is a source too",
-        "this chat's own mail tools", "its own folder in the record", "past 100 folders",
+        "this chat's own mail tools", "its own folder in the record",
         "read that source only through that module"],
     # An alarm keeps to the band's 120 cells, so the rule that no agent signs in stays in browser_rules.md alone.
     "alarm_sign_in.md": ["needs you to sign in", "sign-in page is open", "waits for you"],
