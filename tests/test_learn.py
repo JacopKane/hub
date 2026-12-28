@@ -10,6 +10,7 @@ memory folder would be shared. It reads the same git config as the user's own
 git, included files too. A chat's GIT_DIR or locale does not change the answer.
 """
 import os
+import re
 import shlex
 import shutil
 
@@ -54,8 +55,14 @@ def hub_learn_text(home):
 
 
 def without_learn(part):
-    """The manifests of a hub from before the learn skill went live."""
+    """The manifests of a hub from before the learn skill went live, and its coordinator skill, which then had no
+    section of the learn part."""
     os.remove(os.path.join(part, "learn", "part.json"))
+    skill = os.path.join(part, "coordinator", "skill", "SKILL.md")
+    with open(skill, encoding="utf-8") as handle:
+        text = handle.read()
+    with open(skill, "w", encoding="utf-8") as handle:
+        handle.write(re.sub(r"<!-- hub:section learn\.[a-z_.]+ -->\n.*?<!-- hub:end -->\n", "", text, flags=re.S))
 
 
 def test_an_update_brings_hub_learn_to_every_user_and_keeps_their_own_learn_skill(tmp_path):
@@ -71,6 +78,8 @@ def test_an_update_brings_hub_learn_to_every_user_and_keeps_their_own_learn_skil
     with when("the old one updates to this version, and the GARDEN chat starts in each"):
         shutil.copy(os.path.join(PLUGIN, "parts", "learn", "part.json"),
                     os.path.join(updated.plugin, "parts", "learn", "part.json"))
+        shutil.copy(os.path.join(PLUGIN, "parts", "coordinator", "skill", "SKILL.md"),
+                    os.path.join(updated.plugin, "parts", "coordinator", "skill", "SKILL.md"))
         for home in (fresh, updated):
             chats = Chats(home)
             try:

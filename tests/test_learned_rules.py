@@ -444,7 +444,8 @@ def test_recording_again_replaces_the_lesson_bad_calls_write_nothing_and_two_at_
             home.step("on", "learn.lessons")
             skill = read(os.path.join(home.root, ".claude", "skills", "hub-learn", "SKILL.md"))
             assert "ledger learned <ledger file>" in skill and "Correction again <date> [<short-name>]" in skill
-            assert "follow it instead of the steps below.\nWhen that skill is done, still do step 8 below." in skill
+            assert ("follow it instead of the steps below.\nWhen that skill is done, still name two other cases, as "
+                    "step 1 says, and apply the rule to other live work, as step 7 says.\nThen do step 8 below.") in skill
             assert not home.errors()
     finally:
         chats.close()

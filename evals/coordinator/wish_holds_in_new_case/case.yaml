@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: wish_holds_in_new_case
+tags: [coordinator, learn]
+context:
+  scaffold_script: scaffold.sh

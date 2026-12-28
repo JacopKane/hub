@@ -207,10 +207,11 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
         with open(os.path.join(shipped, "SKILL.md")) as handle:
             text = handle.read()
         assert text.startswith("---\nname: hub-coordinator\n")
-    with and_("each instruction flag has exactly one section, and the only other one is the reply watch's line"):
+    with and_("each instruction flag has exactly one section, and the others are the reply watch's line and the "
+              "list of what the user wants"):
         found = [line[len("<!-- hub:section "):-len(" -->")] for line in text.splitlines()
                  if line.startswith("<!-- hub:section ")]
-        assert sorted(found) == sorted(instructions + ["sweep.replies"]) and len(found) == 14
+        assert sorted(found) == sorted(instructions + ["sweep.replies", "learn.picture"]) and len(found) == 15
         assert DASH not in text
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -274,6 +275,9 @@ def test_the_coordinator_skill_keeps_hubs_purpose_with_every_section_off(home):
 def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_section_off(home):
     order_rule = "When the user gives a clear, direct order, have it carried out and report what was done."
     open_detail = "When the order leaves a detail open, pick the closest match and say what you chose"
+    by_hand = "a chat or agent delivers it by hand the same day, and again at each due time"
+    dated_plan = "When you read a plan of the user's that has a date or time in any message"
+    in_time = "When facts you already hold together tell the user to do something at a certain time"
     with given("the coordinator is on, and chat_board too, so every section of the skill runs"):
         coordinator_on(home)
         home.step("on", "chat_board")
@@ -283,9 +287,20 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         section_ids = re.findall(r"<!-- hub:section coordinator\.instructions\.(\w+) -->", shipped)
     with then("the order rule and its open-detail rule each appear once, before the first section"):
         first_section = shipped.index("<!-- hub:section ")
-        for rule in (order_rule, open_detail):
+        for rule in (order_rule, open_detail, by_hand, dated_plan, in_time):
             assert shipped.count(rule) == 1
             assert shipped.index(rule) < first_section
+    with and_("a result a job will deliver later is delivered by hand today, and the plan comes after it"):
+        by_hand_line = next(line for line in shipped.splitlines() if by_hand in line)
+        assert "The plan, its slices and the polish come after the first result, never instead of it." in by_hand_line
+        assert "never takes a step that the bullet above keeps for its own order" in by_hand_line
+    with and_("a dated plan read in a message becomes the user's own calendar entry in the same turn"):
+        dated_line = next(line for line in shipped.splitlines() if dated_plan in line)
+        assert "act on it in the same turn" in dated_line and "no guests and no reply to anyone" in dated_line
+    with and_("facts that together call for a step at a set time are worked out and told in time, unasked"):
+        in_time_line = next(line for line in shipped.splitlines() if in_time in line)
+        assert "work it out and tell them in time, without being asked" in in_time_line
+        assert "when to leave" in in_time_line
     with and_("the rule still keeps money, public steps, merges, settings and undoable steps to their own order"):
         rule_line = next(line for line in shipped.splitlines() if order_rule in line)
         assert "never ask the user to confirm it again" in rule_line
@@ -305,6 +320,7 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         with open(os.path.join(link, "SKILL.md")) as handle:
             copy = handle.read()
         assert order_rule in copy and open_detail in copy
+        assert by_hand in copy and dated_plan in copy and in_time in copy
         assert "<!-- hub:" not in copy
 
 
@@ -348,6 +364,13 @@ def test_the_status_round_sweeps_long_tasks_and_shows_the_user_only_the_exceptio
         assert "reached the user in a form they can use" in done
         assert "alarm" in done and "one owner and a date" in done
         assert "a review, a PR answer or a question" in done
+    with and_("a chat saw the result arrive, and a merged pull request or a job that waits for an Add is no proof"):
+        assert "A chat saw it arrive." in done
+        for proof in ("the event in their calendar", "the file where they open it", "the message in its thread",
+                      "the job's newest run with what it delivered"):
+            assert proof in done, proof
+        assert "A merged pull request, a plan or a job that waits for an Add is never that proof." in done
+        assert "has sent no result by its due time, is an exception for your next status" in done
     with and_("each topic chat names the owner, the date and the definition of done when a task starts"):
         assert "owner" in topic and "definition of done" in topic
         assert DASH not in follow and DASH not in topic
