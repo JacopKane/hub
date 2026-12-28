@@ -17,6 +17,7 @@ import time
 import pytest
 
 from chats import FAKES, SESSIONS, Chats
+from conftest import EVAL_FAKES
 from dialogs import prompt as prompt_in
 from steps import and_, given, then, when
 from test_restart import wait_for
@@ -53,7 +54,7 @@ def native_file(home, version):
 def put_claude(home, binary):
     """Put a fake claude at binary and point the claude on PATH at it, as an upgrade re-points the link."""
     os.makedirs(os.path.dirname(binary), exist_ok=True)
-    shutil.copy(os.path.join(FAKES, "claude_listing.py"), binary)
+    shutil.copy(os.path.join(EVAL_FAKES, "claude_listing.py"), binary)
     os.chmod(binary, 0o755)
     link = os.path.join(home.root, "replay-bin", "claude")
     if os.path.lexists(link):

@@ -4,7 +4,7 @@ private too, nested as well, and nothing of it reaches a normal chat.
 GARDEN is a private chat that sam starts with the launcher. Its shell runs `claude --bg`, and hub's PreToolUse hook
 rewrites that command so the background chat gets the private chat's marks through --settings, while the two
 variables of GARDEN's own environment are unset before claude. The background chat's SessionStart then arms it
-under GARDEN. The only fake is claude itself (tests/fakes/claude_chat.py and claude_listing.py with HUB_FAKE_BG=1),
+under GARDEN. The only fake is claude itself (tests/fakes/claude_chat.py and evals/fakes/claude_listing.py with HUB_FAKE_BG=1),
 which runs the real plugin hooks. SHED is a normal chat. Every name, site and key is made up.
 """
 import hashlib
