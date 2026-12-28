@@ -56,7 +56,7 @@ sequenceDiagram
 
 ![Above the prompt, the top row lists the chats SHOP, DOCS and API and one unread note. The two rows below say that DOCS is updating the help page and API is fixing the currency in order emails.](docs/media/band.png)
 
-*The status band shows your other chats, their questions and their tasks.*
+*The status band shows your other chats, unread notes and running tasks.*
 
 ### Switch any part in plain words
 
