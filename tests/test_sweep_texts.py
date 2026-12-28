@@ -378,7 +378,6 @@ REPLY_TABLES = {
         "no_rows": ([], "it showed no reply and no text that says it is empty"),
         "rows_and_empty": ([], "it showed replies and also a text that says it is empty"),
         "cut": ([], "the list was cut"),
-        "not_named": ([], "the record does not name it"),
     },
     "note_headline.md": {
         "reply": ([], "1 new reply"),

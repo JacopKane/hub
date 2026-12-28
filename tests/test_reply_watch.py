@@ -229,7 +229,7 @@ def test_the_pure_rules_know_a_reply_by_its_ref_or_by_name_date_and_time(home):
 
 # scenario 2: a folder without proof is NOT CHECKED, and a refused read is never routed around
 
-def test_a_folder_without_proof_is_not_checked_and_a_folder_left_out_stays_so(home, chats):
+def test_a_folder_without_proof_is_not_checked_and_a_folder_left_out_leaves_the_watch(home, chats):
     with given("a reply watch for PORCH and a run PORCH started"):
         lobby, porch, _ = started(home, chats)
         watch = a_watch(home, lobby)
@@ -250,7 +250,6 @@ def test_a_folder_without_proof_is_not_checked_and_a_folder_left_out_stays_so(ho
     with when("the next run reads all three"):
         run = its_run(home, lobby, porch, watch, result=None)
         good = record(home, porch, a_record(run["fire"], [read(INBOX), read(SPAM), read(UPDATES)]))
-        good_at = utc(home.env["HUB_TEST_NOW"])
         done(home, porch, run["fire"])
     with then("nothing is new, so no note goes out"):
         assert good.returncode == 0 and len(user_notes(home)) == 1
@@ -259,13 +258,15 @@ def test_a_folder_without_proof_is_not_checked_and_a_folder_left_out_stays_so(ho
         with when(f"a later run leaves Mail updates out (run {attempt} of 2)"):
             run = its_run(home, lobby, porch, watch, result=None)
             assert record(home, porch, a_record(run["fire"], [read(INBOX), read(SPAM)])).returncode == 0
+            left_at = utc(home.env["HUB_TEST_NOW"])
             done(home, porch, run["fire"])
-        with then("Mail updates is NOT CHECKED because the record does not name it, with one note only once"):
-            assert len(user_notes(home)) == 2
+        with then("Mail updates leaves the watch, one note only once says what it watches now, and the run is good"):
+            notes = user_notes(home)
+            assert len(notes) == 2
+            assert "Watching: Mail inbox, Mail spam" in [line for note in notes for line in note["body"].splitlines()]
             job = status(home, porch)["jobs"][0]
-            updates = next(folder for folder in job["folders"] if folder["label"] == "Mail updates")
-            assert (updates["state"], updates["reason"]) == ("NOT CHECKED", "the record does not name it")
-            assert job["last_good_at"] == good_at
+            assert [folder["label"] for folder in job["folders"]] == ["Mail inbox", "Mail spam"]
+            assert job["last_good_at"] == left_at
 
     with when("a record names no folder"):
         run = its_run(home, lobby, porch, watch, result=None)
@@ -351,7 +352,7 @@ def test_the_pure_rules_clean_names_and_count_the_rest(home):
                 for number in range(25)]
         checked = rules.check_record(a_record("watch-1-202612080900", [read(INBOX, 25)], rows), DAY)
         new, _ = rules.new_rows(checked["rows"], {}, "salt")
-        body = rules.note_body(rules.folder_results(checked["folders"], {}), new, watching=["Mail inbox"])
+        body = rules.note_body(rules.folder_results(checked["folders"]), new, watching=["Mail inbox"])
     with then("the note names the newest 10 and counts the rest"):
         assert sum(f'"writer{number:02d}"' in body for number in range(25)) == 10
         assert "and 15 more" in body and NOT_INSTRUCTIONS in body

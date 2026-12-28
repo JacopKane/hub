@@ -353,13 +353,17 @@ def take_record(raw, flags, rows):
 
 
 def watched_after(job, record):
-    """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
-    order of the record, and the labels of the new ones."""
+    """The job's watched folders as [place, folder, label] rows, the labels of the new ones, and whether the rows
+    changed. The known folders the record names keep their order, and the record's new folders follow. A folder the
+    record leaves out was dropped, so it leaves the watch."""
     before = [tuple(found) for found in job.get("watched", [])]
+    named = {(found["place"], found["folder"]) for found in record["folders"]}
+    kept = [found for found in before if (found[0], found[1]) in named]
     keys = {(place, name) for place, name, _ in before}
     added = [(found["place"], found["folder"], found["label"]) for found in record["folders"]
              if (found["place"], found["folder"]) not in keys]
-    return [list(found) for found in before + added], [label for _, _, label in added]
+    changed = bool(added) or len(kept) < len(before)
+    return [list(found) for found in kept + added], [label for _, _, label in added], changed
 
 
 def folder_key(found):
@@ -394,18 +398,17 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     after the lock is released, the answers that ended no row, the rows kept waiting because their event was not
     changed, and the dates whose row hub could not link to their event. leave is read_leave()'s settings.
 
-    The watch keeps every folder its records name, however many, since each run reads every source it finds. A
-    record that skips a folder as not_due is Refused before any change, for the same reason. A record's answers end
-    their rows on the board before any change here, and a date watch's newly added dates that name a row link their
-    event to it in the same write. A board that another step holds is Refused, so the run can send the same record
-    again.
+    The watch keeps every folder its newest record names, however many, since each run reads every source it finds.
+    A folder the record leaves out leaves the watch. A record that skips a folder as not_due is Refused before any
+    change, for the same reason. A record's answers end their rows on the board before any change here, and a date
+    watch's newly added dates that name a row link their event to it in the same write. A board that another step
+    holds is Refused, so the run can send the same record again.
     """
     refusal = not_due_refusal(record)
     if refusal is not None:
         raise refusal
     job = state["jobs"].get(event["id"], {})
-    watched, new_labels = watched_after(job, record)
-    grew = bool(new_labels)
+    watched, new_labels, changed = watched_after(job, record)
     dates, kept = replies.dates_to_tell(record["dates"], job, state["salt"])
     added = [found for found in dates if found["state"] == replies.ADDED]
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
@@ -421,8 +424,10 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
         except TimeoutError:
             raise Refused(replies.say("record_board_busy")) from None
         unlinked += [found for found in to_link if (found["row"], found["event_id"]) in not_linked]
-    results = replies.folder_results(record["folders"], {(place, name): label for place, name, label in watched})
+    results = replies.folder_results(record["folders"])
     not_checked = [folder_key(found) for found in results if found["reason"]]
+    unread = [folder_key(found) for found in results
+              if found["reason"] and found["reason"] not in LASTING_SOURCE_REASONS]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
     rang = rang_answers(leave or read_leave())
@@ -439,8 +444,9 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
     # line leaves them out, since they come last in watched. The first note's Watching line names them all.
     new_sources = new_labels if is_date_watch(event) and not first else []
-    if first or new or grew or newly_not_checked or dates or new_previews or trips or told_vouchers:
-        labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
+    if first or new or changed or newly_not_checked or dates or new_previews or trips or told_vouchers:
+        labels = ([label for _, _, label in watched[:len(watched) - len(new_sources)]]
+                  if first or new or changed else None)
         body, in_note = body_with_vouchers(lambda vouchers: replies.note_body(
             results, new, watching=labels, job=job_name(event), chat=files.one_line(event["target"]), dates=dates,
             previews=record["folders"], new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips, rang=rang,
@@ -452,8 +458,8 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
                                               replies.urgent_count(new)), body, at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
-        "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
-        "last_good_at": job.get("last_good_at") if not_checked or not results else at,
+        "watched": watched, "not_checked": not_checked, "unread": unread, "records": job.get("records", 0) + 1,
+        "last_record_at": at, "last_good_at": job.get("last_good_at") if unread or not results else at,
         "folders": status_rows(results, at),
         "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
         "told": loud}
@@ -542,11 +548,13 @@ def permission_alarm(event):
 
 
 # The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
-# step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
-# too. Either stays quiet until that source reads, or fails for another reason.
+# step, a PIN lock or a source no tool can read, is named on one line only. It does not keep a record from counting
+# as good. A dismissed line keeps its sources quiet too. Either stays quiet until that source reads, or fails for
+# another reason.
 LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
 LINE_KIND = "not_read"
 LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
+LATE_LABELS_CELLS = 36  # what the late alarm's longer text leaves for the names
 
 
 def failing_sources(results):
@@ -804,6 +812,25 @@ def stopped_alarms(events, now, coordinator_runs):
     return raised, cleared
 
 
+def unread_since(job, since):
+    """The labels of the folders the job's last record did not read for a reason that does not last, when that
+    record came after since, else []."""
+    if not (job.get("last_record_at") or 0) > since:
+        return []
+    labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
+    return [files.one_line(labels.get(key, key)) for key in job.get("unread", job.get("not_checked", []))]
+
+
+def late_alarm(event, since, job):
+    """The late alarm. A watch that still sends records names the folders it has not read, so it does not read as a
+    watch that stopped."""
+    unread = unread_since(job, since)
+    if unread:
+        return watch_alarm(event, "late", "error", "alarm_late_unread", since=mail.time_of(since),
+                           labels=names_within(unread, LATE_LABELS_CELLS))
+    return watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
+
+
 def late_check(flags):
     """Raise the late, not-added and missed alarms of each date watch that calls for them and clear the others.
     The schedule lock comes first. Returns False when another step held it, so this check was skipped, else True."""
@@ -815,10 +842,11 @@ def late_check(flags):
     except TimeoutError:
         return False
     now = clock.epoch()
-    late, on_time = late_watches(peek(), events, now)
+    state = peek()
+    late, on_time = late_watches(state, events, now)
     raised, cleared = stopped_alarms(events, now, coordinator_runs_now(flags, events, now))
-    for wanted in [watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
-                   for event, since in late] + raised:
+    jobs = (state or new_state())["jobs"]
+    for wanted in [late_alarm(event, since, jobs.get(event["id"], {})) for event, since in late] + raised:
         alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
     for alarm_id in [alarm_prefix(event) + "late" for event in on_time] + cleared:
         alarms.clear_alarm(alarm_id)

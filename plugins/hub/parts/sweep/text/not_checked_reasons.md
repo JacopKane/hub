@@ -10,4 +10,3 @@ no_marker=nothing proved which folder was open
 no_rows=it showed no reply and no text that says it is empty
 rows_and_empty=it showed replies and also a text that says it is empty
 cut=the list was cut
-not_named=the record does not name it
