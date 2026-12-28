@@ -112,10 +112,12 @@ REPLY_LINES = {
         "The watch {job} runs in {chat}."),
     "status_last.md": (
         ["last", "good"],
-        "Its last record came {last}. Its last good record, with every watched folder read, came {good}."),
+        "Its last record came {last}. Its last good record came {good}. A good record reads every folder that does not "
+        "wait for you."),
     "status_never_good.md": (
         ["last"],
-        "Its last record came {last}. No record has read every watched folder yet."),
+        "Its last record came {last}. No good record has come yet. A good record reads every folder that does not "
+        "wait for you."),
     "status_no_record.md": (
         [],
         "It has sent no record yet."),
@@ -246,6 +248,9 @@ REPLY_LINES = {
     "alarm_late.md": (
         ["job", "chat", "since"],
         "The watch {job} in {chat} has sent no good record since {since}, past its longest gap plus an hour."),
+    "alarm_late_unread.md": (
+        ["job", "chat", "since", "labels"],
+        "The watch {job} in {chat} runs, but since {since} it has not read {labels}."),
     "alarm_not_added.md": (
         ["job", "chat", "since"],
         "The watch {job} in {chat} has waited for your Add since {since}, so it has not run yet."),
@@ -1582,17 +1587,18 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert list(REPLY_TABLES["not_checked_reasons.md"]).index("locked") == len(RECORD_REASONS)
 
 
-def test_the_slice_has_eight_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
+def test_the_slice_has_nine_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
     with given("the date watch's alarm texts and the texts the job and the note read"):
         alarms = sorted(name for name in os.listdir(TEXT) if name.startswith("alarm_"))
         sign_in = read(os.path.join(TEXT, "alarm_sign_in.md"))
         permission = read(os.path.join(TEXT, "alarm_permission.md"))
         slice_texts = {name: read(os.path.join(TEXT, name)) for name in (
             "job_dates.md", "format_browser.md", "date_row.md", "date_headline.md", "job_work_browser.md")}
-    with then("there are eight alarms: not read, sign-in, permission, late, waiting for the Add, a missed run, a "
-              "trip the phone will not ring for and messages that need the owner soon"):
-        assert alarms == ["alarm_late.md", "alarm_missed.md", "alarm_no_sound.md", "alarm_not_added.md",
-                          "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md", "alarm_urgent.md"]
+    with then("there are nine alarms: not read, sign-in, permission, late, late while it runs, waiting for the Add, "
+              "a missed run, a trip the phone will not ring for and messages that need the owner soon"):
+        assert alarms == ["alarm_late.md", "alarm_late_unread.md", "alarm_missed.md", "alarm_no_sound.md",
+                          "alarm_not_added.md", "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md",
+                          "alarm_urgent.md"]
     with and_("the urgent alarm fills only names, never words from a message, since it can show on a "
               "locked screen"):
         assert VALUE.findall(read(os.path.join(TEXT, "alarm_urgent.md"))) == ["job", "chat", "labels"]
