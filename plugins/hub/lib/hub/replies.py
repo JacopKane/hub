@@ -26,6 +26,7 @@ SHOWN_ABOUT_LIMIT = 40
 LABEL_LIMIT = 60
 SHOWN_TITLE_LIMIT = 60
 SITE_LIMIT = 60
+SAID_LIMIT = 120  # what settled a row, as the board keeps it
 NAMES_IN_NOTE = 10
 OLDEST_ROW_DAYS = 15
 DATES_BEFORE_RUN = 1  # a date may be one day before the run, or up to a year after it
@@ -186,13 +187,13 @@ def _text(value, field, most):
 
 def check_record(data, run_day):
     """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD."""
-    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates",))
+    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates", "answers"))
     if type(data["format"]) is not int or data["format"] != 1:
         raise Invalid("format")
     fire = _matches(FIRE, data["fire"], "not_name", "fire")
     folders = _record_folders(data)
     return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day),
-            "dates": _record_dates(data, folders, run_day)}
+            "dates": _record_dates(data, folders, run_day), "answers": _record_answers(data, folders)}
 
 
 def _record_folders(data):
@@ -287,6 +288,23 @@ def _record_rows(data, folders, run_day):
             rows.append({"place": key[0], "folder": key[1], "who": row["who"], "about": row.get("about"),
                          "ref": row.get("ref"), "date": date, "time": row.get("time")})
     return rows
+
+
+def _record_answers(data, folders):
+    """The rows that a folder this record marks read has settled. Each has the row and chat as the record names them,
+    and what settled it, on one line."""
+    answers = []
+    for number, found in enumerate(_list(data.get("answers", []), "answers", ROWS_LIMIT), 1):
+        where = f"answer {number}"
+        _fields(found, where, ("place", "folder", "row", "chat", "said"))
+        key = _place(found, where)
+        if folders.get(key, {}).get("state") != READ:
+            raise Invalid("row_not_read", row=where)
+        row = _one_line_text(found["row"], _in("row", where), RAW_NAME_LIMIT)
+        chat = _one_line_text(found["chat"], _in("chat", where), RAW_NAME_LIMIT)
+        said = shown_name(_one_line_text(found["said"], _in("said", where), SAID_LIMIT), SAID_LIMIT)
+        answers.append({"place": key[0], "folder": key[1], "row": row, "chat": chat, "said": said})
+    return answers
 
 
 def _record_dates(data, folders, run_day):

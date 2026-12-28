@@ -3,17 +3,16 @@
 A question about a person or a plan can be settled in the place where that
 person answers, such as the chat with them, while the question waits on the
 board. The coordinator skill now has the chat that owns such a question read
-that place before the question goes to the user and before each repeat. The
-next change adds `--source` on `board task ask`, the time of each dialog, and
-an `answers` field in the reply watch's record. Its lines are pinned here
-first, so they can be reviewed before the logic: how a waiting row names its
-source, the line that tells the user once that hub dropped a settled question,
-the watch's list of rows and its answers field, and the hint and refusal on
-`board task ask`. A date the owner must act on is checked at its source before
-the date watch adds it, and the event hub made for its waiting row ends with
-the row. Those rules sit in texts of their own that nothing prints until the
-next change, and they are pinned here too. The sweep's own texts are pinned in
-test_sweep_texts.py.
+that place before the question goes to the user and before each repeat. A
+topic chat names that place with `--source` on `board task ask`, hub keeps the
+time of each dialog, and the reply watch's record can carry answers. Their
+lines are pinned here: the bullet that teaches `--source`, how a waiting row
+names its source, the line that tells the user once that hub dropped a settled
+question, the watch's list of rows and its answers field, and the hint and
+refusal on `board task ask`. A date the owner must act on is checked at its
+source before the date watch adds it, and the event hub made for its waiting
+row ends with the row. Those rules are pinned here too. The sweep's own texts
+are pinned in test_sweep_texts.py.
 """
 import os
 import re
@@ -49,6 +48,15 @@ RELAY_BULLET = ("- A question or a reminder about a person or a plan has a secon
                 "settled it there while it waited. So before it goes to the user, and again before each repeat, have "
                 "the chat that owns it read that place. When the place shows the answer, drop the question and tell "
                 "the user the outcome in one line. Ask only what is still open.")
+CHECKED = "board task checked '<row>' --why 'read <source> at <time>, still open'"
+SOURCE_BULLET = ("- When a question you add with `{step} board task ask` is about a person or a plan, add `--source` "
+                 "with the place where they would answer, such as `--source 'mail: the venue thread'`. hub then tells "
+                 "the coordinator when nobody has read that place since the last dialog, and the reply watch can drop "
+                 "the question when it finds the answer there. When a read leaves the question open, run "
+                 f"`{{step}} {CHECKED}`.")
+READ_FIRST = ("Check each row at its source first. When a row's line says nobody read its source since the dialog, "
+              "keep it out of this dialog and send it to its chat to read first. Ask it after that chat drops the row, "
+              f"changes its question or runs `{{{{step}}}} {CHECKED}`. You do no topic work yourself. ")
 TOPIC_SENTENCE = ("For a person or a plan, also read the chat, mail thread or calendar where they would answer, each "
                   "time before the question goes out again.")
 
@@ -60,6 +68,10 @@ def read(path):
 
 def is_public(text):
     return DASH not in text and not PRIVATE_PATH.search(text)
+
+
+def step_words(home):
+    return "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
 
 
 def installed_skill(home):
@@ -83,9 +95,13 @@ def test_a_question_about_sams_meetup_is_read_at_its_source_before_each_repeat_a
         topic = next(line for line in lines if line.startswith("- Before you send the user a to-do"))
         assert TOPIC_SENTENCE in topic and copy.count(TOPIC_SENTENCE) == 1
         assert "check its live state at the source" in topic and topic.endswith("take its line out of your list.")
-    with and_("neither line has an em dash or teaches --source, which arrives with the code that reads it"):
-        assert is_public(RELAY_BULLET) and is_public(topic)
-        assert "--source" not in copy
+    with and_("the next bullet teaches --source on board task ask, once, and checked after a read that leaves it open"):
+        bullet = SOURCE_BULLET.format(step=step_words(home))
+        assert lines[lines.index(topic) + 1] == bullet and copy.count(bullet) == 1
+    with and_("no line has an em dash"):
+        assert is_public(RELAY_BULLET) and is_public(topic) and is_public(SOURCE_BULLET)
+    with and_("the line that opens a dialog keeps a row nobody read since the last dialog out, until its chat read it"):
+        assert read(os.path.join(TEXT, "ask_now.md")).count(READ_FIRST) == 1
     with when(f"the user turns off {RELAY}"):
         home.step("off", RELAY)
         copy = installed_skill(home)

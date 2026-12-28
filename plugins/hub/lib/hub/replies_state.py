@@ -246,10 +246,14 @@ def take_record(raw, flags, rows):
     with changing() as state:
         if record["fire"] in state["recorded"]:
             raise not_live("recorded", record["fire"])
-        wanted = store_record(state, event, record, at)
+        wanted, skipped = store_record(state, event, record, at)
         finish_pending(state, flags, rows, at)  # a note that could not be written is told at the next prompt
     set_watch_alarms(event, wanted)
-    return replies.say("record_kept", fire=record["fire"])
+    kept = replies.say("record_kept", fire=record["fire"])
+    if not skipped:
+        return kept
+    return kept + "\n" + replies.say("answers_skipped", answers="; ".join(
+        f'"{found["row"]}" from {found["chat"]}' for found in skipped))
 
 
 def watched_after(job, record):
@@ -268,16 +272,25 @@ def folder_key(found):
 
 def store_record(state, event, record, at):
     """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
-    alarms the record calls for, or None for a watch that raises none.
+    alarms the record calls for, or None for a watch that raises none, and the answers that ended no row.
 
     A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
-    a job that names new folders at each run can not make its notes and lines grow without end.
+    a job that names new folders at each run can not make its notes and lines grow without end. Its answers end
+    their rows on the board before any change here, and a board that another step holds is Refused, so the run can
+    send the same record again.
     """
     job = state["jobs"].get(event["id"], {})
     watched, grew = watched_after(job, record)
     if len(watched) > replies.FOLDERS_LIMIT:
         raise Refused(replies.say("record_refused", why=replies.table_row(
             "record_refused_why", "too_many_watched", most=replies.FOLDERS_LIMIT)))
+    skipped = []
+    if record["answers"]:
+        from . import board  # only a record with answers takes the chat board's lock
+        try:
+            skipped = board.settle_at_source(record["answers"], at)
+        except TimeoutError:
+            raise Refused(replies.say("record_board_busy")) from None
     results = replies.folder_results(record["folders"], {(place, name): label for place, name, label in watched})
     not_checked = [folder_key(found) for found in results if found["reason"]]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
@@ -306,7 +319,7 @@ def store_record(state, event, record, at):
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
-    return record_alarms(event, record, results, loud)
+    return record_alarms(event, record, results, loud), skipped
 
 
 def status_rows(before, results, record_folders, at):
@@ -641,8 +654,9 @@ def format_text(session):
     marker."""
     events, fires = schedule_now()
     event = job_of_session(session, events, fires)
+    sources = source_lines()
     if event is None:
-        return replies.say("format")
+        return "\n\n".join([replies.say("format"), *sources])
     job = (peek() or new_state())["jobs"].get(event["id"], {})
     labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
     markers = job.get("markers", {})
@@ -650,7 +664,18 @@ def format_text(session):
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
     return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
-                        replies.say("job_dates"), marker_line])
+                        replies.say("job_dates"), marker_line, *sources])
+
+
+def source_lines():
+    """The line that lists the rows that wait on the user and name a source, then the record's answers field. Empty
+    while no row is listed."""
+    from . import board  # only sweep format reads the chat board
+    rows = board.source_rows()
+    if not rows:
+        return []
+    return [replies.say("source_rows", rows="; ".join(f'{chat} "{row}" ({source})' for chat, row, source in rows)),
+            replies.say("format_answers")]
 
 
 # what sweep status shows

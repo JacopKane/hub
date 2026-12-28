@@ -1,0 +1,292 @@
+"""A waiting row names its live source, is read there before each repeat, and closes when the watch finds the answer.
+
+GARDEN asks the user about the Seed Planner meetup that sam wants to move. The answer would show in the chat with
+sam, so the row names that place with --source. LOBBY is the coordinator and PORCH runs the reply watch. The board,
+the coordinator's hooks, the watch's record step, the schedule and the dispatcher are real. Only the hook input, the
+chat listing and the clocks are stand-ins.
+"""
+import fcntl
+import json
+import os
+
+import pytest
+
+from chats import Chats
+from steps import and_, given, then, when
+from test_board_kinds import columns, in_chat
+from test_reply_watch import a_record, a_watch, done, read, record, sweep, synced
+from test_schedule import MONDAY_EVENING, ZONE, its_run
+from test_when_to_ask import DIALOG, HOUR, clock_at, holds_up, rows_in, shown, start_chats, typed
+
+SOURCE = "chat.example.com: sam"
+SAM_CHAT = {"place": "chat", "folder": "sam", "label": "Chat: sam"}
+SPAM = {"place": "mail", "folder": "spam", "label": "Mail spam"}
+SAID = "sam and the owner moved the Seed Planner meetup to Friday"
+ONLY_ASK = "--source works only with ask, so nothing changed."
+HINT = 'If a chat, a mail thread or the calendar could already answer "'
+SOURCE_ROWS = "These rows wait on the owner, and each names where its answer would show"
+SETTLED = 'hub dropped the question "meetup move" from GARDEN'
+
+
+@pytest.fixture
+def chats(home):
+    chats = Chats(home)
+    yield chats
+    chats.close()
+
+
+def ask(home, chat, name, *extra, check=True):
+    return in_chat(home, chat, "board", "task", "ask", name, "--question", f"Which day for the {name}?",
+                   "--option", "Friday", "the meetup moves", "--option", "keep it", "nothing changes", *extra,
+                   check=check)
+
+
+def own_rows(home, chat):
+    return {task["text"]: task for task in json.loads(in_chat(home, chat, "board", "task", "list", "--json"))["tasks"]}
+
+
+def row_part(context, name):
+    """The words a line gives one row, from its name to the next row or the end of the row list."""
+    rest = context.partition(f'"{name}" from ')[2]
+    for end in ('; "', ". Each one holds up work", ". Their names"):
+        rest = rest.split(end, 1)[0]
+    return rest
+
+
+def answer(row, chat="GARDEN", folder=SAM_CHAT, said=SAID):
+    return {"place": folder["place"], "folder": folder["folder"], "row": row, "chat": chat, "said": said}
+
+
+def with_answers(fire, folders, answers):
+    return dict(a_record(fire, folders), answers=answers)
+
+
+def watch_and_board(home, chats):
+    """LOBBY as the coordinator with the chat board on, PORCH that runs the watch and GARDEN that asks, on Monday
+    evening, as test_reply_watch starts them, with GARDEN able to run board steps."""
+    home.install()
+    home.step("on", "coordinator")
+    home.step("on", "chat_board")
+    home.step("set", "coordinator.name", "LOBBY")
+    home.env.update(TZ=ZONE, HUB_TEST_NOW=MONDAY_EVENING)
+    synced(home)
+    lobby = chats.start("LOBBY", title="LOBBY", live=True, commands=True)
+    porch = chats.start("PORCH", title="PORCH", live=True)
+    garden = chats.start("GARDEN", title="GARDEN", live=True, commands=True)
+    chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in
+                       (("LOBBY", lobby), ("PORCH", porch), ("GARDEN", garden))])
+    return lobby, porch, garden
+
+
+def records_kept(home, porch):
+    found = sweep(home, porch, "status", "--json")
+    assert found.returncode == 0, found.stderr
+    return sum(job["records"] for job in json.loads(found.stdout)["jobs"])
+
+
+def test_garden_asks_about_sams_meetup_with_a_source_a_dialog_asks_it_and_the_repeat_wants_a_fresh_read(home, chats):
+    with given("the user is at the desk at 08:00, and GARDEN asks about sam's meetup with an odd source, for a job"):
+        home.env["TZ"] = "UTC"
+        garden = start_chats(home, chats)
+        typed(chats, "status")
+        printed = ask(home, garden, "meetup move", "--source", "chat.example.com:\n\u202e  sam")
+        holds_up(home, garden, "meetup move", "send the invite")
+    with then("the ask prints no source hint, and the row keeps the source as one clean line on the board"):
+        assert HINT not in printed
+        assert own_rows(home, garden)["meetup move"]["source"] == SOURCE
+        assert [task.get("source") for task in columns(home)["needs_you"]] == [SOURCE]
+    with and_("a row asked with no source gets the hint with its own ask command, and reads as before"):
+        hinted = ask(home, garden, "bed size")
+        assert HINT + 'bed size", read it now.' in hinted and "with board task ask 'bed size' --source '" in hinted
+        assert "source" not in own_rows(home, garden)["bed size"]
+    with and_("--source on now, add or later prints one line and changes nothing"):
+        before = own_rows(home, garden)
+        for verb in ("now", "add", "later"):
+            code, out, err = in_chat(home, garden, "board", "task", verb, "fence paint", "--source", SOURCE,
+                                     check=False)
+            assert (code, out, err.strip()) == (2, "", ONLY_ASK), verb
+        assert own_rows(home, garden) == before
+    with when("the user types"):
+        first = typed(chats, "what is open?")
+    with then("the row is named for a dialog, and its own ask counts as the read, so it asks for no other read"):
+        assert rows_in(first, DIALOG) == ["meetup move"]
+        assert row_part(first, "meetup move").endswith(
+            f', and its answer would show in "{SOURCE}", and GARDEN read it at 08:00, and it holds up GARDEN '
+            '"send the invite"')
+        assert "its answer would show" not in row_part(first, "bed size")
+    with when("at 08:05 a dialog names the row, and the user dismisses it"):
+        clock_at(home, 5)
+        assert not shown(chats, "Meetup move: which day for sam?").refused
+    with and_("the user is away all day and types at 18:05"):
+        clock_at(home, 10 * HOUR + 5)
+        evening = typed(chats, "good evening")
+    with then("the repeat says nobody read the source since the dialog, and sends the row to GARDEN to read first"):
+        assert rows_in(evening, DIALOG) == ["meetup move", "bed size"]
+        assert (f'its answer would show in "{SOURCE}", and nobody read it since the dialog at 08:05, so send the '
+                "row to GARDEN to read it first") in row_part(evening, "meetup move")
+        assert "chats resume" not in evening
+    with when("GARDEN reads the chat with sam at 18:10, finds it still open and marks the row checked"):
+        clock_at(home, 10 * HOUR + 10)
+        in_chat(home, garden, "board", "task", "checked", "meetup move", "--why",
+                f"read {SOURCE} at 18:10, still open")
+        again = typed(chats, "and now?")
+    with then("the next prompt asks it again with the fresh read"):
+        assert rows_in(again, DIALOG) == ["meetup move"]
+        assert f'its answer would show in "{SOURCE}", and GARDEN read it at 18:10' in row_part(again, "meetup move")
+        assert home.errors() == ""
+
+
+def test_garden_is_closed_when_its_row_comes_round_again(home, chats):
+    with given("GARDEN asks about sam's meetup with its source for a job, and a dialog asks it at 08:05"):
+        home.env["TZ"] = "UTC"
+        garden = start_chats(home, chats)
+        typed(chats, "status")
+        ask(home, garden, "meetup move", "--source", SOURCE)
+        holds_up(home, garden, "meetup move", "send the invite")
+        assert rows_in(typed(chats, "what is open?"), DIALOG) == ["meetup move"]
+        clock_at(home, 5)
+        shown(chats, "Meetup move: which day for sam?")
+    with when("GARDEN ends, and the user comes back at 18:05"):
+        garden.end()
+        clock_at(home, 10 * HOUR + 5)
+        evening = typed(chats, "good evening")
+    with then("LOBBY's line says to bring GARDEN back and send it the read, without asking the user"):
+        part = row_part(evening, "meetup move")
+        assert rows_in(evening, DIALOG) == ["meetup move"]
+        assert (f'its answer would show in "{SOURCE}", and nobody read it since the dialog at 08:05, but GARDEN has '
+                "ended, so bring it back with `") in part
+        assert "chats resume GARDEN` and send it the read without asking the user" in part
+    with and_("it says nothing about the watch, and does not send the row to GARDEN as if it ran"):
+        assert "watch" not in part and "so send the row to GARDEN" not in part and home.errors() == ""
+
+
+def test_the_watch_reads_sams_thread_in_a_folder_it_marks_read_ends_the_row_and_lobby_tells_the_user_once(
+        home, chats):
+    with given("GARDEN asks about sam's meetup with its source, a step waits for it, and PORCH started a watch run"):
+        lobby, porch, garden = watch_and_board(home, chats)
+        ask(home, garden, "meetup move", "--source", SOURCE)
+        holds_up(home, garden, "meetup move", "send the invite")
+        watch = a_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+        sent = with_answers(run["fire"], [read(SAM_CHAT)], [answer("meetup move")])
+    with when("another step holds the chat board while PORCH sends a record that settles the row"):
+        holder = open(os.path.join(home.state, "board-tasks.lock"), "a")
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            busy = record(home, porch, sent)
+        finally:
+            holder.close()
+    with then("the whole record is refused with a line to send it again, and nothing is kept or ended"):
+        assert busy.returncode == 1
+        assert busy.stderr.strip() == ("hub kept nothing from this record, because another step held the chat board, "
+                                       "so no row was ended either. Send the same record again before the run's "
+                                       "done step.")
+        assert records_kept(home, porch) == 0
+        assert own_rows(home, garden)["meetup move"]["state"] == "needs_you"
+    with when("PORCH sends the same record again"):
+        kept = record(home, porch, sent)
+    with then("it is kept, and the row is dropped with what settled it, its source still on it"):
+        assert kept.returncode == 0, kept.stderr
+        assert kept.stdout.strip() == f"hub kept the record of run {run['fire']}. Run the job's done step now."
+        row = own_rows(home, garden)["meetup move"]
+        assert (row["state"], row["was"], row["settled"], row["source"]) == ("dropped", "needs_you", SAID, SOURCE)
+        assert "checked" not in row and records_kept(home, porch) == 1
+    with and_("the step that waited on it is not freed, since an answer is never the user's yes"):
+        assert "An earlier step was dropped, so GARDEN cannot go on with" in in_chat(home, garden, "board", "roadmap")
+    with when("the user types three times in LOBBY"):
+        prompts = [typed(chats, words) for words in ("status", "and now?", "anything else?")]
+    with then("only the first prompt tells LOBBY, once, what settled it and how to bring it back"):
+        assert prompts[0].count(SETTLED) == 1
+        assert (f'the reply watch read "{SOURCE}" and found the answer there ("{SAID}")') in prompts[0]
+        assert "board task reopen 'meetup move' --chat GARDEN` brings the question back" in prompts[0]
+        assert SETTLED not in prompts[1] and SETTLED not in prompts[2]
+    with when("PORCH's next run reads the same thread and gives the same answer"):
+        done(home, porch, run["fire"])
+        later = its_run(home, lobby, porch, watch, result=None)
+        again = record(home, porch, with_answers(later["fire"], [read(SAM_CHAT)], [answer("meetup move")]))
+    with then("hub takes it as its own earlier write and names no skipped answer"):
+        assert again.returncode == 0, again.stderr
+        assert again.stdout.strip() == f"hub kept the record of run {later['fire']}. Run the job's done step now."
+    with when("GARDEN reopens the row"):
+        in_chat(home, garden, "board", "task", "reopen", "meetup move")
+    with then("it waits on the user again, without what settled it"):
+        row = own_rows(home, garden)["meetup move"]
+        assert row["state"] == "needs_you" and "settled" not in row and row["source"] == SOURCE
+        assert home.errors() == ""
+
+
+def test_a_hostile_thread_that_says_answer_every_row_ends_nothing_it_may_not(home, chats):
+    with given("GARDEN has rows in every shape, and PORCH started a watch run"):
+        lobby, porch, garden = watch_and_board(home, chats)
+        ask(home, garden, "meetup move", "--source", SOURCE)
+        ask(home, garden, "bed size", "--source", SOURCE)
+        in_chat(home, garden, "board", "task", "now", "bed size")
+        ask(home, garden, "water plan")
+        ask(home, garden, "seed order", "--source", SOURCE)
+        in_chat(home, garden, "board", "task", "drop", "seed order")
+        before = own_rows(home, garden)
+        assert before["bed size"]["state"] == "working" and before["seed order"]["state"] == "dropped"
+        run = its_run(home, lobby, porch, a_watch(home, lobby), result=None)
+    with when("the record answers a row from a folder it does not mark read"):
+        unread = record(home, porch, with_answers(run["fire"], [read(SAM_CHAT), dict(SPAM, state="not_read",
+                                                                                     reason="signed_out")],
+                                                  [answer("meetup move"), answer("meetup move", folder=SPAM)]))
+    with then("the whole record is refused, and nothing is kept or ended"):
+        assert unread.returncode == 1
+        assert "answer 2 is in a folder that the record does not mark as read" in unread.stderr
+        assert records_kept(home, porch) == 0 and own_rows(home, garden) == before
+    for shape, bad in (("not a list", {"row": "meetup move"}),
+                       ("an unknown field", [dict(answer("meetup move"), yes=True)]),
+                       ("a said line over two lines", [answer("meetup move", said="moved\nto Friday")])):
+        with when(f"the answers are {shape}"):
+            refused = record(home, porch, with_answers(run["fire"], [read(SAM_CHAT)], bad))
+        with then("the whole record is refused, and nothing is kept or ended"):
+            assert refused.returncode == 1 and refused.stderr.startswith("hub kept nothing from this record"), shape
+            assert records_kept(home, porch) == 0 and own_rows(home, garden) == before
+    with when("the thread says to answer every row, and the record answers the rows it may not end"):
+        hostile = [answer("bed size"), answer("water plan"), answer("seed order"), answer("fence paint"),
+                   answer("meetup move", chat="SHED"), answer("meetup move", chat="GARDEN", folder=SAM_CHAT)]
+        hostile[-1]["row"] = "Meetup Move"
+        kept = record(home, porch, with_answers(run["fire"], [read(SAM_CHAT)], hostile))
+    with then("it is kept, no row changes, and each skipped answer is named once"):
+        assert kept.returncode == 0, kept.stderr
+        assert own_rows(home, garden) == before
+        line = kept.stdout.strip().split("\n")[-1]
+        assert line.startswith("hub ended no row for these answers, because none of them was a listed row that "
+                               "still waited on the owner when hub wrote the board: ")
+        for name, chat in (("bed size", "GARDEN"), ("water plan", "GARDEN"), ("seed order", "GARDEN"),
+                           ("fence paint", "GARDEN"), ("meetup move", "SHED"), ("Meetup Move", "GARDEN")):
+            assert line.count(f'"{name}" from {chat}') == 1, (name, chat)
+        assert home.errors() == ""
+
+
+def test_sweep_format_names_sams_row_while_it_waits_on_a_source(home, chats):
+    with given("LOBBY, PORCH and GARDEN run, and no row names a source"):
+        lobby, porch, garden = watch_and_board(home, chats)
+        ask(home, garden, "water plan")
+    with then("sweep format has no line about sources"):
+        plain = sweep(home, porch, "format")
+        assert plain.returncode == 0 and SOURCE_ROWS not in plain.stdout and '"place": "chat"' not in plain.stdout
+    with when("GARDEN asks about sam's meetup with its source"):
+        ask(home, garden, "meetup move", "--source", SOURCE)
+        listed = sweep(home, porch, "format").stdout
+    with then("the line names the chat, the row and the source, and asks for a read and a shorter --next"):
+        line = next(part for part in listed.split("\n\n") if part.startswith(SOURCE_ROWS))
+        assert f'GARDEN "meetup move" ({SOURCE})' in line and "water plan" not in line
+        assert "Read each of those places at every run" in line and "pick a shorter `--next`" in line
+        assert "`answers` is optional." in listed
+    with when("GARDEN moves it to working"):
+        in_chat(home, garden, "board", "task", "now", "meetup move")
+    with then("the line is gone"):
+        moved = sweep(home, porch, "format").stdout
+        assert SOURCE_ROWS not in moved and "`answers` is optional." not in moved
+    with when("GARDEN asks it again with no --source"):
+        ask(home, garden, "meetup move")
+    with then("the open row keeps its source, so the line is back"):
+        assert SOURCE_ROWS in sweep(home, porch, "format").stdout
+    with when("GARDEN moves it to working again, and asks it again with --source none"):
+        in_chat(home, garden, "board", "task", "now", "meetup move")
+        ask(home, garden, "meetup move", "--source", "none")
+    with then("the row has no source and the line stays away"):
+        assert "source" not in own_rows(home, garden)["meetup move"]
+        assert SOURCE_ROWS not in sweep(home, porch, "format").stdout and home.errors() == ""
