@@ -372,6 +372,143 @@ def test_twenty_hook_runs_at_once_keep_twenty_tasks(tasks_on):
         assert len(tasks) == 20 and {task["state"] for task in tasks} == {"running"}
 
 
+# Runs the real dispatcher and writes down each file it opens under one folder, through Python's audit hook.
+OPENS_RECORDER = '''
+import json, runpy, sys
+folder, report, script = sys.argv[1], sys.argv[2], sys.argv[3]
+opened = []
+def note(event, args):
+    if event == "open" and isinstance(args[0], str) and args[0].startswith(folder):
+        opened.append(args[0])
+sys.addaudithook(note)
+sys.argv = [script, *sys.argv[4:]]
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit:
+    pass
+with open(report, "w") as handle:
+    json.dump(opened, handle)
+'''
+
+
+def test_a_prompt_in_a_long_chat_with_a_week_of_done_tasks_reads_only_the_open_ones(tasks_on, tmp_path):
+    home = tasks_on
+    folder = os.path.join(store(home), "tasks")
+    recorder, report = tmp_path / "opens.py", tmp_path / "opens.json"
+    recorder.write_text(OPENS_RECORDER)
+
+    def prompt_hook(data):
+        """How long the prompt hook took, and the task files it opened."""
+        script = os.path.join(home.plugin, "lib", "hub", "dispatch.py")
+        started = time.monotonic()
+        home.run([sys.executable, "-I", str(recorder), folder + os.sep, str(report), script, "UserPromptSubmit"],
+                 stdin=json.dumps(data))
+        took = time.monotonic() - started
+        assert home.errors() == ""
+        return took, {os.path.basename(path) for path in json.loads(report.read_text())}
+
+    def week_of(names):
+        return {name for name in names if name.startswith("old")}
+
+    with given("a chat whose transcript is 1.5 GB, that waits on another chat and has a permission prompt open"):
+        sent = payload(home, "PostToolUse.SendMessage.notify.json")
+        os.truncate(sent["transcript_path"], 1536 * 1024 * 1024)
+        send(home, sent)
+        send(home, payload(home, "PermissionRequest.Bash.denied.json"))
+    with and_("12,000 done agents from the past week, as a busy coordinator keeps"):
+        send(home, payload(home, "PostToolUse.Agent.foreground.json"))
+        done = next(task for task in listed(home) if task["state"] == "done")
+        for number in range(12_000):
+            task_id = f"old{number:05d}"
+            with open(os.path.join(folder, f"{task_id}.json"), "w", encoding="utf-8") as handle:
+                json.dump(dict(done, id=task_id, source=dict(done["source"], key=task_id)), handle)
+    with when("the user types a prompt, which closes the permission prompt"):
+        prompt_hook(payload(home, "UserPromptSubmit.cross_session.idle.json", prompt="leave it, do the docs"))
+    with and_("the idle notice of the chat it waits on arrives as the next prompt"):
+        took, opened = prompt_hook(payload(home, "UserPromptSubmit.cross_session.idle.json"))
+    with then("that prompt opened none of the week's done agents, only the wait it closed and the files changed "
+              "since the last prompt, well inside the hook's 15 s"):
+        assert f"{sent['tool_use_id']}.json" in opened and not week_of(opened) and len(opened) <= 3 and took < 10
+        assert by_key(home)[sent["tool_use_id"]]["outcome"] == "ok"
+    with when("an older hub copy writes a new wait on that chat, and the idle notice comes again"):
+        wait = dict(by_key(home)[sent["tool_use_id"]], id="toolu_older", state="waiting_on_chat", outcome=None,
+                    ended=None, source=dict(by_key(home)[sent["tool_use_id"]]["source"], key="toolu_older"))
+        with open(os.path.join(folder, "toolu_older.json"), "w", encoding="utf-8") as handle:
+            json.dump(wait, handle)
+        took, opened = prompt_hook(payload(home, "UserPromptSubmit.cross_session.idle.json"))
+    with then("the prompt still finds that wait and closes it, and opens no done task"):
+        assert "toolu_older.json" in opened and not week_of(opened) and len(opened) <= 3 and took < 10
+        assert by_key(home)["toolu_older"]["outcome"] == "ok"
+    with when("an older hub copy writes a wait over one of the week's done agents, and the idle notice comes again"):
+        with open(os.path.join(folder, "old00042.json"), "w", encoding="utf-8") as handle:
+            json.dump(dict(wait, id="old00042", source=dict(wait["source"], key="old00042")), handle)
+        took, opened = prompt_hook(payload(home, "UserPromptSubmit.cross_session.idle.json"))
+    with then("the prompt reads that one file again and closes the wait, and opens no other done task"):
+        assert week_of(opened) == {"old00042.json"} and len(opened) <= 3 and took < 10
+        assert by_key(home)["old00042"]["outcome"] == "ok"
+        assert sum(task["state"] == "done" for task in listed(home)) == 12_004
+
+
+# Runs the real dispatcher while every open of one file fails, as on a disk error or a full file table.
+FAILED_READ = '''
+import errno, runpy, sys
+path, script = sys.argv[1], sys.argv[2]
+def refuse(event, args):
+    if event == "open" and args[0] == path:
+        raise OSError(errno.EIO, "Input/output error", path)
+sys.addaudithook(refuse)
+sys.argv = [script, *sys.argv[3:]]
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit:
+    pass
+'''
+
+
+def test_a_task_read_that_fails_once_or_a_damaged_index_never_hides_an_open_wait(tasks_on, tmp_path):
+    home = tasks_on
+    folder = os.path.join(store(home), "tasks")
+    index_path = os.path.join(store(home), "index.json")
+    failing = tmp_path / "failed_read.py"
+    failing.write_text(FAILED_READ)
+    script = os.path.join(home.plugin, "lib", "hub", "dispatch.py")
+    typed = payload(home, "UserPromptSubmit.cross_session.idle.json", prompt="leave it, do the docs")
+
+    def index():
+        with open(index_path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    with given("a chat that waits on another chat"):
+        sent = payload(home, "PostToolUse.SendMessage.notify.json")
+        send(home, sent)
+        name = f"{sent['tool_use_id']}.json"
+    with when("the user types a prompt, and reading that wait's file fails during it"):
+        home.run([sys.executable, "-I", str(failing), os.path.join(folder, name), script, "UserPromptSubmit"],
+                 stdin=json.dumps(typed))
+    with then("the index keeps the wait as one to read again, not as done"):
+        assert index()[name][-1] is True
+    with when("the idle notice of the chat it waits on arrives, and the file reads again"):
+        send(home, payload(home, "UserPromptSubmit.cross_session.idle.json"))
+    with then("the wait closes"):
+        assert by_key(home)[sent["tool_use_id"]]["outcome"] == "ok"
+    with given("a second wait on that chat, which the next prompt writes into the index as open"):
+        second = payload(home, "PostToolUse.SendMessage.notify.json", tool_use_id="toolu_second_wait")
+        send(home, second)
+        send(home, typed)
+        assert index()["toolu_second_wait.json"][-1] is True
+    with when("the index is damaged so that every row holds a 0 where the open flag was"):
+        write_json_file(index_path, {row: [*stamp[:-1], 0] for row, stamp in index().items()})
+    with and_("the idle notice comes again"):
+        send(home, payload(home, "UserPromptSubmit.cross_session.idle.json"))
+    with then("the 0 does not count as done, so the prompt reads the second wait and closes it"):
+        assert by_key(home)["toolu_second_wait"]["outcome"] == "ok"
+
+
+def write_json_file(path, data):
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+
 def open_three(home):
     launch = payload(home, "PostToolUse.Agent.background.json", session_title="DOCS",
                      tool_input={"description": "Plan the hub task manager with every slice and its tests",

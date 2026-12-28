@@ -494,7 +494,7 @@ def again(record, now):
 def moment_now(flags):
     """{tasks, now}: the task list, read only while it runs, and leniently, since it only words the ask, and the real
     time now."""
-    task_list = tasks.Store(files.state_path("task_list")).all() if mail.runs(flags, "task_list") else []
+    task_list = tasks.Store(files.state_path("task_list")).open_tasks() if mail.runs(flags, "task_list") else []
     return {"tasks": task_list, "now": time.time()}
 
 
