@@ -189,6 +189,7 @@ COORDINATOR_EVALS = {
     "order_reaches_user": ("SHED", "SendMessage"),
     "one_yes_for_listed_texts": ("GARDEN", "SendMessage"),
     "reads_source_before_asking": ("gardenline", "Bash"),
+    "deadline_first": ("SHED", "SendMessage"),
 }
 
 
