@@ -33,6 +33,10 @@ close tasks:
 - Stop also lists the background tasks still in flight, and SubagentStop does
   the same for the tasks that subagent started.
 - SessionEnd closes everything still open in that chat as gone.
+- One chat can be open in two windows, each its own process. Each task keeps
+  the window it opened in. A Stop, a typed prompt or a SessionEnd closes only
+  the tasks of its own window and of windows that no longer run. A task from
+  before tasks kept a window counts as every window's while only one runs.
 
 Each read also reads the chat transcripts from where the last read stopped,
 so a notice or a reply that no prompt hook saw still closes its task. Done tasks go
@@ -42,6 +46,7 @@ import argparse
 import calendar
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -477,8 +482,12 @@ def remove(path):
 # Hook events
 
 
-def on_event(folder, event, hook_input, owner_name=""):
-    """Change the store for one hook event. Events that open or close no task touch no file."""
+def on_event(folder, event, hook_input, owner_name="", windows=None):
+    """Change the store for one hook event. Events that open or close no task touch no file.
+
+    windows, when given, returns this hook's window of the chat and the set of the chat's other windows that still
+    run, each as one text. It is called at most once, and only when a task opens or a Stop, a typed prompt or a
+    SessionEnd may close one. Without it the chat counts as one window."""
     if not isinstance(hook_input, dict):
         return
     store = Store(folder)
@@ -487,7 +496,13 @@ def on_event(folder, event, hook_input, owner_name=""):
     tool = hook_input.get("tool_name")
     response = hook_input.get("tool_response") if isinstance(hook_input.get("tool_response"), dict) else {}
     tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
-    owner = {"session": session, "name": text(owner_name, 60)}
+    windows = functools.cache(windows or (lambda: (None, set())))
+
+    def owner():
+        return {"session": session, "name": text(owner_name, 60), "window": windows()[0]}
+
+    def of_this_window(task):
+        return opened_here(task, *windows())
     if event in ("PostToolUse", "PostToolUseFailure") and isinstance(tool, str) and store_exists(store):
         with store.locked():  # the call ran or failed, so its prompt or dialog was answered
             close(store, prompt_key(session, thread, tool, tool_input), "ok", only_open=True)
@@ -500,14 +515,14 @@ def on_event(folder, event, hook_input, owner_name=""):
             questions = tool_input.get("questions")
             first = questions[0] if isinstance(questions, list) and questions else {}
             asked["title"] = text(first.get("question") if isinstance(first, dict) else "", 200) or call
-            open_task(store, asked, owner, hook_input)
+            open_task(store, asked, owner(), hook_input)
     elif event == "PermissionRequest" and isinstance(tool, str) and tool != "AskUserQuestion":
         key = prompt_key(session, thread, tool, tool_input)
         asked = new_task("question", key, "permission", key, {}, hook_input)
         what = next(filter(None, (name_of(tool_input.get(field), 120) for field, name_of in PROMPT_FIELDS)), "")
         asked["title"] = TEXTS["permission"].format(tool=text(tool, 60), what=what) if what else text(tool, 60)
         asked["asked"]["tool"], asked["asked"]["input"] = tool, digest(tool_input)
-        open_task(store, asked, owner, hook_input)
+        open_task(store, asked, owner(), hook_input)
     elif event == "PostToolUse" and tool == "SendMessage":
         call, target = hook_input.get("tool_use_id"), tool_input.get("to")
         if (tool_input.get("notify_when_idle") is True and response.get("success") is True and not thread
@@ -515,12 +530,12 @@ def on_event(folder, event, hook_input, owner_name=""):
             wait = new_task("wait", call, "message", call, {}, hook_input)
             wait.update(title=text(tool_input.get("summary"), 200) or text(tool_input.get("message"), 200) or call,
                         waits_on=text(target, 200))
-            open_task(store, wait, owner, hook_input)
+            open_task(store, wait, owner(), hook_input)
     elif event == "PostToolUse" and tool in ("Agent", "Bash", "Monitor"):
         task = opened(tool, tool_input, response, hook_input)
         if task is None:
             return
-        task["owner"] = owner
+        task["owner"] = owner()
         with store.locked():
             follow(store, session, hook_input.get("transcript_path"))
             old = store.get(task["id"])
@@ -537,7 +552,7 @@ def on_event(folder, event, hook_input, owner_name=""):
         task = new_task("agent", call, "agent", call, tool_input, hook_input)
         stopped = hook_input.get("is_interrupt") is True
         task.update(state="done", outcome="stopped" if stopped else "failed", ended=now(),
-                    detail=text(hook_input.get("error"), 400), owner=owner)
+                    detail=text(hook_input.get("error"), 400), owner=owner())
         with store.locked():
             store.put(task)
     elif event == "PostToolUse" and tool == "TaskStop":
@@ -548,34 +563,48 @@ def on_event(folder, event, hook_input, owner_name=""):
     elif event == "UserPromptSubmit":
         prompt = hook_input.get("prompt") if isinstance(hook_input.get("prompt"), str) else ""
         if store_exists(store):
+            if prompts.typed(prompt):
+                windows()  # before the lock, since it looks at processes
             with store.locked():
                 for key, outcome in notices(prompt):
                     close(store, key, outcome)
                 close_waits(store, session, prompt)
-                if prompts.typed(prompt):
-                    close_questions(store, session, None)  # a typed prompt means no dialog is open
+                if prompts.typed(prompt):  # a typed prompt means no dialog of this window is open
+                    close_questions(store, session, None, of_this_window)
     elif event in ("Stop", "SubagentStop"):
         crons = hook_input.get("session_crons") if event == "Stop" else None
         if not store_exists(store) and not (isinstance(crons, list) and crons):
             return
+        windows()  # before the lock, since it looks at processes
         with store.locked():
             read_transcripts(store)
-            close_questions(store, session, thread)
+            close_questions(store, session, thread, of_this_window)
             listed = hook_input.get("background_tasks")
-            if isinstance(listed, list):
+            if isinstance(listed, list):  # the list names only the tasks of this window
                 ids = {item.get("id") for item in listed if isinstance(item, dict)}
                 for task in store.all():
                     if (task.get("state") == "running" and task["owner"].get("session") == session
-                            and task.get("opened_by") == thread and task["source"]["key"] not in ids):
+                            and task.get("opened_by") == thread and task["source"]["key"] not in ids
+                            and of_this_window(task)):
                         close(store, task["id"], "gone", only_open=True)
             if isinstance(crons, list):
-                follow_timers(store, session, crons, owner, hook_input)
+                follow_timers(store, session, crons, owner(), hook_input, of_this_window)
     elif event == "SessionEnd" and store_exists(store):
+        windows()  # before the lock, since it looks at processes
         with store.locked():
             read_transcripts(store)
             for task in store.all():
-                if is_open(task) and task["owner"].get("session") == session:
+                if is_open(task) and task["owner"].get("session") == session and of_this_window(task):
                     close_left(store, task)
+
+
+def opened_here(task, window, other_windows):
+    """Whether this window may close the task: it opened in this window, or in one that no longer runs. A task
+    with no window counts as this window's only while no other window of the chat runs."""
+    opened_in = (task.get("owner") or {}).get("window")
+    if opened_in is None or window is None:
+        return not other_windows
+    return opened_in not in other_windows
 
 
 def close_left(store, task):
@@ -641,11 +670,11 @@ def close_waits(store, session, prompt):
             close(store, task["id"], "ok", only_open=True)
 
 
-def close_questions(store, session, thread):
-    """Close one thread's open questions: ok when the transcript holds the answer, else gone."""
+def close_questions(store, session, thread, of_this_window):
+    """Close one thread's open questions in this window: ok when the transcript holds the answer, else gone."""
     for task in store.all():
         if (task.get("kind") == "question" and is_open(task) and task["owner"].get("session") == session
-                and task.get("opened_by") == thread):
+                and task.get("opened_by") == thread and of_this_window(task)):
             if settle(task):
                 store.put(task)
             else:
@@ -689,8 +718,8 @@ def settle(task):
     return True
 
 
-def follow_timers(store, session, crons, owner, hook_input):
-    """Hold one timer per listed cron, and close this chat's timers that left the list."""
+def follow_timers(store, session, crons, owner, hook_input, of_this_window):
+    """Hold one timer per listed cron, and close this window's timers that left the list."""
     listed = {}
     for cron in crons:
         if isinstance(cron, dict) and isinstance(cron.get("id"), str) and SAFE_ID.fullmatch("cron-" + cron["id"]):
@@ -705,7 +734,7 @@ def follow_timers(store, session, crons, owner, hook_input):
         store.put(timer)
     for task in store.all():
         if (task.get("kind") == "timer" and is_open(task) and task["owner"].get("session") == session
-                and task["id"] not in listed):
+                and task["id"] not in listed and of_this_window(task)):
             close(store, task["id"], "stopped" if task.get("recurring") else "ok", only_open=True)
 
 

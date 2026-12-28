@@ -10,14 +10,30 @@ Parts that read chats call note() for SessionStart, UserPromptSubmit and
 SessionEnd. At SessionStart it writes one record per chat in
 <state>/sessions/<session id>.json, with the pid of the chat's own process
 (the hook's parent, past any shell), that process's start time, its tty and
-its arguments. SessionEnd removes it, unless it names another window of the
-same chat that still runs. alive(pid, start) is the one liveness
-test, so a reused pid never counts as alive.
+its arguments. alive(pid, start) is the one liveness test, so a reused pid
+never counts as alive.
+
+One chat can be open in two windows, each its own process with the same
+session id. The record lists each window under "windows", added at its
+SessionStart or at its first UserPromptSubmit. At SessionEnd a window drops
+its own entry, and the record stays while another listed window runs. Then
+the record's own pid and start name a window that still runs. A hook looks
+at its own process at most once (this_window): always at a start or an end,
+and at other events only when the inbox address does not match. On macOS one
+look runs ps several times, so the hook looks before it takes the lock.
+
+Every write of a record holds one lock (WINDOWS_LOCK) and reads the record
+again inside it, so two windows that close at once do not each keep the
+other in the record, and a window's prompt does not write back a window that
+just closed. Whether another listed window still runs is checked under the
+lock, and that check can run ps. Code that holds counts.lock may take this
+lock, and nothing takes another lock while it holds this one.
 
 A listing that is slow or fails returns None and writes one line to the
 doctor log, and callers then go on without it.
 """
 import calendar
+import functools
 import json
 import os
 import re
@@ -32,6 +48,7 @@ from . import files, private_chats
 
 FOLDER = "sessions"
 LISTING = os.path.join(FOLDER, "listing.json")
+WINDOWS_LOCK = os.path.join(FOLDER, "windows.lock")
 LISTING_SECONDS = 3  # how long one listing answers every hook
 LISTING_TIMEOUT = 1.5
 DOCTOR_LOG = "doctor.log"
@@ -279,23 +296,30 @@ def note(event, hook_input):
     if path is None or hook_input.get("agent_id"):
         return None
     if event == "SessionEnd":
-        if names_other_window(read_record(path)):
-            return None
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
+        close_window(path)
         return None
     if is_app_probe(hook_input.get("cwd")):
         return None
     data = read_record(path)
+    if event == "SessionStart" or data is None or (event == "UserPromptSubmit" and own_window(data) is None):
+        this_window()  # a window that adds itself looks at its own process before the lock
+    with files.locked(WINDOWS_LOCK):
+        return write_record(path, session, event, hook_input, read_record(path))
+
+
+def write_record(path, session, event, hook_input, data):
+    """Write the record at path for one hook event, with this hook's window added when it is not listed yet."""
     if event == "SessionStart" or data is None:
-        pid, info = chat_process()
-        data = dict(data or {}, session=session, pid=pid, start=(info or {}).get("start"),
-                    tty=(info or {}).get("tty", ""), args=(info or {}).get("args", []),
-                    started=(data or {}).get("started") or time.time())
-        address = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
-        data["address"] = address or data.get("address")
+        window = this_window()
+        others = [entry for entry in windows_of(data) if not same_window(entry, window) and is_alive(entry)]
+        data = dict(data or {}, session=session, pid=window["pid"], start=window["start"], tty=window["tty"],
+                    args=window["args"], started=(data or {}).get("started") or time.time())
+        data["address"] = window["address"] or data.get("address")
+        data["windows"] = others + ([window] if window["pid"] else [])
+    elif event == "UserPromptSubmit" and own_window(data) is None:
+        window = this_window()  # a second window of the chat that this hub did not see start
+        if window["pid"]:
+            data["windows"] = windows_of(data) + [window]
     title = hook_input.get("session_title")
     if isinstance(title, str) and title.strip():
         data["title"] = title.strip()
@@ -304,21 +328,118 @@ def note(event, hook_input):
     return data
 
 
-def names_other_window(data):
-    """Whether the record belongs to another window that still runs. That happens when one session is open in two
-    terminals and the window this hook runs for closes."""
-    return is_alive(data) and chat_process()[0] not in (None, data["pid"])
+def close_window(path):
+    """Drop this hook's window from the record at path, and remove the record unless another listed window runs.
+    When the process of the window that closes can not be found, the record goes, as it did before hub kept
+    windows."""
+    this_window()  # its own process, looked at before the lock
+    with files.locked(WINDOWS_LOCK):
+        drop_window(path, read_record(path))
+
+
+def drop_window(path, data):
+    """close_window for the record data read from path, under the lock."""
+    window = (own_window(data) or this_window()) if data else None
+    others = [entry for entry in windows_of(data) if not same_window(entry, window) and is_alive(entry)] \
+        if window and window.get("pid") else []
+    if not others:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    data["windows"] = others
+    if not any(same_window(entry, data) for entry in others):
+        data.update({field: others[-1].get(field) for field in WINDOW_FIELDS})
+    files.write_json(path, data)
+
+
+WINDOW_FIELDS = ("pid", "start", "tty", "args", "address")
+
+
+def this_window():
+    """This hook's window: {pid, start, tty, args, address} of the chat's own process. pid is None when that
+    process can not be found. It looks once per hook process."""
+    return dict(window_of_process(os.getpid()))
+
+
+@functools.cache
+def window_of_process(hook_pid):
+    """this_window for the hook process hook_pid, so a forked child looks again."""
+    pid, info = chat_process()
+    info = info or {}
+    return {"pid": pid, "start": info.get("start"), "tty": info.get("tty", ""), "args": info.get("args", []),
+            "address": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET") or None}
+
+
+def windows_of(data):
+    """The windows a record lists. A record from before hub kept windows lists its own process."""
+    if not data:
+        return []
+    windows = data.get("windows")
+    if isinstance(windows, list):
+        return [entry for entry in windows if isinstance(entry, dict) and entry.get("pid")]
+    return [{field: data.get(field) for field in WINDOW_FIELDS}] if data.get("pid") else []
+
+
+def same_window(first, second):
+    """Whether two entries name one window: the same inbox address, or the same pid and start."""
+    if first.get("address") and first.get("address") == second.get("address"):
+        return True
+    return bool(first.get("pid")) and (first.get("pid"), first.get("start")) == (second.get("pid"),
+                                                                                 second.get("start"))
+
+
+def own_window(data):
+    """The entry of the record's windows that is this hook's own window, or None. The inbox address answers
+    first, and only without a match is the chat's process looked up."""
+    windows = windows_of(data)
+    address = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
+    for entry in windows:
+        if address and entry.get("address") == address:
+            return entry
+    if not windows:
+        return None
+    window = this_window()
+    if not window["pid"]:
+        return None
+    return next((entry for entry in windows if (entry.get("pid"), entry.get("start")) == (window["pid"],
+                                                                                            window["start"])), None)
+
+
+def window_id(entry):
+    """One text that names a window, for the tasks it opens: its pid and start."""
+    return f"{entry['pid']}@{entry['start']}" if entry and entry.get("pid") else None
+
+
+def own_window_id(session):
+    """The id of this hook's window of the chat, or None when its process can not be found."""
+    return window_id(own_window(record(session)) or this_window())
+
+
+def other_live_windows(session):
+    """The ids of the chat's other listed windows that still run. Empty when the chat has no record or this hook's
+    own process can not be found, so a caller then treats the chat as one window."""
+    data = record(session)
+    window = (own_window(data) or this_window()) if data else None
+    if not window or not window.get("pid"):
+        return set()
+    return {window_id(entry) for entry in windows_of(data) if not same_window(entry, window) and is_alive(entry)}
 
 
 def update(session, **values):
-    """Set values in a chat's own record, when it has one."""
+    """Set values in a chat's own record, when it has one. It holds WINDOWS_LOCK, so it never writes back a window
+    that closed in the meantime, or a record that was removed."""
     path = record_path(session)
-    data = read_record(path) if path else None
-    if data is None:
+    if path is None:
         return None
-    data.update(values)
-    files.write_json(path, data)
-    return data
+    with files.locked(WINDOWS_LOCK):
+        data = read_record(path)
+        if data is None:
+            return None
+        data.update(values)
+        files.write_json(path, data)
+        return data
 
 
 def is_alive(data):
