@@ -12,7 +12,7 @@ import sys
 
 import pytest
 
-from chats import SESSIONS, Chats
+from chats import Chats
 from steps import and_, given, then, when
 
 OFFLINE = {"success": True, "message": "API is offline right now. The message is delivered when it reconnects."}

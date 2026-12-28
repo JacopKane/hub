@@ -64,10 +64,6 @@ def set_keys(lines, values):
     return lines
 
 
-def keep_only(lines, keys):
-    return [line for line in lines if line.partition(":")[0].strip() in keys]
-
-
 def sections(body, runs, where, offset=0):
     """(body without markers and without the sections that do not run, whether one was dropped).
 

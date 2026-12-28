@@ -176,7 +176,6 @@ PUT_OFF = ", put off"  # the words for a row somebody waits for that its chat pu
 WAITED_HOURS = 1  # the default of task_sweep.waited_hours, for a row somebody waits for
 SWEEP_HOURS_MOST = 720  # the top of the options' range, so a huge value in the file never hides a row
 SWEEP_NAMED = 5  # steps a line names, the first ones
-SWEEP_TASK_CHARS = 60
 NEEDS_YOU_STATE = "coordinator_needs_you.json"  # the rows a line showed, the rows a dialog asked, the last return
 NEEDS_YOU_CHARS = 200  # of a waiting row's question in a line
 ROADMAP_STATE = "coordinator_roadmap.json"  # the free steps told, the steps shown, the snapshots of own calls

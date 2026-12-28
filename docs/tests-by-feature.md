@@ -338,7 +338,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_skill_pack_texts.py`
 
-- the zone share and leak texts fill the values their logic passes
+- the zone texts fill the values their logic passes
 
 `tests/test_slot_hook_skips_subagents.py`
 
@@ -459,7 +459,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_skill_pack_texts.py`
 
-- setup texts fill the turn off doubles and summary values
+- the doubles question fills its values and offers keep yours before keep both
 
 ## hub_style
 
@@ -2552,7 +2552,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-67 scenarios.
+68 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2630,6 +2630,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - other buttons menus drags and keys in the file window are refused
 - a save window is refused altogether even with an open button in it
 - open is refused until the chat typed a full path in the file window
+- escape cancel or open uses up the typed path so the next open needs a new one
 - open stays refused when the driver rejects the typed path
 - after a part read of a file window its steps are refused until the chat reads it whole
 - a file window step that names no pid or the apps pid is refused
@@ -2641,24 +2642,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-65 scenarios.
-
-`tests/lab/test_allow_rules.py`
-
-- the narrow rule runs its script with no prompt and no check
-- auto mode ignores a broad zsh rule that default mode honours
-- near misses never run silently
-- auto mode lets the rule write its output into a plain file in the working folder
-- the rule pins a path not the file behind it
-- a yes relayed from another chat does not count without the rule
-- the rule still applies after a compaction drops the users words
-- the rule covers chats in the home folder only
-- removing the rule closes it again
-
-`tests/lab/test_signed_in.py`
-
-- the real check takes a yes typed in the chat but not one relayed from another chat
-- under the real check only the narrow rule skips it
+54 scenarios.
 
 `tests/test_cleanup_report.py`
 

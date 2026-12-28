@@ -8,7 +8,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import time
 
@@ -220,13 +219,11 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
         skill = shipped_skill(home)
         scripts = read(part_path(home, "check_body.py")) + read(part_path(home, "night.py"))
         folder = part_path(home, "text")
-    with then("each text is quoted in the skill or read by a script, except the start-text rule lines"):
+    with then("each text is quoted in the skill or read by a script"):
         check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_not_tested.md",
                        "check_missing_heading.md", "check_missing_story.md", "check_empty_part.md",
                        "check_private_word.md"}
         for name in sorted(os.listdir(folder)):
-            if name == "rules.md" or name.startswith("rule_"):
-                continue
             body = read(os.path.join(folder, name)).strip()
             used = body in skill or f'"{name}"' in scripts or name in check_kinds
             assert used, name

@@ -7,7 +7,7 @@ offer keeps it off, because saying no pins the part off.
 """
 import os
 
-from steps import and_, given, then, when
+from steps import given, then, when
 from test_doors import screen
 
 PART = "researcher"

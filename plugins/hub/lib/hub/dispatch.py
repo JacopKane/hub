@@ -7,8 +7,8 @@ It reads resolved.json (resolving again first when a settings file or a
 manifest changed), runs the handler of each part that runs for this event and
 tool, in tree order with the gates last, and prints one joined answer in Claude Code's keys. It
 imports a handler only when its part runs. The first refusal wins, then the first ask (Claude
-Code asks the user before the call runs), warnings
-and context are joined, a rewrite passes to the next handler, and signals are
+Code asks the user before the call runs), context
+is joined, a rewrite passes to the next handler, and signals are
 logged. In auto mode, a SendMessage or Agent call that a part rewrote is
 refused instead, unless another part already refused it. An event with no
 running handler exits at once with no output, except for notices kept for the
@@ -116,7 +116,6 @@ class Answer:
         self.started = time.monotonic()  # so a slow part can leave its lookups when the hook's time runs short
         self.refusal = None
         self.question = None
-        self.warnings = []
         self.contexts = []
         self.updated_input = None
         self.signals = []
@@ -137,9 +136,6 @@ class Answer:
         if self.question is None:
             self.question = text
 
-    def warn(self, flag_id, finding, hint=""):
-        self.warnings.append(f"{finding} ({flag_id})" + (f"\n{hint}" if hint else ""))
-
     def add_context(self, text):
         if text:
             self.contexts.append(text)
@@ -156,7 +152,7 @@ class Answer:
             self.notices.append(text)
 
     def as_dict(self):
-        context = "\n\n".join(self.warnings + self.contexts)
+        context = "\n\n".join(self.contexts)
         result = {}
         if self.refusal is not None:
             result["refusal"] = self.refusal

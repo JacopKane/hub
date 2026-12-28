@@ -87,12 +87,6 @@ def reply_ends(home, message, active=False):
     return output.get("reason", "") if output.get("decision") == "block" else ""
 
 
-def run_keys(home, code):
-    """Run Python with hub's lib on the path, in the scenario's HOME."""
-    lib = os.path.join(home.plugin, "lib")
-    return home.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {lib!r}); {code}"])
-
-
 # scenarios
 
 def test_turning_off_one_rule_removes_only_that_sentence_and_the_slots_keep_whole_rules_in_tree_order(home):

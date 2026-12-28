@@ -6,7 +6,7 @@ treats the first as a call the model made, and a change the model makes is
 never a pin.
 """
 
-from steps import and_, given, then, when
+from steps import given, then, when
 
 TOOL_CALL = {"AI_AGENT": "claude-code_2-1-319_agent", "CLAUDECODE": "1"}
 HOOK = {"AI_AGENT": "claude-code_2-1-319_harness", "CLAUDECODE": "1"}
