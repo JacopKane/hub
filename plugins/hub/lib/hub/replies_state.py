@@ -270,14 +270,10 @@ def store_record(state, event, record, at):
     """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
     alarms the record calls for, or None for a watch that raises none.
 
-    A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
-    a job that names new folders at each run can not make its notes and lines grow without end.
+    The watch keeps every folder its records name, however many, since each run reads every source it finds.
     """
     job = state["jobs"].get(event["id"], {})
     watched, grew = watched_after(job, record)
-    if len(watched) > replies.FOLDERS_LIMIT:
-        raise Refused(replies.say("record_refused", why=replies.table_row(
-            "record_refused_why", "too_many_watched", most=replies.FOLDERS_LIMIT)))
     results = replies.folder_results(record["folders"], {(place, name): label for place, name, label in watched})
     not_checked = [folder_key(found) for found in results if found["reason"]]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
