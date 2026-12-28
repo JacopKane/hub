@@ -128,23 +128,25 @@ def test_the_settled_line_tells_the_user_once_names_the_reopen_step_marks_the_wo
         assert filled == SETTLED
 
 
-def test_board_task_ask_hints_at_a_source_and_any_other_verb_refuses_one():
+def test_a_waiting_row_hints_at_a_source_and_now_refuses_one():
     with given("the chat board's printed lines"):
         sys.path.insert(0, os.path.join(PLUGIN, "parts", "chat_board"))
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
         import board_cli
-    with then("the hint asks for a read now and names --source with an example place"):
+    with then("the hint asks for a read before the user hears it, names the kinds of place, and offers --source user"):
         hint = board_cli.SOURCE_HINT
         assert VALUE.findall(hint) == ["name", "command"]
-        filled = hint.format(name="meetup move", command="board task ask 'meetup move'")
-        assert filled == ('If a chat, a mail thread or the calendar could already answer "meetup move", read it now. '
-                          "Then name that place with board task ask 'meetup move' --source '<where the answer would "
-                          "show, such as mail: the venue thread>', so hub reads it again before each repeat.")
-    with and_("the refusal on another verb says nothing changed, in the shape of the --why refusal"):
-        assert board_cli.SOURCE_ONLY_ASK == "--source works only with ask, so nothing changed."
+        filled = hint.format(name="sign in at example.com", command="board task add 'sign in at example.com'")
+        assert filled == ('Before "sign in at example.com" goes to the user, read the place that may already show it '
+                          "settled or done, such as a page, a mail search, a chat, a file or a command. Then name that "
+                          "place with board task add 'sign in at example.com' --source '<where it would show, such as "
+                          "page: example.com/account>', so hub reads it again before each repeat. If only the user can "
+                          "answer it, use --source user.")
+    with and_("the refusal on now says nothing changed, in the shape of the --why refusal"):
+        assert board_cli.SOURCE_ONLY_ON == "--source works only with ask, add and later, so nothing changed."
         assert board_cli.WHY_ONLY_CHECKED == "--why works only with checked, so nothing changed."
     with and_("neither has an em dash"):
-        assert is_public(board_cli.SOURCE_HINT) and is_public(board_cli.SOURCE_ONLY_ASK)
+        assert is_public(board_cli.SOURCE_HINT) and is_public(board_cli.SOURCE_ONLY_ON)
 
 
 def test_the_watch_answer_names_its_place_and_folder_and_a_busy_board_refuses_the_whole_record():
