@@ -7,10 +7,18 @@ hub-learn records each rule it writes into the user's own file as one line:
 A later correction of the same thing is "- Correction again <date> [<name>] ...", and an objection to the rule
 "- Correction against <date> [<name>] ...". Only lines in the lesson's own section, dated from the lesson's date
 on, count. The verdict is hurt (an objection), no effect (a correction), unclear (neither after LESSON_DAYS), or
-none when the rule's first words are no longer in its file. Everything here is pure except rule_text, which reads
-the rules file. The context budget hook imports this module for ageless() only.
+none when the rule's first words are no longer in its file.
+
+The coordinator also keeps the user's own words in a "### What the user wants" list, one line each, such as
+
+    - Wish 2026-12-28 "keep every Seed Planner date in my time zone" said 3 times; lesson time-zone
+
+The kind is Struggle, Wish, Goal or Leaning. The learn hook shows these lines at the coordinator's start
+(picture_lines), and they never age, like a live lesson's lines. Everything here is pure except rule_text, which
+reads the rules file. The context budget hook imports this module for ageless() only.
 """
 import datetime
+import itertools
 import os
 import re
 import stat
@@ -21,6 +29,8 @@ HEAD = re.compile(r"^- (Learned|Correction again|Correction against) \S+ \[([^\]
 LEARNED = re.compile(r'^- Learned (\d{4}-\d{2}-\d{2}) \[([a-z0-9-]{1,40})\] file "([^"]*)" rule "([^"]+)" '
                      r'when "([^"]*)" proof ("[^"]*"(?:, "[^"]*")*)$')
 CORRECTION = re.compile(r"^- Correction (again|against) (\d{4}-\d{2}-\d{2}) \[([a-z0-9-]{1,40})\](?: .*)?$")
+PICTURE_LIST = "### What the user wants"
+PICTURE_HEAD = re.compile(r"^- (Struggle|Wish|Goal|Leaning) \d{4}-\d{2}-\d{2} ")
 VALUE_CHARS = 120
 RULE_CHARS = 80
 MOST_BYTES = 1_000_000  # of a rules file hub reads
@@ -95,10 +105,37 @@ def lesson_lines(ledger_text, section, name):
 
 
 def ageless(lines):
-    """The indexes of the ledger lines that hold a live lesson: its Learned line and the corrections that name it."""
+    """The indexes of the ledger lines that do not age: a live lesson's Learned line and the corrections that name
+    it, and the lines of the "What the user wants" list."""
     live = names_in(line.strip() for line in lines)
     return {index for index, line in enumerate(lines)
-            if (match := HEAD.match(line.strip())) and match.group(2) in live}
+            if (match := HEAD.match(line.strip())) and match.group(2) in live} | picture_indexes(lines)
+
+
+def heading_level(line):
+    stripped = line.lstrip()
+    return len(stripped) - len(stripped.lstrip("#")) if stripped.startswith("#") else 0
+
+
+def list_after(current, line):
+    """The "##" or "###" heading a line sits under, given the one the line before it sat under."""
+    return line.strip() if 0 < heading_level(line) <= 3 else current
+
+
+def picture_indexes(lines):
+    """The indexes of the lines in a "What the user wants" list that start with a kind and a day."""
+    headings = itertools.accumulate(lines, list_after, initial="")
+    return {index for index, (line, heading) in enumerate(zip(lines, itertools.islice(headings, 1, None)))
+            if heading == PICTURE_LIST and PICTURE_HEAD.match(line.strip())}
+
+
+def picture_lines(ledger_text):
+    """Each line of the list as the start text shows it: inside double quotes, with no hidden characters, and the
+    user's own double quotes made single, so a line can not end hub's quotes. No line is cut."""
+    from hub import board
+    lines = ledger_text.split("\n")
+    return ['- "' + board.in_quotes(board.clean(lines[index].strip()[2:], None)) + '"'
+            for index in sorted(picture_indexes(lines))]
 
 
 def entries(lines):
