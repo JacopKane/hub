@@ -279,6 +279,7 @@ REPLY_TABLES = {
         "twice": (["field"], "{field} is there twice"),
         "not_object": (["field"], "{field} is not an object"),
         "not_list": (["field", "least", "most"], "{field} is not a list of {least} to {most} entries"),
+        "not_list_from": (["field", "least"], "{field} is not a list of {least} or more entries"),
         "not_text": (["field", "most"], "{field} is not a text of 1 to {most} letters"),
         "not_count": (["field", "most"], "{field} is not a whole number from 0 to {most}"),
         "not_yes_no": (["field"], "{field} is not true or false"),
@@ -295,10 +296,6 @@ REPLY_TABLES = {
         "no_ref_or_time": (
             ["row", "who", "date"],
             "{row} ({who}, {date}) has neither a ref nor a time. It needs the message's ref, or at least its time"),
-        "too_many_watched": (
-            ["most", "most"],
-            "the watch would then name more than {most} folders, counting those its earlier records named. A watch "
-            "names at most {most} folders, so leave out the folders it does not name yet"),
         "not_due_no_list": (
             ["place", "folder"], "the folder {place} {folder} is not_due, but every run reads every source"),
     },

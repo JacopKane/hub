@@ -281,17 +281,13 @@ def store_record(state, event, record, at):
     alarms the record calls for, or None for a watch that raises none, the answers that ended no row, the rows kept
     waiting because their event was not changed, and the dates whose row hub could not link to their event.
 
-    A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
-    a job that names new folders at each run can not make its notes and lines grow without end. Its answers end
-    their rows on the board before any change here, and a date watch's newly added dates that name a row link their
-    event to it in the same write. A board that another step holds is Refused, so the run can send the same record
-    again.
+    The watch keeps every folder its records name, however many, since each run reads every source it finds. A
+    record's answers end their rows on the board before any change here, and a date watch's newly added dates that
+    name a row link their event to it in the same write. A board that another step holds is Refused, so the run can
+    send the same record again.
     """
     job = state["jobs"].get(event["id"], {})
     watched, grew = watched_after(job, record)
-    if len(watched) > replies.FOLDERS_LIMIT:
-        raise Refused(replies.say("record_refused", why=replies.table_row(
-            "record_refused_why", "too_many_watched", most=replies.FOLDERS_LIMIT)))
     added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
                                                       job.get("told_dates", {}), state["salt"])
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None

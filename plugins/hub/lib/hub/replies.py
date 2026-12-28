@@ -17,7 +17,6 @@ from . import files
 TEXT_DIR = os.path.join(files.PARTS_DIR, "sweep", "text")
 RECORD_BYTES = 64 * 1024
 ROWS_LIMIT = 200
-FOLDERS_LIMIT = 20
 ROWS_SEEN_LIMIT = 100_000
 RAW_NAME_LIMIT = 200
 REF_LIMIT = 200
@@ -164,9 +163,10 @@ def _fields(data, where, needed, optional=()):
         raise Invalid("unknown", field=_in(shown_name(unknown[0]), where))
 
 
-def _list(data, field, most, least=0):
-    if not isinstance(data, list) or not least <= len(data) <= most:
-        raise Invalid("not_list", field=field, least=least, most=most)
+def _list(data, field, most=None, least=0):
+    """data when it is a list with no fewer entries than least, and no more than most when most is given."""
+    if not isinstance(data, list) or len(data) < least or (most is not None and len(data) > most):
+        raise Invalid("not_list" if most is not None else "not_list_from", field=field, least=least, most=most)
     return data
 
 
@@ -211,7 +211,7 @@ def _record_folders(data):
     if isinstance(data["folders"], list) and not data["folders"]:
         raise Invalid("no_folder")
     folders = {}
-    for number, folder in enumerate(_list(data["folders"], "folders", FOLDERS_LIMIT, 1), 1):
+    for number, folder in enumerate(_list(data["folders"], "folders", least=1), 1):
         where = f"folder {number}"
         state = _object(folder, where).get("state")
         if state == READ:
