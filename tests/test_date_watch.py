@@ -423,29 +423,31 @@ def test_folders_the_owner_dropped_leave_the_watch_and_folders_out_of_reach_for_
                "by hand"):
         lobby, porch, _ = started(home, chats)
         watch = a_date_watch(home, lobby)
-        added_at = utc(home.env["HUB_TEST_NOW"])
         by_hand = [not_read(GATE, "check_by_hand"), not_read(LANE, "check_by_hand")]
         a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40")]
               + [read(folder, 1, empty=False) for folder in (SHED, POND, BARN, WELL)] + by_hand)
+        first_at = utc(home.env["HUB_TEST_NOW"])
         notes_before = len(user_notes(home))
+    with and_("no run comes for a day and two hours, so the coordinator check raises the late alarm"):
+        at(home, stamp(first_at + 26 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        assert len(with_words(watch_alarms(home), "has sent no good record since")) == 1, watch_alarms(home)
     with when("the owner drops Shed, Pond, Barn and Well chat, so the next run names only Text messages and the two "
               "folders that still ask for a check by hand"):
-        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-08T08:00")] + by_hand, hours_later=12)
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-09T08:00")] + by_hand, hours_later=1)
         second_at = utc(home.env["HUB_TEST_NOW"])
         job = job_status(home, porch)
-    with then("that run is the last good record, and the four folders left the watch"):
+    with then("the good record clears the late alarm, and the next coordinator check does not raise it again"):
+        home.step_from_mod("alarm", "coordinator-check")
+        assert with_words(watch_alarms(home), LATE_RUNS) == [] and with_words(
+            watch_alarms(home), "has sent no good record") == [], watch_alarms(home)
+    with and_("that run is the last good record, and the four folders left the watch"):
         assert job["last_good_at"] == second_at, job
         assert sorted(folder["label"] for folder in job["folders"]) == ["Gate chat", "Lane chat", "Text messages"]
         assert "the record does not name it" not in json.dumps(job)
     with and_("one note names what the watch reads now"):
         assert len(user_notes(home)) == notes_before + 1
         assert "Watching: Text messages, Gate chat, Lane chat" in newest_note(home)["body"]
-    with when("a day and two hours after the Add, the coordinator check runs"):
-        at(home, stamp(added_at + 26 * 3600))
-        home.step_from_mod("alarm", "coordinator-check")
-    with then("no late alarm shows"):
-        assert with_words(watch_alarms(home), LATE_RUNS) == [] and with_words(
-            watch_alarms(home), "has sent no good record") == [], watch_alarms(home)
         assert home.errors() == ""
 
 
