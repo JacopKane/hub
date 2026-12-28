@@ -1,1 +1,1 @@
-No folder has a marker yet, so read each one back to the day before this run.
+No folder has a marker yet, so read each one back 14 days before this run.

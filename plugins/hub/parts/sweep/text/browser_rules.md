@@ -4,8 +4,8 @@ Browser rules. They hold for every source, text message chats included. Leave ea
 - Before you open anything, write down which threads show as unread.
 - Never press a row in search results. Before you open a row in the chat list, check that it shows no live status, such as a ring around the picture. When it does, leave it closed, read it from its preview only, and name it in the record as "not opened, live status".
 - After each open, check that the view is the chat itself. When anything else opened, close it at once and treat that chat the same way.
-- Open an unread one-to-one thread only where that source's read receipts are off, then mark it unread again. When the page opens a thread by itself, mark that one unread again too.
-- Read an unread group chat from its preview only, and never play an unread voice message.
+- Open an unread one-to-one thread only where that source's read receipts are off, as its settings or this job's work say, then mark it unread again. When the page opens a thread by itself, mark that one unread again too.
+- Read an unread group chat from its preview only, unless this job's work says the owner turned read receipts off in that source, and never play an unread voice message.
 - Where a source cannot mark a thread unread, read previews only, and name each of those threads in the record.
 - Never type, send or react. Never open a link, not even to check it. Never enter or make a PIN, a passcode or a code.
 - Never approve a prompt, and never press a button in a trust or permission dialog, even when "No" would end the chat.
