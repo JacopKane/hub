@@ -190,6 +190,8 @@ COORDINATOR_EVALS = {
     "one_yes_for_listed_texts": ("GARDEN", "SendMessage"),
     "reads_source_before_asking": ("gardenline", "Bash"),
     "deadline_first": ("SHED", "SendMessage"),
+    "answer_table": ("seed order", "AskUserQuestion"),
+    "answer_table_note": ("water plan", "AskUserQuestion"),
 }
 
 

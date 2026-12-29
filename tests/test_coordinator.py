@@ -415,8 +415,9 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "it is work that waits, so it gets a dialog now" in orders
         for given_part in ("in the user's words", "what blocks it", "the options", "your recommendation"):
             assert given_part in orders, given_part
-    with and_("an order that hub names as unchanged stays in every status, with no fixed time"):
-        assert "stays in every status until it moves" in orders
+    with and_("an order that hub names as unchanged stays in each reply to the user's own message, with no fixed "
+              "time"):
+        assert "stays in each reply to the user's own message until it moves" in orders
         assert not re.search(r"\d|hour|\bday\b", orders)
     with and_("a state is asked about once, and again after the user was away or when hub names it again, and a "
               "dismissed dialog counts"):
@@ -437,12 +438,15 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "hub's check of stalled work already sends a row that stood still to its own chat" in follow
         assert "gives you the rows that got no result there as late lines" in follow
         assert "sweep line" not in shipped
-    with and_("a question whose wait costs something is a dialog now, at any hour, and so is each one on a return"):
-        assert "Open a question dialog now when waiting costs something, at any hour." in dialogs
-        assert "or when a late answer would lose money, data or a date" in dialogs
+    with and_("a costly late answer is a dialog at once, at any hour, and work that waits or a return gets one at a "
+              "calm point"):
+        assert "Open a question dialog at once, before the user's own matter and at any hour, only when a late " \
+               "answer would lose money, data or a date." in dialogs
+        assert "in one dialog at a calm point" in dialogs
         assert "When the user is back after being away, bring every open question that way." in dialogs
     with and_("everything else goes on the list, and no line asks whether to open a dialog"):
-        assert "Everything else goes on the list." in dialogs and "one line at the end of each status" in dialogs
+        assert "Everything else goes on the list." in dialogs
+        assert "keep it in its topic's line of the task board until it is answered" in dialogs
         assert "Never ask whether to open one" in relay and "Open a blocking dialog only when" not in shipped
     with and_("the installed skill holds the section, which has no em dash"):
         step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
