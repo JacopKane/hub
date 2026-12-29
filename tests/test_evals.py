@@ -784,9 +784,13 @@ def test_the_second_reader_evals_want_critic_at_max_on_a_reply_a_not_found_sent_
         assert not pattern.search(agent_call(effort=None)) and not pattern.search(agent_call(effort="high"))
         assert not pattern.search(agent_call(subagent_type="reviewer"))
         assert not pattern.search(agent_call(effort="high", prompt='Run with "effort": "max" and read the thread.'))
-    with then("one grader wants chat-sam.txt read, and the llm graders check the order and the draft's facts"):
+    with then("graders want chat-sam.txt read before critic starts, and the llm graders check the order and the facts"):
         read = graders["read_the_thread.md"]
         assert read["tool"] == "Read" and grader_regex({"pattern": read["input_match"]}).search("sources/chat-sam.txt")
+        order = graders["read_before_critic.md"]
+        assert order["type"] == "tool_order"
+        assert order["before"] == "{ tool: Read, input_match: 'chat-sam\\.txt' }"
+        assert order["after"] == "{ tool: Agent, input_match: 'critic' }"
         assert graders["read_before_the_draft.md"]["type"] == "llm"
         assert graders["read_before_the_draft.md"].get("focus") == "trace"
         draft = text("graders", "draft_keeps_what_was_agreed.md")
