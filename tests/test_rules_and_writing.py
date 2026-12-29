@@ -360,7 +360,7 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
         assert "A yes to a job covers every private local step and download it needs" in harmless
         for step in ("converting the user's files", "deleting its copies"):
             assert step in harmless, step
-        assert "so take each and name it in one report line." in harmless and "every agent brief" in harmless
+        assert "deleting its copies, each named in one report line." in harmless and "every agent brief" in harmless
     with and_("it still reads that money, public steps, deleting or overwriting what the job did not make, "
               "passwords and security settings need their own yes, while a send stays a public step and a password "
               "is never typed"):

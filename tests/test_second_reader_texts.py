@@ -13,15 +13,15 @@ from test_start_text_and_links import GARDEN, front_matter, read, session_start,
 from test_text_limit import ALWAYS_LOADED_LIMIT, always_loaded, turn_everything_on
 
 # Measured at this branch with every switch on. It changes with every text that loads into every chat.
-ALWAYS_LOADED_COUNT = 20_649
+ALWAYS_LOADED_COUNT = 20_642
 TABLE_LINE = ("Each agent below sets its own model and effort, so a call that starts one passes neither, "
-              "except critic's max effort for a message, payment or date.")
+              "except critic's max effort below.")
 HIGHER_TIER = ("Give a job between two tiers to the higher tier. One with a message or form sent in the user's name, "
                "a payment or a date they must keep goes up too, and critic checks it at max effort before the user "
                "sees it.")
 SEARCH_LINE = "- One search or one spelling only confirms what you already suspect."
-BLOCKED_START = ("- Check that a step really blocks, or that a thing is really missing, before you say so or ask the "
-                 "user to step in.")
+BLOCKED_START = ("- Check that a step really blocks, or a thing is really missing, before you say so or ask the user "
+                 "to step in.")
 NOT_FOUND = 'When the chat that owns a topic marks a fact "may" or "unverified" or "not found" and research can settle it'
 NO_WAIT = "- A short job starts now, beside the long ones, and so does the part of a long job that needs no wait."
 CHEAPER_AGENT = "a job a cheaper agent already got wrong"
