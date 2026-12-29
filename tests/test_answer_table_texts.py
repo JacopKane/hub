@@ -218,6 +218,8 @@ def test_the_coordinator_ends_each_reply_to_the_user_with_one_task_board_and_bri
         assert "In a table of topics, the badge has the narrow first column to itself" in style
         assert "a long name or line wraps there, never cut" in style
         assert "a long text, such as an offer's text, goes below the table" in style
-    with and_("no text names a board step that hub does not have yet, and none has an em dash"):
+    with and_("the skill starts the board from the board table step, and no text has an em dash"):
+        assert "Start from `{{step}} board table`, which prints the board with the first column empty for the " \
+               "badges and each offer's text under it." in shipped
         for text in (shipped, style, *flags.values()):
-            assert "board table" not in text and DASH not in text
+            assert DASH not in text

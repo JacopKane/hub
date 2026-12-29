@@ -7,6 +7,7 @@ chats write their rows with `board task`. None of it is a terminal command.
     board tasks [--json] [--plain]
     board show <chat> [--json] [--plain]
     board roadmap [--all]   (--all also shows each row put aside in full)
+    board table [--plain]   (the table that ends the coordinator's replies, with what waits on the user first)
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... (add, later and ask) [--waits-for <text> or none] (add, later, ask and now)
         [--sees <what the user gets> or none] [--due YYYY-MM-DD or none]   (now, add, later and ask)
@@ -756,7 +757,7 @@ def main(argv):
     if argv[:1] == ["page"]:
         return page_command(argv[1:])
     parser = argparse.ArgumentParser(prog="/hub board")
-    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show", "roadmap"])
+    parser.add_argument("view", nargs="?", default="chats", choices=["chats", "tasks", "show", "roadmap", "table"])
     parser.add_argument("rest", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -771,8 +772,14 @@ def main(argv):
             return 1
         print(drawn or NO_ROADMAP)
         return 0
+    if args.view == "table" and not runs(f"{PART}.tasks"):
+        print(TASKS_OFF, file=sys.stderr)
+        return 1
     data = board.load()
     plain = board.plain_wanted(args.plain)
+    if args.view == "table":
+        sys.stdout.write(board.render_table(data, plain))
+        return 0
     if args.view == "show":
         if not args.rest:
             print("usage: /hub board show <chat>", file=sys.stderr)
