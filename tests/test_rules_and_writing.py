@@ -327,11 +327,8 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
 
 
-NEEDS_A_YES = ("money", "sending in the user's name", "public step", "deleting what the job did not make",
-               "password", "security setting")
-# The coordinator's own lines also keep overwriting what the job did not make for its own order.
-NEEDS_A_YES_IN_THE_SKILL = tuple("deleting or overwriting what the job did not make" if kind.startswith("deleting")
-                                 else kind for kind in NEEDS_A_YES)
+NEEDS_A_YES = ("money", "sending in the user's name", "public step",
+               "deleting or overwriting what the job did not make", "password", "security setting")
 
 
 def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_and_removing_its_copies(home):
@@ -355,17 +352,17 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
     with then("it reads that an order for a result covers the download, the converting and removing its own "
               "copies, so it asks nothing and passes the rule on in every agent brief"):
         assert harmless in start_text
-        assert "An order covers each private local step it needs" in harmless
-        for step in ("fetching the user's files", "converting them", "deleting its copies"):
+        assert "An order covers any private local step it needs" in harmless
+        for step in ("fetching and converting the user's files", "deleting its copies"):
             assert step in harmless, step
-        assert "look for it before you ask" in harmless and "every agent brief" in harmless
-    with and_("it still reads that money, sending in the user's name, public steps, deleting what the job did "
-              "not make, passwords and security settings need a yes"):
+        assert "look for it before asking" in harmless and "every agent brief" in harmless
+    with and_("it still reads that money, sending in the user's name, public steps, deleting or overwriting what "
+              "the job did not make, passwords and security settings need a yes"):
         for kind in NEEDS_A_YES:
             assert kind in harmless, kind
         assert "need a yes" in harmless
-    with and_("a step in the scratch folder still gets at most one short line in the report"):
-        assert "Report a scratch folder step in one short line at most." in harmless
+    with and_("a step in the scratch folder still gets at most one line in the report"):
+        assert "Note a scratch folder step in one line at most." in harmless
     with and_("a public step still waits for the user's order for that exact step, each time it comes"):
         assert public_step in start_text
         assert "until the user orders that exact step, each time." in public_step
@@ -389,11 +386,11 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
                 "unless it is a decision or fact only the user has or needs the user's order for that exact step"
                 ) in question_line
         for line in (order_line, by_hand_line, topic_line):
-            for kind in NEEDS_A_YES_IN_THE_SKILL:
+            for kind in NEEDS_A_YES:
                 assert kind in line, kind
     with and_("words such as later still ask when only for a step that needs its own yes"):
-        assert ("sends in the user's name, goes public, deletes what the job did not make, uses a password or "
-                "changes a security setting, ask when") in later_line
+        assert ("sends in the user's name, goes public, deletes or overwrites what the job did not make, uses a "
+                "password or changes a security setting, ask when") in later_line
     with and_("the rule is plain text with no dash or colon"):
         assert DASH not in harmless and ":" not in harmless
 

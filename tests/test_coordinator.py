@@ -425,7 +425,8 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "A dialog the user dismissed counts as shown." in orders
     with and_("words such as later only put an order in a sequence, and that rule is written once"):
         assert "As the answer to a question, such a word is never a yes." in orders
-        for needs_a_date in ("spends money", "sends in the user's name", "goes public", "deletes what the job did not make",
+        for needs_a_date in ("spends money", "sends in the user's name", "goes public",
+                             "deletes or overwrites what the job did not make",
                              "uses a password", "changes a security setting, ask when"):
             assert needs_a_date in orders, needs_a_date
         assert "bring the order back in the first status after it has come" in orders
@@ -763,7 +764,7 @@ def ask_for_a_yes(home, chat, name, question, yes, follows):
 
 def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carried_out_while_a_money_ask_stays_asked(
         home, chats):
-    from test_rules_and_writing import NEEDS_A_YES_IN_THE_SKILL
+    from test_rules_and_writing import NEEDS_A_YES
     with given("LOBBY is the coordinator, and the user ordered GARDEN to gather all of their Fern Feed saves"):
         lobby, garden = start_with_board(home, chats, "GARDEN")
         in_chat_task(home, garden, "now", "gather Fern Feed saves", "--sees", "the Fern Feed saves to read")
@@ -777,7 +778,7 @@ def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carr
         assert hint.startswith('Before "export saves" goes to the user, look for an earlier order of theirs that '
                                "covers its step. When one does, drop this row and take the step now.")
     with and_("it names the six kinds of step that no order covers, before the source part it already had"):
-        for kind in NEEDS_A_YES_IN_THE_SKILL:
+        for kind in NEEDS_A_YES:
             assert kind in hint.split(" Otherwise read the place")[0], kind
         assert "Otherwise read the place that may already show it settled or done" in hint
     with and_("a row of work that waits for something outside gets the source part alone, since it is the step"):
