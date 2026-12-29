@@ -926,7 +926,7 @@ def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_r
         rules = format_for(home, porch)
         for words in ("Read every source", "Mail is a source too.",
                       "Open each unread chat you need, groups too",
-                      "read each one back 14 days before this run", "no folder is not_due"):
+                      "read each one back 14 days before this run", "none of its folders is not_due"):
             assert words in rules, (words, rules)
         assert '"state": "not_due"' not in rules and "not due this run" not in rules
 
@@ -935,10 +935,11 @@ def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_r
             texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="not_due")]))
         made_up = record(home, porch, a_dated_record(run["fire"], [
             texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="later")]))
-    with then("both are refused, the first with the rule that every run reads every source, the second with only "
-              "read and not_read as choices, and nothing is kept"):
+    with then("both are refused, the first with the rule that every run that does not skip reads every source, the "
+              "second with only read and not_read as choices, and nothing is kept"):
         assert skipped.returncode == 1
-        assert "the folder chat garden is not_due, but every run reads every source" in skipped.stderr, skipped.stderr
+        assert ("the folder chat garden is not_due, but every run that does not skip reads every source"
+                in skipped.stderr), skipped.stderr
         assert made_up.returncode == 1
         assert "is not one of read or not_read" in made_up.stderr, made_up.stderr
         assert user_notes(home) == [] and not os.path.exists(os.path.join(sweep_folder(home), "state.json"))
