@@ -269,3 +269,31 @@ def test_the_file_window_program_stays_out_of_the_manifest_when_hub_cannot_tell_
         assert read.get("isError") is True and "outside the capability manifest" in text(read), text(read)
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
+
+
+def test_a_call_that_names_two_apps_counts_as_working_in_neither(home):
+    with given("hub is installed with cua-driver and no step block on, the chat works in Star Pilot, and Moon Rover, "
+               "which the chat never launched or read, has its file window open"):
+        home.install()
+        fake_driver(home)
+        running_app(home, "Star Pilot", "com.example.starpilot", STAR_PILOT)
+        running_app(home, "Moon Rover", "com.example.moonrover", MOON_ROVER)
+        open_file_window(home, MOON_ROVER, MOON_ROVER_PANEL)
+        launcher = started_launcher(home)
+        assert_went_through(launcher.call("launch_app", bundle_id="com.example.starpilot"))
+    with when("the chat types with Star Pilot's pid at the top level and a target with Moon Rover's pid and window, "
+              "which the driver answers by the top-level pid alone"):
+        typed = launcher.call("type_text", pid=STAR_PILOT["pid"], target={"kind": "window", **MOON_ROVER}, text="hi")
+        read = launcher.call("get_window_state", **MOON_ROVER_PANEL)
+    with then("the driver answers the call, but Moon Rover's file window is still refused as another app's"):
+        assert_went_through(typed)
+        assert_refused(read, OTHER_APP)
+        assert calls_to(home, MOON_ROVER_PANEL["pid"]) == []
+    with when("the chat types with Moon Rover's pid both at the top level and in its target"):
+        assert_went_through(launcher.call("type_text", pid=MOON_ROVER["pid"], target={"kind": "window", **MOON_ROVER},
+                                          text="hi"))
+        read = launcher.call("get_window_state", **MOON_ROVER_PANEL)
+    with then("the call names one app, so the chat works in Moon Rover and its file window goes through"):
+        assert_went_through(read)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)

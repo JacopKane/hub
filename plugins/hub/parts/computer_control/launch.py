@@ -63,10 +63,11 @@ daemon reaches it but never opens or ends it. That one entry reaches the file
 window of every app. So a call that names a file window's pid goes through
 only when the chat reached its app under the current daemon. The chat reached
 an app when it launched it, or when a call of a tool that takes a pid named one
-of its windows and the driver answered. Window lists leave out the other file
-windows. step_check checks the rows of a file window like those of any other
-window. When hub cannot tell which app a process belongs to, the manifest
-leaves the file window program out.
+of its windows and the driver answered. A call that names two different pids
+reaches neither app. Window lists leave out the other file windows. step_check
+checks the rows of a file window like those of any other window. When hub
+cannot tell which app a process belongs to, the manifest leaves the file window
+program out.
 """
 import atexit
 import contextlib
@@ -890,15 +891,16 @@ def pid_tools():
 def reached_pids(name, arguments, result, panel):
     """The pids a call that the driver answered shows the chat working in: the app a launch opened, or the pids the
     call named that are no file window, when its tool takes a pid. A failed call, and a kill_app, which ends its app,
-    show none."""
+    show none. Nor does a call that names two different pids, as the driver may have checked only one of them."""
     if result.get("isError") or name == "kill_app":
         return frozenset()
     if name == "launch_app":
         pid = pid_number((result.get("structuredContent") or {}).get("pid"))
         return frozenset() if pid is None else frozenset({pid})
-    if name not in pid_tools():
+    pids = named_pids(arguments)
+    if name not in pid_tools() or len(pids) > 1:
         return frozenset()
-    return frozenset(pid for pid in named_pids(arguments) if panel_host(pid, panel) is None)
+    return frozenset(pid for pid in pids if panel_host(pid, panel) is None)
 
 
 def other_apps_panel(pid, panel, reached):
