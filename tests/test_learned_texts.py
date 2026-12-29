@@ -52,8 +52,8 @@ LEARNED_LINES = {
         "No fact matched, so hub dropped nothing."),
     "learn_off.md": (
         [],
-        "Every source hub found to learn from is in `sweep.sources_off`, so it learns nothing. Take one out of that "
-        "list to learn from it again."),
+        "Every source hub found to learn from is in `sweep.sources_off`, so it learns nothing. Only the owner takes one "
+        "out of that list."),
     "sources_none.md": (
         [],
         "hub has found no source to learn from yet."),
