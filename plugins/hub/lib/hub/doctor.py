@@ -381,7 +381,8 @@ def due_work_error(text):
     if not found:
         return None
     kind = due_work.kind_named(found[1])
-    return [kind.part.split(".")[0] if kind else CHECK_PART], error_type(found[2])
+    # a repr starts with the class name, so this is the error's own type, such as alarms.Refused, never its text
+    return [kind.part.split(".")[0] if kind else CHECK_PART], found[2]
 
 
 def cut_call(text):

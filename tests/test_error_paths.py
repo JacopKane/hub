@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from chats import Chats
 from conftest import PLUGIN, HookResult, commit, load_fixture
 from steps import and_, given, then, when
 
@@ -652,6 +653,32 @@ def test_the_doctor_counts_the_periodic_checks_errors_under_their_parts_with_the
                 "(RuntimeError).") in lines[0], lines
     with and_("none of the errors' own text shows"):
         assert "hidden" not in lines[0] and "chat listing" not in lines[0], lines
+
+
+def test_the_doctor_names_a_refused_alarm_and_counts_a_reload_with_no_chat_listing_under_restart(home):
+    chats = Chats(home)
+    try:
+        with given("hub is installed, claude agents --json fails, and the alarm store refused an alarm the periodic "
+                   "check raised"):
+            home.install()
+            chats.set_listing([], exit_code=1)
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])\n"
+                    "from hub import alarms\nimport check_cli\n"
+                    "check_cli.log_error('alarm', alarms.Refused('hidden action'))\n"
+                    "check_cli.start_runs([{'verb': 'reload', 'name': 'GARDEN'}], 'hidden-session')\n")
+            checks = [os.path.join(home.plugin, "lib"), os.path.join(home.plugin, "parts", "coordinator")]
+        with when("the periodic check starts the reload that GARDEN is due"):
+            home.run([sys.executable, "-I", "-c", code, *checks])
+            assert home.errors().count(" due work ") == 2, home.errors()
+        with and_("the user runs hub doctor"):
+            lines = [line for line in home.step("doctor").stdout.splitlines() if "in the last day" in line]
+        with then("the refused alarm counts under the coordinator by its own name, and the reload under restart"):
+            assert len(lines) == 1, lines
+            assert ("hub's parts failed 2 times in the last day: coordinator 1 (Refused), restart 1 "
+                    "(RuntimeError).") in lines[0], lines
+            assert "hidden" not in lines[0], lines
+    finally:
+        chats.close()
 
 
 # a hook call that Claude Code cut at its time limit

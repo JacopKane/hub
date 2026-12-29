@@ -330,7 +330,8 @@ def start_runs(starts, session):
     wanted = [entry["name"] for entry in starts if entry.get("verb") == verb]
     rows = sessions.listing(max_age=0)
     if rows is None:
-        log_error("reload", RuntimeError("the chat listing (claude agents --json) failed"))
+        listing_failed = RuntimeError("the chat listing (claude agents --json) failed")
+        due_work.log_failure(due_work.kind_named("restart"), listing_failed)  # counts under restart
         return
     live = [row for row in sessions.one_row_per_chat(rows) if isinstance(row, dict) and row.get("pid")]
     own = [name for name in wanted if len([row for row in live if sessions.same_name(row.get("name"), name)]) < 2]
