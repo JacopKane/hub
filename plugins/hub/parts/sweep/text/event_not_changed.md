@@ -1,0 +1,1 @@
+hub kept these rows waiting, because each has a calendar event hub made, and its answer did not say that event was removed or updated and read back: {rows}. At the next run, remove or update each event, read it back, and give both in the row's answer.

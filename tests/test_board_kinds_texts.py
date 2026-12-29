@@ -115,6 +115,8 @@ def test_the_waiting_lines_open_dialogs_of_four_now_or_put_a_row_on_the_list_and
     with and_("the rows go on the list, one line each per status"):
         assert "so they go on the list" in new
         assert "name it in one line at the end of each status until the user answers it" in new
+        assert ("Before you name a row again, have its chat read the row's source, if it has one. Name only the rows "
+                "that the source does not settle, each with what it is about and what a yes does.") in new
     with and_("a row whose chat said that work waits, or whose late answer costs something, goes to a dialog at once"):
         assert "When its chat told you that work waits for it, or a late answer would lose money, data or a date, " \
                "open a question dialog now instead." in new
