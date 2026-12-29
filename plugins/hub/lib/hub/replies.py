@@ -47,7 +47,7 @@ READ, NOT_READ, NOT_DUE = "read", "not_read", "not_due"
 # The reasons a record may give for a folder it could not read, in the order format.md names them, then the one the
 # date watch's format adds.
 RECORD_REASONS = ("refused", "signed_out", "wrong_account", "check_by_hand", "not_reachable", "no_tool", "other",
-                  "locked")
+                  "locked", "busy", "no_permission", "schema", "not_found")
 NOT_CHECKED = "NOT CHECKED"
 ADDED, THERE, NOT_ADDED = "added", "there", "not_added"
 MOVED, REMOVED = "moved", "removed"  # a later message in the invite's own thread changed an event the watch added
@@ -203,17 +203,20 @@ def _text(value, field, most):
 
 # the record
 
-def check_record(data, run_day):
-    """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD."""
+def check_record(data, run_day, learn=None):
+    """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD. learn is the job's
+    {source: {"synced": bool}} from its last `sweep learn`."""
     _fields(data, "", ("format", "fire", "folders", "rows"),
             ("dates", "answers", "leaves", "vouchers", "facts", "look_from"))
     if type(data["format"]) is not int or data["format"] != 1:
         raise Invalid("format")
     fire = _matches(FIRE, data["fire"], "not_name", "fire")
     folders = _record_folders(data)
+    facts, dropped = _record_facts(data, folders, learn or {})
     return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day),
             "dates": _record_dates(data, folders, run_day), "answers": _record_answers(data, folders),
-            "leaves": _record_leaves(data), "vouchers": _record_vouchers(data, folders), "facts": _record_facts(data),
+            "leaves": _record_leaves(data), "vouchers": _record_vouchers(data, folders), "facts": facts,
+            "dropped_facts": dropped,
             "look_from": _day(_matches(DATE, data["look_from"], "not_date", "look_from"), "look_from").isoformat()
             if "look_from" in data else None}
 
@@ -466,11 +469,23 @@ HELD_REASONS = ("used", "ended")
 VOUCHER_TERMS = ("value", "minimum", "customers", "region", "uses", "conditions")
 NEW_VOUCHER = ("place", "folder", "who", "brand", "kind") + VOUCHER_TERMS
 NEW_VOUCHER_OPTIONAL = ("ref", "site", "code", "ends", "ends_after_days", "from_picture", "tell", "moment", "why")
-FACT_NEEDED = ("source", "kind", "brand", "text")
-FACT_OPTIONAL = ("sites", "orders", "first", "last", "days", "devices")
-FACT_SOURCE, FACT_KIND = "messages", "purchase"  # the only facts a record gives for now
+FACT_NEEDED = ("source", "kind", "text")
+FACT_OPTIONAL = ("brand", "sites", "orders", "first", "last", "days", "devices", "for")
+FACT_KINDS = ("shop", "topic", "trip", "purchase", "checkout", "voucher", "delivery", "plan", "service")
+FOR_KINDS = ("song", "video", "film", "place", "book", "recipe", "article")
+DEVICES = ("this computer", "synced")
+BRAND_NEEDED = ("purchase", "checkout")
+FACT_TEXT_LIMIT = 120
+FACT_BRAND_LIMIT = 40
+FACT_SOURCE_LIMIT = 40
+# messages, or a found source and the kind it read, such as chrome-default/browser_history
+FACT_SOURCE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}(?:/[a-z0-9][a-z0-9_]{0,39})?\Z", re.ASCII)
+MESSAGES_SOURCE, MESSAGES_KIND = "messages", "purchase"  # the one fact a source with no reader gives
+LEARN_PLACE = "learn"
+READ_KINDS = ("browser_history", "search_terms")  # the kinds a reader reads for now
 # A fact that may carry an account or card number, an address or a question is dropped alone.
 UNSAFE_FACT = re.compile(r"\d{6}|\S@\S|\?")
+CARD_SHAPE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
 HELD, TOLD, DROPPED = "held", "told", "dropped"
 
 
@@ -530,36 +545,91 @@ def _record_voucher(found, where, folders):
             **_tell(found, where)}
 
 
-def _record_facts(data):
-    """The record's facts for receipts, without each fact of another source or kind and each one that may carry a
-    number, an address or a question. More than 100 orders in all refuse the record."""
-    facts = [_record_fact(fact, f"fact {number}")
-             for number, fact in enumerate(_list(data.get("facts", []), "facts", FACTS_LIMIT), 1)]
-    if sum(len(fact["orders"]) for fact in facts) > ORDERS_LIMIT:
+def _record_facts(data, folders, learn):
+    """(the facts hub keeps, the dropped ones). A fact outside the format or against a rule is dropped alone, with its
+    number and why. A fact of messages that is not a purchase is left out without a word, as before. More than 20
+    facts or 100 orders in all refuse the record."""
+    found = _list(data.get("facts", []), "facts", FACTS_LIMIT)
+    if sum(len(fact["orders"]) for fact in found if isinstance(fact, dict) and isinstance(fact.get("orders"), list)) \
+            > ORDERS_LIMIT:
         raise Invalid("not_list", field="orders", least=0, most=ORDERS_LIMIT)
-    return [fact for fact in facts if fact["source"] == FACT_SOURCE and fact["kind"] == FACT_KIND
-            and not any(UNSAFE_FACT.search(text) for text in [fact["brand"], fact["text"], *fact["sites"]])]
+    kept, dropped = [], []
+    for number, fact in enumerate(found, 1):
+        where = f"fact {number}"
+        try:
+            checked = _record_fact(fact, where, folders, learn)
+        except Invalid as problem:
+            dropped.append({"fact": where, "why": str(problem)})
+            continue
+        except _FactDropped as problem:
+            dropped.append({"fact": where, "why": table_row("fact_dropped_why", problem.key)})
+            continue
+        if checked is not None:
+            kept.append(checked)
+    return kept, dropped
 
 
-def _record_fact(fact, where):
+class _FactDropped(Exception):
+    def __init__(self, key):
+        super().__init__(key)
+        self.key = key
+
+
+def has_card(text):
+    """Whether text holds 13 to 19 digits, with spaces or dashes between them, that pass the Luhn check."""
+    for found in CARD_SHAPE.finditer(text):
+        digits = [int(digit) for digit in found.group() if digit.isdigit()]
+        doubled = [digit * 2 - 9 * (digit > 4) if number % 2 else digit
+                   for number, digit in enumerate(reversed(digits))]
+        if sum(doubled) % 10 == 0:
+            return True
+    return False
+
+
+def _record_fact(fact, where, folders, learn):
+    """The fact as hub keeps it, None for a fact of messages that is not a purchase, or Invalid or _FactDropped."""
     _fields(fact, where, FACT_NEEDED, FACT_OPTIONAL)
-    for name in ("source", "kind"):
-        _matches(NAME, fact[name], "not_name", _in(name, where))
-    for name in ("brand", "text"):
-        _text(fact[name], _in(name, where), RAW_NAME_LIMIT)
-    sites = _list(fact.get("sites", []), _in("sites", where), SITES_LIMIT)
-    for site in sites:
-        _text(site, _in("sites", where), RAW_NAME_LIMIT)
+    source = _matches(FACT_SOURCE, fact["source"], "not_name", _in("source", where))
+    if len(source) > FACT_SOURCE_LIMIT:
+        raise Invalid("not_name", field=_in("source", where))
+    kind = _one_of(fact["kind"], FACT_KINDS, _in("kind", where))
+    text = _text(fact["text"], _in("text", where), FACT_TEXT_LIMIT)
+    brand = _text(fact["brand"], _in("brand", where), FACT_BRAND_LIMIT) if "brand" in fact else ""
+    raw_sites = _list(fact.get("sites", []), _in("sites", where), SITES_LIMIT)
+    for site in raw_sites:
+        _text(site, _in("sites", where), SITE_LIMIT)
+    extra = {}
     for name in ("first", "last"):
         if name in fact:
-            _day(_matches(DATE, fact[name], "not_date", _in(name, where)), _in(name, where))
-    for name in ("days", "devices"):
-        if name in fact:
-            _whole(fact[name], _in(name, where), ROWS_SEEN_LIMIT)
+            extra[name] = _day(_matches(DATE, fact[name], "not_date", _in(name, where)), _in(name, where)).isoformat()
+    if "days" in fact:
+        extra["days"] = _whole(fact["days"], _in("days", where), ROWS_SEEN_LIMIT)
+    if "devices" in fact:
+        devices = _list(fact["devices"], _in("devices", where), len(DEVICES), least=1)
+        for device in devices:
+            _one_of(device, DEVICES, _in("devices", where))
+        if len(set(devices)) != len(devices):
+            raise Invalid("twice", field=_in("devices", where))
+        extra["devices"] = [device for device in DEVICES if device in devices]
+    if "for" in fact:
+        if kind != "service":
+            raise Invalid("unknown", field=_in("for", where))
+        extra["for"] = _one_of(fact["for"], FOR_KINDS, _in("for", where))
     orders = [_record_order(order, f"order {number} of {where}")
               for number, order in enumerate(_list(fact.get("orders", []), _in("orders", where)), 1)]
-    return {"source": fact["source"], "kind": fact["kind"], "brand": fact["brand"], "text": fact["text"],
-            "sites": list(sites), "orders": orders}
+    name, _, read_kind = source.partition("/")
+    if not read_kind and (source != MESSAGES_SOURCE or kind != MESSAGES_KIND):
+        return None
+    if kind in BRAND_NEEDED and not brand:
+        raise _FactDropped("no_brand")
+    if any(UNSAFE_FACT.search(found) or has_card(found) for found in [text, brand, *raw_sites]):
+        raise _FactDropped("unsafe")
+    if read_kind and (folders.get((LEARN_PLACE, name), {}).get("state") != READ or read_kind not in READ_KINDS):
+        raise _FactDropped("not_source")
+    if read_kind and "synced" in extra.get("devices", []) and learn.get(name, {}).get("synced") is False:
+        raise _FactDropped("not_devices")
+    sites = [shown for shown in dict.fromkeys(shown_site(site) for site in raw_sites) if shown != "(removed)"]
+    return {"source": source, "kind": kind, "brand": brand, "text": text, "sites": sites, "orders": orders, **extra}
 
 
 def _record_order(order, where):

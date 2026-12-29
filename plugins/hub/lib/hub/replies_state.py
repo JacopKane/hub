@@ -319,7 +319,8 @@ def take_record(raw, flags, rows):
         raise Refused(replies.say("record_off"))
     at = clock.epoch()
     try:
-        record = replies.check_record(replies.parse(raw), mail.date_of(at))
+        data = replies.parse(raw)
+        record = replies.check_record(data, mail.date_of(at), learn_seen(data.get("fire")))
     except replies.Invalid as problem:
         raise Refused(replies.say("record_refused", why=str(problem))) from None
     event, _ = live_run(record["fire"])
@@ -338,7 +339,9 @@ def take_record(raw, flags, rows):
     for line in pushes:  # osascript can take seconds, so this runs after the lock is released
         terminal.notify("hub", line)
     set_watch_alarms(event, wanted)
-    lines = [replies.say("record_kept", fire=record["fire"])]
+    lines = [replies.say("record_kept", fire=record["fire"])] + [
+        replies.table_row("fact_dropped_why", "dropped", fact=found["fact"], why=found["why"])
+        for found in record["dropped_facts"]]
     if skipped:
         lines.append(replies.say("answers_skipped", answers="; ".join(
             f'"{found["row"]}" from {found["chat"]}' for found in skipped)))
@@ -349,6 +352,15 @@ def take_record(raw, flags, rows):
         lines.append(replies.say("event_not_changed", rows="; ".join(
             f'{chat} "{row}" (event {event_id})' for chat, row, event_id in kept_waiting)))
     return "\n".join(lines)
+
+
+def learn_seen(fire_id):
+    """What the fire's job saw at its last `sweep learn`, {source: {"synced": bool}}, for a look that changes
+    nothing. The job is the part of the fire id before its last dash."""
+    state = peek()
+    if not isinstance(fire_id, str) or state is None:
+        return {}
+    return state["jobs"].get(fire_id.rsplit("-", 1)[0], {}).get("learn", {})
 
 
 def watched_after(job, record):
@@ -542,7 +554,8 @@ def permission_alarm(event):
 # The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
 # step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
 # too. Either stays quiet until that source reads, or fails for another reason.
-LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
+LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in (
+    "refused", "locked", "no_tool", "check_by_hand", "no_permission", "schema", "not_found"))
 LINE_KIND = "not_read"
 LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
 
