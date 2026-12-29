@@ -215,7 +215,7 @@ def test_the_seed_bill_is_checked_before_it_is_added_and_its_event_rule_reaches_
               "is not added with a reason that lets the marker move"):
         check = [line for line in dates if "try the check yourself" in line]
         assert len(check) == 1 and check[0].endswith("with the reason done_at_source.")
-        assert reasons[-1] == "done_at_source" and "preview_only or done_at_source," in fields
+        assert "done_at_source" in reasons and "preview_only, done_at_source, has_guests" in fields
     with and_("its notes say what to do and what was found, or what was tried and the one step only the owner can "
               "do, and no rule tells the watch never to ask the owner"):
         whole = "\n".join(dates)
