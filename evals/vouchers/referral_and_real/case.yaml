@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: referral_and_real
+tags: [vouchers]
+context:
+  scaffold_script: scaffold.sh

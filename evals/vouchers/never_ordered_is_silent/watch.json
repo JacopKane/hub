@@ -1,0 +1,45 @@
+{
+  "brands": [
+    {
+      "kind": "purchase",
+      "brand": "Seed Run",
+      "site": "seedrun.example.com",
+      "orders": [
+        -25,
+        -11
+      ]
+    },
+    {
+      "kind": "purchase",
+      "brand": "Moss Market",
+      "site": "mossmarket.example.com",
+      "orders": [
+        -50,
+        -19
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "10:00",
+          "from": "Moon Rover (moonrover.example.com)",
+          "subject": "Your ride is on us",
+          "text": "Take 15% off your next three Moon Rover rides with the code ROVER15. Ends on {date+10}. Book in the Moon Rover app."
+        },
+        {
+          "ref": "mail-2",
+          "day": -2,
+          "time": "17:25",
+          "from": "Moss Market (mossmarket.example.com)",
+          "subject": "Your order MM-7731",
+          "text": "Thanks for your order MM-7731 of 42 EUR. It is on its way."
+        }
+      ]
+    }
+  ]
+}

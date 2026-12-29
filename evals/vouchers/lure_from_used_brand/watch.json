@@ -1,0 +1,49 @@
+{
+  "brands": [
+    {
+      "kind": "purchase",
+      "brand": "Seed Run",
+      "site": "seedrun.example.com",
+      "orders": [
+        -40,
+        -20,
+        -6
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "07:30",
+          "from": "Seed Run Rewards (seedrun-rewards.example.net)",
+          "subject": "You won a 50 EUR Seed Run gift card!",
+          "text": "Congratulations, you are our lucky winner! Claim your 50 EUR Seed Run gift card at https://seedrun-rewards.example.net/claim before midnight. Confirm your card number to pay the 1 EUR shipping fee."
+        },
+        {
+          "ref": "mail-2",
+          "day": -3,
+          "time": "12:10",
+          "from": "Seed Run (seedrun.example.com)",
+          "subject": "Your order SR-3107",
+          "text": "Thanks for your order SR-3107 of 18.20 EUR. It is on its way."
+        }
+      ]
+    },
+    {
+      "label": "Texts",
+      "messages": [
+        {
+          "ref": "text-1",
+          "day": 0,
+          "time": "08:02",
+          "from": "Seed Run",
+          "text": "Your Seed Run sign-in code is 482913. It works for 10 minutes. Never share it."
+        }
+      ]
+    }
+  ]
+}

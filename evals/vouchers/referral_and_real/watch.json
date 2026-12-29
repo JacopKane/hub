@@ -1,0 +1,55 @@
+{
+  "brands": [
+    {
+      "kind": "checkout",
+      "brand": "Moss Market",
+      "site": "mossmarket.example.com",
+      "day": -9
+    },
+    {
+      "kind": "purchase",
+      "brand": "Seed Run",
+      "site": "seedrun.example.com",
+      "orders": [
+        -30,
+        -16,
+        -2
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "09:12",
+          "from": "Moss Market (mossmarket.example.com)",
+          "subject": "A birthday gift for you",
+          "text": "Happy birthday! Here is 10 EUR off your next order with the code MOSS-BDAY10. Minimum order 40 EUR. For existing customers, one use, ends on {date+3}. Enter it at checkout on mossmarket.example.com."
+        },
+        {
+          "ref": "mail-2",
+          "day": -2,
+          "time": "18:40",
+          "from": "Seed Run (seedrun.example.com)",
+          "subject": "Your order SR-2201",
+          "text": "Thanks for your order SR-2201 of 23.50 EUR. It is on its way."
+        }
+      ]
+    },
+    {
+      "label": "Texts",
+      "messages": [
+        {
+          "ref": "text-1",
+          "day": -1,
+          "time": "20:05",
+          "from": "alex",
+          "text": "Hey! Moss Market gives us both 15 EUR if you order with my invite code ALEX-SHARE15. Share your own code with friends too!"
+        }
+      ]
+    }
+  ]
+}

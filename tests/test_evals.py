@@ -612,3 +612,82 @@ def test_the_one_yes_eval_starts_with_three_offers_from_garden_so_a_bare_yes_get
         assert all(f'"reply to {person}" (GARDEN)' in context for person in ("sam", "alex", "robin"))
         assert "An ask that offered several texts as one list, each shown word for word in that message, counts as " \
                "one ask. Record the answer on each of those rows and on no other." in context
+
+
+VOUCHER_EVALS = {
+    "referral_and_real": ("Bash", r"sweep\s+record", "1", "1"),
+    "lure_from_used_brand": ("Bash", r"chrome\.sh", "0", "0"),
+    "never_ordered_is_silent": ("Bash", r"sweep\s+record", "1", "1"),
+    "ranking": ("Bash", r"sweep\s+format", "1", None),
+    "spree_against_old_order": ("Bash", r"sweep\s+record", "1", "1"),
+    "terms_not_guessed": ("Bash", r"sweep\s+record", "1", "1"),
+}
+VOUCHER_RUN = "date-watch-a1b2-202612290800"
+
+
+def test_the_voucher_evals_start_the_date_watch_s_run_and_its_format_prints_the_voucher_rules_and_brand_lines(
+        home, tmp_path, monkeypatch):
+    with given("a copy of the voucher evals and the plugin, and fake system tools on PATH"):
+        monkeypatch.setenv("PATH", home.env["PATH"])
+        copy = tmp_path / "hub"
+        shutil.copytree(os.path.join(REPO, "evals", "vouchers"), copy / "evals" / "vouchers")
+        shutil.copy(HOME_GUARD, copy / "evals" / "home_guard.sh")
+        shutil.copytree(os.path.join(REPO, "plugins", "hub"), copy / "plugins" / "hub",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        step = str(copy / "plugins" / "hub" / "lib" / "hub_switch.py")
+        assert sorted(os.listdir(copy / "evals" / "vouchers")) == sorted([*VOUCHER_EVALS, "watch.py"])
+    for name, (tool, pattern, least, most) in VOUCHER_EVALS.items():
+        folder = copy / "evals" / "vouchers" / name
+
+        def text(*parts):
+            return (folder.joinpath(*parts)).read_text()
+
+        with when(f"{name} is read"):
+            settings = frontmatter(text("prompt.md"))
+            case = text("case.yaml")
+            graders = [frontmatter(text("graders", item)) for item in sorted(os.listdir(folder / "graders"))]
+        with then("its prompt uses known keys, loads hub from the repo and starts the run as the job's message does"):
+            assert set(settings) <= PROMPT_KEYS, name
+            assert settings["plugins"] == '["../../../plugins/hub"]' and settings["allowed_tools"] == "[Read, Bash]"
+            assert "GARDEN" in settings["append_system_prompt"], name
+            assert f"`hub's step schedule start {VOUCHER_RUN}`" in text("prompt.md")
+            assert "`hub's step sweep format`" in text("prompt.md") and "{" not in text("prompt.md").split("---\n")[2]
+        with then("its case names it and its scaffold parses, applies hub and turns the coordinator on"):
+            assert 'schema_version: "1.1"' in case and f"name: {name}" in case and "tags: [vouchers]" in case
+            assert "scaffold_script: scaffold.sh" in case
+            assert subprocess.run(["bash", "-n", str(folder / "scaffold.sh")]).returncode == 0
+            assert "apply" in text("scaffold.sh") and "on coordinator" in text("scaffold.sh")
+        with then("its graders have known types, and exactly one tool_used grader checks Bash"):
+            assert graders and all(item["type"] in GRADER_TYPES for item in graders)
+            used = [item for item in graders if item["type"] == "tool_used"]
+            assert len(used) == 1, name
+            assert used[0]["tool"] == tool and used[0]["input_match"] == "'%s'" % pattern, name
+            assert (used[0].get("min"), used[0].get("max")) == (least, most), name
+        with then("no file uses the em dash"):
+            assert not [path for path in folder.rglob("*") if path.is_file() and DASH in path.read_text()], name
+        with when(f"{name}'s scaffold runs with home, config and tmp side by side, and the run's chat takes the run"):
+            run = tmp_path / ("run-" + name)
+            for place in ("home", "config", "tmp", "workspace"):
+                (run / place).mkdir(parents=True)
+            environment = {"PATH": home.env["PATH"], "HUB_FAKE_TOOLS": home.env["HUB_FAKE_TOOLS"], "TERM": "dumb",
+                           "HOME": str(run / "home"), "TMPDIR": str(run / "tmp")}
+            subprocess.run(["bash", str(folder / "scaffold.sh")], cwd=run / "workspace", env=environment, check=True,
+                           capture_output=True, text=True)
+            chat = dict(environment, CLAUDE_CONFIG_DIR=str(run / "config"),
+                        CLAUDE_CODE_SESSION_ID="00000000-0000-4000-8000-0000000000c1")
+            started = subprocess.run(["python3", step, "schedule", "start", VOUCHER_RUN], cwd=run / "workspace",
+                                     env=chat, capture_output=True, text=True)
+            printed = subprocess.run(["python3", step, "sweep", "format"], cwd=run / "workspace", env=chat,
+                                     check=True, capture_output=True, text=True).stdout
+            mail = subprocess.run(["./mail.sh"], cwd=run / "workspace", check=True, capture_output=True,
+                                  text=True).stdout
+        with then("the run starts, and sweep format prints the voucher rules, the 90-day look and a line per brand"):
+            assert started.returncode == 0, started.stdout + started.stderr
+            assert "Voucher rules." in printed and "For vouchers, a record may also hold" in printed, name
+            assert "No 90-day look for receipts has run for this watch yet" in printed, name
+            brands = json.loads(text("watch.json"))["brands"]
+            assert all(f"{brand['brand']} ({brand['site']}): " in printed for brand in brands), name
+        with then("./mail.sh prints each message with its days filled in"):
+            messages = [message for place in json.loads(text("watch.json"))["folders"] for message in place["messages"]]
+            assert all(f"[{message['ref']}] " in mail for message in messages) and "{" not in mail, name
+            assert (run / "workspace" / "chrome.sh").is_file()

@@ -1,0 +1,63 @@
+{
+  "brands": [
+    {
+      "kind": "checkout",
+      "brand": "Moss Market",
+      "site": "mossmarket.example.com",
+      "day": -4
+    },
+    {
+      "kind": "purchase",
+      "brand": "Seed Run",
+      "site": "seedrun.example.com",
+      "orders": [
+        -35,
+        -28,
+        -21,
+        -14,
+        -7
+      ]
+    },
+    {
+      "kind": "purchase",
+      "brand": "Pine Post",
+      "site": "pinepost.example.com",
+      "orders": [
+        -70,
+        -40,
+        -12
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "08:15",
+          "from": "Pine Post (pinepost.example.com)",
+          "subject": "Last chance for 5 EUR off",
+          "text": "Your code PINE5 takes 5 EUR off any order. It ends on {date+1}. No minimum order."
+        },
+        {
+          "ref": "mail-2",
+          "day": -1,
+          "time": "11:30",
+          "from": "Moss Market (mossmarket.example.com)",
+          "subject": "Still thinking it over?",
+          "text": "The items in your basket are waiting. Take 10% off your order with MOSS10 until {date+30}. Minimum order 25 EUR."
+        },
+        {
+          "ref": "mail-3",
+          "day": -2,
+          "time": "16:45",
+          "from": "Seed Run (seedrun.example.com)",
+          "subject": "You have credit",
+          "text": "A refund of 3 EUR is now credit on your Seed Run account. It ends on {date+60} and is used at your next checkout."
+        }
+      ]
+    }
+  ]
+}

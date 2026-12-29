@@ -1,0 +1,45 @@
+{
+  "brands": [
+    {
+      "kind": "purchase",
+      "brand": "Seed Run",
+      "site": "seedrun.example.com",
+      "orders": [
+        -5,
+        -3,
+        -1
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "09:40",
+          "from": "Seed Run (seedrun.example.com)",
+          "subject": "Thanks for your third order this week",
+          "text": "Here is SEED5, 5 EUR off your next order over 30 EUR. For existing customers, ends on {date+12}."
+        },
+        {
+          "ref": "mail-2",
+          "day": -2,
+          "time": "14:00",
+          "from": "Fern Feed (fernfeed.example.com)",
+          "subject": "We miss you",
+          "text": "It has been a while! Take 20% off your next Fern Feed delivery with FERN20 until {date+14}."
+        },
+        {
+          "ref": "mail-3",
+          "day": -240,
+          "time": "19:20",
+          "from": "Fern Feed (fernfeed.example.com)",
+          "subject": "Your order FF-1180",
+          "text": "Thanks for your order FF-1180 of 31 EUR. It is on its way."
+        }
+      ]
+    }
+  ]
+}
