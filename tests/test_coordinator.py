@@ -313,10 +313,10 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         rank_line = next(line for line in shipped.splitlines() if "Then live risk goes first" in line)
         assert "then an order whose result is worth nothing after a time that is near" in rank_line
         assert rank_line.index("worth nothing after a time") < rank_line.index("After that comes the user's own order")
-    with and_("the rule still keeps money, public steps, merges, settings and undoable steps to their own order"):
+    with and_("the rule still keeps money, sending in the user's name, public steps, deleting what the job did not make, passwords and security settings to their own order"):
         rule_line = next(line for line in shipped.splitlines() if order_rule in line)
         assert "never ask the user to confirm it again" in rule_line
-        assert "spends money, goes public, merges, changes a setting or cannot be undone" in rule_line
+        assert "never covers money, sending in the user's name, a public step such as a push or a merge, deleting what the job did not make, a password or a security setting" in rule_line
         assert "needs the user's order for that exact step" in rule_line
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -425,7 +425,7 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "A dialog the user dismissed counts as shown." in orders
     with and_("words such as later only put an order in a sequence, and that rule is written once"):
         assert "As the answer to a question, such a word is never a yes." in orders
-        for needs_a_date in ("spends money", "goes public", "merges", "cannot be undone, ask when"):
+        for needs_a_date in ("spends money", "sends in the user's name", "goes public", "deletes what the job did not make, ask when"):
             assert needs_a_date in orders, needs_a_date
         assert "bring the order back in the first status after it has come" in orders
         assert "except an order whose date has come" in follow

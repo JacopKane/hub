@@ -311,13 +311,9 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert before.count(harmless) == 1
         assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(harmless)
         assert all(text in before for text in other_rules)
-    with and_("a harmless local step never reaches the user as their choice or as a mistake, and the rule says why"):
-        assert "Settle a harmless local step yourself" in harmless
-        assert "as their choice" in harmless and "as a mistake that needs them" in harmless
-        assert "costs their attention and decides nothing" in harmless
-    with and_("a step that can be undone and touches only the session's scratch folder gets at most one line"):
-        assert "can be undone" in harmless and "touches only the session's scratch folder" in harmless
-        assert "no question and no warning" in harmless and "at most one short line in the report" in harmless
+    with and_("a harmless local step reaches the user as no question and no warning, and the rule says why"):
+        assert "Settle a harmless local step yourself, with no question or warning" in harmless
+        assert "costs the user's attention and decides nothing" in harmless
     with and_("agents get the rule, it says nothing about Claude Code's own windows, and it is plain text"):
         assert "every agent brief" in harmless
         assert "permission" not in harmless.casefold() and "trust" not in harmless.casefold()
@@ -329,6 +325,59 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert harmless not in after
         assert all(text in after for text in other_rules)
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
+NEEDS_A_YES = ("money", "sending in the user's name", "public step", "deleting what the job did not make",
+               "password", "security setting")
+
+
+def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_and_removing_its_copies(home):
+    with given("working_rules and the coordinator LOBBY are on, and sam orders a topic chat to say what sam's "
+               "own Moss Notes export holds, which means downloading it, converting it and removing the copies"):
+        home.install()
+        home.step("on", "working_rules")
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        harmless = text_of(home, "working_rules", "judgement_settle_harmless_steps.md")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        order_line = next(line for line in skill.splitlines()
+                          if "When the user gives a clear, direct order" in line)
+        topic_line = next(line for line in skill.splitlines() if "put this bullet in each agent's brief" in line)
+        by_hand_line = next(line for line in skill.splitlines() if "delivers it by hand the same day" in line)
+        later_line = next(line for line in skill.splitlines() if "such a word is never a yes" in line)
+    with when("the topic chat starts"):
+        start_text, _ = session_start(home)
+    with then("it reads that an order for a result covers the download, the converting and removing its own "
+              "copies, so it asks nothing and passes the rule on in every agent brief"):
+        assert harmless in start_text
+        assert "An order for a result covers each private, local step it needs" in harmless
+        for step in ("downloading the user's own files", "converting them", "deleting its own copies"):
+            assert step in harmless, step
+        assert "look for that order before you ask" in harmless and "every agent brief" in harmless
+    with and_("it still reads that money, sending in the user's name, public steps, deleting what the job did "
+              "not make, passwords and security settings need a yes"):
+        for kind in NEEDS_A_YES:
+            assert kind in harmless, kind
+        assert "need a yes" in harmless
+    with and_("no exception is left that reads as if a scratch copy or an undo needed its own order"):
+        for old in ("touches only the session's scratch folder", "One order covers one step"):
+            assert old not in start_text, old
+        assert "cannot be undone" not in skill and "changes a setting" not in skill
+    with and_("the coordinator's order rule says the same, and checks the order behind a question row first"):
+        assert "covers every private, local step the result needs" in order_line
+        assert "Before you write a question row, look for the order behind it" in order_line
+        for line in (order_line, topic_line):
+            for step in ("downloading the user's own files", "converting them"):
+                assert step in line, step
+        assert "deleting the copies the job made" in order_line and "deleting its own copies" in topic_line
+        for line in (order_line, by_hand_line, topic_line):
+            for kind in NEEDS_A_YES:
+                assert kind in line, kind
+    with and_("words such as later still ask when only for a step that needs its own yes"):
+        assert "sends in the user's name, goes public or deletes what the job did not make, ask when" in later_line
+    with and_("the rule is plain text with no dash or colon"):
+        assert DASH not in harmless and ":" not in harmless
 
 
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
