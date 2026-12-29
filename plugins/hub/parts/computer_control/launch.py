@@ -35,6 +35,21 @@ app's executable, also gets an entry by executable, so a wrapper that links
 into a terminal gets none. The scan runs at every call, so an app copied in or
 deleted counts from the next call.
 
+The daemon also reaches the processes of a reachable app. At each call it
+reads the running apps from lsappinfo. A process whose executable lies inside
+the app's folder belongs to the app, such as a nested helper app. A child of
+such a process belongs to it too, when the child's executable lies inside an
+.app bundle. Each of these processes gets an entry by executable. A process of
+a blocked app, found by its bundle id or its folder, passes nothing on to its
+children. A blocked app nested inside an allowed app, such as one on the
+never list, is found by the bundle id of its running process and passes
+nothing on either. The driver matches an entry by executable path. So when a
+blocked app's process, or its child inside an .app bundle, runs the same
+executable, no running process adds an entry for it. An installed app's own
+executable keeps its entry. A child outside every .app bundle, such as a node
+process under a terminal, gets no entry. When an app opens or quits the
+manifest changes, so the daemon starts again at the next call.
+
 The block list is hub's block-list.json here, which ships empty, minus the rows
 the user lifted, plus the user's own blocks.
 Both live in computer-blocked.json in hub's state folder, which the computer
@@ -75,6 +90,9 @@ STATE_LIST = "computer-apps.json"
 STATE_NEVER = "computer-never.json"
 STATE_BLOCKED = "computer-blocked.json"
 APP_FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "~/Applications")
+LSAPPINFO = "/usr/bin/lsappinfo"
+LSAPPINFO_WAIT = 5  # seconds for the list of running apps
+ASN = r"(ASN:0x[0-9a-fA-F]+-0x[0-9a-fA-F]+):"  # an app's id in the text of lsappinfo list
 QUIET_ENV = {"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_TELEMETRY_ENABLED": "false", "DO_NOT_TRACK": "1",
              "CUA_DRIVER_RS_UPDATE_CHECK": "false"}
 START_WAIT = 15  # seconds for a new daemon to answer its status
@@ -232,8 +250,9 @@ def named_binary(app_path, info):
 
 
 def installed_app(app_path):
-    """{name, bundle_id, binary, inside} of one .app, or None when it has no usable bundle id. inside says whether
-    the real path of its executable lies inside the app's own folder, as a wrapper's link to another app's does not."""
+    """{name, bundle_id, binary, inside, folder} of one .app, or None when it has no usable bundle id. inside says
+    whether the real path of its executable lies inside the app's own folder, as a wrapper's link to another app's
+    does not. folder is the real path of the .app."""
     info = app_info(app_path)
     bundle = bundle_id(app_path, info)
     if bundle is None:
@@ -241,7 +260,7 @@ def installed_app(app_path):
     binary = named_binary(app_path, info)
     inside = bool(binary) and binary.startswith(os.path.realpath(app_path) + os.sep) and os.path.isfile(binary)
     return {"name": os.path.basename(app_path)[:-len(".app")], "bundle_id": bundle, "binary": binary,
-            "inside": inside}
+            "inside": inside, "folder": os.path.realpath(app_path)}
 
 
 def app_paths(folder):
@@ -263,19 +282,160 @@ def old_list_apps(state_folder):
     data, apps = listed_apps(os.path.join(state_folder, STATE_LIST))
     held = apps is not None and data.get("fingerprint") == fingerprint(apps)
     return [{"name": app.get("name") or app["bundle_id"], "bundle_id": app["bundle_id"], "binary": None,
-             "inside": False} for app in apps] if held else []
+             "inside": False, "folder": None} for app in apps] if held else []
 
 
-def reachable(installed, never):
+def lsappinfo_field(entry, pattern):
+    found = re.search(pattern, entry, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def lsappinfo_entry(entry):
+    """(id, {pid, parent, bundle_id, executable}) of one app in the text of lsappinfo list, where parent is the id
+    of the app that started it, also when macOS marks it as inferred, or None when the entry has no id or no pid."""
+    app_id = lsappinfo_field(entry, r'\A".*" ' + ASN)
+    pid = lsappinfo_field(entry, r"^[ \t]*pid = (\d+)")
+    if app_id is None or pid is None:
+        return None
+    return app_id, {"pid": int(pid), "parent": lsappinfo_field(entry, r"^[ \t]*parentASN=.* " + ASN
+                                                                 + r"(?:[ \t]+\(inferred\))?[ \t]*$"),
+                    "bundle_id": lsappinfo_field(entry, r'^[ \t]*bundleID="(.*)"[ \t]*$'),
+                    "executable": lsappinfo_field(entry, r'^[ \t]*executable path="(.*)"[ \t]*$')}
+
+
+def parsed_lsappinfo(listing):
+    """[{pid, parent, bundle_id, executable}] of each app in the text of lsappinfo list, in its order. parent is the
+    pid of the app that started it, or None when that app is not in the list."""
+    entries = [entry for entry in map(lsappinfo_entry, re.split(r"^ *\d+\) ", listing, flags=re.MULTILINE)[1:])
+               if entry]
+    pids = {app_id: row["pid"] for app_id, row in entries}
+    return [{**row, "parent": pids.get(row["parent"])} for _, row in entries]
+
+
+def usable_process(row):
+    """The row with a bundle id that is a string or None, and the real path of its executable or None."""
+    executable, bundle = row.get("executable"), row.get("bundle_id")
+    usable = isinstance(executable, str) and executable.startswith("/") and "\x00" not in executable
+    return {"pid": row["pid"], "parent": row.get("parent"), "bundle_id": bundle if isinstance(bundle, str) else None,
+            "executable": os.path.realpath(executable) if usable else None}
+
+
+def running_apps():
+    """[{pid, parent, bundle_id, executable}] of the apps running now, read from lsappinfo at each call. lsappinfo
+    lists the apps that registered with macOS. Tests name a JSON file of {pid: {bundle_id, executable, parent}} in
+    HUB_TEST_RUNNING_APPS instead. When the list cannot be read it is empty, and only installed apps are reached."""
+    test_table = os.environ.get("HUB_TEST_RUNNING_APPS")
+    try:
+        if test_table:
+            with open(test_table, encoding="utf-8") as handle:
+                rows = [{**row, "pid": int(pid)} for pid, row in json.load(handle).items()]
+        else:
+            done = subprocess.run([LSAPPINFO, "list"], capture_output=True, text=True, errors="replace",
+                                  timeout=LSAPPINFO_WAIT)
+            rows = parsed_lsappinfo(done.stdout) if done.returncode == 0 else []
+        return [usable_process(row) for row in rows]
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def inside_folder(path, folder):
+    return bool(path) and bool(folder) and path.startswith(folder + os.sep)
+
+
+def in_a_bundle(path):
+    """Whether the path lies inside an .app bundle's Contents folder, as a helper's or a game's executable does, and
+    a node process's or a shell's does not."""
+    return bool(path) and ".app/Contents/" in path
+
+
+def app_folder(path):
+    """The folder of the innermost .app bundle that holds the path, or None."""
+    cut = path.rfind(".app/Contents/") if path else -1
+    return path[:cut + len(".app")] if cut >= 0 else None
+
+
+def chain_below(start, children, stop=()):
+    """{pid: the start pid above it} for each start pid and every pid below it in children ({parent pid: [child
+    pids]}). Each pid comes once, and no pid in stop comes at all."""
+    found = {pid: pid for pid in start if pid not in stop}
+    waiting = list(found)
+    while waiting:
+        pid = waiting.pop()
+        for child in children.get(pid, ()):
+            if child not in found and child not in stop:
+                found[child] = found[pid]
+                waiting.append(child)
+    return found
+
+
+def bundle_children(processes):
+    """{parent pid: [child pids]} of the processes whose executable lies inside an .app bundle."""
+    children = {}
+    for process in processes:
+        if in_a_bundle(process["executable"]):
+            children.setdefault(process["parent"], []).append(process["pid"])
+    return children
+
+
+def owned_processes(running, allowed, never, blocked_folders):
+    """({pid: bundle id in lower case of the reachable app the process belongs to}, {executables of blocked
+    processes}). The roots are the processes with a reachable app's bundle id, or with their executable inside a
+    reachable app's folder. A child of an owned process belongs to the same app when its executable lies inside an
+    .app bundle, and so on down the chain. A process is blocked when its bundle id is blocked, or its executable lies
+    inside a blocked app's folder or inside the .app of a running process with a blocked bundle id. That last case
+    covers an app on the never list nested inside an allowed app. A blocked process belongs to no app and passes
+    nothing on. Its children inside an .app bundle are blocked too, unless they are roots. The driver matches an
+    entry by executable path, so the caller adds no entry for a running process that has a blocked process's
+    executable. Otherwise the entry would reach the blocked one too. An installed app's own executable keeps its
+    entry."""
+    bundles = {app["bundle_id"].lower() for app in allowed}
+    folders = [(app["folder"], app["bundle_id"].lower()) for app in allowed if app.get("folder")]
+
+    def blocked_bundle(process):
+        return (process["bundle_id"] or "").lower() in never
+
+    shut_folders = [*blocked_folders, *filter(None, (app_folder(process["executable"]) for process in running
+                                                     if blocked_bundle(process)))]
+
+    def left_out(process):
+        return blocked_bundle(process) or any(inside_folder(process["executable"], folder) for folder in shut_folders)
+
+    def root_app(process):
+        bundle = (process["bundle_id"] or "").lower()
+        return bundle if bundle in bundles else next(
+            (owner for folder, owner in folders if inside_folder(process["executable"], folder)), None)
+
+    kept = [process for process in running if not left_out(process)]
+    roots = {process["pid"]: root_app(process) for process in kept if root_app(process)}
+    owners = {pid: roots[root] for pid, root in chain_below(roots, bundle_children(kept)).items()}
+    executables = {process["pid"]: process["executable"] for process in running}
+    blocked = chain_below([process["pid"] for process in running if left_out(process)], bundle_children(running),
+                          stop=roots)
+    return owners, {executables[pid] for pid in blocked if executables[pid]}
+
+
+def reachable(installed, never, running=()):
     """The apps the daemon may reach, each {name, bundle_id, executables}, sorted by bundle id: every installed app
     and old-list app but the blocked ones, once per bundle id. An app's executables are the real paths of its copies'
-    executables that lie inside their own .app and are no blocked app's executable, each path given once."""
-    blocked_binaries = {app["binary"] for app in installed if app["bundle_id"].lower() in never and app["binary"]}
+    executables that lie inside their own .app and are no blocked app's executable, each path given once. They also
+    hold the executables of the running processes that belong to the app, such as a nested helper app or a program
+    it started, when their bundle id belongs to no reachable app and no blocked process runs the same
+    executable."""
+    blocked = [app for app in installed if app["bundle_id"].lower() in never]
+    blocked_binaries = {app["binary"] for app in blocked if app["binary"]}
     allowed = [app for app in installed if app["bundle_id"].lower() not in never]
     bundles = sorted({app["bundle_id"].lower(): app for app in reversed(allowed)}.values(),
                      key=lambda app: app["bundle_id"].lower())
     paths = {app["binary"]: app["bundle_id"].lower() for app in reversed(allowed)
              if app["inside"] and app["binary"] not in blocked_binaries}
+    owners, shut_out = owned_processes(running, allowed, never,
+                                       [app["folder"] for app in blocked if app.get("folder")])
+    reached = {app["bundle_id"].lower() for app in allowed}
+    helpers = {process["executable"]: owners[process["pid"]] for process in running
+               if process["pid"] in owners and process["executable"]
+               and process["executable"] not in blocked_binaries | shut_out
+               and (process["bundle_id"] or "").lower() not in reached}
+    paths = {**helpers, **paths}
     return [{"name": app["name"], "bundle_id": app["bundle_id"],
              "executables": sorted(path for path, owner in paths.items() if owner == app["bundle_id"].lower())}
             for app in bundles]
@@ -287,7 +447,7 @@ def reachable_apps(state_folder):
     if never is None:
         return None, None, None, why
     installed = installed_apps(app_folders()) + old_list_apps(state_folder)
-    return reachable(installed, never), never, installed, None
+    return reachable(installed, never, running_apps()), never, installed, None
 
 
 def resolved_launch(arguments, installed):

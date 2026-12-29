@@ -119,11 +119,12 @@ def text(result):
     return "\n".join(item.get("text", "") for item in result.get("content", []))
 
 
-def made_up_app(home, folder, name, bundle_id, pid=None, executable="", link_to=None):
+def made_up_app(home, folder, name, bundle_id, pid=None, executable="", link_to=None, parent=None):
     """One made-up app, folder/name.app, whose Info.plist names bundle_id (no bundle id when it is None) and an
     executable in Contents/MacOS: the app's own name when executable is "", none when it is None, and a symlink to
     link_to when that is given. With a pid, the app runs: the fake driver's table gets that pid with the bundle id
-    and the real path of the executable, as the OS would attest them. Returns the executable's path, or None."""
+    and the real path of the executable, as the OS would attest them, and the pid of the process that started it,
+    parent. Returns the executable's path, or None."""
     contents = os.path.join(folder, name + ".app", "Contents")
     os.makedirs(os.path.join(contents, "MacOS"), exist_ok=True)
     info = {"CFBundleName": name}
@@ -142,20 +143,26 @@ def made_up_app(home, folder, name, bundle_id, pid=None, executable="", link_to=
     with open(os.path.join(contents, "Info.plist"), "wb") as handle:
         plistlib.dump(info, handle)
     if pid is not None:
-        table_path = home.env["FAKE_CUA_APPS"]
-        table = {}
-        if os.path.exists(table_path):
-            with open(table_path) as handle:
-                table = json.load(handle)
-        table[str(pid)] = {"bundle_id": bundle_id, "executable": os.path.realpath(binary) if binary else None}
-        home.write_json(table_path, table)
+        running_process(home, pid, bundle_id, os.path.realpath(binary) if binary else None, parent)
     return binary
+
+
+def running_process(home, pid, bundle_id, executable, parent=None):
+    """One made-up process in the fake driver's table, which the launcher reads as the list of running apps."""
+    table_path = home.env["FAKE_CUA_APPS"]
+    table = {}
+    if os.path.exists(table_path):
+        with open(table_path) as handle:
+            table = json.load(handle)
+    table[str(pid)] = {"bundle_id": bundle_id, "executable": executable, "parent": parent}
+    home.write_json(table_path, table)
 
 
 def fake_driver(home):
     """The fake cua-driver, and the settings that point the launcher and the fake at their folders. The only app
     folder is a test folder with Calculator and TextEdit, running at the pids of the real reads, so no scenario
-    reads this Mac's own app folders."""
+    reads this Mac's own app folders. The fake's table of processes is the launcher's list of running apps too, so
+    no scenario reads the apps that run on this Mac."""
     folder = os.path.join(home.root, "cua-bin")
     os.makedirs(folder, exist_ok=True)
     driver = os.path.join(folder, "cua-driver")
@@ -166,6 +173,7 @@ def fake_driver(home):
                     FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
                     FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"),
                     FAKE_CUA_APPS=os.path.join(home.root, "fake-cua-apps.json"), HUB_TEST_APP_FOLDERS=apps)
+    home.env["HUB_TEST_RUNNING_APPS"] = home.env["FAKE_CUA_APPS"]
     made_up_app(home, apps, "Calculator", "com.apple.calculator", pid=CALCULATOR["pid"])
     made_up_app(home, apps, "TextEdit", "com.apple.TextEdit", pid=TEXTEDIT["pid"])
     return driver
