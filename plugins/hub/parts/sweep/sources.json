@@ -1,0 +1,6 @@
+{"version": 1, "entries": [
+ {"id": "chrome", "reader": "chromium_history",
+  "gives": ["browser_history", "search_terms", "topic_groups", "bookmarks", "downloads"],
+  "where": {"macos": "~/Library/Application Support/Google/Chrome/<profile>/History",
+            "linux": "~/.config/google-chrome/<profile>/History",
+            "windows": "%LOCALAPPDATA%/Google/Chrome/User Data/<profile>/History"}}]}
