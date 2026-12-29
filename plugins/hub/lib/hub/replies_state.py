@@ -7,7 +7,12 @@
     <state>/sweep/proposal.json  whether a date watch was asked for or the owner turned it down
     <state>/sweep/leave.json     the leave times' start point, reminder minutes, the owner's last answer for each
                                  route with its time, and which asks the coordinator gave
+    <state>/sweep/learned.json   the brands the owner orders from or left a checkout at, as learned.py says
     <state>/sweep/state.lock     held for each change to any of them
+
+A date watch's job entry also keeps its vouchers by salted key under "vouchers": a held one with its terms and code
+until it is told, used or ends, then only its state and day. "looked_back" is the day the 90-day look for receipts
+ended, and "look_from" the day it goes on from.
 
 The folder is 0700 and each file 0600. Nothing is written before the first record hub takes or the first
 `sweep job --browser`. state.json keeps version 1 and its first seven fields, since an older hub that still runs,
@@ -39,12 +44,13 @@ import os
 import secrets
 import time
 
-from . import alarms, clock, files, mail, replies, schedule, sessions
+from . import alarms, clock, files, learned, mail, replies, schedule, sessions
 from .adapters import terminal
 
 PART = "sweep"
 CHILD = "sweep.replies"
 LEAVE_CHILD = "sweep.leave_times"
+VOUCHER_CHILD = "sweep.vouchers"
 FOLDER = "sweep"
 STATE_NAME = "state.json"
 DAMAGED_NAME = "state.damaged.json"
@@ -319,10 +325,15 @@ def take_record(raw, flags, rows):
     event, _ = live_run(record["fire"])
     if not mail.runs(flags, LEAVE_CHILD):
         record = dict(record, leaves=[])
+    vouchers_on = mail.runs(flags, VOUCHER_CHILD)
+    if not vouchers_on:
+        record = dict(record, vouchers=[], look_from=None,
+                      facts=[fact for fact in record["facts"] if fact["source"] != learned.MESSAGES])
     with changing() as state:
         if record["fire"] in state["recorded"]:
             raise not_live("recorded", record["fire"])
-        wanted, pushes, skipped, kept_waiting, unlinked = store_record(state, event, record, at, read_leave())
+        wanted, pushes, skipped, kept_waiting, unlinked = store_record(state, event, record, at, read_leave(),
+                                                                       vouchers_on)
         finish_pending(state, flags, rows, at)  # a note that could not be written is told at the next prompt
     for line in pushes:  # osascript can take seconds, so this runs after the lock is released
         terminal.notify("hub", line)
@@ -354,7 +365,29 @@ def folder_key(found):
     return f"{found['place']}/{found['folder']}"
 
 
-def store_record(state, event, record, at, leave=None):
+def learned_after(record, run_day, vouchers_on):
+    """The learned facts with the record's added and the old ones gone, saved when they changed. While vouchers are
+    off, the facts from messages go too. Runs inside the state lock."""
+    before = learned.load()
+    after = learned.aged(learned.merged(before, record.get("facts", []), run_day), run_day)
+    after = after if vouchers_on else learned.drop_source(after, learned.MESSAGES)
+    if after != before and (learned.exists() or after["facts"]):
+        learned.save(after)
+    return after
+
+
+def looks_after(job, record, vouchers_on, run_day):
+    """The job's 90-day look: a record with look_from goes on from that day, and one without it ends the look.
+    While vouchers are off, the look is forgotten, so it runs again once they are back on."""
+    carried = {name: job[name] for name in ("looked_back", "look_from") if name in job}
+    if not vouchers_on:
+        return {}
+    if record.get("look_from"):
+        return dict(carried, look_from=record["look_from"])
+    return {"looked_back": job.get("looked_back") or run_day}
+
+
+def store_record(state, event, record, at, leave=None, vouchers_on=True):
     """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
     alarms the record calls for, or None for a watch that raises none, the push lines to show as Mac notifications
     after the lock is released, the answers that ended no row, the rows kept waiting because their event was not
@@ -396,19 +429,24 @@ def store_record(state, event, record, at, leave=None):
     quiet, loud = quiet_after(event, job, results, stored_lines(event, at))
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
+    run_day = mail.date_of(at)
+    known_facts = learned_after(record, run_day, vouchers_on)
+    told_vouchers, vouchers_kept = replies.vouchers_to_tell(
+        record.get("vouchers", []), job, state["salt"],
+        lambda brand, site: learned.brand_known(known_facts, brand, site), run_day)
     first = not job
     # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
     # line leaves them out, since they come last in watched. The first note's Watching line names them all.
     new_sources = new_labels if is_date_watch(event) and not first else []
-    if first or new or grew or newly_not_checked or dates or new_previews or trips:
+    if first or new or grew or newly_not_checked or dates or new_previews or trips or told_vouchers:
         labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked), dates, trips),
+                             replies.headline(len(new), len(not_checked), dates, trips, told_vouchers),
                              replies.note_body(results, new, watching=labels, job=job_name(event),
                                                chat=files.one_line(event["target"]), dates=dates,
                                                previews=record["folders"],
                                                new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips,
-                                               rang=rang), at)
+                                               rang=rang, vouchers=told_vouchers), at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
@@ -421,6 +459,9 @@ def store_record(state, event, record, at, leave=None):
     leaves_kept = dict(leaves_kept, leaves=shown)
     # A watch that never kept a trip, such as a reply watch, keeps its entry's shape.
     state["jobs"][event["id"]].update({name: kept for name, kept in leaves_kept.items() if kept or name in job})
+    state["jobs"][event["id"]].update({name: kept for name, kept in vouchers_kept.items() if kept or name in job})
+    if is_date_watch(event):
+        state["jobs"][event["id"]].update(looks_after(job, record, vouchers_on, run_day))
     state["known"] = known
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
@@ -758,7 +799,8 @@ def forget_old(state, at):
     oldest_known = mail.date_of(at - KNOWN_DAYS * DAY)
     oldest_run = at - RUN_DAYS * DAY
     state["known"] = {key: row for key, row in state["known"].items() if row["date"] >= oldest_known}
-    state["jobs"] = {event_id: recent_trips(recent_dates(job, oldest_known), at)
+    today = mail.date_of(at)
+    state["jobs"] = {event_id: recent_vouchers(recent_trips(recent_dates(job, oldest_known), at), today, oldest_known)
                      for event_id, job in state["jobs"].items()}
     for name in ("recorded", "no_record_told"):
         state[name] = {fire: when for fire, when in state[name].items() if when >= oldest_run}
@@ -781,6 +823,12 @@ def recent_trips(job, at):
     def lasts(kept):
         return kept["at"] > at - DAY if kept.get("at") else kept.get("date", "") >= oldest_day
     return dict(job, leaves={key: kept for key, kept in job["leaves"].items() if lasts(kept)})
+
+
+def recent_vouchers(job, today, oldest):
+    if "vouchers" not in job:
+        return job
+    return dict(job, vouchers=replies.recent_vouchers(job["vouchers"], today, oldest))
 
 
 def drop_gone_jobs(state, events):
@@ -825,11 +873,14 @@ def no_record_line(event, fire):
     return replies.say("no_record", job=job_name(event), chat=files.one_line(event["target"]), fire=fire["id"])
 
 
-def has_work(state, events, fires):
-    """Whether a prompt has a line to give or a change to keep, so a quiet prompt takes no lock and writes nothing."""
+def has_work(state, events, fires, today=None):
+    """Whether a prompt has a line to give or a change to keep, so a quiet prompt takes no lock and writes nothing.
+    A held voucher that ended counts, so its code goes at the next prompt."""
     live = {event["id"] for event in events}
+    today = today or mail.date_of(clock.epoch())
     return bool(no_record_runs(state, events, fires) or set(state["jobs"]) - live
-                or any(entry["state"] == PENDING for entry in state["notes"]))
+                or any(entry["state"] == PENDING for entry in state["notes"])
+                or any(replies.has_ended_voucher(job.get("vouchers", {}), today) for job in state["jobs"].values()))
 
 
 def proposal_lapsed(proposal, events):
@@ -950,7 +1001,17 @@ def format_text(session, flags=None):
         replies.say("format_no_marker")
     return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
                         replies.say("sources"), replies.say("job_dates"), marker_line, *sources]
-                       + (leave_format() if flags is not None and mail.runs(flags, LEAVE_CHILD) else []))
+                       + (leave_format() if flags is not None and mail.runs(flags, LEAVE_CHILD) else [])
+                       + (voucher_format(job) if flags is not None and mail.runs(flags, VOUCHER_CHILD) else []))
+
+
+def voucher_format(job):
+    """The voucher rules and fields, the 90-day look's line while it runs, each brand line and each held voucher."""
+    today = mail.date_of(clock.epoch())
+    look = [replies.table_row("voucher_look", "go_on", day=job["look_from"])] if job.get("look_from") else (
+        [] if job.get("looked_back") else [replies.table_row("voucher_look", "first")])
+    return ([replies.say("voucher_rules"), replies.say("format_vouchers")] + look
+            + learned.brand_lines(learned.peek(), today) + replies.held_lines(job.get("vouchers", {}), today))
 
 
 def source_lines(dated_chat=None):

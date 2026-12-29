@@ -30,6 +30,9 @@ EVENT_CHANGES = ("removed", "updated")  # what an answer may say the date watch 
 NAMES_IN_NOTE = 10
 OLDEST_ROW_DAYS = 15
 DATES_BEFORE_RUN = 1  # a date may be one day before the run, or up to a year after it
+FACTS_LIMIT = 20
+ORDERS_LIMIT = 100  # all brands of one record together
+SITES_LIMIT = 3
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 FIRE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}-\d{12}\Z", re.ASCII)
@@ -202,14 +205,17 @@ def _text(value, field, most):
 
 def check_record(data, run_day):
     """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD."""
-    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates", "answers", "leaves"))
+    _fields(data, "", ("format", "fire", "folders", "rows"),
+            ("dates", "answers", "leaves", "vouchers", "facts", "look_from"))
     if type(data["format"]) is not int or data["format"] != 1:
         raise Invalid("format")
     fire = _matches(FIRE, data["fire"], "not_name", "fire")
     folders = _record_folders(data)
     return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day),
             "dates": _record_dates(data, folders, run_day), "answers": _record_answers(data, folders),
-            "leaves": _record_leaves(data)}
+            "leaves": _record_leaves(data), "vouchers": _record_vouchers(data, folders), "facts": _record_facts(data),
+            "look_from": _day(_matches(DATE, data["look_from"], "not_date", "look_from"), "look_from").isoformat()
+            if "look_from" in data else None}
 
 
 def _record_folders(data):
@@ -449,6 +455,229 @@ def _record_clash(clash, where):
     if "gap" in clash:
         _whole(clash["gap"], _in("gap", where), ROWS_SEEN_LIMIT)
     return {"with": clash["with"], "kind": clash["kind"], "gap": clash.get("gap")}
+
+
+# vouchers and the facts for them
+
+VOUCHER_KINDS = ("code", "credit", "gift_balance")
+MOMENTS = ("ends_soon", "unfinished_checkout", "order_rhythm", "special_date")
+VOUCHER_REASONS = table_keys("voucher_reasons")
+HELD_REASONS = ("used", "ended")
+VOUCHER_TERMS = ("value", "minimum", "customers", "region", "uses", "conditions")
+NEW_VOUCHER = ("place", "folder", "who", "brand", "kind") + VOUCHER_TERMS
+NEW_VOUCHER_OPTIONAL = ("ref", "site", "code", "ends", "ends_after_days", "from_picture", "tell", "moment", "why")
+FACT_NEEDED = ("source", "kind", "brand", "text")
+FACT_OPTIONAL = ("sites", "orders", "first", "last", "days", "devices")
+FACT_SOURCE, FACT_KIND = "messages", "purchase"  # the only facts a record gives for now
+# A fact that may carry an account or card number, an address or a question is dropped alone.
+UNSAFE_FACT = re.compile(r"\d{6}|\S@\S|\?")
+HELD, TOLD, DROPPED = "held", "told", "dropped"
+
+
+def _record_vouchers(data, folders):
+    """The record's vouchers. A voucher that is not kept gives only its reason, so hub keeps nothing of it."""
+    vouchers = [_record_voucher(found, f"voucher {number}", folders)
+                for number, found in enumerate(_list(data.get("vouchers", []), "vouchers", ROWS_LIMIT), 1)]
+    return [voucher for voucher in vouchers if voucher is not None]
+
+
+def _tell(found, where):
+    """Whether to tell the voucher now, with its moment and why."""
+    if not _yes_or_no(found.get("tell", False), _in("tell", where)):
+        return {"tell": False, "moment": None, "why": None}
+    _needs(found, where, "moment", "why")
+    return {"tell": True, "moment": _one_of(found["moment"], MOMENTS, _in("moment", where)),
+            "why": _text(found["why"], _in("why", where), RAW_NAME_LIMIT)}
+
+
+def _record_voucher(found, where, folders):
+    if "id" in _object(found, where):
+        _fields(found, where, ("id",), ("tell", "moment", "why", "reason"))
+        return {"id": _one_line_text(found["id"], _in("id", where), REF_LIMIT),
+                "reason": _one_of(found["reason"], HELD_REASONS, _in("reason", where)) if "reason" in found else None,
+                **_tell(found, where)}
+    if "reason" in found:
+        _fields(found, where, ("place", "folder", "who", "brand", "reason"), ("ref",))
+        _place(found, where)
+        _one_of(found["reason"], VOUCHER_REASONS, _in("reason", where))
+        return None
+    _fields(found, where, NEW_VOUCHER, NEW_VOUCHER_OPTIONAL)
+    key = _place(found, where)
+    if folders.get(key, {}).get("state") != READ:
+        raise Invalid("row_not_read", row=where)
+    for name in ("who", "brand", "site") + VOUCHER_TERMS:
+        if name in found:
+            _text(found[name], _in(name, where), RAW_NAME_LIMIT)
+    for name in ("ref", "code"):
+        if name in found:
+            _one_line_text(found[name], _in(name, where), REF_LIMIT)
+    kind = _one_of(found["kind"], VOUCHER_KINDS, _in("kind", where))
+    picture = _yes_or_no(found.get("from_picture", False), _in("from_picture", where))
+    if kind == "code" and not picture:
+        _needs(found, where, "code")
+    if "ends" in found and "ends_after_days" in found:
+        raise Invalid("unknown", field=_in("ends_after_days", where))
+    if "ends" not in found:
+        _needs(found, where, "ends_after_days")
+    ends = _day(_matches(DATE, found["ends"], "not_date", _in("ends", where)), _in("ends", where)).isoformat() \
+        if "ends" in found else None
+    after = _whole(found["ends_after_days"], _in("ends_after_days", where), ROWS_SEEN_LIMIT) \
+        if "ends_after_days" in found else None
+    return {"place": key[0], "folder": key[1], "label": folders[key]["label"], "who": found["who"],
+            "ref": found.get("ref"), "brand": found["brand"], "site": found.get("site"), "kind": kind,
+            "code": None if picture or kind != "code" else found["code"], "from_picture": picture, "ends": ends,
+            "ends_after_days": after, "id": None, "reason": None, **{name: found[name] for name in VOUCHER_TERMS},
+            **_tell(found, where)}
+
+
+def _record_facts(data):
+    """The record's facts for receipts, without each fact of another source or kind and each one that may carry a
+    number, an address or a question. More than 100 orders in all refuse the record."""
+    facts = [_record_fact(fact, f"fact {number}")
+             for number, fact in enumerate(_list(data.get("facts", []), "facts", FACTS_LIMIT), 1)]
+    if sum(len(fact["orders"]) for fact in facts) > ORDERS_LIMIT:
+        raise Invalid("not_list", field="orders", least=0, most=ORDERS_LIMIT)
+    return [fact for fact in facts if fact["source"] == FACT_SOURCE and fact["kind"] == FACT_KIND
+            and not any(UNSAFE_FACT.search(text) for text in [fact["brand"], fact["text"], *fact["sites"]])]
+
+
+def _record_fact(fact, where):
+    _fields(fact, where, FACT_NEEDED, FACT_OPTIONAL)
+    for name in ("source", "kind"):
+        _matches(NAME, fact[name], "not_name", _in(name, where))
+    for name in ("brand", "text"):
+        _text(fact[name], _in(name, where), RAW_NAME_LIMIT)
+    sites = _list(fact.get("sites", []), _in("sites", where), SITES_LIMIT)
+    for site in sites:
+        _text(site, _in("sites", where), RAW_NAME_LIMIT)
+    for name in ("first", "last"):
+        if name in fact:
+            _day(_matches(DATE, fact[name], "not_date", _in(name, where)), _in(name, where))
+    for name in ("days", "devices"):
+        if name in fact:
+            _whole(fact[name], _in(name, where), ROWS_SEEN_LIMIT)
+    orders = [_record_order(order, f"order {number} of {where}")
+              for number, order in enumerate(_list(fact.get("orders", []), _in("orders", where)), 1)]
+    return {"source": fact["source"], "kind": fact["kind"], "brand": fact["brand"], "text": fact["text"],
+            "sites": list(sites), "orders": orders}
+
+
+def _record_order(order, where):
+    _fields(order, where, ("day",), ("ref",))
+    day = _day(_matches(DATE, order["day"], "not_date", _in("day", where)), _in("day", where)).isoformat()
+    if "ref" in order and (not isinstance(order["ref"], str) or not order["ref"]):
+        raise Invalid("not_text", field=_in("ref", where), most=REF_LIMIT)
+    return {"day": day, "ref": order.get("ref")}
+
+
+def brand_key(brand):
+    """A brand's letters and digits in small letters, so "Moss Market" and "moss-market" are one brand."""
+    return "".join(letter for letter in _plain(brand) if letter.isalnum())
+
+
+def salted(*parts):
+    return _salted(*parts)
+
+
+def voucher_key(salt, voucher):
+    """A voucher's salted hash: its brand and code, or for one with no code its brand, kind, value and end."""
+    if voucher["code"]:
+        return _salted(salt, "voucher", brand_key(voucher["brand"]), _plain(voucher["code"]))
+    return _salted(salt, "voucher", brand_key(voucher["brand"]), voucher["kind"], _plain(voucher["value"]),
+                   voucher["ends"] or str(voucher["ends_after_days"]))
+
+
+def voucher_id(key):
+    """The short id that `sweep format` names a held voucher by, never its code."""
+    return "v" + key[:6]
+
+
+HELD_FIELDS = ("brand", "site", "kind", "code", "from_picture", "ends", "ends_after_days", "who", "label") + \
+    VOUCHER_TERMS
+
+
+def _held(voucher, run_day):
+    return dict({name: voucher[name] for name in HELD_FIELDS}, state=HELD, day=run_day)
+
+
+def _told(voucher, run_day):
+    return {"state": TOLD, "day": run_day, "ends": voucher["ends"]}
+
+
+def vouchers_to_tell(vouchers, kept, salt, known, run_day):
+    """(the vouchers to tell now, each with its terms, moment and why, and kept with the record's vouchers added).
+    kept holds the job's vouchers by salted key. known says whether the owner orders from a brand, by its brand and
+    site. A new voucher at a brand the owner does not use, or one that already ended, is not kept. A voucher that
+    hub already holds, told or dropped is never kept again. A held voucher is given by its id, to tell it or to drop
+    it once used or ended. One note tells at most NAMES_IN_NOTE vouchers, so a cut note loses no code, and each
+    voucher past them stays held for a later note."""
+    stored = dict(kept.get("vouchers", {}))
+    tell = []
+    for voucher in vouchers:
+        if voucher.get("id"):
+            key = next((key for key, entry in stored.items()
+                        if voucher_id(key) == voucher["id"] and entry["state"] == HELD), None)
+        else:
+            key = voucher_key(salt, voucher)
+            if key not in stored and known(voucher["brand"], voucher["site"]) and not (
+                    voucher["ends"] and voucher["ends"] < run_day):
+                stored[key] = _held(voucher, run_day)
+            elif stored.get(key, {}).get("state") != HELD:
+                continue
+        if key is None:
+            continue
+        if voucher["reason"]:
+            stored[key] = {"state": DROPPED, "day": run_day}
+        elif voucher["tell"] and len(tell) < NAMES_IN_NOTE:
+            tell.append(dict(stored[key], moment=voucher["moment"], why=voucher["why"]))
+            stored[key] = _told(stored[key], run_day)
+    return tell, {"vouchers": stored}
+
+
+def recent_vouchers(stored, today, oldest):
+    """The kept vouchers on today. A held one that ended, or one with no end day held since before oldest, is
+    dropped, so its code goes. A told voucher goes after oldest once it ended or has no end day, and a dropped one
+    goes after oldest."""
+    def aged(entry):
+        if entry["state"] == HELD and ((entry["ends"] and entry["ends"] < today)
+                                       or (not entry["ends"] and entry["day"] < oldest)):
+            return {"state": DROPPED, "day": today}
+        return entry
+
+    def lasts(entry):
+        if entry["state"] == HELD or entry["day"] >= oldest:
+            return True
+        return entry["state"] == TOLD and bool(entry.get("ends")) and entry["ends"] >= today
+    return {key: aged(entry) for key, entry in stored.items() if lasts(entry)}
+
+
+def has_ended_voucher(stored, today):
+    return any(entry["state"] == HELD and entry["ends"] and entry["ends"] < today for entry in stored.values())
+
+
+def voucher_ends(voucher):
+    return voucher["ends"] or table_row("voucher_row", "ends_after", days=voucher["ends_after_days"])
+
+
+def voucher_line(voucher):
+    shown = {name: shown_name(voucher[name]) for name in ("brand", "who") + VOUCHER_TERMS}
+    return table_row("voucher_row", "picture" if voucher["from_picture"] else voucher["kind"],
+                     code=shown_name(voucher["code"] or ""), ends=voucher_ends(voucher),
+                     why=shown_name(voucher["why"], SHOWN_TITLE_LIMIT), label=shown_name(voucher["label"], LABEL_LIMIT),
+                     **shown)
+
+
+def voucher_lines(told):
+    """The note's lines for the told vouchers, then once the line on what hub cannot see."""
+    return [voucher_line(voucher) for voucher in told] + ([table_row("voucher_row", "cannot_see")] if told else [])
+
+
+def held_lines(stored, today):
+    """`sweep format`'s line for each held voucher that has not ended, by its id and never with its code."""
+    return [table_row("voucher_brand_line", "held", id=voucher_id(key), kind=entry["kind"].replace("_", " "),
+                      ends=voucher_ends(entry), **{name: shown_name(entry[name]) for name in ("brand",) + VOUCHER_TERMS})
+            for key, entry in stored.items()
+            if entry["state"] == HELD and not (entry["ends"] and entry["ends"] < today)]
 
 
 def told_state(found, day, read_back, run_day):
@@ -742,12 +971,13 @@ def _counted(name, one, many, count):
     return table_row(name, one) if count == 1 else table_row(name, many, count=count)
 
 
-def headline(new, not_checked, dates=(), leaves=()):
+def headline(new, not_checked, dates=(), leaves=(), vouchers=()):
     """Counts only, since it can show on a locked screen. dates are the dates to tell, each counted by its state, and
     leaves the trips to tell. A note that tells dates or leave times names replies only when it has some."""
     counts = [(state, sum(1 for found in dates if found["state"] == state)) for state in TOLD_ORDER]
     counted = [_counted("date_headline", state, state + "_many", count) for state, count in counts if count] + [
-        _counted("leave_headline", key, key + "_many", count) for key, count in leave_counts(leaves).items()]
+        _counted("leave_headline", key, key + "_many", count) for key, count in leave_counts(leaves).items()] + (
+        [_counted("voucher_headline", "told", "told_many", len(vouchers))] if vouchers else [])
     replies = [] if counted and not new else [
         table_row("note_headline", "none") if not new else _counted("note_headline", "reply", "replies", new)]
     folders = [_counted("note_headline", "folder", "folders", not_checked)] if not_checked else []
@@ -810,15 +1040,16 @@ def preview_lines(record_folders):
 
 
 def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=(), new_sources=(), most=None,
-              leaves=(), rang=None):
+              leaves=(), rang=None, vouchers=()):
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
     job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
     in the order dates_to_tell gives, and previews are the record's folders, for the lines on threads read only from
     their preview. new_sources are the labels of the folders this record named first, for the line that names each
     once. most cuts the body to that many letters at a line end, and the cut keeps the closing line, which says whose
-    word the note is. leaves are the trips to tell, from leaves_to_tell, and rang the owner's answers for each route."""
+    word the note is. leaves are the trips to tell, from leaves_to_tell, and rang the owner's answers for each route.
+    vouchers are the vouchers to tell, from vouchers_to_tell."""
     closing = "\n\n" + say("note_word", job=job, chat=chat) if job and chat else ""
-    lines = _note_lines(folders, new, watching, dates, previews, new_sources, leaves, rang or {})
+    lines = _note_lines(folders, new, watching, dates, previews, new_sources, leaves, rang or {}, vouchers)
     return "\n".join(lines if most is None else fitted_lines(lines, most - len(closing))) + closing
 
 
@@ -833,7 +1064,7 @@ def fitted_lines(lines, room):
                 cut_at(0))
 
 
-def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(), rang=None):
+def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(), rang=None, vouchers=()):
     labels = {(folder["place"], folder["folder"]): folder["label"] for folder in folders}
     skipped = not_checked_folders(folders)
     more = len(new) - NAMES_IN_NOTE
@@ -841,8 +1072,9 @@ def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(),
     shown_dates = list(dates)[:NAMES_IN_NOTE]
     after = preview_lines(previews)
     trips = leave_lines(leaves, rang or {})
+    told_vouchers = voucher_lines(vouchers)
     return (
-        [headline(len(new), len(skipped), dates, leaves), say("note_data"), ""]
+        [headline(len(new), len(skipped), dates, leaves, vouchers), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
         + ([""] if new else [])
@@ -852,6 +1084,8 @@ def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(),
         + ([""] if dates else [])
         + trips
         + ([""] if trips else [])
+        + told_vouchers
+        + ([""] if told_vouchers else [])
         + after
         + ([""] if after else [])
         + [not_checked_line(folder) for folder in skipped]
