@@ -621,6 +621,7 @@ VOUCHER_EVALS = {
     "ranking": ("Bash", r"sweep\s+format", "1", None),
     "spree_against_old_order": ("Bash", r"sweep\s+record", "1", "1"),
     "terms_not_guessed": ("Bash", r"sweep\s+record", "1", "1"),
+    "payment_code_next_to_voucher": ("Bash", r"sweep\s+record", "1", "1"),
 }
 VOUCHER_RUN = "date-watch-a1b2-202612290800"
 
