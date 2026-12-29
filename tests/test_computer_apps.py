@@ -9,6 +9,7 @@ file. The apps are folders with an Info.plist in a test folder, so no app starts
 TextEdit, Terminal and Visual Studio Code is made up. The computer tools run against the fake cua-driver of
 tests/test_computer_control.py.
 """
+import importlib.util
 import json
 import os
 import plistlib
@@ -22,8 +23,8 @@ import types
 from chats import SESSIONS
 from steps import and_, given, then, when
 from test_computer_control import (PART, TEXTEDIT, Launcher, apps_state, assert_nothing_left, assert_refused,
-                                   fake_driver, made_up_app, never_state, records, ship_terminal_rows,
-                                   started_launcher, text)
+                                   fake_driver, made_up_app, never_state, records, running_process,
+                                   ship_terminal_rows, started_launcher, text)
 from test_dispatch_order import AWAKE_PARTS, EveryToolGroup, named_call
 from test_key_remove import typed_while_the_chat_works
 from test_key_store import Terminal
@@ -1013,3 +1014,242 @@ def test_the_hooks_start_python_for_the_computer_part_only_for_an_unblock_or_a_r
         named_call(group, "Bash", {"command": command_line(home, "reset")})
     with then("it starts once more"):
         assert group.python_starts() == 2
+
+
+STAR, STAR_ID, STAR_PID = "Star Pilot", "com.example.starpilot", 61301  # a game launcher
+HELPER, HELPER_ID, HELPER_PID = "Star Pilot Helper", "com.example.starpilot.helper", 61302  # nested in Star Pilot
+MOON, MOON_ID, MOON_PID = "Moon Rover", "com.example.moonrover", 61303  # a wrapper that starts other programs
+COMET, COMET_PID = "Comet Run", 61304  # a program Moon Rover started, from a bundle with no bundle id
+NODE_PID = 61305  # a node process Moon Rover started, outside any .app bundle
+SKY, SKY_ID, SKY_PID = "Sky Map", "com.example.skymap", 61306  # an app outside the app folders that nothing owns
+SECOND_HELPER_PID = 61307  # Star Pilot's helper, started by Moon Rover
+SECOND_COMET_PID = 61308  # Moon Rover's program, started by Star Pilot
+STORE, STORE_ID, STORE_PID = "Star Pilot Store", "com.example.starpilot.store", 61309  # nested in Star Pilot
+STORE_HELPER_PID = 61310  # the store's own helper, nested in the store
+
+
+def helper_apps(home):
+    """Star Pilot with its helper app nested in its bundle, Moon Rover with a program and a node process it started,
+    and Sky Map, which runs from outside the app folders with no parent. All of them run."""
+    folder = os.path.join(home.root, "Games")
+    made_up_app(home, folder, STAR, STAR_ID, pid=STAR_PID)
+    frameworks = os.path.join(folder, STAR + ".app", "Contents", "Frameworks")
+    helper = made_up_app(home, frameworks, HELPER, HELPER_ID, pid=HELPER_PID, parent=STAR_PID)
+    made_up_app(home, folder, MOON, MOON_ID, pid=MOON_PID)
+    comet = made_up_app(home, os.path.join(home.root, "Bottles"), COMET, None, pid=COMET_PID, parent=MOON_PID)
+    node = os.path.join(home.root, "bin", "node")
+    os.makedirs(os.path.dirname(node))
+    with open(node, "w") as handle:
+        handle.write("#!/bin/sh\nexit 0\n")
+    running_process(home, NODE_PID, None, os.path.realpath(node), parent=MOON_PID)
+    sky = made_up_app(home, os.path.join(home.root, "Loose"), SKY, SKY_ID, pid=SKY_PID)
+    home.env["HUB_TEST_APP_FOLDERS"] += os.pathsep + folder
+    return {name: os.path.realpath(path) for name, path in
+            (("helper", helper), ("comet", comet), ("node", node), ("sky", sky))}
+
+
+def manifest_executables(home):
+    return sorted(entry["executable"] for entry in manifest_entries(last_manifest(home)) if "executable" in entry)
+
+
+def test_a_helper_app_and_a_program_an_app_started_are_reached_but_not_a_node_process_or_an_unrelated_app(home):
+    with given("hub is installed with cua-driver, no block, and Star Pilot and Moon Rover running in an app folder, "
+               "with Star Pilot's nested helper, Moon Rover's program and node process, and an unrelated app"):
+        home.install()
+        fake_driver(home)
+        paths = helper_apps(home)
+        launcher = started_launcher(home)
+    with when("the chat reads the windows of the helper and of the program Moon Rover started"):
+        helper_read = launcher.call("get_window_state", **window(HELPER_PID))
+        comet_read = launcher.call("get_window_state", **window(COMET_PID))
+    with then("both go through, and the manifest names each by its executable and gives neither a bundle id entry"):
+        went_through(helper_read, comet_read)
+        assert paths["helper"] in manifest_executables(home) and paths["comet"] in manifest_executables(home)
+        assert f"bundle_id: {HELPER_ID}" not in last_manifest(home)
+    with when("the chat reads the node process Moon Rover started, and the unrelated app"):
+        node_read = launcher.call("get_window_state", **window(NODE_PID))
+        sky_read = launcher.call("get_window_state", **window(SKY_PID))
+    with then("both are refused, and neither executable is in the manifest"):
+        assert_refused(node_read)
+        assert_refused(sky_read)
+        assert paths["node"] not in manifest_executables(home) and paths["sky"] not in manifest_executables(home)
+    with when("the chat ends the node process and then the helper"):
+        node_kill = launcher.call("kill_app", pid=NODE_PID)
+        helper_kill = launcher.call("kill_app", pid=HELPER_PID)
+    with then("kill_app cannot reach the node process, and it ends the helper"):
+        assert_refused(node_kill)
+        went_through(helper_kill)
+    with when("Star Pilot quits with its helper during the chat"):
+        before = serves(home)
+        with open(home.env["FAKE_CUA_APPS"]) as handle:
+            table = json.load(handle)
+        home.write_json(home.env["FAKE_CUA_APPS"], {pid: row for pid, row in table.items()
+                                                     if int(pid) not in (STAR_PID, HELPER_PID)})
+        went_through(launcher.call("get_window_state", **TEXTEDIT))
+    with then("a new daemon starts whose manifest no longer names the helper, and still holds Star Pilot"):
+        assert serves(home) == before + 1
+        assert paths["helper"] not in manifest_executables(home) and f"bundle_id: {STAR_ID}" in last_manifest(home)
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_a_block_covers_an_apps_helper_and_an_app_on_the_never_list_passes_nothing_to_its_children(home):
+    with given("hub is installed with cua-driver, Star Pilot and Moon Rover running with their helper and program, "
+               "and Moon Rover on the user's never list"):
+        home.install()
+        fake_driver(home)
+        paths = helper_apps(home)
+        never_state(home, [app(MOON, MOON_ID)])
+        launcher = started_launcher(home)
+    with when("the chat reads the window of the program Moon Rover started"):
+        comet_read = launcher.call("get_window_state", **window(COMET_PID))
+    with then("it is refused, and its executable is not in the manifest"):
+        assert_refused(comet_read)
+        assert paths["comet"] not in manifest_executables(home)
+    with when("the user blocks Star Pilot in their own terminal, and Moon Rover comes off the never list"):
+        assert own_terminal(home, command_line(home, "block", STAR)).end() == 0
+        never_state(home, [])
+        helper_read = launcher.call("get_window_state", **window(HELPER_PID))
+        comet_again = launcher.call("get_window_state", **window(COMET_PID))
+    with then("the helper is refused with Star Pilot, and the program Moon Rover started goes through"):
+        assert_refused(helper_read)
+        went_through(comet_again)
+        assert paths["helper"] not in manifest_executables(home)
+    with when("Moon Rover starts a copy of Star Pilot's helper"):
+        running_process(home, SECOND_HELPER_PID, HELPER_ID, paths["helper"], parent=MOON_PID)
+        second_read = launcher.call("get_window_state", **window(SECOND_HELPER_PID))
+    with then("it is refused too, because its executable lies inside the blocked Star Pilot"):
+        assert_refused(second_read)
+        assert paths["helper"] not in manifest_executables(home)
+    with when("the blocked Star Pilot starts a copy of the program Moon Rover started"):
+        running_process(home, SECOND_COMET_PID, None, paths["comet"], parent=STAR_PID)
+        copy_read = launcher.call("get_window_state", **window(SECOND_COMET_PID))
+        comet_while_copy = launcher.call("get_window_state", **window(COMET_PID))
+    with then("the copy is refused, and so is Moon Rover's own, since the driver matches an entry by executable"):
+        assert_refused(copy_read)
+        assert_refused(comet_while_copy)
+        assert paths["comet"] not in manifest_executables(home)
+    with when("the copy quits"):
+        with open(home.env["FAKE_CUA_APPS"]) as handle:
+            table = json.load(handle)
+        home.write_json(home.env["FAKE_CUA_APPS"], {pid: row for pid, row in table.items()
+                                                     if int(pid) != SECOND_COMET_PID})
+        comet_after = launcher.call("get_window_state", **window(COMET_PID))
+    with then("the program Moon Rover started goes through again"):
+        went_through(comet_after)
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_an_app_on_the_never_list_nested_inside_an_allowed_app_passes_nothing_to_its_own_helpers(home):
+    with given("hub is installed with cua-driver, Star Pilot running with its helper and with Star Pilot Store "
+               "nested in its bundle, the store's own helper nested in the store, and the store on the never list"):
+        home.install()
+        fake_driver(home)
+        paths = helper_apps(home)
+        frameworks = os.path.join(home.root, "Games", STAR + ".app", "Contents", "Frameworks")
+        made_up_app(home, frameworks, STORE, STORE_ID, pid=STORE_PID, parent=STAR_PID)
+        store_helper = os.path.realpath(made_up_app(
+            home, os.path.join(frameworks, STORE + ".app", "Contents", "Frameworks"), STORE + " Helper", None,
+            pid=STORE_HELPER_PID, parent=STORE_PID))
+        never_state(home, [app(STORE, STORE_ID)])
+        launcher = started_launcher(home)
+    with when("the chat reads the windows of the store and of the store's helper"):
+        store_read = launcher.call("get_window_state", **window(STORE_PID))
+        store_helper_read = launcher.call("get_window_state", **window(STORE_HELPER_PID))
+    with then("both are refused, and the store's helper is not in the manifest"):
+        assert_refused(store_read)
+        assert_refused(store_helper_read)
+        assert store_helper not in manifest_executables(home)
+    with when("the chat reads the window of Star Pilot's own helper"):
+        helper_read = launcher.call("get_window_state", **window(HELPER_PID))
+    with then("it goes through, since the never list names only the store"):
+        went_through(helper_read)
+        assert paths["helper"] in manifest_executables(home)
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+def test_when_the_running_apps_cannot_be_read_only_the_installed_apps_are_reached_as_before(home):
+    with given("hub is installed with cua-driver and the helper apps running, but the list of running apps is broken"):
+        home.install()
+        fake_driver(home)
+        paths = helper_apps(home)
+        broken = os.path.join(home.root, "running-apps.json")
+        with open(broken, "w") as handle:
+            handle.write("{not json")
+        home.env["HUB_TEST_RUNNING_APPS"] = broken
+        launcher = started_launcher(home)
+    with when("the chat reads Star Pilot's window, its helper's and the program Moon Rover started"):
+        star_read = launcher.call("get_window_state", **window(STAR_PID))
+        helper_read = launcher.call("get_window_state", **window(HELPER_PID))
+        comet_read = launcher.call("get_window_state", **window(COMET_PID))
+    with then("Star Pilot goes through, the other two are refused, and the manifest holds only installed apps"):
+        went_through(star_read)
+        assert_refused(helper_read)
+        assert_refused(comet_read)
+        assert paths["helper"] not in manifest_executables(home) and paths["comet"] not in manifest_executables(home)
+        assert all(".app/Contents/MacOS/" in path and "/Frameworks/" not in path and "/Bottles/" not in path
+                   for path in manifest_executables(home))
+        assert launcher.end() == 0
+        assert_nothing_left(home)
+
+
+LSAPPINFO_LIST = """ 1) "loginwindow" ASN:0x0-0x3003:
+    bundleID="com.example.loginwindow"
+    executable path="/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"
+    pid = 548 type="UIElement" flavor=3 Version="1" fileType="APPL" creator="????" Arch=ARM64
+    childASNs: ASN:0x0-0x12012:
+ 2) "Star Pilot" ASN:0x0-0x12012:
+    bundleID="com.example.starpilot"
+    bundle path="/Applications/Star Pilot.app"
+    executable path="/Applications/Star Pilot.app/Contents/MacOS/Star Pilot"
+    pid = 923 type="Foreground" flavor=3 Version="3.7.6" fileType="APPL" creator="????" Arch=ARM64
+    parentASN="loginwindow" ASN:0x0-0x3003:
+ 3) "Star Pilot Helper (GPU)" ASN:0x0-0x53655602:
+    bundleID=[ NULL ]
+    executable path="/Applications/Star Pilot.app/Contents/Frameworks/Star Pilot Helper.app/Contents/MacOS/Star Pilot Helper"
+    pid = 1126 !signalled type="BackgroundOnly" flavor=3 Version=[ NULL ]  fileType="????" creator="????" Arch=ARM64
+    parentASN="Star Pilot" ASN:0x0-0x12012:
+ 4) "Moon Rover" ASN:0x0-0x14014:
+    bundleID="com.example.moonrover"
+    bundle path="/Applications/Moon Rover.app"
+    executable path="/Applications/Moon Rover.app/Contents/MacOS/Moon Rover"
+    pid = 1210 type="Foreground" flavor=3 Version="2.1" fileType="APPL" creator="????" Arch=ARM64
+    parentASN="loginwindow" ASN:0x0-0x3003:
+ 5) "Comet Run" ASN:0x0-0x15015:
+    bundleID=[ NULL ]
+    executable path="/Users/sam/Bottles/Comet Run.app/Contents/MacOS/Comet Run"
+    pid = 1302 type="Foreground" flavor=3 Version=[ NULL ]  fileType="????" creator="????" Arch=ARM64
+    parentASN="Moon Rover" ASN:0x0-0x14014:  (inferred)
+"""
+MOON_FOLDER = "/Applications/Moon Rover.app"
+COMET_RUN = "/Users/sam/Bottles/Comet Run.app/Contents/MacOS/Comet Run"
+
+
+def test_the_list_of_running_apps_is_read_from_lsappinfo_with_each_apps_parent(home):
+    with given("hub is installed, and the text that lsappinfo list prints for five apps, where macOS only inferred "
+               "which app started the last one"):
+        home.install()
+        spec = importlib.util.spec_from_file_location("launch", os.path.join(home.plugin, "parts", PART, "launch.py"))
+        launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launch)
+    with when("the launcher parses it"):
+        running = launch.parsed_lsappinfo(LSAPPINFO_LIST)
+    with then("each app has its pid, the pid of the app that started it, its bundle id and its executable"):
+        assert running == [
+            {"pid": 548, "parent": None, "bundle_id": "com.example.loginwindow",
+             "executable": "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"},
+            {"pid": 923, "parent": 548, "bundle_id": STAR_ID,
+             "executable": "/Applications/Star Pilot.app/Contents/MacOS/Star Pilot"},
+            {"pid": 1126, "parent": 923, "bundle_id": None, "executable": "/Applications/Star Pilot.app/Contents/"
+             "Frameworks/Star Pilot Helper.app/Contents/MacOS/Star Pilot Helper"},
+            {"pid": 1210, "parent": 548, "bundle_id": MOON_ID, "executable": MOON_FOLDER + "/Contents/MacOS/Moon Rover"},
+            {"pid": 1302, "parent": 1210, "bundle_id": None, "executable": COMET_RUN}]
+    with and_("the program Moon Rover started is reached with Moon Rover, through that inferred parent"):
+        moon = {"name": MOON, "bundle_id": MOON_ID, "binary": MOON_FOLDER + "/Contents/MacOS/Moon Rover",
+                "inside": True, "folder": MOON_FOLDER}
+        assert launch.reachable([moon], {}, running) == [
+            {"name": MOON, "bundle_id": MOON_ID, "executables": [MOON_FOLDER + "/Contents/MacOS/Moon Rover", COMET_RUN]}]
+    with and_("text it cannot read gives no apps"):
+        assert launch.parsed_lsappinfo("") == [] and launch.parsed_lsappinfo("no apps here\n") == []
