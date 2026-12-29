@@ -396,6 +396,40 @@ def test_with_no_chat_listing_a_user_note_stays_unread_and_the_sender_hears_that
         chats.close()
 
 
+def test_a_note_whose_notice_failed_for_want_of_a_chat_listing_reaches_its_chat_at_the_next_start_not_a_day_later(home):
+    chats = Chats(home)
+    try:
+        with given("HUB and WEB run, and claude agents --json fails"):
+            home.install()
+            set_clock(home, T)
+            hub = chats.start("HUB", title="HUB", live=True, commands=True)
+            web = chats.start("WEB", title="WEB", live=True, commands=True)
+            rows = [chats.row("HUB", pid=hub.pid), chats.row("WEB", pid=web.pid)]
+            chats.set_listing([], exit_code=1)
+        with when("HUB leaves WEB a note"):
+            sent = in_chat(home, hub, "mail", "send", "WEB", "Deploy done", "--body", "Staging is green.")
+            note_id = sent_id(sent)
+        with then("the send says that no notice went out, and WEB has none"):
+            assert part_text(home, "no_listing_no_notice.md") in sent
+            assert notices(home, SESSIONS["WEB"]) == []
+        with when("the listing works again, and a minute later DOCS starts"):
+            chats.set_listing(rows)
+            set_clock(home, T + 60)
+            chats.start("DOCS", title="DOCS")
+        with then("WEB gets a reminder of the note at once"):
+            date = time.strftime("%Y-%m-%d", time.localtime(T))
+            reminder = part_text(home, "reminder.md", sender="HUB", title="Deploy done", id=note_id, date=date)
+            assert [notice["text"] for notice in notices(home, SESSIONS["WEB"])] == [reminder]
+        with when("API starts an hour later"):
+            set_clock(home, T + 3600)
+            chats.start("API", title="API")
+        with then("WEB gets no second reminder that day"):
+            assert len(notices(home, SESSIONS["WEB"])) == 1
+            assert stored(home, note_id)["read_at"] is None
+    finally:
+        chats.close()
+
+
 def test_a_note_title_with_quotes_cannot_end_hubs_own_quotes_in_a_notice(home):
     chats = Chats(home)
     try:
