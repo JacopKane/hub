@@ -38,6 +38,7 @@ import itertools
 import json
 import os
 import re
+import socketserver
 import sys
 import threading
 import time
@@ -284,6 +285,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
+class Server(ThreadingHTTPServer):
+    """A ThreadingHTTPServer that skips the host name lookup between bind and listen.
+
+    macOS drops a connect to a port that is bound but not listening yet. On a macOS CI runner the lookup can
+    outlast the client's wait, so the client timed out."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 if __name__ == "__main__":
     os.makedirs(LOG_DIR, exist_ok=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    Server(("127.0.0.1", PORT), Handler).serve_forever()
