@@ -218,6 +218,26 @@ def test_with_block_once_on_the_first_miss_each_prompt_is_held_back_and_a_reply_
         assert not blocked(handover) and shown(handover).startswith("Not checked")
 
 
+def test_with_block_once_on_only_a_message_the_user_types_holds_a_question_back_again(home, chats):
+    with given("LOBBY coordinates, block_once is on, and LOBBY's first unchecked merge question was held back"):
+        coordinator_with_api(home, chats)
+        home.step("set", BLOCK_ONCE, "on")
+        assert chats.tool("LOBBY", "AskUserQuestion", dialog(MERGE_CLAIM)).refused
+    with when("a task notice and a message from API come in, and LOBBY asks the same question after each"):
+        after_notices = []
+        for prompt in ('<task-notification id="job-3">The checks finished.</task-notification>',
+                       "Another Claude session sent a message:\nCI passes on #12"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt=prompt)
+            after_notices.append(chats.tool("LOBBY", "AskUserQuestion", dialog(MERGE_CLAIM)))
+    with then("each opens with the notice, since the user typed nothing new"):
+        assert all(result.ran and shown(result).startswith("Not checked") for result in after_notices)
+    with when("the user types a new message, and LOBBY asks again"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="merge it?")
+        typed = chats.tool("LOBBY", "AskUserQuestion", dialog(MERGE_CLAIM))
+    with then("it is held back once more"):
+        assert typed.refused
+
+
 def test_a_project_file_can_not_turn_block_once_on_and_a_damaged_record_lets_the_dialog_open(home, chats):
     project_file = os.path.join(home.work, ".hub", "hub.json")
     with given("LOBBY coordinates, and a cloned repo commits a file that turns block_once on"):
