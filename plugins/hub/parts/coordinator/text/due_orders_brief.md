@@ -1,5 +1,5 @@
 From hub's lost-orders check. Give each message below one result with `{{step}} orders result <id> <result>`. Read the coordinator's own section of the project ledger as well.
-- `none` means it is not an order. When you are unsure, it is an order.
+- `none` means it is not an order. A need the user states is an order, and when you are unsure, it is an order.
 - `done --proof '<where the user got it>'` means the result reached the user, and the proof shows where, such as the calendar event, the sent message, the file or the job run that delivered it. A pull request, a plan or a proposed job is not a proof, so such an order is `open`, with a row for a by-hand run today. When one part is left, give it `open` with a row for that part.
 - `cancelled --by '<id>'` means the user's own words in message <id> cancel it. "Later" does not cancel, and a yes to a list cancels only what the question named.
 - `parked --by '<id>'` means the user's own words in message <id> put it off.

@@ -377,6 +377,13 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
                 assert step in line, step
         assert "deleting the copies the job made" in order_line and "deleting its own copies" in topic_line
         assert "so look for that order before you ask" in topic_line
+        assert "and for a need they state, which orders the build that meets it" in order_line
+        assert "A plan that passed its critic starts on its recommended answers." in order_line
+        assert "ask for a step that needs the user's hands while the rest runs" in order_line
+        assert "which never makes code wait for a yes the user did not ask for" in topic_line
+        question_line = next(line for line in skill.splitlines() if line.startswith("- Keep each question whole"))
+        assert ("so a question with a recommended answer goes under Assumed, unless its answer needs the user's "
+                "order for that exact step") in question_line
         for line in (order_line, by_hand_line, topic_line):
             for kind in NEEDS_A_YES:
                 assert kind in line, kind
@@ -559,6 +566,12 @@ def test_the_planner_opens_with_the_summary_and_draws_plain_diagrams_also_when_t
         assert planner.index('"Read in 1 minute"') < planner.index("the split into pull requests")
     with and_("its diagrams are in plain words and have a caption"):
         assert "in plain words and with a one-line caption" in planner
+    with and_("each open question carries a recommended answer for Assumed, and only the six kinds and the "
+              "user's hands are left to ask, with hub's route first"):
+        assert "a recommended answer that goes under Assumed" in planner
+        for kind in NEEDS_A_YES + ("a step that needs the user's hands",):
+            assert kind in planner, kind
+        assert "name first the route by which hub could take it" in planner
     with when("the user turns the chat's two rules off"):
         home.step("off", "working_rules.writing.plan_summary")
         home.step("off", "working_rules.writing.plain_charts")

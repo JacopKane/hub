@@ -665,8 +665,9 @@ def test_the_coordinator_shows_the_exact_text_with_every_offer_and_one_yes_cover
         status = next(line for line in lines if line.startswith("- Turn the chats' messages into one status"))
         assert "A step hub could take is not something the user needs to do. It comes as an offer" in status
         only_user = next(line for line in lines if line.startswith("- When a step waits for something only the user can do"))
-        assert only_user.endswith("A step that hub could take is never one that only the user can do. It goes to the "
-                                  "user as an offer, as Relay questions and answers says.")
+        assert only_user.endswith("A step that hub could take, now or after a change to hub, is never one that only "
+                                  "the user can do. It goes to the user as an offer that puts hub's route first, as "
+                                  "Relay questions and answers says.")
     with and_("a topic chat adds its offer with the exact text as the preview of its one yes option"):
         topic = next(line for line in lines if line.startswith("- When you could take a step you would otherwise leave"))
         assert "--option 'Yes, send it' '<what follows>' --preview '<the exact text>' --option 'No'" in topic

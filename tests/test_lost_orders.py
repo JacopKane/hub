@@ -132,6 +132,7 @@ def test_a_week_of_orders_each_gets_one_result_and_ended_or_parked_rows_send_the
     with and_("the plain list starts with the agent's brief, which keeps keys out of rows"):
         plain = home.step("orders", "list").stdout
         assert plain.startswith("From hub's lost-orders check.") and "Never put a key" in plain
+        assert "A need the user states is an order, and when you are unsure, it is an order." in plain
     with and_("the result open writes the row in GARDEN, and the message leaves the slice"):
         home.step("orders", "result", "m-beans", "open", "--row", "water the beans", "--chat", "GARDEN")
         assert [(task["text"], task["state"]) for task in tasks_of(home, "GARDEN")] == [("water the beans", "queued")]
