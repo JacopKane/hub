@@ -227,13 +227,14 @@ def _record_folders(data):
         state = _object(folder, where).get("state")
         if state == READ:
             _fields(folder, where, ("place", "folder", "label", "state", "marker_seen", "rows_seen",
-                                    "empty_text_seen", "cut"), ("marker", "preview_threads"))
+                                    "empty_text_seen", "cut"), ("marker", "preview_threads", "opened_threads"))
             for name in ("marker_seen", "empty_text_seen", "cut"):
                 _yes_or_no(folder[name], _in(name, where))
             _whole(folder["rows_seen"], _in("rows_seen", where), ROWS_SEEN_LIMIT)
             if "marker" in folder:
                 _one_line_text(folder["marker"], _in("marker", where), REF_LIMIT)
             _preview_threads(folder.get("preview_threads", []), where)
+            _opened_threads(folder.get("opened_threads", []), where)
         elif state == NOT_READ:
             _fields(folder, where, ("place", "folder", "label", "state", "reason"))
             _one_of(folder["reason"], REASONS, _in("reason", where))
@@ -277,6 +278,18 @@ def _preview_threads(threads, where):
             _one_of(thread["why"], (LIVE_STATUS,), _in("why", at))
 
 
+def _opened_threads(threads, where):
+    """The unread chats of a folder that the watch opened, each with whether it could mark it unread again and
+    whether it left an unread voice message unplayed."""
+    field = _in("opened_threads", where)
+    for number, thread in enumerate(_list(threads, field, ROWS_LIMIT), 1):
+        at = f"thread {number} of {field}"
+        _fields(thread, at, ("who", "marked_unread", "voice_unheard"))
+        _text(thread["who"], _in("who", at), RAW_NAME_LIMIT)
+        for name in ("marked_unread", "voice_unheard"):
+            _yes_or_no(thread[name], _in(name, at))
+
+
 def _place(data, where):
     return (_matches(NAME, data["place"], "not_name", _in("place", where)),
             _matches(NAME, data["folder"], "not_name", _in("folder", where)))
@@ -286,7 +299,8 @@ def _record_rows(data, folders, run_day):
     rows, count = [], {}
     for number, row in enumerate(_list(data["rows"], "rows", ROWS_LIMIT), 1):
         where = f"row {number}"
-        _fields(row, where, ("place", "folder", "who", "date", "last_is_mine"), ("time", "ref", "about"))
+        _fields(row, where, ("place", "folder", "who", "date", "last_is_mine"),
+                ("time", "ref", "about", "urgent", "why"))
         key = _place(row, where)
         if folders.get(key, {}).get("state") != READ:
             raise Invalid("row_not_read", row=where)
@@ -296,6 +310,9 @@ def _record_rows(data, folders, run_day):
         _text(row["who"], _in("who", where), RAW_NAME_LIMIT)
         if "about" in row:
             _text(row["about"], _in("about", where), RAW_NAME_LIMIT)
+        urgent = _yes_or_no(row.get("urgent", False), _in("urgent", where))
+        if "why" in row:
+            _text(row["why"], _in("why", where), RAW_NAME_LIMIT)
         if "ref" in row and (_text(row["ref"], _in("ref", where), REF_LIMIT) != files.one_line(row["ref"])):
             raise Invalid("not_text", field=_in("ref", where), most=REF_LIMIT)
         if "time" in row:
@@ -308,7 +325,7 @@ def _record_rows(data, folders, run_day):
             raise Invalid("row_date", row=where, days=OLDEST_ROW_DAYS)
         if not _yes_or_no(row["last_is_mine"], _in("last_is_mine", where)):
             rows.append({"place": key[0], "folder": key[1], "who": row["who"], "about": row.get("about"),
-                         "ref": row.get("ref"), "date": date, "time": row.get("time")})
+                         "ref": row.get("ref"), "date": date, "time": row.get("time"), "urgent": urgent})
     return rows
 
 
@@ -970,10 +987,15 @@ def _trip_lines(trip, rang):
 
 
 def previews_key(salt, folders):
-    """A salted hash of the threads the record names as read from their preview, or None when it names none. Their
-    unread counts are left out, so only a change in which threads are named makes a new note."""
-    named = sorted((folder["place"], folder["folder"], _plain(thread["who"]), thread.get("why", ""))
-                   for folder in folders for thread in folder.get("preview_threads", []))
+    """A salted hash of the threads the record names as read from their preview, and of the opened chats a note
+    names, or None when it names none. Their unread counts are left out, so only a change in which threads are named
+    makes a new note."""
+    named = sorted([(folder["place"], folder["folder"], _plain(thread["who"]), thread.get("why", ""))
+                    for folder in folders for thread in folder.get("preview_threads", [])]
+                   + [(folder["place"], folder["folder"], _plain(thread["who"]), kind)
+                      for folder in folders for thread in folder.get("opened_threads", [])
+                      for kind, told in (("still_read", not thread["marked_unread"]),
+                                         ("voice_unheard", thread["voice_unheard"])) if told])
     return _salted(salt, "previews", json.dumps(named)) if named else None
 
 
@@ -983,9 +1005,10 @@ def _counted(name, one, many, count):
     return table_row(name, one) if count == 1 else table_row(name, many, count=count)
 
 
-def headline(new, not_checked, dates=(), leaves=(), vouchers=()):
+def headline(new, not_checked, dates=(), leaves=(), vouchers=(), urgent=0):
     """Counts only, since it can show on a locked screen. dates are the dates to tell, each counted by its state, and
-    leaves the trips to tell. A note that tells dates or leave times names replies only when it has some."""
+    leaves the trips to tell. A note that tells dates or leave times names replies only when it has some.
+    The replies that need the user soon come first."""
     counts = [(state, sum(1 for found in dates if found["state"] == state)) for state in TOLD_ORDER]
     counted = [_counted("date_headline", state, state + "_many", count) for state, count in counts if count] + [
         _counted("leave_headline", key, key + "_many", count) for key, count in leave_counts(leaves).items()] + (
@@ -993,7 +1016,8 @@ def headline(new, not_checked, dates=(), leaves=(), vouchers=()):
     replies = [] if counted and not new else [
         table_row("note_headline", "none") if not new else _counted("note_headline", "reply", "replies", new)]
     folders = [_counted("note_headline", "folder", "folders", not_checked)] if not_checked else []
-    return ", ".join(replies + counted + folders)
+    soon = [_counted("note_headline", "urgent", "urgents", urgent)] if urgent else []
+    return ", ".join(soon + replies + counted + folders)
 
 
 def not_checked_folders(folders):
@@ -1039,16 +1063,29 @@ def voice_line(found, labels):
 
 
 def preview_lines(record_folders):
-    """For each folder, the threads read only from their preview, then the chats left closed for a live status."""
+    """For each folder, the threads read only from their preview, the chats left closed for a live status, the opened
+    chats the app could not mark unread again, then each chat with a voice message the watch did not play."""
     lines = []
     for folder in record_folders:
         threads = folder.get("preview_threads", [])
+        opened = folder.get("opened_threads", [])
         for text, named in (("note_previews_only", [t for t in threads if t.get("why") != LIVE_STATUS]),
-                            ("note_not_opened", [t for t in threads if t.get("why") == LIVE_STATUS])):
+                            ("note_not_opened", [t for t in threads if t.get("why") == LIVE_STATUS]),
+                            ("note_still_read", [t for t in opened if not t["marked_unread"]])):
             if named:
                 lines.append(say(text, label=folder["label"],
                                  threads=", ".join(shown_name(thread["who"]) for thread in named)))
+        lines.extend(say("note_voice_unheard", label=folder["label"], who=shown_name(thread["who"]))
+                     for thread in opened if thread["voice_unheard"])
     return lines
+
+
+def urgent_count(rows):
+    return sum(1 for row in rows if row.get("urgent"))
+
+
+def urgent_first(rows):
+    return sorted(rows, key=lambda row: not row.get("urgent"))
 
 
 def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=(), new_sources=(), most=None,
@@ -1056,10 +1093,10 @@ def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previe
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
     job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
     in the order dates_to_tell gives, and previews are the record's folders, for the lines on threads read only from
-    their preview. new_sources are the labels of the folders this record named first, for the line that names each
-    once. most cuts the body to that many letters at a line end, and the cut keeps the closing line, which says whose
+    their preview and on opened chats. new_sources are the labels of the folders this record named first, for the
+    line that names each once. most cuts the body to that many letters at a line end, and the cut keeps the closing line, which says whose
     word the note is. leaves are the trips to tell, from leaves_to_tell, and rang the owner's answers for each route.
-    vouchers are the vouchers to tell, from vouchers_to_tell."""
+    vouchers are the vouchers to tell, from vouchers_to_tell. The new replies that need the user soon lead."""
     closing = "\n\n" + say("note_word", job=job, chat=chat) if job and chat else ""
     lines = _note_lines(folders, new, watching, dates, previews, new_sources, leaves, rang or {}, vouchers)
     return "\n".join(lines if most is None else fitted_lines(lines, most - len(closing))) + closing
@@ -1077,6 +1114,7 @@ def fitted_lines(lines, room):
 
 
 def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(), rang=None, vouchers=()):
+    new = urgent_first(new)
     labels = {(folder["place"], folder["folder"]): folder["label"] for folder in folders}
     skipped = not_checked_folders(folders)
     more = len(new) - NAMES_IN_NOTE
@@ -1086,7 +1124,7 @@ def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(),
     trips = leave_lines(leaves, rang or {})
     told_vouchers = voucher_lines(vouchers)
     return (
-        [headline(len(new), len(skipped), dates, leaves, vouchers), say("note_data"), ""]
+        [headline(len(new), len(skipped), dates, leaves, vouchers, urgent_count(new)), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
         + ([""] if new else [])
