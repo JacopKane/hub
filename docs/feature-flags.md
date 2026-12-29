@@ -128,7 +128,7 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 | [sweep](tests-by-feature.md#sweep) | no |
 | [chat_names](tests-by-feature.md#chat_names) | no |
 | [task_list](tests-by-feature.md#task_list) | no |
-| [drive_wait](tests-by-feature.md#drive_wait) | yes |
+| [drive_wait](tests-by-feature.md#drive_wait) | no |
 | [permission_relay](tests-by-feature.md#permission_relay) | no |
 | [private_chat](tests-by-feature.md#private_chat) | no |
 | [restart](tests-by-feature.md#restart) | no |

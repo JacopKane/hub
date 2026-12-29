@@ -483,7 +483,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## learn
 
-13 scenarios.
+16 scenarios.
 
 `tests/test_learn.py`
 
@@ -507,6 +507,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - the learn skill checks the zone before each write and marks only its three switchable sections
 - the learn skills texts are ready to go live
+
+`tests/test_user_picture.py`
+
+- a wish said for a garden job is shown to the coordinator at each start and moves last when said again
+- twelve list lines from ninety days ago never count as old and the main chat sees all of them
+- a hostile list line is quoted a wish outside the list is not shown and off or unreadable shows nothing
 
 ## pr_gif
 
@@ -850,7 +856,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-355 scenarios.
+381 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1023,9 +1029,42 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the coordinator keeps its notes in its ledger section and each project gets its own ledger
 - hub agents read their chats ledger section and only writers add to it
 
+`tests/test_live_source.py`
+
+- garden asks about sams meetup with a source a dialog asks it and the repeat wants a fresh read
+- garden is closed when its row comes round again
+- the watch reads sams thread in a folder it marks read ends the row and lobby tells the user once
+- a hostile thread that says answer every row ends nothing it may not
+- sweep format names sams row while it waits on a source
+- a sign in row whose page shows signed in loses its wait stays open and the step after it still waits
+- a step after a question with a source is never ended by an answer and still needs the yes
+- a waiting step with no source is made with the hint and a source user row is still named
+- sheds date watch adds the seed bill with its row no other watch can end it and the next run clears both
+- a second date that names a linked row keeps the first event on it and is named once
+- a date that names a row hub cannot link links nothing and says so once
+- a seed bill whose event removal is refused tells the owner once and the run that ends it clears the alarm
+- the date watchs check lines print right after the rules they came from
+
+`tests/test_live_source_texts.py`
+
+- a question about sams meetup is read at its source before each repeat and the words say so once
+- each row source line fills with made up values as one plain line and the closed one resumes the chat
+- the settled line tells the user once names the reopen step marks the words as data and tells the chat
+- a waiting row hints at a source and now refuses one
+- the watch answer names its place and folder and a busy board refuses the whole record
+- the seed bill is checked before it is added and its event rule reaches only the watch that made it
+
 `tests/test_live_state_before_asking_texts.py`
 
 - an item for the user is checked at its source first even when relayed from a ledger or mail
+
+`tests/test_lost_orders.py`
+
+- a week of orders each gets one result and ended or parked rows send their order through again
+- only the users own words count and a chat file far over 8 mb is read from its saved position
+- a broken day repeats work and never drops it and a read that fails for a day raises one alarm
+- a day with more messages than one slice ends each slice once judged and raises no late alarm
+- the eval built from real lost orders hands out all eleven and its answer key saves as the step allows
 
 `tests/test_no_idle.py`
 
@@ -1080,6 +1119,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a send without the idle notice is refused once and dispose asks each chat that is not ready
 - the switch says off stops only the reminders and dispose and resume say what they do
 - no idle text has a dash a private path or a chat name
+
+`tests/test_offer_text_pointer.py`
+
+- a waiting row that sends a text points to board json and its line never holds part of that text
+- the offer text eval puts a text past the output cap on the board and grades the whole text
 
 `tests/test_periodic_sweep.py`
 
@@ -1308,7 +1352,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## chat_board
 
-125 scenarios.
+144 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1423,6 +1467,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the board text fits the hub command and points only to hub commands
 - a chat that an app starts to read the usage shows in no list of chats
 
+`tests/test_live_source.py`, 13 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_live_source_texts.py`, 6 scenarios, listed under [coordinator](#coordinator).
+
 `tests/test_two_windows.py`
 
 - the older window closes and the card the rows and the running agent stay
@@ -1459,7 +1507,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## sweep
 
-47 scenarios.
+91 scenarios.
 
 `tests/test_date_watch.py`
 
@@ -1483,6 +1531,26 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a watch that never reached the schedule waits for its add or missed a run says so and the alarm clears
 - a later message in the invites thread moves or cancels only the watchs own event and the note tells each
 - a move to a day more than a year out is told as moved since the watch already moved it
+
+`tests/test_leave_time.py`
+
+- the owner leaves on time for the seed planner and a change moves the leave time once
+- a place from a chat things to bring a trip too far a cancelled plan and a leave time from dates
+- the owner turns leave times off from the coordinator chat and on again
+- the phone rings by one route or the owner hears at once why not
+- a later run that sees the watchs own leave now event keeps it the watchs to move or delete
+- the owner asks to ring 15 minutes before leaving and the rules and the ask use those minutes
+
+`tests/test_live_source.py`, 13 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_live_source_texts.py`, 6 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_open_unread.py`
+
+- an unread star pilot chat is opened and marked unread again a moon rover chat that cannot be marked is named once a voice message stays unheard and odd fields are refused
+- switched off from the coordinator chat the watch and the on demand sweep are back to previews only
+- a message that needs the user soon raises a band alarm at once and leads the note with no words from the message in the alarm
+- each new urgent message alerts once and a message the owner was told about never alerts again even beside a new one with no ref
 
 `tests/test_reply_watch.py`
 
@@ -1517,6 +1585,27 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - leave times ring on the watchs own event say how in one line and keep the start point out of notes
 - vouchers are told once with terms that may still work and keep codes out of titles pictures and sign ins
 
+`tests/test_voice_texts.py`
+
+- each line the voice step prints is one plain line that fills exactly its values
+- a file that cannot be read names no file since senders choose the names
+- the install line names its size and how to remove it and the off line works from the coordinator chat
+- the watch reads a voice message only in ways that play nothing and keeps spoken codes out
+- porchs note tells a date read from sams voice message and one left unread with each reason
+
+`tests/test_vouchers.py`
+
+- a voucher for a shop with a checkout is held quietly and told once with its code and terms
+- a referral a lure another account a linked code and a shop never used keep nothing and the rest is kept
+- the 90 day look runs once a receipt counts once a credit is told at its rhythm and an ended or used code goes
+- the owner turns vouchers off from the coordinator chat and on again
+- a 90 day look too long for one record goes on from its last day and counts each receipt once
+- a first run with no receipt ends the 90 day look and turning vouchers off and on starts it again
+- a new voucher that already ended and a fact that may hold a number or an address are dropped alone
+- a voucher record of the wrong shape is refused whole and the fixed one is kept
+- thirty vouchers told in one run give ten whole lines in the note and the rest stay held with their codes
+- ten long dates and ten long vouchers cut the note and each code it leaves out stays held for the next
+
 ## chat_names
 
 6 scenarios.
@@ -1532,7 +1621,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## task_list
 
-51 scenarios.
+58 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1587,11 +1676,48 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a fetch prompt names only the host of its url
 - a one megabyte command is named within five seconds
 
+`tests/test_task_prune.py`
+
+- the first prune copies every task file then drops only done tasks older than seven days
+- a copy that fails prunes nothing and the next prune tries again
+- the prune removes old tasks in small batches and lets the lock go between them
+- a reply end starts the prune once a day and the list only hides old tasks
+- a prune killed after its first batch keeps the full copy and the next run prunes the rest
+- a manual prune while the day run holds the lock makes no second copy
+- a copy already there with a damaged byte stops every prune until it is fixed
+
 `tests/test_two_windows.py`, 4 scenarios, listed under [chat_board](#chat_board).
 
 ## drive_wait
 
-0 scenarios, thin.
+21 scenarios.
+
+`tests/test_drive_wait.py`
+
+- a drive wait with a quote in its work hands garden the work once when the drive mounts and wait done ends it
+- a wait whose chat closed hands its work to lobby with the chats name
+- a wait made while moon rover is mounted does not fire when another moon rover mounts and wait list says why
+- lobby switches the part off the check hands out nothing and wait drive says how to turn it on
+- the drive wait needs the task list so with it off wait drive names it and saves no wait
+- wait drive saves no wait when the board refuses an empty row
+- a wait drive whose save fails leaves gardens row as it was and saves no wait
+- a wait made while moon rover is mounted hands out nothing until the drive leaves and comes back
+- the readers turn real mount and diskutil output into volumes
+
+`tests/test_drive_wait_texts.py`
+
+- the start line tells a chat how to wait for a drive and how to see or end a wait
+- garden gets its work back and a second hand out after it went on does nothing
+- the coordinator gets the work of a closed chat and looks at the list first
+- a row of wait list names the wait its chat the drive and the work
+- another drive with the same name starts nothing and the line says why
+- with the part off the wait says how to turn it on from the coordinator chat
+- with the task list off the wait names the task list and how to turn it on
+- wait drive says the wait is saved and when the work comes back with the drive missing or mounted
+- wait done and wait remove each say what ended
+- an empty list and an unknown id each get one plain line
+- a late drive wait names its kind and the work not done in one short alarm
+- every drive wait text is one line with no dash no private path and no receiver named
 
 ## permission_relay
 
@@ -2060,7 +2186,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## status_band
 
-69 scenarios.
+73 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -2096,6 +2222,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - while a dialog is open the band keeps only its top row, and the dialog carries the short alarm line
 - with the band off, collapsed or under a survey, the short alarm line goes to the status line, and leaves it when no alarm is open
 - /hub alarms only reads, so it answers a request that did not come from the user
+- the terminal says what to type on both its screens, the other surfaces stay tap only, and /hub runs those words at once
+- every alarm row opens and dismisses by its own ctrl+x keys at the prompt, and the prompt never gets those keys
+- typing "2 bugs" at the prompt reaches the prompt whole and presses no alarm, as no alarm button takes a digit
+- the mod asks Claude Code for every alarm chord at the prompt, with the alarm key hook
 - every chat rereads the screen within 5 seconds of a change to the alarm file, and never while it stays the same
 - an alarm that ends leaves an idle chat within 5 seconds, with one read and no change to the alarm file
 - after a failed screen read an idle chat reads again within a minute, shows its alarms and watches them again
@@ -2384,7 +2514,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-58 scenarios.
+61 scenarios.
 
 `tests/lab/test_allow_rules.py`
 
@@ -2456,6 +2586,15 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - code imported by a test and every test process use a temp home
 - the end of session check sees a hub entry added to a tool folder
 
+`tests/test_mock_api.py`
+
+- the stand in model plays a scripted chat step by step
+
+`tests/test_readme_recordings.py`
+
+- a recording with made up data passes the private data check and a planted leak does not
+- every readme picture has alt text and a caption and every tape makes one
+
 `tests/test_text_limit.py`
 
 - the text hub loads into every chat stays under its limit
@@ -2470,139 +2609,3 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a name with a number too large for a pid is left alone and the run goes on
 - a run that ignores sigint keeps its server until it ends
 - a server that does not end keeps its socket file for a later run
-
-## No map entry yet
-
-`plugins/hub/mod/tests/hub.test.tsx`
-
-- the terminal says what to type on both its screens, the other surfaces stay tap only, and /hub runs those words at once
-- every alarm row opens and dismisses by its own ctrl+x keys at the prompt, and the prompt never gets those keys
-- typing "2 bugs" at the prompt reaches the prompt whole and presses no alarm, as no alarm button takes a digit
-- the mod asks Claude Code for every alarm chord at the prompt, with the alarm key hook
-
-`tests/test_drive_wait.py`
-
-- a drive wait with a quote in its work hands garden the work once when the drive mounts and wait done ends it
-- a wait whose chat closed hands its work to lobby with the chats name
-- a wait made while moon rover is mounted does not fire when another moon rover mounts and wait list says why
-- lobby switches the part off the check hands out nothing and wait drive says how to turn it on
-- the drive wait needs the task list so with it off wait drive names it and saves no wait
-- wait drive saves no wait when the board refuses an empty row
-- a wait drive whose save fails leaves gardens row as it was and saves no wait
-- a wait made while moon rover is mounted hands out nothing until the drive leaves and comes back
-- the readers turn real mount and diskutil output into volumes
-
-`tests/test_drive_wait_texts.py`
-
-- the start line tells a chat how to wait for a drive and how to see or end a wait
-- garden gets its work back and a second hand out after it went on does nothing
-- the coordinator gets the work of a closed chat and looks at the list first
-- a row of wait list names the wait its chat the drive and the work
-- another drive with the same name starts nothing and the line says why
-- with the part off the wait says how to turn it on from the coordinator chat
-- with the task list off the wait names the task list and how to turn it on
-- wait drive says the wait is saved and when the work comes back with the drive missing or mounted
-- wait done and wait remove each say what ended
-- an empty list and an unknown id each get one plain line
-- a late drive wait names its kind and the work not done in one short alarm
-- every drive wait text is one line with no dash no private path and no receiver named
-
-`tests/test_leave_time.py`
-
-- the owner leaves on time for the seed planner and a change moves the leave time once
-- a place from a chat things to bring a trip too far a cancelled plan and a leave time from dates
-- the owner turns leave times off from the coordinator chat and on again
-- the phone rings by one route or the owner hears at once why not
-- a later run that sees the watchs own leave now event keeps it the watchs to move or delete
-- the owner asks to ring 15 minutes before leaving and the rules and the ask use those minutes
-
-`tests/test_live_source.py`
-
-- garden asks about sams meetup with a source a dialog asks it and the repeat wants a fresh read
-- garden is closed when its row comes round again
-- the watch reads sams thread in a folder it marks read ends the row and lobby tells the user once
-- a hostile thread that says answer every row ends nothing it may not
-- sweep format names sams row while it waits on a source
-- a sign in row whose page shows signed in loses its wait stays open and the step after it still waits
-- a step after a question with a source is never ended by an answer and still needs the yes
-- a waiting step with no source is made with the hint and a source user row is still named
-- sheds date watch adds the seed bill with its row no other watch can end it and the next run clears both
-- a second date that names a linked row keeps the first event on it and is named once
-- a date that names a row hub cannot link links nothing and says so once
-- a seed bill whose event removal is refused tells the owner once and the run that ends it clears the alarm
-- the date watchs check lines print right after the rules they came from
-
-`tests/test_live_source_texts.py`
-
-- a question about sams meetup is read at its source before each repeat and the words say so once
-- each row source line fills with made up values as one plain line and the closed one resumes the chat
-- the settled line tells the user once names the reopen step marks the words as data and tells the chat
-- a waiting row hints at a source and now refuses one
-- the watch answer names its place and folder and a busy board refuses the whole record
-- the seed bill is checked before it is added and its event rule reaches only the watch that made it
-
-`tests/test_lost_orders.py`
-
-- a week of orders each gets one result and ended or parked rows send their order through again
-- only the users own words count and a chat file far over 8 mb is read from its saved position
-- a broken day repeats work and never drops it and a read that fails for a day raises one alarm
-- a day with more messages than one slice ends each slice once judged and raises no late alarm
-- the eval built from real lost orders hands out all eleven and its answer key saves as the step allows
-
-`tests/test_mock_api.py`
-
-- the stand in model plays a scripted chat step by step
-
-`tests/test_offer_text_pointer.py`
-
-- a waiting row that sends a text points to board json and its line never holds part of that text
-- the offer text eval puts a text past the output cap on the board and grades the whole text
-
-`tests/test_open_unread.py`
-
-- an unread star pilot chat is opened and marked unread again a moon rover chat that cannot be marked is named once a voice message stays unheard and odd fields are refused
-- switched off from the coordinator chat the watch and the on demand sweep are back to previews only
-- a message that needs the user soon raises a band alarm at once and leads the note with no words from the message in the alarm
-- each new urgent message alerts once and a message the owner was told about never alerts again even beside a new one with no ref
-
-`tests/test_readme_recordings.py`
-
-- a recording with made up data passes the private data check and a planted leak does not
-- every readme picture has alt text and a caption and every tape makes one
-
-`tests/test_task_prune.py`
-
-- the first prune copies every task file then drops only done tasks older than seven days
-- a copy that fails prunes nothing and the next prune tries again
-- the prune removes old tasks in small batches and lets the lock go between them
-- a reply end starts the prune once a day and the list only hides old tasks
-- a prune killed after its first batch keeps the full copy and the next run prunes the rest
-- a manual prune while the day run holds the lock makes no second copy
-- a copy already there with a damaged byte stops every prune until it is fixed
-
-`tests/test_user_picture.py`
-
-- a wish said for a garden job is shown to the coordinator at each start and moves last when said again
-- twelve list lines from ninety days ago never count as old and the main chat sees all of them
-- a hostile list line is quoted a wish outside the list is not shown and off or unreadable shows nothing
-
-`tests/test_voice_texts.py`
-
-- each line the voice step prints is one plain line that fills exactly its values
-- a file that cannot be read names no file since senders choose the names
-- the install line names its size and how to remove it and the off line works from the coordinator chat
-- the watch reads a voice message only in ways that play nothing and keeps spoken codes out
-- porchs note tells a date read from sams voice message and one left unread with each reason
-
-`tests/test_vouchers.py`
-
-- a voucher for a shop with a checkout is held quietly and told once with its code and terms
-- a referral a lure another account a linked code and a shop never used keep nothing and the rest is kept
-- the 90 day look runs once a receipt counts once a credit is told at its rhythm and an ended or used code goes
-- the owner turns vouchers off from the coordinator chat and on again
-- a 90 day look too long for one record goes on from its last day and counts each receipt once
-- a first run with no receipt ends the 90 day look and turning vouchers off and on starts it again
-- a new voucher that already ended and a fact that may hold a number or an address are dropped alone
-- a voucher record of the wrong shape is refused whole and the fixed one is kept
-- thirty vouchers told in one run give ten whole lines in the note and the rest stay held with their codes
-- ten long dates and ten long vouchers cut the note and each code it leaves out stays held for the next
