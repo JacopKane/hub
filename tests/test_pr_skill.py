@@ -71,11 +71,15 @@ def quoted(home, name):
     return read(part_path(home, "text", name)).strip()
 
 
-def pr_check(home, body, *extra, cwd=None, name="body.md"):
+def write(home, name, body):
     path = os.path.join(home.root, name)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(body)
-    return home.step("pr-check", path, *extra, cwd=cwd, check=False)
+    return path
+
+
+def pr_check(home, body, *extra, cwd=None, name="body.md"):
+    return home.step("pr-check", write(home, name, body), *extra, cwd=cwd, check=False)
 
 
 def findings(home, body, cwd=None):
@@ -450,6 +454,45 @@ def test_code_diagrams_details_and_comments_do_not_count_toward_the_length(home)
         result = findings(home, body)
     with then("it gives no notice and no finding"):
         assert result["notice"] is None and result["findings"] == []
+
+
+def readme_words(markdown):
+    """The scenario's own count: words outside fences, details blocks, comments, images and table marks."""
+    markdown = re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$", " ", markdown)
+    markdown = re.sub(r"(?is)<details\b.*?</details\s*>", " ", markdown)
+    markdown = re.sub(r"(?s)<!--.*?-->", " ", markdown)
+    markdown = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", markdown)
+    markdown = re.sub(r"(?m)^\|[-|: ]+\|$", " ", markdown)
+    return len([word for word in markdown.split() if word != "|"])
+
+
+def test_a_readme_gets_a_notice_over_600_words_without_alt_text_and_table_marks_and_never_fails(home):
+    with given("hub is installed and a README of 590 words with a long image alt text and a table"):
+        home.install()
+        alt = " ".join(["Star Pilot lands on the moon"] * 10)
+        short = ("# Star Pilot\n\n![" + alt + "](docs/media/tour.gif)\n\n"
+                 "| Name | Role |\n|---|---|\n| sam | gardener |\n| alex | builder |\n\n"
+                 + " ".join(["word"] * 581) + "\n")
+        assert readme_words(short) == 590 and len(short.split()) > 600
+    with when("pr-check --readme runs on it"):
+        quiet = home.step("pr-check", "--readme", write(home, "README.md", short), check=False)
+    with then("it exits 0 and prints nothing, because alt text and table marks do not count"):
+        assert quiet.returncode == 0, quiet.stderr
+        assert quiet.stdout.strip() == ""
+    with when("a README of 610 words, with the same alt text, a table and no body shape at all, is checked"):
+        long = ("# Moon Rover\n\n![" + alt + "](docs/media/rover.gif)\n\n"
+                "| Name | Role |\n|---|---|\n| robin | driver |\n\n" + " ".join(["word"] * 603) + "\n")
+        assert readme_words(long) == 610 and len(long.split()) > 670
+        path = write(home, "README.md", long)
+        loud = home.step("pr-check", "--readme", path, check=False)
+    with then("it exits 0 with the one notice line, which names 610 words, and the file is as it was"):
+        assert loud.returncode == 0, loud.stderr
+        notice = quoted(home, "check_readme_length.md").replace("{words}", "610").replace("{minutes}", "3")
+        assert loud.stdout.strip() == notice
+        assert read(path) == long
+    with and_("--readme without a file exits 2 with the usage"):
+        refused = home.step("pr-check", "--readme", check=False)
+        assert refused.returncode == 2 and "--readme" in refused.stderr
 
 
 def test_a_repos_pr_template_wins_over_the_hub_shape_but_a_template_without_a_testing_part_gets_hubs(home):

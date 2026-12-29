@@ -1,0 +1,1 @@
+The README has {words} words outside code blocks, diagrams, details blocks, image alt text and table marks, which takes about {minutes} minutes to read. A new reader should understand the project in about two minutes, so move the details to a page under docs/ and link to it. This is only a notice. A README's content never fails the check.
