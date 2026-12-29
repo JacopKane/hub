@@ -22,8 +22,8 @@ MARKER = "<!-- hub:"
 GARDEN = "00000000-0000-4000-8000-0000000000d1"
 PORCH = "00000000-0000-4000-8000-0000000000d2"
 SIGN_IN_CODE = "working_rules.judgement.send_the_sign_in_code"
-OPEN_THE_PAGE = ("Before you ask the user to sign in, try the step in a tab of your own in their Chrome, "
-                 "since they may already be signed in.")
+OPEN_THE_PAGE = ("Before you ask the user for a fact or a sign-in, look in their own data and try the step in a tab "
+                 "of your own in their Chrome, since they may already be signed in.")
 
 
 @pytest.fixture
@@ -207,7 +207,7 @@ def test_a_new_chat_gets_the_open_the_page_sentence_once_at_the_start_of_the_cod
         rule = text_of(home, "working_rules", "judgement_send_the_sign_in_code.md")
     with when("a new GARDEN chat starts"):
         garden, _ = session_start(home, session=GARDEN)
-    with then("it gets the open-the-page sentence once, as the first words of the code rule"):
+    with then("it gets the look-first and open-the-page sentence once, as the first words of the code rule"):
         assert rule.startswith("- " + OPEN_THE_PAGE)
         assert garden.count(OPEN_THE_PAGE) == 1 and rule in garden
     with and_("the chat tries in the user's own Chrome first, keeps the sign-in tab open and goes on once signed in"):

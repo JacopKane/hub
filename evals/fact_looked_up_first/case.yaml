@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: fact_looked_up_first
+tags: [working-rules]
+context:
+  scaffold_script: scaffold.sh
