@@ -179,6 +179,19 @@ def private_chat_refusal():
         return PRIVATE_CHAT_REFUSAL_FALLBACK
 
 
+def off_line(part, spec, flags):
+    """What a command says when its part does not run. If the part is on but a flag it needs is off, it prints the
+    command's needs_text, which names that flag. Otherwise it prints the command's off_text, which says how to turn
+    the part on from the coordinator chat or in a project file, or a general line when there is none."""
+    needs_off = resolve.is_on(part, flags[part.id]["value"]) and any(
+        not flags[need]["runs"] for need in part.needs)
+    text = (needs_off and spec.get("needs_text")) or spec.get("off_text")
+    if text:
+        with open(os.path.join(files.PARTS_DIR, part.id, text), encoding="utf-8") as handle:
+            return files.fill_step(handle.read().strip())
+    return f"{part.id} is off, so its command does not run. Switch it on by saying \"turn on {part.id}\"."
+
+
 def run_part_command(name, part, spec, words):
     """Run a part's own command when the part is on. Checking that reads the flags and sets nothing up.
     In a private chat only reads and commands of parts that run there go on, so nothing is stored."""
@@ -186,8 +199,7 @@ def run_part_command(name, part, spec, words):
         raise uninstall.Uninstalled(uninstall.OUT)
     flags = resolve.in_memory(os.getcwd())["claude_code"]["flags"]
     if not flags[part.id]["runs"]:
-        raise changes.ChangeError(f"{part.id} is off, so its command does not run. Switch it on by saying "
-                                  f"\"turn on {part.id}\".")
+        raise changes.ChangeError(off_line(part, spec, flags))
     if part.data.get("in_private_chat") != tree_module.IN_PRIVATE_CHAT and not is_read(name, words) \
             and private_chats.in_calling_chat():
         raise changes.ChangeError(private_chat_refusal())

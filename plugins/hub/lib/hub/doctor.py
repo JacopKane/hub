@@ -56,8 +56,9 @@ import re
 import shutil
 import subprocess
 
-from . import apply, board, build, clock, files, keys, links, old_python, private_chats, profile, resolve, scan
-from . import settings, slots, tuner
+from . import apply, board, build, clock, cut_calls, due_work, files, keys, links, old_python, private_chats, profile
+from . import resolve
+from . import scan, settings, slots, tuner
 from . import tree as tree_module
 from .adapters import terminal
 
@@ -365,6 +366,30 @@ def doctor_log_line():
 ERROR_HEAD = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (\S.*)")
 ERROR_TYPE = re.compile(r"(?:\w+\.)*(\w+)(?=:|$)")
 TRACEBACK = "Traceback (most recent call last):"
+# A line of the coordinator's periodic check looks like "due work <kind or step>: <the error's repr>"
+DUE_WORK_ERROR = re.compile(r"due work (.+?): (\w+)\(")
+# A call that was stopped before it finished (cut_calls) looks like
+# "dispatch <part> <event>: stopped before it finished"
+CUT_CALL = re.compile(r"dispatch (\S+) \S+: " + re.escape(cut_calls.CUT))
+CHECK_PART = "coordinator"  # the part whose periodic check runs the due work
+
+
+def due_work_error(text):
+    """(what failed, error type) of a line of the periodic check, or None for any other line. A kind of due work
+    counts under the part that owns it, and any other step of the check under the coordinator."""
+    found = DUE_WORK_ERROR.match(text)
+    if not found:
+        return None
+    kind = due_work.kind_named(found[1])
+    # a repr starts with the class name, so this is the error's own type, such as alarms.Refused, never its text
+    return [kind.part.split(".")[0] if kind else CHECK_PART], found[2]
+
+
+def cut_call(text):
+    """(what failed, the stop) of the line of a call that was stopped before it finished, or None for any other
+    line."""
+    found = CUT_CALL.fullmatch(text)
+    return ([found[1]], cut_calls.CUT) if found else None
 
 
 def error_type(line):
@@ -377,7 +402,8 @@ def error_type(line):
 
 def logged_errors(path):
     """(time, what failed, error type) of each entry in errors.log. An entry is a line with the time and the part,
-    and ends with the type, or has a traceback below it."""
+    and ends with the type, or has a traceback below it. A line of the periodic check names its step and the
+    error's repr (due_work_error)."""
     found = []
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -389,6 +415,13 @@ def logged_errors(path):
         if not head:
             continue
         stamp, words = head[1], head[2].split()
+        due = due_work_error(head[2]) or cut_call(head[2])
+        if due:
+            try:
+                found.append((resolve.seconds(stamp), *due))
+            except ValueError:  # a time that does not exist
+                pass
+            continue
         last_word = words[-1]
         if lines[index + 1:index + 2] == [TRACEBACK]:
             # in a traceback every line before the type starts with a space
@@ -404,6 +437,7 @@ def logged_errors(path):
 def failed_parts_line():
     """One line that counts the errors of the last day for each part, or None when there are none."""
     path = files.state_path("errors.log")
+    cut_calls.report_all(files.state_path("calls"))  # a stopped call that no second copy of the hook ran yet
     parts = {part.id for part in tree_module.load(files.PARTS_DIR).parts}
     failed = {}
     for at, what, kind in logged_errors(path):
@@ -414,8 +448,9 @@ def failed_parts_line():
         return None
     count = sum(map(len, failed.values()))
     each = ", ".join(f"{part} {len(kinds)} ({', '.join(sorted(set(kinds)))})" for part, kinds in sorted(failed.items()))
-    return (f"hub's parts failed {count} time{'' if count == 1 else 's'} in the last day: {each}. Each call went on "
-            f"without the part that failed. Say \"update hub\" to get a newer hub. The errors are in {path}.")
+    return (f"hub's parts failed {count} time{'' if count == 1 else 's'} in the last day: {each}. hub went on without "
+            f"each part that failed, and a call that was stopped ended with no answer. Say \"update hub\" to get a "
+            f"newer hub. The errors are in {path}.")
 
 
 def part_lines(cwd=None):

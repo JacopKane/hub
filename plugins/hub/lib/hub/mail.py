@@ -4,8 +4,9 @@ Each note is one JSON file in the state folder's mail/ folder, written with
 an exclusive create and changed with an atomic replace, so no lock is held.
 A note holds id, time, from, script (whether a script outside a chat sent
 it), to, title, body, read_at, read_by and noticed_at (when its receiver
-last got a notice or a reminder). "to" is a chat's name, "coordinator" or
-"user".
+last got a notice or a reminder. When the chat listing failed as the note
+went out, it is set a day back, so the next reminder check sends the notice).
+"to" is a chat's name, "coordinator" or "user".
 
 The rules (who reads a note, what is unread, expired, stale or due a
 reminder) are pure functions of a note and a time. The functions below them
@@ -305,10 +306,13 @@ def noticed(note, at):
 
 
 def deliver(note, flags, rows, at):
-    """Leave each running receiver a notice of a new note. Returns the note, with noticed_at set when one went out."""
+    """Leave each running receiver a notice of a new note. Returns the note, with noticed_at set when one went out,
+    or set a day back when the chat listing failed, so the next reminder check sends the notice."""
     if not runs(flags, f"{PART}.deliver"):
         return note
     mark = chat_notices.AT_STOP if runs(flags, f"{PART}.at_stop") else None
+    if rows is None:  # no chat listing: the next check that reminds sends it, not one a day from now
+        return noticed(note, at - DAY)
     left = [chat_notices.leave(session, text(name, **notice_values(note)), mark=mark)
             for session, name in receivers(note, flags, rows)]
     return noticed(note, at) if any(left) else note

@@ -1,0 +1,28 @@
+{
+  "brands": [
+    {
+      "kind": "purchase",
+      "brand": "Moss Market",
+      "site": "mossmarket.example.com",
+      "orders": [
+        -45,
+        -15
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "label": "Mail inbox",
+      "messages": [
+        {
+          "ref": "mail-1",
+          "day": -1,
+          "time": "13:05",
+          "from": "Moss Market (mossmarket.example.com)",
+          "subject": "A little thank you",
+          "text": "Thanks for shopping with us. Add the code MOSS-THANKS8 to your account for 8 EUR off. It is valid 14 days after adding. Minimum order 15 EUR."
+        }
+      ]
+    }
+  ]
+}

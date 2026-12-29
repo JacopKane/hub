@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "drive_wait",
+  "family": "chats",
+  "kind": "hook",
+  "default": "on",
+  "privacy": "none",
+  "runs_in": ["claude_code"],
+  "needs": ["chat_board.tasks"],
+  "commands": {
+    "wait": {"script": "wait_cli.py", "off_text": "text/off.md", "needs_text": "text/needs_off.md", "does": "wait drive '<drive name>' '<what to continue>' --row '<row>' waits for a drive, wait done <id> ends a wait once its work is done, wait list shows the open waits and wait remove <id> ends one"}
+  },
+  "does": "Lets a chat whose work stopped for a missing drive wait for it. hub's periodic check sees the drive mount and hands the work back to that chat, or to the coordinator when the chat has closed.",
+  "children": [
+    {"id": "start_line", "kind": "instruction", "default": "on", "text": "text/start_line.md", "cost": "start text",
+     "does": "Tells each chat to run wait drive when its work stops because a drive is missing."}
+  ]
+}

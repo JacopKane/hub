@@ -14,4 +14,4 @@ Browser rules. They hold for every source, text message chats included. Leave ea
 - On a sign-in page, leave the page open, mark that folder signed_out and ask the owner in this chat to sign in. No tool or agent signs in or handles a code.
 - When a chat PIN or a passcode locks a source, mark it locked and never try to open it.
 - When a site is refused, or a page redirects, mark that folder not read, with the reason refused for a refused site and not_reachable for a redirect. Never try it another way, with another agent, model, tool or site.
-- A one-time code seen in a message never goes into the record, a note, an event or anything you write in this chat.
+- A one-time code seen in a message, such as for signing in or a payment, never goes into the record, a note, an event or anything you write in this chat. A voucher code the owner received follows the voucher rules when `sweep format` prints them, and stays out otherwise.

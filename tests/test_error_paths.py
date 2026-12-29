@@ -14,7 +14,8 @@ import subprocess
 import sys
 import time
 
-from conftest import PLUGIN, commit, load_fixture
+from chats import Chats
+from conftest import PLUGIN, HookResult, commit, load_fixture
 from steps import and_, given, then, when
 
 TRACEBACK = "Traceback (most recent call last):\n  File \"made_up.py\", line 1, in step"
@@ -589,3 +590,167 @@ def test_an_empty_or_damaged_state_file_of_hubs_own_stops_nothing_and_a_copy_sta
 def read_all(path):
     with open(path) as handle:
         return handle.read()
+
+
+
+# a chat whose working folder is gone, and the doctor's count of the periodic check's errors
+
+FROM_A_REMOVED_FOLDER = 'cd "$1" && rmdir "$1" && shift && exec "$@"'
+
+
+def send_from_removed_folder(home, event, hook_input, folder):
+    """Run the hook as Claude Code does for a chat whose working folder was removed while it ran, such as an agent's
+    worktree. The hook process starts in that folder, and the folder is gone before hub reads it."""
+    os.makedirs(folder)
+    script = os.path.join(home.plugin, "lib", "hub", "dispatch.py")
+    process = subprocess.run(["sh", "-c", FROM_A_REMOVED_FOLDER, "sh", folder, sys.executable, "-I", script, event],
+                             env=home.env, input=json.dumps(hook_input), capture_output=True, text=True, timeout=60)
+    assert process.returncode == 0 and not os.path.exists(folder), process
+    return HookResult("claude_code", process)
+
+
+def test_a_chat_whose_folder_was_removed_gets_every_answer_from_a_copy_an_update_replaced_with_or_without_a_cwd(home):
+    with given("hub is installed with the made-up demo_refusal gate, an update replaced this copy, and the newer copy "
+               "built the files, so this copy resolves its own parts in memory"):
+        home.install(demo_refusal=True)
+        write_text(os.path.join(home.plugin, ".orphaned_at"), "1765370777000")
+        resolved = home.state_file("resolved.json")
+        home.write_json(os.path.join(home.state, "resolved.json"), dict(resolved, signature=None))
+        removed = os.path.join(home.root, "work", "removed-worktree")
+    with when("Claude sends a command that holds REFUSE_ME from a chat whose worktree was removed"):
+        refused = send_from_removed_folder(
+            home, "PreToolUse", home.hook_input("claude_code", "PreToolUse", "echo REFUSE_ME", cwd=removed), removed)
+    with then("the gate still refuses it, and errors.log stays empty"):
+        assert refused.refused and "REFUSE_ME" in refused.reason, refused.process
+        assert home.errors() == ""
+    with when("the same chat sends it again with no working folder in its hook input"):
+        no_cwd = dict(home.hook_input("claude_code", "PreToolUse", "echo REFUSE_ME"), cwd=None)
+        again = send_from_removed_folder(home, "PreToolUse", no_cwd, removed)
+    with then("the gate refuses that one too, and errors.log still stays empty"):
+        assert again.refused and "REFUSE_ME" in again.reason, again.process
+        assert home.errors() == ""
+
+
+def test_the_doctor_counts_the_periodic_checks_errors_under_their_parts_with_their_types_and_none_of_their_text(home):
+    with given("hub is installed, and the periodic check logged a failed chat listing for the restart work, a sweep "
+               "whose look failed and an alarm store that stayed locked, the way the check writes them"):
+        home.install()
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])\n"
+                "from hub import due_work\nimport check_cli\n"
+                "due_work.log_failure(due_work.kind_named('restart'), "
+                "RuntimeError('the chat listing (claude agents --json) failed'))\n"
+                "due_work.log_failure(due_work.kind_named('sweep'), KeyError('hidden row'))\n"
+                "check_cli.log_error('alarm', TimeoutError('hidden lock stayed locked'))\n")
+        home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib"),
+                  os.path.join(home.plugin, "parts", "coordinator")])
+        assert home.errors().count(" due work ") == 3, home.errors()
+    with when("the user runs hub doctor"):
+        lines = [line for line in home.step("doctor").stdout.splitlines() if "in the last day" in line]
+    with then("the restart work counts under restart and the sweep and the alarm under the coordinator, each with "
+              "its error type, and no line of the check counts as hub itself or as an unknown error"):
+        assert len(lines) == 1, lines
+        assert ("hub's parts failed 3 times in the last day: coordinator 2 (KeyError, TimeoutError), restart 1 "
+                "(RuntimeError).") in lines[0], lines
+    with and_("none of the errors' own text shows"):
+        assert "hidden" not in lines[0] and "chat listing" not in lines[0], lines
+
+
+def test_the_doctor_names_a_refused_alarm_and_counts_a_reload_with_no_chat_listing_under_restart(home):
+    chats = Chats(home)
+    try:
+        with given("hub is installed, claude agents --json fails, and the alarm store refused an alarm the periodic "
+                   "check raised"):
+            home.install()
+            chats.set_listing([], exit_code=1)
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])\n"
+                    "from hub import alarms\nimport check_cli\n"
+                    "check_cli.log_error('alarm', alarms.Refused('hidden action'))\n"
+                    "check_cli.start_runs([{'verb': 'reload', 'name': 'GARDEN'}], 'hidden-session')\n")
+            checks = [os.path.join(home.plugin, "lib"), os.path.join(home.plugin, "parts", "coordinator")]
+        with when("the periodic check starts the reload that GARDEN is due"):
+            home.run([sys.executable, "-I", "-c", code, *checks])
+            assert home.errors().count(" due work ") == 2, home.errors()
+        with and_("the user runs hub doctor"):
+            lines = [line for line in home.step("doctor").stdout.splitlines() if "in the last day" in line]
+        with then("the refused alarm counts under the coordinator by its own name, and the reload under restart"):
+            assert len(lines) == 1, lines
+            assert ("hub's parts failed 2 times in the last day: coordinator 1 (Refused), restart 1 "
+                    "(RuntimeError).") in lines[0], lines
+            assert "hidden" not in lines[0], lines
+    finally:
+        chats.close()
+
+
+# a hook call that Claude Code cut at its time limit
+
+WAITS_ON_ITS_FIRST_RUN = """
+import os
+import time
+
+
+def handle(event, hook_input, flags, answer):
+    runs = os.path.join(flags.state_dir, "gate-runs")
+    with open(runs, "a") as handle:
+        handle.write("r")
+    if os.path.getsize(runs) == 1:
+        open(os.path.join(flags.state_dir, "gate-waits"), "w").close()
+        time.sleep(60)  # as a part that waits on a busy lock
+    answer.refuse("the gate refuses")
+"""
+
+
+def cut_at_the_time_limit(home, hook_input):
+    """Run the hook for one call through pre_check.sh, as hooks.json starts it, and stop it while the gate waits, as
+    Claude Code stops a hook at its time limit."""
+    waits = os.path.join(home.state, "gate-waits")
+    script = os.path.join(home.plugin, "lib", "hub", "pre_check.sh")
+    process = subprocess.Popen(["sh", script, "PreToolUse"], cwd=home.work, env=home.env,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        process.stdin.write(json.dumps(hook_input))
+        process.stdin.close()
+        deadline = time.monotonic() + 30
+        while not os.path.exists(waits) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert os.path.exists(waits), "the gate never started"
+    finally:
+        process.kill()
+        process.communicate(timeout=10)
+    os.unlink(waits)
+
+
+def test_a_call_cut_at_the_time_limit_leaves_one_line_that_the_doctor_counts_under_the_part_that_ran(home):
+    def cut_lines():
+        return [line for line in home.errors().splitlines() if "stopped before it finished" in line]
+
+    with given("hub is installed with the made-up gate, which waits on its first run, as a part that waits on a busy "
+               "lock"):
+        home.install(demo_refusal=True)
+        write_text(os.path.join(home.plugin, "parts", "demo_refusal", "handler.py"), WAITS_ON_ITS_FIRST_RUN)
+        first = home.hook_input("claude_code", "PreToolUse", "echo hidden words", tool_use_id="call_cut_then_again")
+    with when("Claude Code cuts a call at its time limit while the gate waits, and a second copy of hub's hook runs "
+              "the same call"):
+        cut_at_the_time_limit(home, first)
+        again = home.send("claude_code", "PreToolUse", first, errors_expected=True)
+    with then("the second copy asks the gate again, which refuses, and errors.log has one line that names the gate, "
+              "the event and the cut, and none of the call's words"):
+        assert again.refused, again.process
+        assert len(cut_lines()) == 1, home.errors()
+        assert " dispatch demo_refusal PreToolUse: stopped before it finished" in cut_lines()[0], home.errors()
+        assert "hidden" not in home.errors()
+
+    with when("Claude Code cuts another call the same way, no second copy runs it, and the user runs hub doctor "
+              "twice"):
+        os.unlink(os.path.join(home.state, "gate-runs"))
+        cut_at_the_time_limit(home, home.hook_input("claude_code", "PreToolUse", "echo hidden words"))
+        doctor = [home.step("doctor").stdout for _ in range(2)]
+    with then("the doctor counts both cuts under the gate each time, and errors.log has a line for each cut, once"):
+        for output in doctor:
+            lines = [line for line in output.splitlines() if "in the last day" in line]
+            assert len(lines) == 1, output
+            assert "hub's parts failed 2 times in the last day: demo_refusal 2 (stopped before it finished)." in lines[0]
+        assert len(cut_lines()) == 2, home.errors()
+    with and_("a call that ends as usual leaves no line"):
+        home.hook("claude_code", "PreToolUse", "echo REFUSE_ME", errors_expected=True)
+        home.step("doctor")
+        assert len(cut_lines()) == 2, home.errors()

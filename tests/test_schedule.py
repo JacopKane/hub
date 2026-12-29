@@ -1446,6 +1446,47 @@ def test_a_job_for_the_coordinators_own_chat_runs_once_and_a_dropped_one_goes_ba
         assert take(home, hub.session) == EMPTY_TAKE
 
 
+def seeded_run(home, title, run_session):
+    """An approved job with no chat session and one delivered run, written straight into the state folder, as a
+    test or an eval builds it. Returns the run's id."""
+    module = schedule_module()
+    now = utc(MONDAY_EVENING)
+    event = module.approved(module.new_event(title, "GARDEN", None, "Water the beds.", DAILY, "", now), now)
+    run = dict(module.new_fire(event, now, "delivered", now), session=run_session)
+    folder = state_file(home, "schedule", "events")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, event["id"] + ".json"), "w") as handle:
+        json.dump(event, handle)
+    with open(state_file(home, "schedule", "fires.jsonl"), "a") as handle:
+        handle.write(json.dumps(run) + "\n")
+    return run["id"]
+
+
+def test_a_run_with_no_session_takes_the_session_of_the_chat_that_starts_it_and_keeps_one_it_already_has(
+        home, chats):
+    with given("GARDEN and SHED run, with one delivered run that names no chat and one that names DOCS"):
+        _, others = started(home, chats, "GARDEN", "SHED")
+        garden, shed = others["GARDEN"], others["SHED"]
+        unnamed = seeded_run(home, "Water beds", None)
+        named = seeded_run(home, "Feed beds", DOCS_SESSION)
+        assert (fire(home, unnamed)["session"], fire(home, named)["session"]) == (None, DOCS_SESSION)
+    with when("GARDEN starts the run that names no chat"):
+        first = as_chat(home, garden, "schedule", "start", unnamed)
+    with then("the run is started and records GARDEN's session"):
+        assert first.returncode == 0, first.stderr
+        assert (fire(home, unnamed)["state"], fire(home, unnamed)["session"]) == ("started", garden.session)
+    with when("SHED starts the same run again"):
+        again = as_chat(home, shed, "schedule", "start", unnamed)
+    with then("the run keeps GARDEN's session"):
+        assert again.returncode == 0, again.stderr
+        assert fire(home, unnamed)["session"] == garden.session
+    with when("GARDEN starts the run that already names DOCS"):
+        own = as_chat(home, garden, "schedule", "start", named)
+    with then("that run is started and keeps DOCS's session"):
+        assert own.returncode == 0, own.stderr
+        assert (fire(home, named)["state"], fire(home, named)["session"]) == ("started", DOCS_SESSION)
+
+
 @pytest.mark.parametrize("reason, shown", [
     ([], None),
     (["--reason="], None),

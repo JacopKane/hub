@@ -44,10 +44,12 @@ LOOP_ROUNDS = ("# Autonomous loop check", "# Autonomous loop tick", "# /loop tic
 
 # The start of a scheduled job, or of the periodic check's prompt, that hub's mod submits in the coordinator's own
 # chat, and of a round of stalled rows it submits in the chat that owns them, alone and behind the words Claude Code
-# puts before a plugin's prompt. Not in NOT_TYPED either, for the same reason as LOOP_ROUNDS.
+# puts before a plugin's prompt, and of a drive wait's message. Not in NOT_TYPED either, for the same reason as
+# LOOP_ROUNDS.
 OWN_JOBS = ("This is scheduled job ", "The hub plugin sent a message",
             "From hub's periodic check, not typed by the user",
             "From hub's check of stalled work, not typed by the user",  # the start of due_stalled.md
+            "From hub's drive wait, not typed by the user",  # the start of drive_wait's drive_back.md
             "From hub's check of new versions, not typed by the user")  # the start of restart_due.md
 
 # The start of what Claude Code writes in a transcript for a ! command, for a command of its own such as /model, for

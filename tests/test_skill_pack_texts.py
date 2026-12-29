@@ -70,7 +70,7 @@ LEARN_FIXED = ("another skill whose description says it turns corrections into l
 LEARN_LISTING_LIMIT = 300
 # What the user says or does that should start the learn skill.
 LEARN_TRIGGERS = ("remember this", "update your instructions", "so this never happens again",
-                  "corrects the same mistake a second time")
+                  "repeats a correction")
 # Made-up values the zone logic passes for the rules file watering.md in the GARDEN chat's repo.
 GARDEN_PATH = "/home/sam/garden/rules/watering.md"
 GARDEN_REMOTE = "https://example.com/sam/garden-rules.git"

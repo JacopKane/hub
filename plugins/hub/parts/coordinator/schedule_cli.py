@@ -536,9 +536,11 @@ def sent(fire_id, attempt, result, reason=None):
 
 
 def start(fire_id):
+    """Mark the run started. A run with no session takes the session of the chat that starts it."""
     def change(fire, now):
         if fire["state"] in schedule.PRE_START:
-            return dict(fire, state="started", started_at=now), 0, schedule.say("schedule_started", fire=fire_id)
+            return dict(fire, state="started", started_at=now, session=fire.get("session") or own_session()), 0, \
+                schedule.say("schedule_started", fire=fire_id)
         return None, 0, schedule.say("schedule_already_started", fire=fire_id)
     return changed_fire(fire_id, change)
 

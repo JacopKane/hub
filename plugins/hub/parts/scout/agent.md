@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Small agent for one mechanical job that ends in a report, such as a list, a count, a search across files, a log tail, a format change, or a link or status check. Not for work that needs judgement.
+description: Small agent for one mechanical job that ends in a report, such as a list, a count, a file search, a log tail, a format change or a link or status check. Not for work that needs judgement.
 model: haiku
 disallowedTools: Agent
 ---

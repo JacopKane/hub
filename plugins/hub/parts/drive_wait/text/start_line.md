@@ -1,0 +1,1 @@
+When your work stops for a missing or unplugged drive, run `{{step}} wait drive '<drive name>' '<what to continue>' --row '<row>'`, with any single quote inside them written as '\''. When the drive is mounted, hub sends the work to you, or to the coordinator if you closed. `{{step}} wait list` shows the open waits, and `{{step}} wait remove <id>` ends one.

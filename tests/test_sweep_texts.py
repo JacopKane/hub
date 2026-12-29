@@ -481,6 +481,88 @@ REPLY_TABLES = {
             "No start point is set yet. A trip with no public event before it gets no leave time, and its start is "
             "missing."),
     },
+    # The vouchers' tables: the note's lines, its headline, which counts only, the reasons a voucher is not kept,
+    # the brand and held voucher lines that `sweep format` prints, and the 90-day look's two lines.
+    "voucher_row.md": {
+        "code": (
+            ["brand", "code", "value", "minimum", "ends", "conditions", "why"],
+            "{brand} code {code}, {value}, minimum order {minimum}, ends {ends}, conditions {conditions}. It may still"
+            " work. Told now because {why}."),
+        "credit": (
+            ["brand", "value", "minimum", "ends", "conditions", "why"],
+            "{brand} credit, {value}, minimum order {minimum}, ends {ends}, conditions {conditions}. It may still "
+            "work. Told now because {why}."),
+        "gift_balance": (
+            ["brand", "value", "minimum", "ends", "conditions", "why"],
+            "{brand} gift balance, {value}, minimum order {minimum}, ends {ends}, conditions {conditions}. It may "
+            "still work. Told now because {why}."),
+        "picture": (
+            ["brand", "value", "minimum", "ends", "conditions", "who", "label", "why"],
+            "{brand} voucher, {value}, minimum order {minimum}, ends {ends}, conditions {conditions}. Its code is in "
+            "the picture in the message from \"{who}\" in {label}. It may still work. Told now because {why}."),
+        "ends_after": (
+            ["days"],
+            "{days} days after you add it"),
+        "cannot_see": (
+            [],
+            "hub cannot see credit or codes kept inside an app, only codes in the messages it reads. Entering a code "
+            "and ordering stay with you."),
+    },
+    "voucher_headline.md": {
+        "told": (
+            [],
+            "1 voucher to use"),
+        "told_many": (
+            ["count"],
+            "{count} vouchers to use"),
+    },
+    "voucher_reasons.md": {
+        "referral": (
+            [],
+            "it is an invite or share code, which is someone else's to use"),
+        "other_account": (
+            [],
+            "it is for another account"),
+        "new_customers_only": (
+            [],
+            "it is for new customers only, and you already order there"),
+        "phishing_like": (
+            [],
+            "it looks like a lure, such as a prize, a survey, a sign-in, a request for a card or a password, or a "
+            "sender unlike that brand's receipts"),
+        "never_ordered": (
+            [],
+            "you have not ordered from that brand or left a checkout there"),
+        "behind_link": (
+            [],
+            "its code sits behind a link, and the watch never opens a link"),
+        "ended": (
+            [],
+            "it has ended"),
+        "used": (
+            [],
+            "it was used"),
+    },
+    "voucher_brand_line.md": {
+        "orders": (
+            ["brand", "site", "months", "recent", "last"],
+            "{brand} ({site}): orders per month {months}, {recent} in the last 7 days, last order on {last}"),
+        "checkout": (
+            ["brand", "site", "day"],
+            "{brand} ({site}): checkout left on {day} with no order after it"),
+        "held": (
+            ["id", "kind", "brand", "value", "minimum", "ends", "conditions"],
+            "Held voucher {id}, a {kind} at {brand}: {value}, minimum order {minimum}, ends {ends}, conditions "
+            "{conditions}. Give it by its id."),
+    },
+    "voucher_look.md": {
+        "first": (
+            [],
+            "No 90-day look for receipts has run for this watch yet, so do it in this run, as the voucher rules say."),
+        "go_on": (
+            ["day"],
+            "Go on with the 90-day look from {day}, oldest first."),
+    },
 }
 # The date watch's rules longer than one line. `sweep format` prints them, so the job's work stays under WORK_CELLS.
 DATE_EXAMPLE = ('{"place": "texts", "folder": "inbox", "who": "alex", "title": "Birthday at the shed", '
@@ -503,6 +585,18 @@ LEAVE_EXAMPLE = ('{"event_id": "<the trip\'s event id>", "title": "Seed Planner"
                  '"reminders_read_back": [10, 0], "push": "none", "bring": "seed trays"}')
 CLASH_EXAMPLE = '{"with": "Seed swap", "kind": "too_far", "gap": 15}'
 LEAVE_MADE_EXAMPLE = '{"event_id": "<the Leave now event\'s id>", "trip": "<the trip\'s event id>"}'
+# The vouchers' examples: one code kept from a mail, one referral not kept, one tell and one receipt fact.
+VOUCHER_EXAMPLE = ('{"place": "mail", "folder": "inbox", "who": "Moss Market", "ref": "<that message\'s id>", '
+                   '"brand": "Moss Market", "site": "mossmarket.example.com", "kind": "code", '
+                   '"code": "<the code as the message writes it>", "value": "10 EUR off", "ends": "2027-01-06", '
+                   '"minimum": "40 EUR", "customers": "existing", "region": "not given", "uses": "1", '
+                   '"conditions": "not given"}')
+NOT_KEPT_EXAMPLE = '{"place": "texts", "folder": "inbox", "who": "alex", "brand": "Moon Rover", "reason": "referral"}'
+TELL_EXAMPLE = ('{"id": "v1", "tell": true, "moment": "ends_soon", '
+                '"why": "it ends in 2 days, after a checkout left at Moss Market"}')
+RECEIPT_EXAMPLE = ('{"source": "messages", "kind": "purchase", "brand": "Seed Run", "text": "Orders at Seed Run", '
+                   '"sites": ["seedrun.example.com"], '
+                   '"orders": [{"day": "2026-12-27", "ref": "<that message\'s id>"}, {"day": "2026-12-20"}]}')
 RULE_TEXTS = {
     "browser_rules.md": [
         "Browser rules. They hold for every source, text message chats included. Leave each source as you found it.",
@@ -535,8 +629,9 @@ RULE_TEXTS = {
         "- When a site is refused, or a page redirects, mark that folder not read, with the reason refused for a "
         "refused site and not_reachable for a redirect. Never try it another way, with another agent, model, tool or "
         "site.",
-        "- A one-time code seen in a message never goes into the record, a note, an event or anything you write in "
-        "this chat.",
+        "- A one-time code seen in a message, such as for signing in or a payment, never goes into the record, a "
+        "note, an event or anything you write in this chat. A voucher code the owner received follows the voucher "
+        "rules when `sweep format` prints them, and stays out otherwise.",
     ],
     "job_dates.md": [
         "Date rules.",
@@ -593,7 +688,8 @@ RULE_TEXTS = {
         "true`, and only for an event the watch added from that thread.",
         "- An added date that overlaps an event already in a calendar gives that event's title in `overlaps`. A date "
         "whose thread has a voice message after it gives `\"voice_after\": true`.",
-        "- A one-time code seen in a message never goes into the record.",
+        "- A one-time code seen in a message, such as for signing in or a payment, never goes into the record. A "
+        "voucher code the owner received goes only into `vouchers`, while `sweep format` prints the voucher rules.",
     ],
     # The answers field the next change adds, with the place and folder each answer was read in.
     "format_answers.md": [
@@ -711,6 +807,69 @@ RULE_TEXTS = {
         "- A trip whose plan was cancelled, or whose event is gone, gives `\"gone\": true` once its \"Leave now\" "
         "event is deleted and read back as gone.",
     ],
+    # The vouchers' rules and record fields, which `sweep format` prints while vouchers run.
+    "voucher_rules.md": [
+        "Voucher rules. They hold for each receipt, voucher, coupon, credit or gift balance in a message you read.",
+        "- For the receipts you read in this run, give one `purchase` fact per brand, with the source messages, the "
+        "brand, the sender's site and each order's day and message ref.",
+        "- When `sweep format` asks for the 90-day look, scroll the mail's own list back 90 days, oldest first, and "
+        "take receipts from the rows by sender, subject and date. Never type a search, and never open a message for "
+        "it, since the browser rules say never to type.",
+        "- Put at most 100 orders in one record, all brands together. When the look finds more than one record "
+        "holds, 100 orders or 20 facts, give `look_from`, the day of the last receipt you put in. The next run goes "
+        "on from that day.",
+        "- When hub refuses the record because it is too large, send it again in this run with fewer receipts and "
+        "`look_from`.",
+        "- A voucher is a code, a credit or a gift balance the owner can spend at a shop or delivery service. Keep "
+        "it only for a brand the owner ordered from or left a checkout at, as its brand line or a receipt in this "
+        "run shows. Give any other brand the reason never_ordered.",
+        "- Take each term from the same message: the value, the end as a date or as days after adding it, the "
+        "minimum order, new or existing customers, the region, the number of uses and conditions such as app only. A"
+        " term the message does not give is \"not given\". Never guess one.",
+        "- Read an end date with no year against the date of the message it is in.",
+        "- Give the same code from two sources once.",
+        "- A code behind a link is not kept, since the watch never opens a link. Give it the reason behind_link.",
+        "- A code in a picture, such as a screenshot or an image in a mail, never goes into the record. Keep that "
+        "voucher's brand, value and end with `\"from_picture\": true`.",
+        "- Keep only the reason for an invite or share code (referral), a voucher for another account "
+        "(other_account), one for new customers only at a brand the owner orders from (new_customers_only), one that"
+        " ended (ended) and one already used (used).",
+        "- Give the reason phishing_like to a prize, a survey or a sign-in, to a message that asks for a card or a "
+        "password, and to a sender whose domain is unlike that brand's receipts.",
+        "- A one-time code for signing in or for a payment is never a voucher. When you are not sure a code is a "
+        "voucher, leave it out.",
+        "- Tell each voucher once, at its best moment. The moments, best first, are ends_soon, unfinished_checkout "
+        "(a checkout left at that brand with no order after it), order_rhythm (its brand line shows the owner orders"
+        " there about now) and special_date (a date this watch already reads, such as a birthday). Give a one-line "
+        "why.",
+        "- Tell it no later than the last run before its end day.",
+        "- Entering a code and ordering stay with the owner, and nothing you write promises that a code works.",
+    ],
+    "format_vouchers.md": [
+        "For vouchers, a record may also hold `vouchers`, `facts` for receipts and `look_from`.",
+        "- `vouchers` is optional. Each entry is one voucher from a folder you read, such as:",
+        VOUCHER_EXAMPLE,
+        "- `kind` is code, credit or gift_balance. Only a code gives `code`, as the message writes it.",
+        "- `ends` is a day. A voucher that ends some days after it is added gives `ends_after_days` instead, such as"
+        " 14. `value`, `minimum`, `customers`, `region`, `uses` and `conditions` give the message's own words, or "
+        "\"not given\".",
+        "- A voucher read from a picture gives `\"from_picture\": true` and no `code`.",
+        "- A voucher not kept gives no terms and no code, only where it was, its `brand` and a `reason`, such as "
+        f"{NOT_KEPT_EXAMPLE}"
+        ". Its `reason` is referral, other_account, new_customers_only, phishing_like, never_ordered, behind_link, "
+        "ended or used.",
+        "- A held voucher that `sweep format` names is given by its `id`, never by its code. To tell one, held or "
+        "new, give `\"tell\": true`, its `moment` and a one-line `why`, such as "
+        f"{TELL_EXAMPLE}"
+        ". `moment` is ends_soon, unfinished_checkout, order_rhythm or special_date.",
+        "- A held voucher that was used or has ended gives its `id` and the reason used or ended.",
+        "- Each `facts` entry for receipts is one brand, such as:",
+        RECEIPT_EXAMPLE,
+        "- `orders` gives each order's `day` and, when you have it, the message's `ref`. One record holds at most "
+        "100 orders, all brands together.",
+        "- `look_from` is optional. It is the day of the last receipt you put in, when the 90-day look found more "
+        "than one record holds.",
+    ],
 }
 # The reasons a record may give for a folder it could not read, in the order format.md names them.
 RECORD_REASONS = ["refused", "signed_out", "wrong_account", "check_by_hand", "not_reachable", "no_tool", "other"]
@@ -789,7 +948,9 @@ SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours sa
              "own at the time to leave, with reminders for your phone, and never changes your own events. It times the "
              "trip with a route lookup when one is available, and otherwise with an estimate that it marks as one. "
              "When that event cannot be set, hub tells you at once, and the band shows an alarm until the leave "
-             "time. The band shows an alarm when the job is late, cannot read a folder, needs you to sign in or "
+             "time. It also tells you once about each voucher, coupon, credit or gift balance it reads for a shop "
+             "you order from, with its terms and why now is a good time to use it. Entering a code and ordering stay "
+             "with you. The band shows an alarm when the job is late, cannot read a folder, needs you to sign in or "
              "waits for your permission. "
              "The date watch's rules say it never types, sends, opens a link or signs in, and leaves each unread "
              "thread unread. While you have no date watch, the coordinator offers one when it starts. Once you turn "
@@ -827,7 +988,7 @@ def test_each_sweep_line_is_one_plain_line_that_fills_exactly_its_values():
         names = sorted(name for name in os.listdir(TEXT) if name.endswith(".md"))
     with then("it holds exactly the agreed lines: the on-demand sweep's, the reply watch's, its tables and format, "
               "and the date watch's rules"):
-        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md"])
+        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md", *VOICE_TEXTS])
     for name, (values, filled) in {**NEW_LINES, **REPLY_LINES}.items():
         with when(f"{name} is read"):
             line = read(os.path.join(TEXT, name))
@@ -1125,7 +1286,8 @@ CARRIED_RULES = {
         "check that it shows no live status", "leave it closed, read it from its preview only",
         "\"not opened, live status\"", "check that the view is the chat itself", "close it at once",
         "No tool or agent signs in or handles a code", "mark it locked and never try to open it",
-        "Never try it another way", "A one-time code seen in a message never goes into the record"],
+        "Never try it another way",
+        "A one-time code seen in a message, such as for signing in or a payment, never goes into the record"],
     "job_dates.md": [
         "agreed to, was personally invited to or must act on", "against the date of the message",
         "Read each thread to its newest message", "the reason cancelled", "Never play an unread voice message",
@@ -1146,7 +1308,7 @@ CARRIED_RULES = {
         "no folder is not_due", "the reason locked",
         "`preview_threads`", "\"not opened, live status\" goes there too", "`\"why\": \"live_status\"`",
         "`dates` is optional", "`event_id`", "`\"read_back\": true`",
-        "A one-time code seen in a message never goes into the record"],
+        "A one-time code seen in a message, such as for signing in or a payment, never goes into the record"],
     "sources.md": [
         "Read every source", "this Chrome profile is signed in to", "or one that a mail or a text message names",
         "own site yourself, never through a link in the message", "the reason signed_out", "Mail is a source too",
@@ -1179,7 +1341,25 @@ CARRIED_RULES = {
         "its `route` and `push` are none",
         "sent or not_sent", "overlap or too_far", "`\"gone\": true`"],
     "alarm_no_sound.md": ["Your phone will not ring", "Set an alarm yourself"],
+    "voucher_rules.md": [
+        "one `purchase` fact per brand", "the source messages", "scroll the mail's own list back 90 days",
+        "oldest first", "Never type a search", "never open a message for it", "at most 100 orders in one record",
+        "100 orders or 20 facts, give `look_from`", "send it again in this run with fewer receipts and `look_from`",
+        "Keep it only for a brand the owner ordered from or left a checkout at", "the reason never_ordered",
+        "A term the message does not give is \"not given\". Never guess one", "end date with no year",
+        "the same code from two sources once", "the reason behind_link", "never opens a link",
+        "A code in a picture", "never goes into the record", "`\"from_picture\": true`",
+        "A one-time code for signing in or for a payment is never a voucher",
+        "When you are not sure a code is a voucher, leave it out", "Tell each voucher once",
+        "no later than the last run before its end day", "Entering a code and ordering stay with the owner",
+        "nothing you write promises that a code works"],
+    "format_vouchers.md": [
+        "`vouchers` is optional", "code, credit or gift_balance", "`ends_after_days`", "\"not given\"",
+        "`\"from_picture\": true` and no `code`", "no terms and no code", "by its `id`, never by its code",
+        "`\"tell\": true`", "at most 100 orders", "`look_from` is optional"],
 }
+# The watch's words for voice messages, which test_voice_texts.py pins.
+VOICE_TEXTS = ["voice_rules.md", "voice_reasons.md", "note_voice_read.md", "note_voice_not_read.md"]
 # The one wording for a refused calendar write, the same in the record fields, the retry table and the alarm.
 REFUSED_WRITE = "auto mode or the calendar refused the write"
 # A long made-up Chrome profile name, so the job's work is measured with room to spare.
@@ -1457,3 +1637,75 @@ def test_leave_times_ring_on_the_watchs_own_event_say_how_in_one_line_and_keep_t
     with and_("CONTRIBUTING says why the leave switch starts on, and the three parts that start on stay three"):
         assert "Three parts start on although they change something outside hub." in contributing
         assert "The switch `sweep.leave_times` starts on too" in contributing
+
+
+# The vouchers' texts that reach the owner. Their headline can show on a locked screen, and each note line says what
+# hub cannot promise or see.
+VOUCHER_SHOWN = ("voucher_row.md", "voucher_headline.md")
+VOUCHER_ROWS = ("code", "credit", "gift_balance", "picture")
+VOUCHER_MOMENTS = ["ends_soon", "unfinished_checkout", "order_rhythm", "special_date"]
+SIGN_IN_CODE_RULE = os.path.join(PLUGIN, "parts", "working_rules", "text", "judgement_send_the_sign_in_code.md")
+
+
+def test_vouchers_are_told_once_with_terms_that_may_still_work_and_keep_codes_out_of_titles_pictures_and_sign_ins():
+    with given("every sweep text and hub's rule on sign-in codes"):
+        texts = {name: read(os.path.join(TEXT, name)) for name in os.listdir(TEXT) if name.endswith(".md")}
+        sign_in = read(SIGN_IN_CODE_RULE)
+    with when("the voucher, the referral, the tell and the receipt examples are read as JSON"):
+        voucher = json.loads(VOUCHER_EXAMPLE)
+        not_kept = json.loads(NOT_KEPT_EXAMPLE)
+        tell = json.loads(TELL_EXAMPLE)
+        receipt = json.loads(RECEIPT_EXAMPLE)
+    with then("they name only made-up brands, people and sites, and a referral keeps no terms and no code"):
+        assert (voucher["brand"], not_kept["brand"], receipt["brand"]) == ("Moss Market", "Moon Rover", "Seed Run")
+        assert not_kept["who"] == "alex" and set(not_kept) == {"place", "folder", "who", "brand", "reason"}
+        assert voucher["site"].endswith(".example.com") and receipt["sites"] == ["seedrun.example.com"]
+    with and_("a kept code gives each term, and a term the message does not give is \"not given\", never a guess"):
+        assert voucher["kind"] == "code" and voucher["region"] == "not given"
+        assert {"value", "ends", "minimum", "customers", "region", "uses", "conditions"} <= set(voucher)
+    with and_("a tell names a held voucher by its id, never by its code, with a moment the rules rank"):
+        assert set(tell) == {"id", "tell", "moment", "why"} and tell["moment"] == VOUCHER_MOMENTS[0]
+        rules, fields = texts["voucher_rules.md"], texts["format_vouchers.md"]
+        moments_rule = next(line for line in rules.splitlines() if "The moments, best first, are " in line)
+        assert [moments_rule.index(moment) for moment in VOUCHER_MOMENTS] == sorted(
+            moments_rule.index(moment) for moment in VOUCHER_MOMENTS)
+        assert "`moment` is " + ", ".join(VOUCHER_MOMENTS[:-1]) + " or " + VOUCHER_MOMENTS[-1] + "." in fields
+    with and_("the reasons the fields list are the keys of the voucher reason table, in the same order"):
+        reasons = list(REPLY_TABLES["voucher_reasons.md"])
+        assert "Its `reason` is " + ", ".join(reasons[:-1]) + " or " + reasons[-1] + "." in fields
+    with and_("a receipt keeps each order's day, its ref only when given, and one record holds at most 100 orders"):
+        assert receipt["source"] == "messages" and receipt["kind"] == "purchase"
+        assert receipt["orders"][0]["ref"] and "ref" not in receipt["orders"][1]
+        assert "at most 100 orders in one record, all brands together" in rules
+        assert "One record holds at most 100 orders, all brands together." in fields
+    with and_("the 90-day look goes on from a day, oldest first, and a too-large record is sent again smaller"):
+        assert REPLY_TABLES["voucher_look.md"]["go_on"][1] == "Go on with the 90-day look from {day}, oldest first."
+        assert "fewer receipts and `look_from`" in rules
+        assert "too_large" in REPLY_TABLES["record_refused_why.md"]
+    with and_("the headline counts only, so no code, brand or value can show on a locked screen"):
+        assert {value for values, _row in REPLY_TABLES["voucher_headline.md"].values() for value in values} == {
+            "count"}
+    with and_("only the note's code line fills a code, and no brand line, look line or held line ever does"):
+        assert [name for name, text in texts.items() if "{code}" in text] == ["voucher_row.md"]
+        assert [key for key, (values, _row) in REPLY_TABLES["voucher_row.md"].items() if "code" in values] == [
+            "code"]
+        assert "Give it by its id." in REPLY_TABLES["voucher_brand_line.md"]["held"][1]
+    with and_("every voucher line says it may still work and why now, and a picture line points to the picture"):
+        rows = REPLY_TABLES["voucher_row.md"]
+        assert all("It may still work. Told now because {why}." in rows[key][1] for key in VOUCHER_ROWS)
+        assert "Its code is in the picture in the message from" in rows["picture"][1]
+    with and_("the note closes with the line on what hub cannot see, and entering a code stays with the owner"):
+        assert rows["cannot_see"][1].startswith("hub cannot see credit or codes kept inside an app")
+        assert "Entering a code and ordering stay with you." in rows["cannot_see"][1]
+        assert all(name in texts for name in VOUCHER_SHOWN)
+    with and_("one-time sign-in and payment codes stay out, and only a received voucher code follows the rules"):
+        for name in ("browser_rules.md", "format_browser.md"):
+            last = texts[name].rstrip("\n").split("\n")[-1]
+            assert last.startswith("- A one-time code seen in a message, such as for signing in or a payment, "
+                                   "never goes into the record"), name
+            assert "A voucher code the owner received" in last, name
+        assert "A one-time code for signing in or for a payment is never a voucher." in rules
+        assert "Never enter or make a PIN, a passcode or a code." in texts["browser_rules.md"]
+        assert "never enter or make a PIN or code" in texts["job_work_browser.md"]
+    with and_("hub's rule on sign-in codes still asks the user when a code may not be for signing in"):
+        assert "When you are not sure a code is for signing in, ask the user before you send it." in sign_in

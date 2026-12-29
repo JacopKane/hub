@@ -40,8 +40,13 @@ def find_repo(start):
 
     The project and local files live in <repo>/.hub/, so a folder outside a
     git repo has neither. `.git` may be a folder or, in a worktree, a file.
+    With no start, it is the process's own folder. When that folder was removed while the process ran, as a chat's
+    worktree can be, there is no repo.
     """
-    folder = os.path.realpath(start or os.getcwd())
+    try:
+        folder = os.path.realpath(start or os.getcwd())
+    except FileNotFoundError:
+        return None
     while True:
         if os.path.exists(os.path.join(folder, ".git")):
             return folder
