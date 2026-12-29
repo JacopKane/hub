@@ -577,7 +577,8 @@ def change_rows(targets, args, words, by):
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
             words = task["text"]  # the row's own name, since the one typed can differ in case
             later = not args.pick and needs_you.says_later(task, said)
-            signal = board.question_signal("answer", task, at, None if later else board.question_hours(), later)
+            signal = None if args.hub_pick else \
+                board.question_signal("answer", task, at, None if later else board.question_hours(), later)
             ledgers[home], printed = board.take_answer(ledgers[home], home, task, said, by, at, args.pick,
                                                        hub_pick=args.hub_pick)
         if args.after or args.waits_for:

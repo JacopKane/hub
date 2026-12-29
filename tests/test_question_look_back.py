@@ -9,11 +9,12 @@ stand-in processes, and the tuner's model answer is a recorded file.
 """
 import json
 import os
+import re
 
 import pytest
 
 from chats import Chats
-from conftest import FIXTURES, load_fixture
+from conftest import FIXTURES, PLUGIN, load_fixture
 from steps import and_, given, then, when
 from test_board_roadmap import HOUR, T, at, start, steps, typed
 
@@ -21,6 +22,9 @@ FLAG = "coordinator.task_sweep.periodic.every_hours"
 ANSWERS = os.path.join(FIXTURES, "agent_answers")
 HUB_PICK_HELD = "This answer does not free \"send the note\" (SHED), because it is hub's own pick, never the user's yes."
 OWN_YES = "An earlier question needs your own yes"
+NEVER_PICK = ("Never pick for an approval row, for a decision or fact only the user has, or for a row whose answer "
+              "leads to money, sending in the user's name, a public step, deleting or overwriting what the job did not "
+              "make, a password or a security setting. Those wait for the user's own yes, and silence is never a yes.")
 
 
 @pytest.fixture
@@ -103,10 +107,10 @@ def test_hubs_pick_on_a_decision_goes_on_as_hubs_and_frees_its_step_while_an_app
         assert 'as "hub\'s pick (' in printed and 'needs you "water plan"): Drip line"' in printed, printed
         assert "From the user" not in printed, printed
         assert "board task reopen 'water plan' --chat=GARDEN" in printed, printed
-    with and_("the decision frees its step, and the approval still waits on the user"):
+    with and_("the decision frees its step, the approval still waits on the user, and hub's pick logs no answer"):
         assert "Next, you see the dug bed. GARDEN can start it now." in steps(home), steps(home)
         assert [row["state"] for row in rows(home, shed, "message sam")] == ["needs_you"]
-        assert question_signals(home) == ["answered_soon"]
+        assert question_signals(home) == [], home.signals()
     with and_("--hub-pick on any other step is refused, and nothing changes"):
         code, err = task(home, lobby, "done", "water plan", "--hub-pick", check=False)
         assert code == 2 and "--hub-pick works only with answer" in err, err
@@ -114,7 +118,7 @@ def test_hubs_pick_on_a_decision_goes_on_as_hubs_and_frees_its_step_while_an_app
 
 def test_a_week_of_answers_and_put_offs_moves_every_hours_once_with_an_undo_and_a_pinned_value_stays(home, chats):
     with given("a week where five questions were answered soon after they were asked, two were put off a second "
-               "time and then dropped, and the user undid one of hub's picks"):
+               "time and then dropped, and the user undid one of hub's picks, which counts as no answer"):
         lobby, garden, shed = start(home, chats, "GARDEN", "SHED")
         home.step("on", "tuner")
         for number in range(5):
@@ -133,12 +137,12 @@ def test_a_week_of_answers_and_put_offs_moves_every_hours_once_with_an_undo_and_
     with then("the log holds those counts under every_hours"):
         found = question_signals(home)
         assert [found.count(name) for name in ("answered_soon", "put_off_again", "dropped", "hub_pick_undone")] == \
-            [6, 2, 2, 1], found
+            [5, 2, 2, 1], found
     with when("the next day's first session starts"):
         at(home, T + 7 * 86400)
         context = session_start(home).context
     with then("the tuner holds one candidate for every_hours, whose value code set to 6 from 4, with the counts"):
-        reason = ("6 of 6 questions were answered within 4 hours, 2 were put off a second time, and you undid 1 of "
+        reason = ("5 of 5 questions were answered within 4 hours, 2 were put off a second time, and you undid 1 of "
                   "hub's picks")
         assert pending(home) == [{"flag": FLAG, "value": "6", "reason": reason}], pending(home)
         assert "tuner decide" in context and FLAG in context
@@ -201,6 +205,41 @@ def test_an_answer_long_after_its_due_day_is_late_and_two_late_answers_lower_eve
         session_start(home)
     with then("the candidate lowers every_hours from 4 to 3"):
         assert pending(home) == [{"flag": FLAG, "value": "3", "reason": "5 of 5 questions were answered late"}]
+
+
+def test_hubs_own_pick_soon_or_long_after_the_due_day_logs_no_answer_so_only_the_users_answers_tune_every_hours(
+        home, chats):
+    with given("GARDEN asks frost cover, due on a day, and hose length with no day"):
+        lobby, garden = start(home, chats, "GARDEN")
+        ask(home, garden, "frost cover", "Yes", "No", extra=("--due", "2027-01-16"))
+        ask(home, garden, "hose length", "Yes", "No")
+    with when("an hour later hub picks hose length, and three days later, after the due day, it picks frost cover"):
+        at(home, T + HOUR)
+        task(home, lobby, "answer", "hose length", "Yes", "--pick", "Yes", "--hub-pick")
+        at(home, T + 3 * 86400)
+        task(home, lobby, "answer", "frost cover", "Yes", "--pick", "Yes", "--hub-pick")
+    with then("neither pick adds an answered_soon or answered_late line"):
+        assert question_signals(home) == [], home.signals()
+    with when("the coordinator undoes frost cover and the user answers it in their own words"):
+        task(home, lobby, "reopen", "frost cover", "--chat", "GARDEN")
+        task(home, lobby, "answer", "frost cover", "Yes", "--pick", "Yes")
+    with then("only the undo and the user's own late answer are logged"):
+        assert question_signals(home) == ["hub_pick_undone", "answered_late"], home.signals()
+
+
+def test_the_coordinator_never_picks_for_an_approval_a_decision_only_the_user_has_or_an_overwrite(home):
+    with given("hub is applied with the coordinator on, and the skill is installed"):
+        home.install()
+        home.step("on", "coordinator")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            installed = handle.read()
+        with open(os.path.join(PLUGIN, "parts", "coordinator", "skill", "SKILL.md")) as handle:
+            shipped = handle.read()
+    with then("the rule on hub's own pick names every kind of row that waits for the user's own yes"):
+        line = next(line for line in installed.splitlines() if "--hub-pick" in line)
+        assert NEVER_PICK in line, line
+        assert "Never pick for an approval row, or for a row" not in installed
+        assert NEVER_PICK in re.sub(r"\s+", " ", shipped)
 
 
 def session_start(home):
