@@ -1,0 +1,2 @@
+- Name each unread chat you opened in its folder's `opened_threads`, such as [{"who": "robin", "marked_unread": true, "voice_unheard": false}]. `marked_unread` is false where the app could not mark it unread again, and `voice_unheard` is true where you did not play an unread voice message.
+- A row whose message needs the owner soon gives `"urgent": true` and a short `why` in your own words. hub then raises an alarm at once and puts that row first in the note.

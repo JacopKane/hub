@@ -307,6 +307,17 @@ REPLY_LINES = {
     "alarm_no_sound.md": (
         ["title", "leave_at"],
         "Your phone will not ring to leave for \"{title}\" at {leave_at}. Set an alarm yourself."),
+    # The note and alarm lines for unread chats the watch opens, which the next PR prints.
+    "note_still_read.md": (
+        ["label", "threads"],
+        "In {label}, these chats were opened and now show as read, because the app could not mark them unread "
+        "again: {threads}."),
+    "note_voice_unheard.md": (
+        ["label", "who"],
+        "In {label}, \"{who}\" sent a voice message that the watch did not play, so it still shows as unheard."),
+    "alarm_urgent.md": (
+        ["job", "chat", "labels"],
+        "The watch {job} in {chat} found a message in {labels} that needs you soon."),
 }
 # The reply watch's key=text tables: each key with the values its row fills in order and the whole row once
 # {{step}} is filled. schedule.table_text reads only the schedule part's own texts, so the next PR brings a reader
@@ -370,6 +381,8 @@ REPLY_TABLES = {
         "folder": ([], "1 folder not checked"),
         "folders": (["count"], "{count} folders not checked"),
         "none": ([], "No new reply"),
+        "urgent": ([], "1 needs you soon"),
+        "urgents": (["count"], "{count} need you soon"),
     },
     "note_row.md": {
         "about": (["who", "about", "label", "when"], "\"{who}\" about \"{about}\", {label}, {when}"),
@@ -572,6 +585,7 @@ PREVIEW_THREADS = '[{"who": "garden club", "unread": 3}]'
 LIVE_STATUS_THREAD = '{"who": "robin", "unread": 0, "why": "live_status"}'
 # What the job pipes to `sweep made` before it moves or deletes an event.
 MADE_EXAMPLE = '{"place": "texts", "folder": "inbox", "who": "alex", "event_id": "<the event\'s id>"}'
+OPENED_THREADS = '[{"who": "robin", "marked_unread": true, "voice_unheard": false}]'
 # The reasons a date may give for not going in. The lasting ones let the marker move, the others keep it.
 LASTING_DATE_REASONS = ["view_on_phone", "photo", "open_meetup", "not_for_owner", "behind_link", "no_date",
                         "out_of_window", "cancelled", "preview_only", "done_at_source", "has_guests",
@@ -869,6 +883,34 @@ RULE_TEXTS = {
         "100 orders, all brands together.",
         "- `look_from` is optional. It is the day of the last receipt you put in, when the 90-day look found more "
         "than one record holds.",
+    ],
+    # The unread rules: unread_open.md while sweep.open_unread is on, unread_closed.md while it is off. The next
+    # PR prints them and drops browser_rules.md lines 7 to 9, which unread_closed.md holds word for word.
+    "unread_open.md": [
+        "Unread rules. They replace any older line in this job's work that says to leave unread threads unread.",
+        "- Open each unread chat you need, groups too, even though the other person may then see that it was read.",
+        "- Right after you read a chat, mark it unread again through the app's own menu item, such as \"Mark as "
+        "unread\" in mail on the web, chat apps and work chats. When the page opens a chat by itself, mark that one "
+        "unread again too.",
+        "- Where the app has no such item, leave the chat read and set its `marked_unread` to false.",
+        "- Keep a chat closed when it shows a live status, or when the owner or this job's work leaves it out.",
+        "- Never play an unread voice message, and give that chat `\"voice_unheard\": true`.",
+    ],
+    "unread_closed.md": [
+        "- Open an unread one-to-one thread only where that source's read receipts are off, as its settings or this "
+        "job's work say, then mark it unread again. When the page opens a thread by itself, mark that one unread "
+        "again too.",
+        "- Read an unread group chat from its preview only, unless this job's work says the owner turned read "
+        "receipts off in that source, and never play an unread voice message.",
+        "- Where a source cannot mark a thread unread, read previews only, and name each of those threads in the "
+        "record.",
+    ],
+    "format_opened.md": [
+        f"- Name each unread chat you opened in its folder's `opened_threads`, such as {OPENED_THREADS}. "
+        "`marked_unread` is false where the app could not mark it unread again, and `voice_unheard` is true where "
+        "you did not play an unread voice message.",
+        "- A row whose message needs the owner soon gives `\"urgent\": true` and a short `why` in your own words. "
+        "hub then raises an alarm at once and puts that row first in the note.",
     ],
 }
 # The reasons a record may give for a folder it could not read, in the order format.md names them.
@@ -1314,6 +1356,21 @@ CARRIED_RULES = {
         "own site yourself, never through a link in the message", "the reason signed_out", "Mail is a source too",
         "this chat's own mail tools", "its own folder in the record",
         "read that source only through that module"],
+    "unread_open.md": [
+        "replace any older line in this job's work that says to leave unread threads unread",
+        "Open each unread chat you need, groups too", "the other person may then see that it was read",
+        "Right after you read a chat, mark it unread again", "the app's own menu item", "\"Mark as unread\"",
+        "When the page opens a chat by itself", "set its `marked_unread` to false", "shows a live status",
+        "the owner or this job's work leaves it out", "Never play an unread voice message",
+        "`\"voice_unheard\": true`"],
+    "unread_closed.md": [
+        "read receipts are off, as its settings or this job's work say", "then mark it unread again",
+        "group chat from its preview only", "unless this job's work says the owner turned read receipts off",
+        "never play an unread voice message", "read previews only"],
+    "format_opened.md": [
+        "`opened_threads`", "`marked_unread` is false", "`voice_unheard` is true", "`\"urgent\": true`",
+        "a short `why` in your own words", "raises an alarm at once", "puts that row first in the note"],
+    "alarm_urgent.md": ["found a message in {labels}", "needs you soon"],
     # An alarm keeps to the band's 120 cells, so the rule that no agent signs in stays in browser_rules.md alone.
     "alarm_sign_in.md": ["needs you to sign in", "sign-in page is open", "waits for you"],
     "alarm_permission.md": ["needs your permission", "A prompt waits", "auto mode or the calendar refused the write"],
@@ -1388,6 +1445,20 @@ def test_each_date_watch_rule_text_reads_as_agreed_and_carries_the_rules_the_wat
             text = read(os.path.join(TEXT, name))
         with then(f"{name} still carries each rule the watch needs"):
             assert [rule for rule in rules if rule not in text] == [], name
+    with given("the two sets of unread rules, one for each side of sweep.open_unread"):
+        opened = read(os.path.join(TEXT, "unread_open.md"))
+        closed = read(os.path.join(TEXT, "unread_closed.md"))
+    with then("the closed rules are today's browser rules on unread threads, word for word, so switching it off "
+              "brings back the previews"):
+        assert RULE_TEXTS["unread_closed.md"] == RULE_TEXTS["browser_rules.md"][6:9]
+    with and_("the open rules keep a closed chat for a live status and still never play an unread voice message"):
+        assert "live status" in opened and "Never play an unread voice message" in opened
+        assert "preview only" not in opened and "preview only" in closed
+    with and_("the opened chats' example parses, names only robin and gives the two fields the open rules set"):
+        threads = json.loads(OPENED_THREADS)
+        assert threads == [{"who": "robin", "marked_unread": True, "voice_unheard": False}]
+        assert OPENED_THREADS in read(os.path.join(TEXT, "format_opened.md"))
+        assert all(f"`{field}`" in opened or f"`\"{field}\"" in opened for field in ("marked_unread", "voice_unheard"))
 
 
 def test_the_browser_job_fits_in_the_add_dialog_and_only_it_reads_through_a_browser():
@@ -1513,17 +1584,20 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert list(REPLY_TABLES["not_checked_reasons.md"]).index("locked") == len(RECORD_REASONS)
 
 
-def test_the_slice_has_seven_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
+def test_the_slice_has_eight_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
     with given("the date watch's alarm texts and the texts the job and the note read"):
         alarms = sorted(name for name in os.listdir(TEXT) if name.startswith("alarm_"))
         sign_in = read(os.path.join(TEXT, "alarm_sign_in.md"))
         permission = read(os.path.join(TEXT, "alarm_permission.md"))
         slice_texts = {name: read(os.path.join(TEXT, name)) for name in (
             "job_dates.md", "format_browser.md", "date_row.md", "date_headline.md", "job_work_browser.md")}
-    with then("there are seven alarms: not read, sign-in, permission, late, waiting for the Add, a missed run and a "
-              "trip the phone will not ring for"):
+    with then("there are eight alarms: not read, sign-in, permission, late, waiting for the Add, a missed run, a "
+              "trip the phone will not ring for and messages that need the owner soon"):
         assert alarms == ["alarm_late.md", "alarm_missed.md", "alarm_no_sound.md", "alarm_not_added.md",
-                          "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md"]
+                          "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md", "alarm_urgent.md"]
+    with and_("the urgent alarm fills only names, never words from a message, since it can show on a "
+              "locked screen"):
+        assert VALUE.findall(read(os.path.join(TEXT, "alarm_urgent.md"))) == ["job", "chat", "labels"]
     with and_("a prompt nobody answered and a refused calendar write raise the same permission alarm"):
         assert "A prompt waits" in permission and REFUSED_WRITE in permission
     with and_("each alarm, filled for a short job and chat, fits in the 120 cells the alarm store keeps"):
@@ -1531,7 +1605,7 @@ def test_the_slice_has_seven_alarms_one_asks_for_permission_moves_keep_three_lim
             job='"Date watch"', chat="PORCH", label="Text messages", labels="Text messages, Shed chat and 3 more",
             since="2026-12-07 20:40",
             due="2026-12-07 21:10", reason="a PIN or a passcode locked it",
-            title="Seed Planner", leave_at="15:15") for name in alarms}
+            title="Seed Planner", leave_at="15:15", count="12") for name in alarms}
         assert {name: len(text) for name, text in filled.items() if len(text) > 120} == {}
     with and_("the alarm, the record fields and the retry table name a refused write in the same words"):
         retry = read(os.path.join(TEXT, "date_retry_reasons.md"))
