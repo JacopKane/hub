@@ -173,25 +173,38 @@ def result_of(due, task, ledgers, round_at):
     return "checked" if handler.checked_at(task) > round_at else "none"
 
 
+def outside_wait(task):
+    """What the row waits for outside the board now, or ""."""
+    return (((task or {}).get("after") or {}).get("outside") or {}).get("text") or ""
+
+
 def results(values):
+    """(row, result, what it waits for outside the board now) for each row that was due in the round."""
     ledgers = board.task_ledgers()
     rows = {task["text"]: task for task in ledgers.get(values["session"], (0, []))[1]}
-    return [(due["text"], result_of(due, rows.get(due["text"]), ledgers, values["round_at"]))
+    return [(due["text"], result_of(due, rows.get(due["text"]), ledgers, values["round_at"]),
+             outside_wait(rows.get(due["text"])))
             for due in values["due"]]
 
 
 def done(record, now):
-    return all(result in RESULTS for _, result in results(record["values"]))
+    return all(result in RESULTS for _, result, _ in results(record["values"]))
+
+
+def lacking_text(name, wait):
+    """The line for a row with no result, with its outside wait in the words the round used (handler.sweep_age)."""
+    text = due_work.text_at(due_work.kind_named(KIND).result, name=board.clean(name, ROW_CHARS))
+    return f"{text}, waits for {board.clean(wait, ROW_CHARS)}" if wait else text
 
 
 def late(record, now):
-    """The chat's name and session, what the result lacks with the count of each result, and whether it closed."""
+    """The chat's name and session, what the result lacks with what each such row waits for outside the board, the
+    count of each result, and whether it closed."""
     values = record["values"]
     found_results = results(values)
     closed = bool(record.get("closed")) or values["session"] in closed_chats({values["session"]}, now)
-    lacking = [due_work.text_at(due_work.kind_named(KIND).result, name=board.clean(name, ROW_CHARS))
-               for name, result in found_results if result not in RESULTS]
+    lacking = [lacking_text(name, wait) for name, result, wait in found_results if result not in RESULTS]
     counts = [f"{count} {words}" for count, words in
-              ((sum(result == name for _, result in found_results), words) for name, words in COUNTED) if count]
+              ((sum(result == name for _, result, _ in found_results), words) for name, words in COUNTED) if count]
     return {"chat": board.chat_name(values["session"]), "session": values["session"], "closed": closed,
             "result": ", ".join(([CLOSED] if closed else []) + lacking + counts)}

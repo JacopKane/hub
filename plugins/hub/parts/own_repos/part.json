@@ -3,8 +3,7 @@
   "id": "own_repos",
   "family": "rules",
   "kind": "hook",
-  "default": "off",
-  "off_because": "It lets Claude push, open and merge its own PRs on GitHub without asking you.",
+  "default": "on",
   "privacy": "loosens",
   "runs_in": ["claude_code"],
   "handlers": {"SessionStart": {"tools": [], "needs": ["own_repos.repos"]},
@@ -14,7 +13,7 @@
     {"id": "repos", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
      "does": "Your own repos, such as owner/name for GitHub or host/owner/name. A chat adds one only when you ask for it in your own words."},
     {"id": "delivers", "kind": "instruction", "default": "on", "text": "text/delivers.md", "cost": "per use", "privacy": "loosens",
-     "does": "A chat that starts in one of your repos may push, open, mark ready and merge its own PRs there without asking."},
+     "does": "A chat that starts in one of your repos may push, open, mark ready and merge its own PRs there without asking. It merges each finished PR at once, sends PRs that finish together as one batch, and closes the PRs a batch carried."},
     {"id": "still_asks", "kind": "instruction", "default": "on", "text": "text/still_asks.md", "cost": "per use", "privacy": "guard",
      "does": "Names the steps in your repos that still wait for your order."}
   ]
