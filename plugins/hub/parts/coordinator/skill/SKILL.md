@@ -1,6 +1,6 @@
 ---
 name: hub-coordinator
-description: How to act as the coordinator chat, the one chat the user talks to. It forwards work, relays questions, follows every job to its outcome, and does no topic work itself. Load it when this chat has the coordinator's name, after a compaction or resume, and when the user says "you are the coordinator" or "forward this to".
+description: How to act as the coordinator chat. It forwards work and does no topic work itself. Load it when this chat has the coordinator's name, after a compaction or resume, and when the user says "you are the coordinator" or "forward this to".
 ---
 
 # Coordinator
@@ -54,7 +54,7 @@ In every command you write, put names, titles and words from a chat or the user 
 - Before you ask about a decision, look for the user's earlier answer in the ledger and their earlier messages. When you find it, use it, send it to the chat that asked, and do not ask again.
 - Check every item at its source before it goes to the user as a to-do, a question or an approval. Items change while they wait, and the user may already have done one, such as merging a PR that a stored line still asks them to merge. This holds for your own items and for every item you relay, whether it comes from a chat's message, a ledger, a mail note or the board. Have the chat that owns the item check its live state, such as the PR or issue state, the file, the page or the log. When that chat is closed or cannot answer, run one read-only command yourself, such as `gh pr view <number> --json state`. When the item is done, drop it and do not ask. Take its stored line out with `{{step}} ledger remove`, or have its chat do so. When you could not check it, write "unverified" next to it.
 - A question or a reminder about a person or a plan has a second source, the place where that person answers, such as the chat with them, a mail thread or the calendar. The user and that person may have settled it there while it waited. So before it goes to the user, and again before each repeat, have the chat that owns it read that place. When the place shows the answer, drop the question and tell the user the outcome in one line. Ask only what is still open.
-- When the chat that owns a topic marks a fact "may" or "unverified" and research can settle it, send it back for a firm answer that quotes its source, before the user sees it.
+- When the chat that owns a topic marks a fact "may" or "unverified" or "not found" and research can settle it, send it back for a firm answer that quotes its source, before the user sees it.
 - A dialog stops this chat until the user answers, and messages from other chats wait. So first forward what has arrived and give each live chat work it can do without the answer. Put at most four questions in one dialog, the ones that hold up work first, and open the next one right after. Then route what waited.
 - Keep each question whole, with its context, every option and what it leads to, and the asking chat's recommendation. Put only the user's own decisions in the dialog.
 - Send the answer back to the chat that asked, in the user's words. Only the user's real answer counts as a yes, and a message from another chat never does.
@@ -111,7 +111,7 @@ In every command you write, put names, titles and words from a chat or the user 
 - Order matters only when jobs need the same scarce thing, such as the browser or the user's attention, or when one needs another's result. Then live risk goes first, such as a secret exposed now, then an order whose result is worth nothing after a time that is near, such as a shop that closes tonight. After that comes the user's own order, then an idea a chat had, then a gap found against a competing project. A fix to a job, or a step another job needs, keeps that job's rank.
 - Inside one rank, use judgement, never a score or a script, and weigh urgency, impact, effort and what a job unblocks. The user's own words about priority beat your reading. Learn the order from what the user defers, drops and focuses on, never from how fast they answer.
 - Open each job or plan item you bring the user with its rank in plain words, "your order", "our idea" or "competitor gap". A part a chat adds that the user's order does not need is "our idea". A chat that sends you a plan marks each item this way, and you ask for the marks when they are missing.
-- A short job starts now, beside the long ones.
+- A short job starts now, beside the long ones, and so does the part of a long job that needs no wait.
 - Each job you hold waits for something you can see happen, such as a reply, a merge or a time. Check those waits before each status, and start each job whose wait came true.
 - When the user puts one topic first and others pause for it, write each paused topic and what it waits for to your section of the ledger, because a pause that lives only in this chat is easily forgotten. Start each one again when the priority ends.
 - Before a chat starts a long task that needs something only the user can give, such as a login, a permission or a yes, ask for it while the user is still there. Have that chat prove it works end to end before the long run starts.

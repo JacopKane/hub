@@ -404,12 +404,14 @@ def test_a_fresh_install_reads_the_whole_story_before_any_draft_the_user_sends_a
     with and_("it covers every text the user sends, from a reply or an application to a short answer or a form field"):
         assert story.startswith("- Before you draft any text the user will send")
         assert all(kind in story for kind in ("a reply", "an application", "a mail", "a short answer", "a form field"))
-    with and_("it reads the whole mail thread, the chat history and the other related data first"):
-        assert "the full thread in both directions" in story and "other mail with that person" in story
+    with and_("it reads the whole thread, how the user writes to that person and others, and the other related data first"):
+        assert "the full thread in both directions" in story and "how the user writes to them and others" in story
         assert all(source in story for source in ("past chats", "the ledger", "memory", "related files"))
         assert "Find out who the person is to the user" in story and "what was sent, asked, agreed and paid" in story
     with and_("a fact no source holds goes to the user first"):
         assert "When no source answers a fact, ask the user before you draft" in story
+    with and_("a delicate case goes back to the user instead of into a draft"):
+        assert "ask the user before you draft, and leave a delicate case to them." in story
     with and_("the draft, and any question about it, comes with one line on what was read, where things stand and which facts were not checked"):
         assert "any question about it, with one line on what you read, where things stand and which facts you could not check." in story
         assert "unverified" not in story
