@@ -186,8 +186,8 @@ REPLY_LINES = {
         "back, and give both in the row's answer."),
     "dates_unlinked.md": (
         ["dates"],
-        "hub linked no row to these dates, because none named a row of this chat that waits on a place the watch "
-        "can read: {dates}. Each of those events stands on its own."),
+        "hub linked no row to these dates, because each one named no row of this chat that waits on a place the watch "
+        "can read, or named a row that already has an event: {dates}. Each of those events stands on its own."),
     # The date watch's one-line texts: its job and proposal, the coordinator's line that proposes it, the markers
     # that `sweep format` gives back, the note's extra lines, the four alarms and the due texts' pace lines.
     "job_work_browser.md": (
