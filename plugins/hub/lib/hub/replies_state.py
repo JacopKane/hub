@@ -246,14 +246,20 @@ def take_record(raw, flags, rows):
     with changing() as state:
         if record["fire"] in state["recorded"]:
             raise not_live("recorded", record["fire"])
-        wanted, skipped = store_record(state, event, record, at)
+        wanted, skipped, kept_waiting, unlinked = store_record(state, event, record, at)
         finish_pending(state, flags, rows, at)  # a note that could not be written is told at the next prompt
     set_watch_alarms(event, wanted)
-    kept = replies.say("record_kept", fire=record["fire"])
-    if not skipped:
-        return kept
-    return kept + "\n" + replies.say("answers_skipped", answers="; ".join(
-        f'"{found["row"]}" from {found["chat"]}' for found in skipped))
+    lines = [replies.say("record_kept", fire=record["fire"])]
+    if skipped:
+        lines.append(replies.say("answers_skipped", answers="; ".join(
+            f'"{found["row"]}" from {found["chat"]}' for found in skipped)))
+    if unlinked:
+        lines.append(replies.say("dates_unlinked", dates="; ".join(
+            f'"{found["title"]}", {found["date"]}' for found in unlinked)))
+    if kept_waiting:
+        lines.append(replies.say("event_not_changed", rows="; ".join(
+            f'{chat} "{row}" (event {event_id})' for chat, row, event_id in kept_waiting)))
+    return "\n".join(lines)
 
 
 def watched_after(job, record):
@@ -272,31 +278,39 @@ def folder_key(found):
 
 def store_record(state, event, record, at):
     """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
-    alarms the record calls for, or None for a watch that raises none, and the answers that ended no row.
+    alarms the record calls for, or None for a watch that raises none, the answers that ended no row, the rows kept
+    waiting because their event was not changed, and the dates whose row hub could not link to their event.
 
     A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
     a job that names new folders at each run can not make its notes and lines grow without end. Its answers end
-    their rows on the board before any change here, and a board that another step holds is Refused, so the run can
-    send the same record again.
+    their rows on the board before any change here, and a date watch's newly added dates that name a row link their
+    event to it in the same write. A board that another step holds is Refused, so the run can send the same record
+    again.
     """
     job = state["jobs"].get(event["id"], {})
     watched, grew = watched_after(job, record)
     if len(watched) > replies.FOLDERS_LIMIT:
         raise Refused(replies.say("record_refused", why=replies.table_row(
             "record_refused_why", "too_many_watched", most=replies.FOLDERS_LIMIT)))
-    skipped = []
-    if record["answers"]:
-        from . import board  # only a record with answers takes the chat board's lock
+    added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
+                                                      job.get("told_dates", {}), state["salt"])
+    dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
+    to_link = [found for found in added if found.get("row") and dated_chat is not None]
+    unlinked = [found for found in record["dates"] if found.get("row") and found["state"] == replies.NOT_ADDED
+                or found.get("row") and found["state"] == replies.ADDED and dated_chat is None]
+    skipped, kept_waiting = [], []
+    if record["answers"] or to_link:
+        from . import board  # only a record with answers or links takes the chat board's lock
         try:
-            skipped = board.settle_at_source(record["answers"], at)
+            skipped, kept_waiting, not_linked = board.settle_at_source(
+                record["answers"], at, dated_chat, [(found["row"], found["event_id"]) for found in to_link])
         except TimeoutError:
             raise Refused(replies.say("record_board_busy")) from None
+        unlinked += [found for found in to_link if (found["row"], found["event_id"]) in not_linked]
     results = replies.folder_results(record["folders"], {(place, name): label for place, name, label in watched})
     not_checked = [folder_key(found) for found in results if found["reason"]]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
-    added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
-                                                      job.get("told_dates", {}), state["salt"])
     quiet, loud = quiet_after(event, job, results, stored_lines(event, at))
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
@@ -319,7 +333,8 @@ def store_record(state, event, record, at):
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
-    return record_alarms(event, record, results, loud), skipped
+    return record_alarms(event, record, results, loud, kept_waiting), skipped, kept_waiting, \
+        [found for found in record["dates"] if found in unlinked]
 
 
 def status_rows(before, results, record_folders, at):
@@ -459,13 +474,13 @@ def not_read_line(event, results, loud):
     return dict(wanted, alarm_id=line_id(event, loud))
 
 
-def record_alarms(event, record, results, loud):
+def record_alarms(event, record, results, loud, kept_waiting=()):
     """The alarms a date watch's record calls for: one line that names the sources it could not read and that do
     not keep quiet, the sign-in alarm for each signed out one, and the permission alarm when a calendar write was
-    refused. None for any other watch."""
+    refused or a row was kept waiting because its event was not removed or updated. None for any other watch."""
     if not is_date_watch(event):
         return None
-    refused = any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
+    refused = bool(kept_waiting) or any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
     signed_out = [found for found in results if found["reason"] == replies.REASONS["signed_out"]]
     return [not_read_line(event, results, loud)] * bool(loud) + \
         [sign_in_alarm(event, found) for found in signed_out] + [permission_alarm(event)] * refused
@@ -654,28 +669,31 @@ def format_text(session):
     marker."""
     events, fires = schedule_now()
     event = job_of_session(session, events, fires)
-    sources = source_lines()
+    sources = source_lines(files.one_line(event["target"]) if event is not None else None)
     if event is None:
         return "\n\n".join([replies.say("format"), *sources])
     job = (peek() or new_state())["jobs"].get(event["id"], {})
     labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
     markers = job.get("markers", {})
-    marker_line = replies.say("format_markers", markers=", ".join(
+    marker_line = replies.say("format_markers", markers="; ".join(
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
     return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
                         replies.say("job_dates"), marker_line, *sources])
 
 
-def source_lines():
-    """The line that lists the rows that wait on the user and name a source, then the record's answers field. Empty
-    while no row is listed."""
+def source_lines(dated_chat=None):
+    """The line that lists the rows that wait on the user and name a source, then the record's answers field, and
+    the event rule when a listed row has a calendar event hub made for it. Empty while no row is listed. dated_chat
+    is the chat of the date watch that asks, the only watch shown the rows with an event in that chat."""
     from . import board  # only sweep format reads the chat board
-    rows = board.source_rows()
+    rows = board.source_rows(dated_chat)
     if not rows:
         return []
-    return [replies.say("source_rows", rows="; ".join(f'{chat} "{row}" ({source})' for chat, row, source in rows)),
-            replies.say("format_answers")]
+    listed = "; ".join(f'{chat} "{row}" ({source}' + (f", event {event})" if event else ")")
+                       for chat, row, source, event in rows)
+    return [replies.say("source_rows", rows=listed), replies.say("format_answers")] + \
+        [replies.say("format_answers_event")] * any(event for *_, event in rows)
 
 
 # what sweep status shows

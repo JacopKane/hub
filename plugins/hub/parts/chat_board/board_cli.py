@@ -126,7 +126,7 @@ SOURCE_HINT = ('Before "{name}" goes to the user, read the place that may alread
                "If only the user can do the step, still name the place that will show it done, such as the page that "
                "asked for the sign-in, and say in --waits-for what you tried and the one step left. Only when no place "
                "will ever show it, use --source user.")
-# The next change prints it when a chat ends a row by hand that still names a calendar event hub made for it.
+# Printed when a chat ends a row by hand that still names a calendar event hub made for it.
 EVENT_LEFT = ('hub made the calendar event {event} for "{name}". In this same step, remove it or update its notes and '
               "read it back, or send that step to {chat} if this chat does not change calendar events.")
 AFTER_VERBS = ("add", "later", "ask")
@@ -393,6 +393,14 @@ def source_hint(session, row, args, verb="ask"):
     return SOURCE_HINT.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
 
 
+def event_left(session, row, made=False):
+    """EVENT_LEFT for a row ended by hand that still names the calendar event hub made for it, or "". The row keeps
+    the event, so a reopen brings it back to its date watch."""
+    if made or not row.get("event"):
+        return ""
+    return EVENT_LEFT.format(event=row["event"], name=row["text"], chat=board.chat_name(session))
+
+
 def waits_on_someone(row, everyone):
     """Whether the row waits for something outside the board or for a row that waits on the user."""
     after = (row or {}).get("after") or {}
@@ -534,7 +542,7 @@ def change_rows(targets, args, words, by):
             row, made, due_note = work(ledgers[home], args.verb, words, at, args.sees, args.due,
                                        others_stay=bool(args.waits_for) and not clears(args.waits_for),
                                        waited=args.waited, source=args.source)
-            hint = sees_hint(home, row, made, args) if args.verb != "done" else ""
+            hint = sees_hint(home, row, made, args) if args.verb != "done" else event_left(home, row, made)
         elif args.verb == "checked":
             named = open_row(ledgers[home], words)
             if named is None:
@@ -547,6 +555,7 @@ def change_rows(targets, args, words, by):
         elif args.verb == "drop":
             home, task = one_row(ledgers, "drop", words, board.is_open)
             end(task, "dropped", at)
+            hint = event_left(home, task)
         elif args.verb == "reopen":
             home, task = one_row(ledgers, "reopen", words, lambda row: not board.is_open(row))
             reopen(ledgers[home], task, args, at)

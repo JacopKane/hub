@@ -27,6 +27,7 @@ LABEL_LIMIT = 60
 SHOWN_TITLE_LIMIT = 60
 SITE_LIMIT = 60
 SAID_LIMIT = 120  # what settled a row, as the board keeps it
+EVENT_CHANGES = ("removed", "updated")  # what an answer may say the date watch did to the event hub made for its row
 NAMES_IN_NOTE = 10
 OLDEST_ROW_DAYS = 15
 DATES_BEFORE_RUN = 1  # a date may be one day before the run, or up to a year after it
@@ -62,10 +63,20 @@ def say(name, **values):
     return _filled(name).format(**values) if values else _filled(name)
 
 
+CHECK_SUFFIX = "_check"  # a text's lines about checking at the source, printed right after the text itself
+
+
 @functools.lru_cache(maxsize=None)
 def _filled(name):
+    """The text with the step filled in. A text beside it named with CHECK_SUFFIX follows it, so its lines print
+    wherever the text prints, and a table's check rows join the table."""
     with open(os.path.join(TEXT_DIR, name + ".md"), encoding="utf-8") as handle:
-        return files.fill_step(handle.read().strip())
+        text = handle.read().strip()
+    check = os.path.join(TEXT_DIR, name + CHECK_SUFFIX + ".md")
+    if not name.endswith(CHECK_SUFFIX) and os.path.exists(check):
+        with open(check, encoding="utf-8") as handle:
+            text += "\n" + handle.read().strip()
+    return files.fill_step(text)
 
 
 def table_row(name, key, **values):
@@ -292,18 +303,22 @@ def _record_rows(data, folders, run_day):
 
 def _record_answers(data, folders):
     """The rows that a folder this record marks read has settled. Each has the row and chat as the record names them,
-    and what settled it, on one line."""
+    and what settled it, on one line. A date watch's answer may also say it removed or updated the row's event, and
+    whether it read that change back."""
     answers = []
     for number, found in enumerate(_list(data.get("answers", []), "answers", ROWS_LIMIT), 1):
         where = f"answer {number}"
-        _fields(found, where, ("place", "folder", "row", "chat", "said"))
+        _fields(found, where, ("place", "folder", "row", "chat", "said"), ("event", "read_back"))
         key = _place(found, where)
         if folders.get(key, {}).get("state") != READ:
             raise Invalid("row_not_read", row=where)
         row = _one_line_text(found["row"], _in("row", where), RAW_NAME_LIMIT)
         chat = _one_line_text(found["chat"], _in("chat", where), RAW_NAME_LIMIT)
         said = shown_name(_one_line_text(found["said"], _in("said", where), SAID_LIMIT), SAID_LIMIT)
-        answers.append({"place": key[0], "folder": key[1], "row": row, "chat": chat, "said": said})
+        event = _one_of(found["event"], EVENT_CHANGES, _in("event", where)) if "event" in found else None
+        read_back = _yes_or_no(found["read_back"], _in("read_back", where)) if "read_back" in found else False
+        answers.append({"place": key[0], "folder": key[1], "row": row, "chat": chat, "said": said, "event": event,
+                        "read_back": read_back})
     return answers
 
 
@@ -314,7 +329,7 @@ def _record_dates(data, folders, run_day):
     for number, found in enumerate(_list(data.get("dates", []), "dates", ROWS_LIMIT), 1):
         where = f"date {number}"
         _fields(found, where, ("place", "folder", "who", "title", "date", "state"),
-                ("time", "ref", "event_id", "read_back", "reason", "site", "overlaps", "voice_after"))
+                ("time", "ref", "event_id", "read_back", "reason", "site", "overlaps", "voice_after", "row"))
         key = _place(found, where)
         if folders.get(key, {}).get("state") != READ:
             raise Invalid("row_not_read", row=where)
@@ -323,6 +338,8 @@ def _record_dates(data, folders, run_day):
         for name in ("ref", "event_id"):
             if name in found:
                 _one_line_text(found[name], _in(name, where), REF_LIMIT)
+        if "row" in found:
+            _one_line_text(found["row"], _in("row", where), RAW_NAME_LIMIT)
         for name in ("site", "overlaps"):
             if name in found:
                 _text(found[name], _in(name, where), RAW_NAME_LIMIT)
@@ -343,7 +360,7 @@ def _record_dates(data, folders, run_day):
                 "date": found["date"], "time": found.get("time"), "ref": found.get("ref"), "state": state,
                 "event_id": found.get("event_id"), "reason": found.get("reason") if state == NOT_ADDED else None,
                 "site": found.get("site"), "overlaps": found.get("overlaps"),
-                "voice_after": found.get("voice_after", False)}
+                "voice_after": found.get("voice_after", False), "row": found.get("row")}
         dates.append(dict(kept, **told_state(kept, day, found.get("read_back") is True, _day(run_day, "date"))))
     return dates
 

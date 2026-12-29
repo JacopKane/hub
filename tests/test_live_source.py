@@ -12,6 +12,7 @@ import os
 import pytest
 
 from chats import Chats
+from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_board_kinds import columns, in_chat
 from test_reply_watch import a_record, a_watch, done, read, record, sweep, synced
@@ -359,3 +360,243 @@ def test_a_waiting_step_with_no_source_is_made_with_the_hint_and_a_source_user_r
     with then("the row is named with no place to read, and the line asks for a read of each source before a repeat"):
         assert "its answer would show" not in row_part(first, "fence paint")
         assert '"fence paint" from GARDEN' in first and READ_FIRST in first and home.errors() == ""
+
+
+# A date the owner must act on, its waiting row and the calendar event hub made for it
+
+SEED = "seed bill"
+SEED_DAY = "2026-12-11"  # the Friday after the Monday evening the scenarios start on
+PAID = "the account page shows the seed bill paid"
+EVENT_RULE = "A listed row that names an event has a calendar event hub made for it."
+KEPT = "hub kept these rows waiting, because each has a calendar event hub made"
+UNLINKED = "hub linked no row to these dates"
+
+
+def three_watches(home, chats):
+    """watch_and_board, then SHED, with a reply watch for PORCH and a date watch each for SHED and GARDEN."""
+    from test_date_watch import a_date_watch
+    lobby, porch, garden = watch_and_board(home, chats)
+    shed = chats.start("SHED", title="SHED", live=True, commands=True)
+    chats.set_listing([chats.row(name, pid=chat.pid) for name, chat in
+                       (("LOBBY", lobby), ("PORCH", porch), ("GARDEN", garden), ("SHED", shed))])
+    jobs = {a_watch(home, lobby): porch, a_date_watch(home, lobby, "SHED"): shed,
+            a_date_watch(home, lobby, "GARDEN"): garden}
+    return lobby, porch, garden, shed, jobs
+
+
+def a_round(home, lobby, jobs):
+    """One run of every job, at the latest of their next times, each started in its own chat. Returns
+    {chat: fire}."""
+    from test_schedule import as_chat, at, job, stamp, take
+    at(home, stamp(max(job(home, event)["next_at"] for event in jobs) + 20))
+    fires = {}
+    for send in take(home, lobby.session)["sends"]:
+        event = next(event for event in jobs if send["fire"].startswith(event))
+        home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+        assert as_chat(home, jobs[event], "schedule", "start", send["fire"]).returncode == 0
+        fires[jobs[event].name] = send["fire"]
+    assert sorted(fires) == sorted(chat.name for chat in jobs.values()), fires
+    return fires
+
+
+def a_seed_record(fire, dates=(), answers=()):
+    from test_date_watch import a_dated_record, texts_read
+    return dict(a_dated_record(fire, [texts_read(1, "2026-12-07T20:40"), read(ACCOUNT)], dates), answers=list(answers))
+
+
+def seed_date(**extra):
+    from test_date_watch import added
+    return added("the shop", "Seed bill", SEED_DAY, "ev-seed", ref="<s1@example.com>", **extra)
+
+
+def paid(event=None, read_back=None, chat="SHED"):
+    found = answer(SEED, chat=chat, folder=ACCOUNT, said=PAID)
+    found.update({key: value for key, value in (("event", event), ("read_back", read_back)) if value is not None})
+    return found
+
+
+def kept(home, chat, data):
+    sent = record(home, chat, data)
+    assert sent.returncode == 0, sent.stderr
+    return sent.stdout
+
+
+def finish(home, jobs, fires):
+    for chat in jobs.values():
+        done(home, chat, fires[chat.name])
+
+
+def shed_row(home, shed):
+    return own_rows(home, shed)[SEED]
+
+
+def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end_it_and_the_next_run_ends_both(
+        home, chats):
+    with given("PORCH runs a reply watch, SHED and GARDEN each run a date watch, and SHED makes the seed bill's row"):
+        lobby, porch, garden, shed, jobs = three_watches(home, chats)
+        in_chat(home, shed, "board", "task", "add", SEED, "--waits-for", "the owner pays the seed bill",
+                "--source", PAGE)
+        fires = a_round(home, lobby, jobs)
+    with when("SHED's run adds the seed bill to the calendar, read back, and names its row"):
+        first = kept(home, shed, a_seed_record(fires["SHED"], [seed_date(row=SEED)]))
+    with then("hub writes the event onto SHED's row, and board --json shows it, with no line about links"):
+        assert shed_row(home, shed)["event"] == "ev-seed" and UNLINKED not in first
+        assert [task.get("event") for tasks in columns(home).values() for task in tasks if task["text"] == SEED] == \
+            ["ev-seed"]
+    with and_("PORCH's and GARDEN's formats do not list the row and print no event rule, and SHED's lists it with "
+              "its event and prints the rule"):
+        for chat in (porch, garden):
+            printed = sweep(home, chat, "format").stdout
+            assert f'"{SEED}"' not in printed and EVENT_RULE not in printed
+        own = sweep(home, shed, "format").stdout
+        assert f'SHED "{SEED}" ({PAGE}, event ev-seed)' in own and own.count(EVENT_RULE) == 1
+    with when("PORCH answers the row plainly, and GARDEN answers it with the event removed and read back"):
+        porch_said = kept(home, porch, with_answers(fires["PORCH"], [read(ACCOUNT)], [paid()]))
+        garden_said = kept(home, garden, a_seed_record(fires["GARDEN"], answers=[paid("removed", True)]))
+    with then("both answers are skipped and named, and the row still waits with its event"):
+        for said in (porch_said, garden_said):
+            assert "hub ended no row for these answers" in said and f'"{SEED}" from SHED' in said
+        row = shed_row(home, shed)
+        assert (row["state"], row["event"]) == ("queued", "ev-seed")
+        finish(home, jobs, fires)
+    with when("SHED's next run finds it paid but gives no event change"):
+        fires = a_round(home, lobby, jobs)
+        plain = kept(home, shed, a_seed_record(fires["SHED"], answers=[paid()]))
+    with then("the row keeps waiting, the reply names it once, and the next format lists it again"):
+        assert shed_row(home, shed)["state"] == "queued"
+        assert plain.count(KEPT) == 1 and plain.count(f'SHED "{SEED}" (event ev-seed)') == 1
+        finish(home, jobs, fires)
+        fires = a_round(home, lobby, jobs)
+        assert f'SHED "{SEED}" ({PAGE}, event ev-seed)' in sweep(home, shed, "format").stdout
+    with when("that run removes the event, reads it back, and says so in the row's answer"):
+        ended = kept(home, shed, a_seed_record(fires["SHED"], answers=[paid("removed", True)]))
+    with then("the row ends as done with what settled it and no event, in one write"):
+        row = shed_row(home, shed)
+        assert (row["state"], row["settled"], "event" in row) == ("done", PAID, False)
+        assert KEPT not in ended and "hub ended no row" not in ended
+    with and_("LOBBY's next prompts name nothing, and the row leaves every watch's list"):
+        assert all(SEED not in typed(chats, words) for words in ("status", "and now?"))
+        assert all(f'"{SEED}"' not in sweep(home, chat, "format").stdout for chat in (porch, garden, shed))
+        finish(home, jobs, fires)
+    with when("a second bill is linked, and its run answers with the event updated and read back"):
+        in_chat(home, shed, "board", "task", "add", "fence bill", "--waits-for", "the owner pays", "--source", PAGE)
+        fires = a_round(home, lobby, jobs)
+        fence = dict(seed_date(row="fence bill"), title="Fence bill", event_id="ev-fence", ref="<s2@example.com>")
+        kept(home, shed, a_seed_record(fires["SHED"], [fence]))
+        updated = dict(paid("updated", True), row="fence bill")
+        finish(home, jobs, fires)
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], answers=[updated]))
+    with then("updated clears the event the same way"):
+        row = own_rows(home, shed)["fence bill"]
+        assert (row["state"], "event" in row) == ("done", False)
+        finish(home, jobs, fires)
+    with when("a third bill is linked, and SHED marks its row done by hand"):
+        in_chat(home, shed, "board", "task", "add", "hose bill", "--waits-for", "the owner pays", "--source", PAGE)
+        fires = a_round(home, lobby, jobs)
+        hose = dict(seed_date(row="hose bill"), title="Hose bill", event_id="ev-hose", ref="<s3@example.com>")
+        kept(home, shed, a_seed_record(fires["SHED"], [hose]))
+        finish(home, jobs, fires)
+        by_hand = in_chat(home, shed, "board", "task", "done", "hose bill")
+    with then("the step prints the event left with SHED's name, and the row keeps its event"):
+        assert ('hub made the calendar event ev-hose for "hose bill". In this same step, remove it or update its '
+                "notes and read it back, or send that step to SHED") in by_hand
+        assert own_rows(home, shed)["hose bill"]["event"] == "ev-hose"
+    with when("SHED reopens it"):
+        in_chat(home, shed, "board", "task", "reopen", "hose bill")
+    with then("it is listed to SHED again with its event, and to no other watch"):
+        assert f'SHED "hose bill" ({PAGE}, event ev-hose)' in sweep(home, shed, "format").stdout
+        assert '"hose bill"' not in sweep(home, porch, "format").stdout and home.errors() == ""
+
+
+def test_a_date_that_names_a_row_hub_cannot_link_links_nothing_and_says_so_once(home, chats):
+    with given("GARDEN has a row with a source, SHED has one with no source and one with --source user"):
+        lobby, porch, garden, shed, jobs = three_watches(home, chats)
+        in_chat(home, garden, "board", "task", "add", "garden bill", "--waits-for", "the owner pays", "--source", PAGE)
+        in_chat(home, shed, "board", "task", "add", "plain bill", "--waits-for", "the owner pays")
+        in_chat(home, shed, "board", "task", "add", "user bill", "--waits-for", "the owner pays", "--source", "user")
+        fires = a_round(home, lobby, jobs)
+    with when("SHED's record adds three dates that name those rows, and a not added date that names a row"):
+        from test_date_watch import not_added
+        dates = [dict(seed_date(row=name), title=title, event_id=f"ev-{number}", ref=f"<u{number}@example.com>")
+                 for number, (name, title) in enumerate((("garden bill", "Garden bill"), ("plain bill", "Plain bill"),
+                                                         ("user bill", "User bill")), 1)]
+        dates.append(not_added("the shop", "Paid bill", SEED_DAY, "done_at_source", ref="<u4@example.com>",
+                               row="plain bill"))
+        said = kept(home, shed, a_seed_record(fires["SHED"], dates))
+    with then("no row gets an event, and the reply names each date once"):
+        assert not any("event" in task for chat in (garden, shed) for task in own_rows(home, chat).values())
+        line = next(line for line in said.splitlines() if line.startswith(UNLINKED))
+        for title in ("Garden bill", "Plain bill", "User bill", "Paid bill"):
+            assert line.count(f'"{title}", {SEED_DAY}') == 1, (title, line)
+    with and_("the done_at_source date lets the marker move"):
+        finish(home, jobs, fires)
+        a_round(home, lobby, jobs)
+        assert "2026-12-07T20:40" in sweep(home, shed, "format").stdout and home.errors() == ""
+
+
+def test_a_seed_bill_whose_event_removal_is_refused_tells_the_owner_once_and_the_run_that_ends_it_clears_the_alarm(
+        home, chats):
+    from test_date_watch import not_added, watch_alarms
+    with given("SHED's row for the seed bill is linked to its event"):
+        lobby, porch, garden, shed, jobs = three_watches(home, chats)
+        in_chat(home, shed, "board", "task", "add", SEED, "--waits-for", "the owner pays", "--source", PAGE)
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], [seed_date(row=SEED)]))
+        finish(home, jobs, fires)
+    with when("SHED's run settles it, but the event removal was refused, so the answer has no event change"):
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], answers=[paid()]))
+        first = [alarm for alarm in alarms_of(home) if "needs your permission" in alarm["text"]]
+    with then("the alarm store holds one blocked alarm for SHED, and the coordinator tells it once"):
+        assert [(alarm["level"], alarm["chat"]["name"]) for alarm in first] == [("blocked", "SHED")], first
+        home.step_from_mod("alarm", "notified", first[0]["id"])
+        finish(home, jobs, fires)
+    with when("the next run is refused the same way"):
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], answers=[paid()]))
+        second = [alarm for alarm in alarms_of(home) if "needs your permission" in alarm["text"]]
+    with then("it is the same alarm with its told mark, so nothing is told again"):
+        assert [(alarm["id"], bool(alarm["notified_at"])) for alarm in second] == [(first[0]["id"], True)]
+        finish(home, jobs, fires)
+    with when("the next record also has a refused date write"):
+        fires = a_round(home, lobby, jobs)
+        refused = not_added("the shop", "Hose bill", SEED_DAY, "write_refused", ref="<s9@example.com>")
+        kept(home, shed, a_seed_record(fires["SHED"], [refused], [paid()]))
+    with then("it raises one alarm, not two"):
+        assert len(with_permission(watch_alarms(home))) == 1
+        finish(home, jobs, fires)
+    with when("a later run removes the event and reads it back"):
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], answers=[paid("removed", True)]))
+    with then("the row ends, and the alarm is gone"):
+        assert shed_row(home, shed)["state"] == "done"
+        assert with_permission(watch_alarms(home)) == [] and home.errors() == ""
+
+
+def alarms_of(home):
+    from test_schedule import alarms
+    return alarms(home)
+
+
+def with_permission(texts):
+    return [text for text in texts if "needs your permission" in text]
+
+
+def test_the_date_watchs_check_lines_print_right_after_the_rules_they_came_from(home, chats):
+    text = os.path.join(PLUGIN, "parts", "sweep", "text")
+    with given("SHED runs a date watch, and the sweep keeps its check lines beside the texts they came from"):
+        lobby, porch, garden, shed, jobs = three_watches(home, chats)
+        a_round(home, lobby, jobs)
+        checks = sorted(name[:-len("_check.md")] for name in os.listdir(text) if name.endswith("_check.md"))
+        assert "job_dates" in checks, checks
+    with when("SHED asks for the record's format"):
+        printed = sweep(home, shed, "format").stdout
+    with then("each check text that sweep format prints comes right after the last line of its source"):
+        for name in checks:
+            with open(os.path.join(text, name + ".md")) as source, open(os.path.join(text, name + "_check.md")) as more:
+                last, first = source.read().strip().splitlines()[-1], more.read().strip().splitlines()[0]
+            if "{" in last or last not in printed:
+                continue
+            assert f"{last}\n{first.split('{{', 1)[0]}" in printed, name
+        assert home.errors() == ""
