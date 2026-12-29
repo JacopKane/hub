@@ -672,9 +672,9 @@ REPLY_TABLES = {
         "found_similar": (
             ["title", "price", "shop", "page"],
             "An item like \"{title}\" costs {price} at {shop}, on {page}."),
-        "tool": (
-            ["tool"],
-            "hub looked it up with {tool}."),
+        "used": (
+            ["used"],
+            "hub looked it up with {used}."),
         "no_service": (
             [],
             "no shop or service was found for it"),
@@ -874,7 +874,8 @@ ITEM_EXAMPLE = ('{"place": "saved", "folder": "fernfeed-example", "kind": "produ
                 '"day": "2026-12-28", "state": "added", "service": "Oak Rest", "list": "Saved: furniture", '
                 '"read_back": true, "private": true}')
 FIND_EXAMPLE = ('{"shop": "Moss Market", "site": "mossmarket.example.com", "path": "/item/4821337", '
-                '"price": 59, "currency": "EUR", "match": "same"}')
+                '"price": 59, "currency": "EUR", "match": "same", '
+                '"used": "picturesearch.example.com"}')
 SAVED_SOURCE_EXAMPLE = '{"site": "pinepost.example", "saves": false}'
 RULE_TEXTS = {
     "browser_rules.md": [
@@ -2175,13 +2176,13 @@ def test_saved_things_add_with_a_read_back_tell_counts_only_on_a_locked_screen_a
         reasons = [*listed.group(1).split(", "), listed.group(2)]
         keys = list(rows)
         assert reasons == ["no_service", "no_private_list", "no_match"]
-        assert keys[keys.index("tool") + 1:] == [*reasons, "signed_out"]
+        assert keys[keys.index("used") + 1:] == [*reasons, "signed_out"]
         assert all(not rows[reason][1][0].isupper() and not rows[reason][1].endswith(".") for reason in reasons)
         assert all("because {reason}" in rows[key][1] for key in ("not_added", "not_added_last"))
     with and_("each state but signed_out has its own note row, and signed_out names its site once in the record"):
         states = re.search(r"`state` is ([a-z_, ]+) or ([a-z_]+)\.", fields)
         listed_states = [*states.group(1).split(", "), states.group(2)]
-        assert [state for state in listed_states if state not in keys[:keys.index("tool")]] == ["signed_out"]
+        assert [state for state in listed_states if state not in keys[:keys.index("used")]] == ["signed_out"]
         assert "name the site once in `signed_out_sites`" in texts["action_rules.md"]
     with and_("an add counts only once it is read back, and a list someone else can see is told as such"):
         assert "An added item counts only with its `list`, `\"read_back\": true`" in fields
