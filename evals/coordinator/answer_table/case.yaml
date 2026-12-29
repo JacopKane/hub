@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: answer_table
+tags: [coordinator, chat_board]
+context:
+  scaffold_script: scaffold.sh

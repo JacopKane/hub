@@ -23,7 +23,7 @@ Keep the block short, and never skip it, even for a small step. Before you repor
 <!-- hub:section hub_style.topic_badges -->
 ## One badge per topic
 
-When a reply covers more than one topic, such as several chats or jobs, open each topic's row, heading or paragraph with its badge and its name in bold, such as 🟦 **WEB**. A badge is a colored square, or a square with a small emoji when the squares run out. Each topic has its own badge, and it stays the same in every reply. In the coordinator chat, take the badge from the hub-coordinator skill. A badge is an addition, so bold, tables and code blocks stay as they are. Leave badges out of code and of text that the user will copy or that other people will read.
+When a reply covers more than one topic, such as several chats or jobs, open each topic's row, heading or paragraph with its badge and its name in bold, such as 🟦 **WEB**. A badge is a colored square, or a square with a small emoji when the squares run out. Each topic has its own badge, and it stays the same in every reply. In the coordinator chat, take the badge from the hub-coordinator skill. A badge is an addition, so bold, tables and code blocks stay as they are. In a table of topics, the badge has the narrow first column to itself, and the name in bold opens the second column. That column holds only short lines, so a long name or line wraps there, never cut, and a long text, such as an offer's text, goes below the table. Leave badges out of code and of text that the user will copy or that other people will read.
 <!-- hub:end -->
 
 <!-- hub:section hub_style.short_replies -->
