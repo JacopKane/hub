@@ -62,9 +62,11 @@ app responsible for it. The manifest lists that program by its path, so the
 daemon reaches it but never opens or ends it. That one entry reaches the file
 window of every app. So a call that names a file window's pid goes through
 only when the chat reached its app under the current daemon. The chat reached
-an app when it launched it, or when a call named one of its windows and the
-driver answered. Window lists leave out the other file windows. step_check
-checks the rows of a file window like those of any other window.
+an app when it launched it, or when a call of a tool that takes a pid named one
+of its windows and the driver answered. Window lists leave out the other file
+windows. step_check checks the rows of a file window like those of any other
+window. When hub cannot tell which app a process belongs to, the manifest
+leaves the file window program out.
 """
 import atexit
 import contextlib
@@ -569,15 +571,17 @@ def panel_service():
 
 
 def process_facts(pid):
-    """(executable path or None, the pid macOS holds responsible for it, or -1). HUB_TEST_PROCESSES names a JSON
-    table of pid to executable and responsible pid, which stands in for the OS in the scenarios."""
+    """(executable path or None, the pid macOS holds responsible for it, or -1), or None when hub cannot look them
+    up. HUB_TEST_PROCESSES names a JSON table of pid to executable and responsible pid, which stands in for the OS in
+    the scenarios."""
     table_path = os.environ.get("HUB_TEST_PROCESSES")
     if table_path:
         try:
             with open(table_path) as handle:
-                row = json.load(handle).get(str(pid)) or {}
+                rows = json.load(handle)
         except (OSError, ValueError):
-            row = {}
+            return None
+        row = (rows.get(str(pid)) if isinstance(rows, dict) else None) or {}
         return row.get("executable"), row.get("responsible", pid if row else -1)
     import ctypes
     try:
@@ -589,18 +593,19 @@ def process_facts(pid):
         size = system.proc_pidpath(pid, buffer, len(buffer))
         responsible = system.responsibility_get_pid_responsible_for_pid(pid)
     except (OSError, AttributeError, ctypes.ArgumentError):
-        return None, -1
+        return None
     return (os.fsdecode(buffer.value) if size > 0 else None), responsible
 
 
 def pid_number(value):
-    """A pid as the driver reads it: a number, or a string of ASCII digits. None for anything else."""
+    """A pid as the driver reads it: a number, or a string of ASCII digits with an optional sign, as Rust's integer
+    parse reads it after a trim. None for anything else."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    digits = value.strip() if isinstance(value, str) else ""
-    return int(digits) if digits and all("0" <= letter <= "9" for letter in digits) else None
+    number = value.strip() if isinstance(value, str) else ""
+    return int(number) if re.fullmatch(r"[+-]?[0-9]+", number) else None
 
 
 def named_pids(arguments):
@@ -612,15 +617,16 @@ def named_pids(arguments):
 
 def panel_host(pid, panel):
     """The pid of the app whose file window runs at pid, or None when pid is no file window."""
-    executable, responsible = process_facts(pid) if panel else (None, -1)
+    executable, responsible = (process_facts(pid) if panel else None) or (None, -1)
     return responsible if panel and executable == panel else None
 
 
 def panel_entry(apps):
     """The manifest entry of the file window program, which the daemon reaches but never opens or ends. Empty when
-    this Mac has no such program or an app already names it."""
+    this Mac has no such program, an app already names it, or hub cannot tell which app a process belongs to, as
+    then no call to a file window could be checked."""
     panel = panel_service()
-    if panel is None or any(panel in app.get("executables", ()) for app in apps):
+    if panel is None or any(panel in app.get("executables", ()) for app in apps) or process_facts(os.getpid()) is None:
         return ""
     return f"    - executable: {json.dumps(panel)}\n      launch: false\n      windows: all\n      terminate: deny\n"
 
@@ -874,14 +880,24 @@ def refused_by_driver(result):
     return result
 
 
+def pid_tools():
+    """The names of the tested tools whose schema lists pid. Other tools, such as start_session, take extra fields, so
+    a pid in them names no app."""
+    return frozenset(tool["name"] for tool in read_json("tested-driver.json")["tools"]
+                     if "pid" in (tool["inputSchema"].get("properties") or {}))
+
+
 def reached_pids(name, arguments, result, panel):
     """The pids a call that the driver answered shows the chat working in: the app a launch opened, or the pids the
-    call named that are no file window. A failed call, and a kill_app, which ends its app, show none."""
+    call named that are no file window, when its tool takes a pid. A failed call, and a kill_app, which ends its app,
+    show none."""
     if result.get("isError") or name == "kill_app":
         return frozenset()
     if name == "launch_app":
         pid = pid_number((result.get("structuredContent") or {}).get("pid"))
         return frozenset() if pid is None else frozenset({pid})
+    if name not in pid_tools():
+        return frozenset()
     return frozenset(pid for pid in named_pids(arguments) if panel_host(pid, panel) is None)
 
 

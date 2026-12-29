@@ -199,3 +199,73 @@ def test_the_blocks_still_apply_inside_the_file_window(home):
         assert clicks == [OPEN]
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
+
+
+def test_a_pid_written_with_a_plus_sign_or_spaces_still_names_another_apps_file_window(home):
+    with given("hub is installed with cua-driver and no step block on, the chat works in Star Pilot, and Moon Rover, "
+               "which the chat never touched, has its file window open"):
+        home.install()
+        fake_driver(home)
+        running_app(home, "Star Pilot", "com.example.starpilot", STAR_PILOT)
+        running_app(home, "Moon Rover", "com.example.moonrover", MOON_ROVER)
+        open_file_window(home, MOON_ROVER, MOON_ROVER_PANEL)
+        launcher = started_launcher(home)
+        assert_went_through(launcher.call("launch_app", bundle_id="com.example.starpilot"))
+    with when("the chat names Moon Rover's file window by a pid written as +pid, and as +pid between spaces, both "
+              "of which the driver reads as that pid"):
+        plus = "+" + str(MOON_ROVER_PANEL["pid"])
+        tries = {
+            "plus": launcher.call("get_window_state", pid=plus, window_id=MOON_ROVER_PANEL["window_id"]),
+            "spaces": launcher.call("click", pid=f" {plus} ", window_id=MOON_ROVER_PANEL["window_id"],
+                                    element_token=OPEN),
+        }
+    with then("hub refuses each one as the file window of another app, before it reaches the driver"):
+        for name, result in tries.items():
+            assert_refused(result, OTHER_APP), name
+        assert calls_to(home, plus) == [] and calls_to(home, f" {plus} ") == []
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_a_session_call_that_names_a_pid_does_not_count_as_working_in_that_app(home):
+    with given("hub is installed with cua-driver and no step block on, and Moon Rover, which the chat never "
+               "launched or read, has its file window open"):
+        home.install()
+        fake_driver(home)
+        running_app(home, "Moon Rover", "com.example.moonrover", MOON_ROVER)
+        open_file_window(home, MOON_ROVER, MOON_ROVER_PANEL)
+        launcher = started_launcher(home)
+    with when("the chat starts, reads and ends a session with Moon Rover's pid as an extra field, which those calls "
+              "do not take"):
+        sessions = [launcher.call(name, pid=MOON_ROVER["pid"]) for name in ("start_session", "get_session",
+                                                                           "end_session")]
+        read = launcher.call("get_window_state", **MOON_ROVER_PANEL)
+    with then("the driver answers the session calls, but Moon Rover's file window is still refused as another "
+              "app's"):
+        for result in sessions:
+            assert_went_through(result)
+        assert_refused(read, OTHER_APP)
+        assert calls_to(home, MOON_ROVER_PANEL["pid"]) == []
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_the_file_window_program_stays_out_of_the_manifest_when_hub_cannot_tell_which_app_owns_it(home):
+    with given("hub is installed with cua-driver, Star Pilot runs with its file window open, and hub cannot look up "
+               "which app a process belongs to"):
+        home.install()
+        fake_driver(home)
+        running_app(home, "Star Pilot", "com.example.starpilot", STAR_PILOT)
+        open_file_window(home, STAR_PILOT, STAR_PILOT_PANEL)
+        launcher = started_launcher(home, HUB_TEST_PROCESSES=os.path.join(home.root, "no-process-table.json"))
+    with when("the chat launches Star Pilot and reads its file window"):
+        assert_went_through(launcher.call("launch_app", bundle_id="com.example.starpilot"))
+        read = launcher.call("get_window_state", **STAR_PILOT_PANEL)
+    with then("the manifest leaves the file window program out, so the daemon refuses the file window of every "
+              "app, and the rest of the manifest is as before"):
+        manifest = records(home, "serve.jsonl")[-1]["manifest"]
+        assert panel_entries(manifest, home.env["HUB_TEST_PANEL_SERVICE"]) == []
+        assert len(re.findall(r"^    - ", app_section(manifest), re.MULTILINE)) == 6
+        assert read.get("isError") is True and "outside the capability manifest" in text(read), text(read)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
