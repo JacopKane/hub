@@ -16,7 +16,7 @@
         ]
       },
       {
-        "matcher": "^(?:Agent|AskUserQuestion|Edit|Glob|Grep|Read|SendMessage|Write|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp)$",
+        "matcher": "^(?:Agent|AskUserQuestion|Edit|Glob|Grep|Read|SendMessage|Write|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__plugin_hub_computer__launch_app)$",
         "hooks": [
           {
             "type": "command",
@@ -26,7 +26,7 @@
         ]
       },
       {
-        "matcher": "^(?!(?:Bash|Monitor|Agent|AskUserQuestion|Edit|Glob|Grep|Read|SendMessage|Write|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp)$)",
+        "matcher": "^(?!(?:Bash|Monitor|Agent|AskUserQuestion|Edit|Glob|Grep|Read|SendMessage|Write|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__plugin_hub_computer__launch_app)$)",
         "hooks": [
           {
             "type": "command",

@@ -352,12 +352,14 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
         agent_part(home)
         home.step("apply")
         group = EveryToolGroup(home, "PreToolUse", 1)
-    with then("apply marks only the coordinator's tools, and the three browser tools that can open a page"):
+    with then("apply marks only the coordinator's tools, the three browser tools that can open a page, "
+              "and the computer tool that starts an app"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
             "Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write",
             "mcp__claude-in-chrome__browser_batch", "mcp__claude-in-chrome__navigate",
-            "mcp__claude-in-chrome__tabs_create_mcp"]
+            "mcp__claude-in-chrome__tabs_create_mcp", "mcp__plugin_hub_computer__launch_app"]
         assert tool_marker(home, "mcp__claude-in-chrome__navigate") == ["tier_rule"]
+        assert tool_marker(home, "mcp__plugin_hub_computer__launch_app") == ["tier_rule"]
         assert tool_marker(home, "Read") == ["coordinator"]
     with when("the main chat reads, greps, globs, edits, writes, edits a notebook, asks and sends through the group"):
         calls = [("Read", None), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}), ("Edit", None),
