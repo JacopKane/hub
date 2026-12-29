@@ -749,3 +749,72 @@ def test_an_offer_waits_as_an_approval_and_a_bare_yes_the_coordinator_records_fr
         assert state_of(home, "reply to sam") == "answered"
         assert state_of(home, "reply to alex") == "needs_you"
         assert ALEX_TEXT in previews(json.loads(home.step("board", "--json").stdout))
+
+
+FERN_ORDER = "Gather all my Fern Feed saves, so I can read them on the train."
+ORDER_ANSWER = "board task answer '<name>' '<the order's words>' --pick '<the option that takes the step>' --chat '<chat>'"
+
+
+def ask_for_a_yes(home, chat, name, question, yes, follows):
+    """A yes question in the shape topic chats ask it, with no --source, so the board ask text prints."""
+    return in_chat_task(home, chat, "ask", name, "--question", question, "--option", yes, follows,
+                        "--option", "No", "GARDEN waits", "--approval", "--sees", "the answer in GARDEN")
+
+
+def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carried_out_while_a_money_ask_stays_asked(
+        home, chats):
+    from test_rules_and_writing import NEEDS_A_YES
+    with given("LOBBY is the coordinator, and the user ordered GARDEN to gather all of their Fern Feed saves"):
+        lobby, garden = start_with_board(home, chats, "GARDEN")
+        in_chat_task(home, garden, "now", "gather Fern Feed saves", "--sees", "the Fern Feed saves to read")
+    with when("GARDEN still asks for a yes to export the saves to this computer, and its next row waits for it"):
+        hint = ask_for_a_yes(home, garden, "export saves", "Export all Fern Feed saves to this computer?",
+                             "Yes, export them", "GARDEN saves one file in the user's own folder")
+        in_chat_task(home, garden, "add", "read the saves", "--after", "YOU: export saves", "--waits-for", "none",
+                     "--sees", "the saves in one file")
+    with then("the board ask text tells GARDEN to look for the order first, and to drop the row and take the step "
+              "when the order covers it"):
+        assert hint.startswith('Before "export saves" goes to the user, look for an earlier order of theirs that '
+                               "covers its step. When one does, drop this row and take the step now.")
+    with and_("it names the six kinds of step that no order covers, before the source part it already had"):
+        for kind in NEEDS_A_YES:
+            assert kind in hint.split(" Otherwise read the place")[0], kind
+        assert "Otherwise read the place that may already show it settled or done" in hint
+    with and_("a row of work that waits for something outside gets the source part alone, since it is the step"):
+        outside = in_chat_task(home, garden, "add", "sort the saves", "--waits-for", "Fern Feed's export mail",
+                               "--sees", "the saves by topic")
+        assert outside.startswith('Before "sort the saves" goes to the user, read the place that may already show')
+        assert "look for an earlier order" not in outside
+    with and_("the coordinator's step for showing questions closes such an ask with the order's words, sends them "
+              "to the chat and has it take the step, before each repeat too"):
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        rule = next(line for line in skill.splitlines()
+                    if line.startswith("- Check every item at its source before it goes to the user"))
+        assert "before it goes to the user as a to-do, a question or an approval, and before each repeat" in rule
+        assert "When an earlier order of the user's already covers the step an item asks for" in rule
+        assert f"hub_switch.py {ORDER_ANSWER}" in rule
+        assert "send those words with their time to the chat that asked, and have it take the step" in rule
+    with when("the coordinator runs that command with the user's order as the answer"):
+        freed = in_chat_task(home, lobby, "answer", "export saves", FERN_ORDER, "--pick", "Yes, export them",
+                             "--chat", "GARDEN")
+    with then("the ask is closed with the order's own words, GARDEN gets them, and the read step is free"):
+        assert state_of(home, "export saves") == "answered"
+        row = next(row for row in ledger(home, "GARDEN")["tasks"] if row["text"] == "export saves")
+        assert (row["answer"], row["pick"]) == (FERN_ORDER, "Yes, export them")
+        assert FERN_ORDER in freed
+        assert '"read the saves" (GARDEN)' in freed and "free now" in freed
+    with when("GARDEN asks in the same shape for a yes to pay for Fern Feed's export plan"):
+        money = ask_for_a_yes(home, garden, "pay for export", "Pay 5 dollars a month for Fern Feed's export plan?",
+                              "Yes, pay it", "GARDEN buys the plan")
+        in_chat_task(home, garden, "add", "export with the plan", "--after", "YOU: pay for export", "--waits-for",
+                     "none", "--sees", "the saves with their notes")
+    with then("the board ask text and the coordinator's step both keep money for the user's own order"):
+        assert "No order covers money, sending in the user's name, a public step" in money
+        assert ("No order covers money, sending in the user's name, a public step, deleting what the job did not "
+                "make, a password or a security setting, which still need the user's order for that exact step.") in rule
+    with and_("so the money ask still waits on the user, and the map shows it under Needs you"):
+        assert state_of(home, "pay for export") == "needs_you"
+        drawn = home.step("board", "roadmap").stdout
+        assert "Needs you" in drawn and "Pay 5 dollars a month for Fern Feed's export plan?" in drawn
+        assert state_of(home, "export with the plan") == "queued"

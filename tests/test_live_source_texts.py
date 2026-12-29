@@ -153,12 +153,16 @@ def test_a_waiting_row_hints_at_a_source_and_now_refuses_one():
         sys.path.insert(0, os.path.join(PLUGIN, "parts", "chat_board"))
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
         import board_cli
-    with then("the hint asks for a read before the user hears it, names the kinds of place, still names a place for "
-              "a step only the user can do, and keeps --source user for a wait no place will show"):
+    with then("the hint looks for an order that covers the step first, keeps the six kinds for their own order, "
+              "asks for a read before the user hears it, names the kinds of place, still names a place for a step "
+              "only the user can do, and keeps --source user for a wait no place will show"):
         hint = board_cli.SOURCE_HINT
         assert VALUE.findall(hint) == ["name", "command"]
         filled = hint.format(name="sign in at example.com", command="board task add 'sign in at example.com'")
-        assert filled == ('Before "sign in at example.com" goes to the user, read the place that may already show it '
+        assert filled == ('Before "sign in at example.com" goes to the user, look for an earlier order of theirs '
+                          "that covers its step. When one does, drop this row and take the step now. No order covers "
+                          "money, sending in the user's name, a public step, deleting what the job did not make, a "
+                          "password or a security setting. Otherwise read the place that may already show it "
                           "settled or done, such as a page, a mail search, a chat, a file or a command. Then name that "
                           "place with board task add 'sign in at example.com' --source '<where it would show, such as "
                           "page: example.com/account>', so hub reads it again before each repeat. If only the user can "
