@@ -6,7 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
-import { keptAfterFailure, submitJob } from '../register'
+import { ALARM_CHORDS, alarmLines, keptAfterFailure, noteAlarmChords, pressAlarmKey, register, submitJob } from '../register'
 import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
@@ -757,6 +757,9 @@ function drawnText(node: unknown): string {
   }
   const element = node as FoundElement
   if (element.type === 'Button') {
+    if (element.props.plain === true) {
+      return element.props.hotkey === undefined ? String(element.props.label) : `${String(element.props.hotkey)}: ${String(element.props.label)}`
+    }
     return `[ ${String(element.props.label)} ]`
   }
   // A Text with no props of its own carries none on the drawn tree.
@@ -3287,24 +3290,25 @@ test('open alarms show as rows under the counts, worst first, with their buttons
       [BLOCKED_ROW, ERROR_ROW, WARNING_ROW].map(async alarm => drawnText(await ui.find({ type: 'Box', key: `alarm:${alarm.id}` }))),
     )
     expect(drawn).toEqual([
-      `${BLOCKED_ROW.text}  [ run now ][ later ]`,
-      `${ERROR_ROW.text}  [ open ][ dismiss ]`,
-      `${WARNING_ROW.text}  [ dismiss ]`,
+      `${BLOCKED_ROW.text}  ctrl+x g: run now  l: later`,
+      `${ERROR_ROW.text}  ctrl+x p: open  q: dismiss`,
+      `${WARNING_ROW.text}  ctrl+x u: dismiss`,
     ])
     const more = await ui.find({ type: 'Text', text: '+2 more · /hub alarms' })
     expect(more?.props.dimColor).toBe(true)
   }
-  const onlyTheFirstAlarmRowTakesTheDigitKeys = async () => {
+  const eachAlarmRowTakesItsOwnLettersAndTheEventKeepsItsDigit = async () => {
     const buttons = await ui.findAll({ type: 'Button' })
     expect(buttons.map(button => [button.props.label, button.props.hotkey])).toEqual([
       ['features', 'f'],
-      ['run now', '2'],
-      ['later', '3'],
-      ['open', undefined],
-      ['dismiss', undefined],
-      ['dismiss', undefined],
-      ['undo', undefined],
+      ['run now', 'g'],
+      ['later', 'l'],
+      ['open', 'p'],
+      ['dismiss', 'q'],
+      ['dismiss', 'u'],
+      ['undo', '2'],
     ])
+    expect((await ui.find({ type: 'Text', text: 'ctrl+x' }))?.props.dimColor).toBe(true)
   }
   const runNowRunsTheAlarmStepAndRereadsTheScreen = async () => {
     await ui.press({ key: `${BLOCKED_ROW.id}:run_now` })
@@ -3318,7 +3322,7 @@ test('open alarms show as rows under the counts, worst first, with their buttons
 
   await countsShowEachLevelBeforeFeatures()
   await alarmRowsSitBetweenTheTopRowAndTheEvent()
-  await onlyTheFirstAlarmRowTakesTheDigitKeys()
+  await eachAlarmRowTakesItsOwnLettersAndTheEventKeepsItsDigit()
   await runNowRunsTheAlarmStepAndRereadsTheScreen()
   await openPrintsTheChatsCard()
   await ui.unmount()
@@ -3436,43 +3440,166 @@ const TYPED_ROW = { ...WARNING_ROW, id: TYPED_ID, buttons: [alarmButton(TYPED_ID
 const UNTYPED_ROW = { ...BLOCKED_ROW, typed: null }
 const TYPED_ALARMS = { ...ALARMS, rows: [UNTYPED_ROW, TYPED_ROW], more: null }
 
-test('on the main screen an alarm row keeps its buttons and keys and also says what to type, and /hub runs those words at once', async ($, on) => {
+test('the terminal says what to type on both its screens, the other surfaces stay tap only, and /hub runs those words at once', async ($, on) => {
   const registered: { name: string; immediate?: boolean }[] = []
   const calls = await start($, on, alarmAnswer(() => withAlarms(TYPED_ALARMS)), {}, registered)
   const rowOf = async (ui: Awaited<ReturnType<Engine['ui']['mount']>>, id: string) =>
     drawnText(await ui.find({ type: 'Box', key: `alarm:${id}` }))
   const keysOf = async (ui: Awaited<ReturnType<Engine['ui']['mount']>>) =>
     (await ui.findAll({ type: 'Button' })).map(button => [button.props.label, button.props.hotkey])
-  const firstRowTakesTheDigits = [['features', 'f'], ['run now', '2'], ['later', '3'], ['dismiss', undefined], ['undo', undefined]]
 
-  // Where a click works, the fullscreen terminal, a desktop, VS Code and a phone, the rows keep their buttons alone.
-  const clicked = [
-    ['terminal', { columns: 120, rows: 40, isFullscreen: true }],
-    ['desktop', undefined],
-    ['vscode', undefined],
-    ['mobile', undefined],
-  ] as const
-  for (const [surface, viewport] of clicked) {
-    const ui = await $.ui.mount({ ...wide(120), surface, ...(viewport ? { viewport } : {}) })
-    expect(await rowOf(ui, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  [ dismiss ]`)
-    expect(await keysOf(ui)).toEqual(firstRowTakesTheDigits)
+  // The terminal draws each row's ctrl+x letters and the words to type, on the fullscreen screen and on the main
+  // screen that tmux uses too. A row with no words keeps its keys alone.
+  const terminalRowsShowTheirKeysAndWords = async (isFullscreen: boolean) => {
+    const ui = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen } })
+    expect(await rowOf(ui, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  ctrl+x p: dismiss  type /hub alarm dismiss 3f0a`)
+    expect(await rowOf(ui, UNTYPED_ROW.id)).toBe(`${UNTYPED_ROW.text}  ctrl+x g: run now  l: later`)
+    expect(await keysOf(ui)).toEqual([['features', 'f'], ['run now', 'g'], ['later', 'l'], ['dismiss', 'p'], ['undo', '2']])
     await ui.unmount()
   }
+  const fullscreenShowsTheWords = () => terminalRowsShowTheirKeysAndWords(true)
+  const mainScreenShowsTheWords = () => terminalRowsShowTheirKeysAndWords(false)
 
-  // On the main screen, which tmux uses too, no click arrives, so the row also names the words to type. The first
-  // alarm row keeps the digit keys that ctrl+x tab reaches, and a row with no words keeps its buttons as they are.
-  const mainScreen = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen: false } })
-  expect(await rowOf(mainScreen, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  [ dismiss ]  type /hub alarm dismiss 3f0a`)
-  expect(await rowOf(mainScreen, UNTYPED_ROW.id)).toBe(`${UNTYPED_ROW.text}  [ run now ][ later ]`)
-  expect(await keysOf(mainScreen)).toEqual(firstRowTakesTheDigits)
-  await mainScreen.press({ key: `${TYPED_ROW.id}:dismiss` })
-  expect(stepArgs(calls).slice(-2)).toEqual([`alarm act ${TYPED_ROW.id} dismiss`, 'screen --json --band'])
-  await mainScreen.unmount()
-
+  // A desktop, VS Code and a phone take a tap, so their rows keep the buttons alone and take no key.
+  const tapSurfacesKeepTheButtonsAlone = async () => {
+    for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+      const ui = await $.ui.mount({ ...wide(120), surface })
+      expect(await rowOf(ui, TYPED_ROW.id)).toBe(`${TYPED_ROW.text}  [ dismiss ]`)
+      expect(await keysOf(ui)).toEqual([['features', 'f'], ['run now', undefined], ['later', undefined], ['dismiss', undefined], ['undo', '2']])
+      await ui.press({ key: `${TYPED_ROW.id}:dismiss` })
+      expect(stepArgs(calls).slice(-2)).toEqual([`alarm act ${TYPED_ROW.id} dismiss`, 'screen --json --band'])
+      await ui.unmount()
+    }
+  }
   // /hub is registered to run while a turn is in flight, and the words from the phone run the alarm step.
-  expect(registered).toEqual([{ name: 'hub', immediate: true }])
-  await $.command.run({ command: 'hub', args: TYPED_ROW.typed, origin: { kind: 'bridge' } })
-  expect(stepArgs(calls).slice(-2)).toEqual(['alarm dismiss 3f0a', 'screen --json --band'])
+  const typedWordsRunTheAlarmStep = async () => {
+    expect(registered).toEqual([{ name: 'hub', immediate: true }])
+    await $.command.run({ command: 'hub', args: TYPED_ROW.typed, origin: { kind: 'bridge' } })
+    expect(stepArgs(calls).slice(-2)).toEqual(['alarm dismiss 3f0a', 'screen --json --band'])
+  }
+
+  await fullscreenShowsTheWords()
+  await mainScreenShowsTheWords()
+  await tapSurfacesKeepTheButtonsAlone()
+  await typedWordsRunTheAlarmStep()
+})
+
+// Three rows that each open and dismiss, as the step sends a failed read.
+function openRow(id: string, text: string) {
+  return {
+    id,
+    level: 'error' as const,
+    text,
+    cells: text.length,
+    buttons: [alarmButton(id, 'open', 'Open', true), alarmButton(id, 'dismiss', 'Dismiss')],
+  }
+}
+const KEYED_ROWS = [
+  openRow('schedule:career', '✗ the career read failed: exit code 2'),
+  openRow('schedule:backup', '✗ the backup failed: disk full'),
+  openRow('schedule:late', '✗ the late read failed: timed out'),
+]
+
+// The band on the terminal with these alarms. The test engine raises no ui.key, and the mod it loads is not the
+// module this file imports. So a key at the prompt goes to the imported ui.key hook straight, after the chords of
+// the rows the terminal draws at 120 columns are noted there as the band notes them, with a stand-in for the engine
+// that keeps the steps the hook starts. `pressed` holds those steps, and `passed` the keys the hook let on.
+async function startKeyed($: Engine, on: On, screen: HubScreen) {
+  const calls = await start($, on, alarmAnswer(() => screen))
+  noteAlarmChords(alarmLines(screen.alarms, 120, true))
+  const pressed: string[] = []
+  const passed: string[] = []
+  const engine = {
+    plugin: { root: '/hub' },
+    process: {
+      run: (argv: string[]) => {
+        pressed.push(argv.slice(3).join(' '))
+        return new Promise(() => undefined)
+      },
+    },
+    clock: { after: (_ms: number, run: () => void) => run() },
+  }
+  const atPrompt = async (key: string) => {
+    const goOn = async (e: { key: string }) => {
+      passed.push(e.key)
+      return {}
+    }
+    const answer = await pressAlarmKey(engine as never, { component: 'Prompt', requestId: 'site:prompt', key } as never, goOn as never)
+    expect(answer).toEqual({})
+  }
+  return { calls, pressed, passed, atPrompt }
+}
+
+test('every alarm row opens and dismisses by its own ctrl+x keys at the prompt, and the prompt never gets those keys', async ($, on) => {
+  const { pressed, passed, atPrompt } = await startKeyed($, on, withAlarms({ ...ALARMS, rows: KEYED_ROWS, more: null }))
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen: false } })
+  expect(ALARM_CHORDS).toEqual(['g', 'l', 'n', 'p', 'q', 't', 'u', 'v', 'w'].map(letter => `ctrl+x ${letter}`))
+
+  const rowOpensAndDismisses = async (row: (typeof KEYED_ROWS)[number], open: string, dismiss: string) => {
+    expect(drawnText(await ui.find({ type: 'Box', key: `alarm:${row.id}` }))).toBe(`${row.text}  ctrl+x ${open}: open  ${dismiss}: dismiss`)
+    await atPrompt(`ctrl+x ${open}`)
+    expect(pressed.slice(-1)).toEqual([`alarm act ${row.id} open`])
+    await atPrompt(`ctrl+x ${dismiss}`)
+    expect(pressed.slice(-1)).toEqual([`alarm act ${row.id} dismiss`])
+    expect(passed).toEqual([])
+  }
+  const firstRowTakesGAndL = () => rowOpensAndDismisses(KEYED_ROWS[0], 'g', 'l')
+  const secondRowTakesPAndQ = () => rowOpensAndDismisses(KEYED_ROWS[1], 'p', 'q')
+  const thirdRowTakesUAndV = () => rowOpensAndDismisses(KEYED_ROWS[2], 'u', 'v')
+  // A letter whose button is not drawn presses nothing and goes on as the engine would take it.
+  const aLetterWithNoButtonGoesOn = async () => {
+    await atPrompt('ctrl+x n')
+    expect(pressed).toHaveLength(6)
+    expect(passed).toEqual(['ctrl+x n'])
+  }
+
+  await firstRowTakesGAndL()
+  await secondRowTakesPAndQ()
+  await thirdRowTakesUAndV()
+  await aLetterWithNoButtonGoesOn()
+  await ui.unmount()
+})
+
+test('typing "2 bugs" at the prompt reaches the prompt whole and presses no alarm, as no alarm button takes a digit', async ($, on) => {
+  const { calls, pressed, passed, atPrompt } = await startKeyed($, on, withAlarms(ALARMS))
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen: false } })
+  const before = calls.length
+  const typed = ['2', 'space', 'b', 'u', 'g', 's']
+  for (const key of typed) {
+    await atPrompt(key)
+  }
+  expect(passed).toEqual(typed)
+  expect(pressed).toEqual([])
+  expect(calls.length).toBe(before)
+  await ui.unmount()
+
+  // An empty prompt hands a bare digit to a band button before the prompt sees it, so no alarm button holds one.
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const band = await $.ui.mount({ ...wide(120), surface })
+    const alarmKeys = (await band.findAll({ type: 'Button' }))
+      .filter(button => String(button.props.key ?? '').startsWith('schedule:'))
+      .map(button => button.props.hotkey)
+    expect(alarmKeys.length).toBe(5)
+    expect(alarmKeys.filter(hotkey => /^[0-9]$/.test(String(hotkey)))).toEqual([])
+    await band.unmount()
+  }
+})
+
+// The test engine raises no ui.key, so the tests above call the key hook directly. This test hands the mod's
+// register a stand-in for on that keeps each hook, and checks that every alarm chord goes to the alarm key hook.
+test('the mod asks Claude Code for every alarm chord at the prompt, with the alarm key hook', () => {
+  const keyHooks: { keys: unknown; hook: unknown }[] = []
+  const keepKeyHooks = (event: string, filter: unknown, hook?: unknown) => {
+    if (event === 'ui.key') {
+      keyHooks.push({ keys: (filter as { key?: unknown }).key, hook })
+    }
+  }
+  register(keepKeyHooks as unknown as On)
+
+  const askedChords = keyHooks.filter(entry => entry.hook === pressAlarmKey).flatMap(entry => [entry.keys].flat())
+  for (const chord of ALARM_CHORDS) {
+    expect(askedChords).toContain(chord)
+  }
 })
 
 // The alarm watch looks at the alarm file's time every 5 seconds, and at the coordinator's heartbeat.

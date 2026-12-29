@@ -89,7 +89,8 @@ def closed_chats(found, now):
 def snapshot(task):
     outside = (task.get("after") or {}).get("outside") or {}
     return {"text": task["text"], "state": task["state"], "time": task["time"], "outside": outside.get("since", 0),
-            "free": (task.get("waits") or {}).get("since", 0), **({"waited": True} if task.get("waited") else {})}
+            "free": (task.get("waits") or {}).get("since", 0), **({"waited": True} if task.get("waited") else {}),
+            **({"put_off": True} if task["state"] == "later" or (task.get("waits") or {}).get("left") else {})}
 
 
 def row_text(age, task, wait):
@@ -150,22 +151,21 @@ def skipped_rows(records, now):
             for session in {record["chat"] for record in young}}
 
 
-def waits_on_question(task, ledgers):
-    def state_of(link):
-        return next((row["state"] for row in ledgers.get(link.get("session"), (0, []))[1]
-                     if row["text"] == link.get("text")), "")
-    return any(state_of(link) == "needs_you" for link in (task.get("waits") or {}).get("left", []))
+waits_on_question = handler.waits_on_question
 
 
 def result_of(due, task, ledgers, round_at):
     """What became of a row that was due when the round went out."""
     if task is None:
         return "moved"
+    if due.get("put_off") and handler.put_off_at(task, ledgers):
+        return "none"
     if task["state"] == "later":
         return "later"
     if task["state"] == "needs_you" or waits_on_question(task, ledgers):
         return "question"
-    if not board.is_open(task) or (due["state"] == "queued" and task["state"] == "working"):
+    if not board.is_open(task) or (due["state"] == "queued" and task["state"] == "working") or (
+            due.get("put_off") and task["time"] > due["time"]):
         return "moved"
     outside = (task.get("after") or {}).get("outside") or {}
     if (task.get("waits") or {}).get("left") or outside.get("since", 0) > max(due["outside"], round_at):

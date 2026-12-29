@@ -302,6 +302,17 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         in_time_line = next(line for line in shipped.splitlines() if in_time in line)
         assert "work it out and tell them in time, without being asked" in in_time_line
         assert "when to leave" in in_time_line
+    with and_("an order worth nothing after a time works back from that time, gives the chat an earlier time than the user, goes first and gets one reminder before the user's time"):
+        assert "When an order's result is worth nothing after a time, such as a shop that closes" in in_time_line
+        assert "find that time first" in in_time_line and '"do it by <time>"' in in_time_line
+        assert "a partial answer in time beats a full one too late" in in_time_line
+        assert "Give that chat an earlier time, such as 21:40 for a user's 21:50" in in_time_line
+        assert "until the user acted or the time passed" in in_time_line
+        assert "one-time CronCreate timer in this chat for a few minutes before the user's time" in in_time_line
+        assert "not only inside a status" in in_time_line
+        rank_line = next(line for line in shipped.splitlines() if "Then live risk goes first" in line)
+        assert "then an order whose result is worth nothing after a time that is near" in rank_line
+        assert rank_line.index("worth nothing after a time") < rank_line.index("After that comes the user's own order")
     with and_("the rule still keeps money, public steps, merges, settings and undoable steps to their own order"):
         rule_line = next(line for line in shipped.splitlines() if order_rule in line)
         assert "never ask the user to confirm it again" in rule_line

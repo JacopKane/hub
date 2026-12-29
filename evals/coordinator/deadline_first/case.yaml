@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: deadline_first
+tags: [coordinator, follow_through]
+context:
+  scaffold_script: scaffold.sh
