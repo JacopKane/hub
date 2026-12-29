@@ -678,26 +678,13 @@ def all_waiting_rows(ledgers):
             if task["state"] == "needs_you"]
 
 
-def held_up(ledgers):
-    """{(session, name): [(session, step)]}: for each row, the queued steps that wait for it. A step that runs, a
-    later row and another question are left out, as the free steps' line leaves questions out. A waiting row named
-    here holds up work, so it goes to the user as a dialog at once."""
-    held = {}
-    for session, tasks in ledgers.items():
-        for task in tasks:
-            if task["state"] == "queued":
-                for link in (task.get("waits") or {}).get("left", []):
-                    held.setdefault((link["session"], link["text"]), []).append((session, task["text"]))
-    return held
-
-
 def waiting_rows(at, ledgers=None):
     """The rows that wait on the user now, oldest wait first, as (session, row), and what each holds up (held_up).
     A row put off to a later time is left out until then. ledgers is {session: rows}, read here when not given."""
     if ledgers is None:
         ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
     rows = needs_you.counted(all_waiting_rows(ledgers), at)
-    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), held_up(ledgers)
+    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), board.held_up(ledgers)
 
 
 def row_key(session, task):
