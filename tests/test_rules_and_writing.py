@@ -421,6 +421,40 @@ def test_a_choice_between_two_product_directions_is_still_asked_though_it_has_a_
             assert kind in asked, kind
 
 
+def test_after_a_yes_to_a_job_its_questions_wait_until_the_result_runs_and_was_checked_then_come_together(home):
+    with given("the coordinator LOBBY is on, sam said yes to GARDEN building a Moon Rover player, and GARDEN "
+               "has two questions about it, a button colour and whether to keep the old menu"):
+        home.install()
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        order_line = next(line for line in skill.splitlines()
+                          if "When the user gives a clear, direct order" in line)
+        topic_line = next(line for line in skill.splitlines()
+                          if line.startswith("- Ask the user nothing in its own window."))
+    with when("LOBBY and GARDEN decide when those questions reach sam"):
+        waits = ("ask nothing more about the job until its result runs and its chat has built it, started it and "
+                 "seen it work. Then bring the open questions together in one dialog.")
+    with then("LOBBY asks nothing more until the player runs and GARDEN checked it, then asks both in one go"):
+        assert "After the user's yes, " + waits in order_line
+    with and_("GARDEN sends both questions together, only after it started the player and saw it working"):
+        assert ("For a job the user ordered, send its questions together once its result runs and you have built "
+                "it, started it and seen it work.") in topic_line
+        assert topic_line.index("Send the whole question to the coordinator") < topic_line.index("For a job")
+    with and_("a step that needs its own order, or a decision or fact only sam has, is still asked before that"):
+        assert ("Before that, bring the user only a new blocker that the order does not settle, such as a step "
+                "below that needs its own order or a decision or fact only the user has.") in order_line
+        assert ("A step that needs the user's own order, or a decision or fact only the user has, still goes at "
+                "once.") in topic_line
+        for kind in NEEDS_A_YES:
+            assert kind in order_line, kind
+    with and_("the rule is written once for LOBBY and once for its topic chats, and never in the start text"):
+        assert skill.count("its result runs") == 2
+        start_text, _ = session_start(home)
+        assert "its result runs" not in start_text
+
+
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
     flag = "working_rules.writing.save_reply_drafts"
     with given("working_rules is on by default, and the user never switched its writing rules one by one"):
