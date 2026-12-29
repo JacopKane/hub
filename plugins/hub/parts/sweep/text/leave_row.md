@@ -12,4 +12,4 @@ gone="{title}" was cancelled or is gone, so its "Leave now" event was deleted.
 not_set=Your phone will not ring to leave for "{title}" at {leave_at}, because its "Leave now" event could not be set. Set an alarm yourself.
 rang_no=Your phone will not ring to leave for "{title}" at {leave_at}, because you said leave reminders did not ring. Check the calendar app's sound on your phone, and set an alarm yourself.
 not_proven=Leave reminders are not proven to ring on your phone yet.
-phone_rang=Your phone was rung for "{title}" at {rang_at}, because its "Leave now" event could not be set. Leave by {leave_at}.
+phone_rang=Your phone was rung for "{title}" at {rang_at}. Leave by {leave_at}.
