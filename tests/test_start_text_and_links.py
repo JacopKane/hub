@@ -22,8 +22,8 @@ MARKER = "<!-- hub:"
 GARDEN = "00000000-0000-4000-8000-0000000000d1"
 PORCH = "00000000-0000-4000-8000-0000000000d2"
 SIGN_IN_CODE = "working_rules.judgement.send_the_sign_in_code"
-OPEN_THE_PAGE = ("Before you ask the user for a fact or a sign-in, look in their own data and try the step in a tab "
-                 "of your own in their Chrome, since they may already be signed in.")
+OPEN_THE_PAGE = ("Before you ask the user for a fact or a sign-in, look in their own data and try the step in your "
+                 "own tab in their Chrome, since they may be signed in already.")
 
 
 @pytest.fixture
