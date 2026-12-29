@@ -16,7 +16,9 @@ osascript-error.txt is there, the listing fails with that text. A script for one
 session answers OK only when that session exists, and a row may add a pane
 of a private tmux server that stands in for the tab. A close script closes
 that session, killing its pane, only while it still holds the tty the script
-names, and answers CHANGED otherwise. tmux always says no
+names, and answers CHANGED otherwise. When $HUB_PROBE_LOG names a file, each
+send-keys to such a pane is written there with when it started, how long it
+took and its exit code. tmux always says no
 server runs, for tests that must not reach a real tmux. ps lists only the
 processes whose pid is a file name in $HUB_FAKE_TOOLS/processes, as the
 real ps shows each one, whatever it is asked. If ps-fails is there, it fails.
@@ -238,7 +240,14 @@ if TOOL == "osascript":
         real = next((os.path.join(folder, "tmux") for folder in folders
                      if os.access(os.path.join(folder, "tmux"), os.X_OK)), None)
         if pane and real:
-            return subprocess.run([real, "-L", pane["tmux"], *words], capture_output=True, text=True).stdout
+            started = time.time()
+            done = subprocess.run([real, "-L", pane["tmux"], *words], capture_output=True, text=True)
+            timings = os.environ.get("HUB_PROBE_LOG")
+            if timings and words[0] == "send-keys":
+                with open(timings, "a") as handle:
+                    handle.write(f"{started:.3f} osascript {words[-2:]!r} took {time.time() - started:.3f} s, "
+                                 f"exit {done.returncode} {done.stderr.strip()!r}\n")
+            return done.stdout
         return ""
 
     closing = re.search(r'if tty of each_session is not "((?:[^"\\]|\\.)*)" then return "CHANGED"', script)

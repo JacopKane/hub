@@ -113,7 +113,13 @@ With none of them, an agents window shows the list.
 
 A background chat and a window leave the test's terminal, so ending that does not end them. They end by
 themselves once the pytest run whose pid is in $HUB_FAKE_RUN is gone.
+
+When $HUB_PROBE_LOG names a file, an interactive chat writes a timing line there when it reads the Return after
+/exit, and another when its Python exits. If one turn of its loop, or its exit, takes longer than 1.5 s, it dumps
+its stack to a file of the same name with .<pid>.stacks added.
 """
+import atexit
+import faulthandler
 import json
 import os
 import select
@@ -134,6 +140,14 @@ PROMPT = "❯"
 # What /reload-plugins draws under its echo, as Claude Code 2.1 words it.
 RELOADED = "  ⎿  Reloaded: 4 plugins · 2 skills · 15 agents · 23 hooks · 2 plugin MCP servers · 2 plugin LSP servers"
 RELOAD_FAILED = "  ⎿  Error: plugins could not be reloaded"
+
+
+def stamp(what):
+    """A timing line in $HUB_PROBE_LOG, when that is set."""
+    timings = os.environ.get("HUB_PROBE_LOG")
+    if timings:
+        with open(timings, "a") as handle:
+            handle.write(f"{time.time():.3f} fake {os.getpid()} {what}\n")
 
 
 def event(kind, **values):
@@ -380,8 +394,13 @@ def interactive(words):
     wake_at = None  # when a new turn starts by itself after one that ended
     said = []  # the lines that commands such as /reload-plugins drew
     exit_dialog = False  # whether the exit dialog of status/<name>.exit-dialog shows
+    timings = os.environ.get("HUB_PROBE_LOG")
+    # kept open, since faulthandler writes to it from its own thread
+    stacks = open(f"{timings}.{os.getpid()}.stacks", "a") if timings else None
     try:
         while True:
+            if stacks:  # each turn restarts the 1.5 s, so a stack shows only when one turn hangs
+                faulthandler.dump_traceback_later(1.5, repeat=True, file=stacks)
             if idle_at is not None and time.time() >= idle_at:
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("idle")
@@ -421,6 +440,8 @@ def interactive(words):
                         exit_dialog = True
                         continue
                     if text == "/exit":
+                        stamp(f"{name} got return")
+                        atexit.register(stamp, f"{name} atexit")
                         event("stop", name=name, session=session, pid=os.getpid())
                         time.sleep(float(read(name + ".exit-lag") or 0))
                         drop_row(session)
@@ -456,6 +477,8 @@ def interactive(words):
                         with open(os.path.join(FOLDER, "status", name), "w") as handle:
                             handle.write("busy")
     finally:
+        if stacks:  # the exit gets its own 1.5 s
+            faulthandler.dump_traceback_later(1.5, repeat=True, file=stacks)
         termios.tcsetattr(descriptor, termios.TCSADRAIN, saved)
 
 
