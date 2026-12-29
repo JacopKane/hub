@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from conftest import PLUGIN, commit, load_fixture
+from conftest import PLUGIN, HookResult, commit, load_fixture
 from steps import and_, given, then, when
 
 TRACEBACK = "Traceback (most recent call last):\n  File \"made_up.py\", line 1, in step"
@@ -589,3 +589,66 @@ def test_an_empty_or_damaged_state_file_of_hubs_own_stops_nothing_and_a_copy_sta
 def read_all(path):
     with open(path) as handle:
         return handle.read()
+
+
+
+# a chat whose working folder is gone, and the doctor's count of the periodic check's errors
+
+FROM_A_REMOVED_FOLDER = 'cd "$1" && rmdir "$1" && shift && exec "$@"'
+
+
+def send_from_removed_folder(home, event, hook_input, folder):
+    """Run the hook as Claude Code does for a chat whose working folder was removed while it ran, such as an agent's
+    worktree. The hook process starts in that folder, and the folder is gone before hub reads it."""
+    os.makedirs(folder)
+    script = os.path.join(home.plugin, "lib", "hub", "dispatch.py")
+    process = subprocess.run(["sh", "-c", FROM_A_REMOVED_FOLDER, "sh", folder, sys.executable, "-I", script, event],
+                             env=home.env, input=json.dumps(hook_input), capture_output=True, text=True, timeout=60)
+    assert process.returncode == 0 and not os.path.exists(folder), process
+    return HookResult("claude_code", process)
+
+
+def test_a_chat_whose_folder_was_removed_gets_every_answer_from_a_copy_an_update_replaced_with_or_without_a_cwd(home):
+    with given("hub is installed with the made-up demo_refusal gate, an update replaced this copy, and the newer copy "
+               "built the files, so this copy resolves its own parts in memory"):
+        home.install(demo_refusal=True)
+        write_text(os.path.join(home.plugin, ".orphaned_at"), "1765370777000")
+        resolved = home.state_file("resolved.json")
+        home.write_json(os.path.join(home.state, "resolved.json"), dict(resolved, signature=None))
+        removed = os.path.join(home.root, "work", "removed-worktree")
+    with when("Claude sends a command that holds REFUSE_ME from a chat whose worktree was removed"):
+        refused = send_from_removed_folder(
+            home, "PreToolUse", home.hook_input("claude_code", "PreToolUse", "echo REFUSE_ME", cwd=removed), removed)
+    with then("the gate still refuses it, and errors.log stays empty"):
+        assert refused.refused and "REFUSE_ME" in refused.reason, refused.process
+        assert home.errors() == ""
+    with when("the same chat sends it again with no working folder in its hook input"):
+        no_cwd = dict(home.hook_input("claude_code", "PreToolUse", "echo REFUSE_ME"), cwd=None)
+        again = send_from_removed_folder(home, "PreToolUse", no_cwd, removed)
+    with then("the gate refuses that one too, and errors.log still stays empty"):
+        assert again.refused and "REFUSE_ME" in again.reason, again.process
+        assert home.errors() == ""
+
+
+def test_the_doctor_counts_the_periodic_checks_errors_under_their_parts_with_their_types_and_none_of_their_text(home):
+    with given("hub is installed, and the periodic check logged a failed chat listing for the restart work, a sweep "
+               "whose look failed and an alarm store that stayed locked, the way the check writes them"):
+        home.install()
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])\n"
+                "from hub import due_work\nimport check_cli\n"
+                "due_work.log_failure(due_work.kind_named('restart'), "
+                "RuntimeError('the chat listing (claude agents --json) failed'))\n"
+                "due_work.log_failure(due_work.kind_named('sweep'), KeyError('hidden row'))\n"
+                "check_cli.log_error('alarm', TimeoutError('hidden lock stayed locked'))\n")
+        home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib"),
+                  os.path.join(home.plugin, "parts", "coordinator")])
+        assert home.errors().count(" due work ") == 3, home.errors()
+    with when("the user runs hub doctor"):
+        lines = [line for line in home.step("doctor").stdout.splitlines() if "in the last day" in line]
+    with then("the restart work counts under restart and the sweep and the alarm under the coordinator, each with "
+              "its error type, and no line of the check counts as hub itself or as an unknown error"):
+        assert len(lines) == 1, lines
+        assert ("hub's parts failed 3 times in the last day: coordinator 2 (KeyError, TimeoutError), restart 1 "
+                "(RuntimeError).") in lines[0], lines
+    with and_("none of the errors' own text shows"):
+        assert "hidden" not in lines[0] and "chat listing" not in lines[0], lines
