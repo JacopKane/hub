@@ -34,13 +34,14 @@
   after the named chats last started, merged or pushed, the user sees a Not
   checked notice. Each chat's record keeps its last start and its last merge
   or push, and the coordinator's record its newest checks. The rules are in
-  lib/hub/claims.py. With block_once on, the first miss in a user prompt is
-  refused instead. Topic chats are never checked.
+  lib/hub/claims.py. With block_once on, the first miss in a prompt the user
+  typed is refused instead. Topic chats are never checked.
 - resume_first: when the coordinator starts a work agent (a type in
   owner_types, or none) or a new named chat with a `claude -n` launch in
   Bash, and the call's words name a closed named chat that was active in
-  the last days, the first such call in a user prompt is refused with
-  those chats, so a chat that owned the work comes back instead. A `chats
+  the last days, the first such call in a prompt the user typed is refused
+  with those chats, so a chat that owned the work comes back instead. A chat
+  whose working folder is gone is left out. A `chats
   find` or `chats resume` the coordinator ran itself in that prompt lets
   every start run, and so does the resend. The rules are in
   lib/hub/closed_chats.py.
@@ -514,7 +515,8 @@ def check_resume_first(hook_input, flags, answer):
     found = closed_chats.closed_chats(closed_chats.projects_folder(), now, call, closed_chats.live_names(listed),
                                       days, coordinator_name(flags))
     # Only a closed chat the call names stops it. ranked also adds recent chats the call does not name, for chats find.
-    rows = [row for row in found if closed_chats.names_call(row["name"], call)]
+    # A chat whose folder is gone, such as a test run in a temp folder, could not come back where it ran.
+    rows = [row for row in found if closed_chats.names_call(row["name"], call) and os.path.isdir(row["cwd"])]
     if not rows or not pass_mark(session):
         return
     answer.signal(RESUME_FIRST, "blocked")
@@ -1610,7 +1612,7 @@ def handle(event, hook_input, flags, answer):
             return
         coordinator = is_coordinator(hook_input, flags, use_listing=awake())
         values = {"coordinator": coordinator, "prompt_calls": 0}
-        if event == "UserPromptSubmit":
+        if event == "UserPromptSubmit" and prompts.from_user(hook_input):  # a notice or a chat's message keeps them
             values["verify_refused"] = False
             values["resume_first_passed"] = False
         if event == "SessionStart":
