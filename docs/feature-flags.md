@@ -85,3 +85,61 @@ Tell Claude what to change in plain words.
 ```
 
 Each change shows in one line with an undo. hub keeps your choices in `~/.config/claude-hub/hub.json`, and its working files in its own folder under `~/.local/state/`. A repo can bring its own settings in `.hub/hub.json`. Inside that repo they win over yours, even for a part you turned off. They can not turn off the state files guard or the setup guard, or add exceptions to them. Nor can they turn on own repos or name a repo for it. Your own settings for one repo go in `.hub/hub.local.json`, which wins over both. Own repos is the exception. Only your own file turns it on or names a repo, so a local file can not turn it off for one repo either. Claude can change any of them for you, a protection too. The one exception is the state files guard. Only you, or the coordinator chat when your newest message there names the guard and holds no word that could take it back, such as no, keep or undo, can turn it off or undo a change to it. A word like that in another answer of the same question dialog stops it too. While no coordinator chat runs, the chat you type in can do it the same way. A background chat that is not the coordinator can not. This is a check and not a lock. Setup and the tuner never lower a protection or change a hub value you set yourself. A chat adds a repo to own repos only when your own words ask for it, such as "add sam/garden to my own repos". That is a check and not a lock too, so a chat that writes your settings file itself gets past it.
+
+## Tests by feature
+
+[Tests by feature](tests-by-feature.md) lists every scenario under the part it checks. A part is thin when two scenarios or fewer check it. When one test file checks several parts, `tests/feature_map.json` says which of its scenarios count for each part.
+
+<details>
+<summary>Each part, and whether its tests are thin</summary>
+
+<!-- The table below is written by tests/make_test_map.py. Edit tests/feature_map.json instead. -->
+
+| Part | Thin |
+|---|---|
+| [core](tests-by-feature.md#core) | no |
+| [tuner](tests-by-feature.md#tuner) | no |
+| [hub_style](tests-by-feature.md#hub_style) | no |
+| [humanize](tests-by-feature.md#humanize) | yes |
+| [learn](tests-by-feature.md#learn) | no |
+| [pr_gif](tests-by-feature.md#pr_gif) | no |
+| [path_rules](tests-by-feature.md#path_rules) | yes |
+| [working_rules](tests-by-feature.md#working_rules) | no |
+| [main_chat_file](tests-by-feature.md#main_chat_file) | no |
+| [pr](tests-by-feature.md#pr) | no |
+| [own_repos](tests-by-feature.md#own_repos) | no |
+| [setup_guard](tests-by-feature.md#setup_guard) | no |
+| [scout](tests-by-feature.md#scout) | no |
+| [researcher](tests-by-feature.md#researcher) | no |
+| [worker](tests-by-feature.md#worker) | no |
+| [builder](tests-by-feature.md#builder) | no |
+| [reviewer](tests-by-feature.md#reviewer) | no |
+| [planner](tests-by-feature.md#planner) | no |
+| [critic](tests-by-feature.md#critic) | no |
+| [sweeper](tests-by-feature.md#sweeper) | yes |
+| [tier_rule](tests-by-feature.md#tier_rule) | no |
+| [context_budget](tests-by-feature.md#context_budget) | no |
+| [state_files](tests-by-feature.md#state_files) | no |
+| [away_guard](tests-by-feature.md#away_guard) | no |
+| [knowledge_only](tests-by-feature.md#knowledge_only) | yes |
+| [coordinator](tests-by-feature.md#coordinator) | no |
+| [chat_board](tests-by-feature.md#chat_board) | no |
+| [mail](tests-by-feature.md#mail) | no |
+| [sweep](tests-by-feature.md#sweep) | no |
+| [chat_names](tests-by-feature.md#chat_names) | no |
+| [task_list](tests-by-feature.md#task_list) | no |
+| [drive_wait](tests-by-feature.md#drive_wait) | no |
+| [permission_relay](tests-by-feature.md#permission_relay) | no |
+| [private_chat](tests-by-feature.md#private_chat) | no |
+| [restart](tests-by-feature.md#restart) | no |
+| [status_band](tests-by-feature.md#status_band) | no |
+| [chat_colors](tests-by-feature.md#chat_colors) | no |
+| [remote_control](tests-by-feature.md#remote_control) | no |
+| [brew_update](tests-by-feature.md#brew_update) | yes |
+| [self_update](tests-by-feature.md#self_update) | no |
+| [key_store](tests-by-feature.md#key_store) | no |
+| [computer_control](tests-by-feature.md#computer_control) | no |
+
+<!-- End of the table written by tests/make_test_map.py. -->
+
+</details>

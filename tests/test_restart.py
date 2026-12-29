@@ -14,6 +14,7 @@ or tmux session is touched.
 """
 import builtins
 import fcntl
+import glob
 import importlib.util
 import io
 import json
@@ -1543,8 +1544,25 @@ def closes(world):
     return [call for call in world.osascript_calls() if "close each_session" in call]
 
 
+def exit_timings(path):
+    """The lines that hub, osascript and the fake chats wrote to $HUB_PROBE_LOG, with the fake chats' stack dumps,
+    for a failure message."""
+    def text_of(name):
+        with open(name) as handle:
+            return handle.read()
+    try:
+        dumps = [(name.split(".")[-2], text_of(name)) for name in sorted(glob.glob(path + ".*.stacks"))]
+        stacks = [f"Stack dumps of fake chat {pid}:\n{text}" for pid, text in dumps if text]
+        lines = sorted(text_of(path).splitlines())  # each line starts with its time, and some are written late
+        return "\n".join(["Exit timings, in seconds since the epoch:", *lines, *stacks])
+    except OSError as error:
+        return f"No exit timings: {error}"
+
+
 def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_closes_their_tabs(world):
     with given("WEB and HUB run in tmux panes, DOCS in an iTerm tab, LOBBY in the background, and API has a question"):
+        # Only a failure prints these, to show where a chat's exit wait went.
+        timings = world.home.env["HUB_PROBE_LOG"] = os.path.join(world.home.root, "exit-timings.log")
         for name, where in (("WEB", "tmux"), ("DOCS", "iterm"), ("API", "tmux"), ("LOBBY", "background"),
                             ("HUB", "tmux")):
             world.start(name, where)
@@ -1581,7 +1599,7 @@ def test_a_shutdown_stops_every_safe_chat_with_the_caller_last_resumes_none_and_
         for name in ("WEB", "DOCS", "LOBBY", "HUB"):
             assert not world.row(name)
     with and_("WEB's pane, DOCS's iTerm tab and HUB's pane are closed, each by its own id"):
-        assert results["WEB"] == results["DOCS"] == "stopped, not resumed; its tab was closed"
+        assert results["WEB"] == results["DOCS"] == "stopped, not resumed; its tab was closed", exit_timings(timings)
         assert results["HUB"] == "stopped last (the calling chat), not resumed; its tab was closed"
         assert not any(world.tab_open(name) for name in ("WEB", "DOCS", "HUB"))
         [close] = closes(world)

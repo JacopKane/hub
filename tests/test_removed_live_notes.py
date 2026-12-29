@@ -18,6 +18,8 @@ from steps import and_, given, then, when
 
 PART = "live_notes"
 NOTES_WORDS = ("live_notes", "live notes", "live-notes")
+# The test index lists every scenario by name, and some of those names mention the removed part.
+TEST_INDEX = os.path.join("docs", "tests-by-feature.md")
 CHILDREN = {f"{PART}.path": "{transcript_folder}/{session}/live-notes.md", f"{PART}.archive.above_bytes": 30000,
             f"{PART}.stay_line.tell_sender": "off", f"{PART}.broadcast": "on",
             f"{PART}.brief_names_file": "on", f"{PART}.brief_names_file.create_file": "off"}
@@ -174,7 +176,7 @@ def test_hub_ships_no_live_notes_part_text_or_default(home):
                     with open(os.path.join(root, name), encoding="utf-8") as handle:
                         texts[os.path.relpath(os.path.join(root, name), REPO)] = handle.read().lower()
         for page in ["README.md", *(os.path.join("docs", name) for name in os.listdir(os.path.join(REPO, "docs"))
-                                    if name.endswith(".md"))]:
+                                    if name.endswith(".md") and os.path.join("docs", name) != TEST_INDEX)]:
             with open(os.path.join(REPO, page), encoding="utf-8") as handle:
                 texts[page] = handle.read().lower()
     with then("none names live notes, the part or its file, outside the lists of removed parts and their state"):

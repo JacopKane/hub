@@ -103,6 +103,7 @@ Start a new chat, answer the setup questions, type `/rename HUB`, and open one m
 
 - [What hub does](docs/features.md) has each part in full, what is planned, and how hub compares.
 - [Feature flags](docs/feature-flags.md) lists every part, how it starts and how to switch it.
+- [Tests by feature](docs/tests-by-feature.md) lists every scenario under the part it checks.
 - [Install, update and remove](docs/install.md)
 - [Known limits](docs/limits.md)
 - [Help and privacy](docs/privacy.md) says what leaves your machine. hub sends no telemetry. Remote Control starts on, and Anthropic's servers keep the transcript of a connected chat.

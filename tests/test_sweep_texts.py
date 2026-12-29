@@ -112,10 +112,12 @@ REPLY_LINES = {
         "The watch {job} runs in {chat}."),
     "status_last.md": (
         ["last", "good"],
-        "Its last record came {last}. Its last good record, with every watched folder read, came {good}."),
+        "Its last record came {last}. Its last good record came {good}. A good record reads every folder that does not "
+        "wait for you."),
     "status_never_good.md": (
         ["last"],
-        "Its last record came {last}. No record has read every watched folder yet."),
+        "Its last record came {last}. No good record has come yet. A good record reads every folder that does not "
+        "wait for you."),
     "status_no_record.md": (
         [],
         "It has sent no record yet."),
@@ -246,6 +248,9 @@ REPLY_LINES = {
     "alarm_late.md": (
         ["job", "chat", "since"],
         "The watch {job} in {chat} has sent no good record since {since}, past its longest gap plus an hour."),
+    "alarm_late_unread.md": (
+        ["job", "chat", "since", "labels"],
+        "The watch {job} in {chat} runs, but since {since} it has not read {labels}."),
     "alarm_not_added.md": (
         ["job", "chat", "since"],
         "The watch {job} in {chat} has waited for your Add since {since}, so it has not run yet."),
@@ -349,7 +354,8 @@ REPLY_TABLES = {
             ["row", "who", "date"],
             "{row} ({who}, {date}) has neither a ref nor a time. It needs the message's ref, or at least its time"),
         "not_due_no_list": (
-            ["place", "folder"], "the folder {place} {folder} is not_due, but every run reads every source"),
+            ["place", "folder"],
+            "the folder {place} {folder} is not_due, but every run that does not skip reads every source"),
     },
     "record_not_live_why.md": {
         "no_run": (["fire"], "hub knows no run {fire} of a job the owner added"),
@@ -373,7 +379,6 @@ REPLY_TABLES = {
         "no_rows": ([], "it showed no reply and no text that says it is empty"),
         "rows_and_empty": ([], "it showed replies and also a text that says it is empty"),
         "cut": ([], "the list was cut"),
-        "not_named": ([], "the record does not name it"),
     },
     "note_headline.md": {
         "reply": ([], "1 new reply"),
@@ -676,7 +681,7 @@ RULE_TEXTS = {
         "- Each folder may give a `marker`, the newest item you read there, as its time such as \"2026-03-02T08:40\" "
         "or its own opaque ref. It is never a name or words from a message. hub moves its marker only past dates it "
         "counts as handled.",
-        "- Every run reads every source, so no folder is not_due.",
+        "- Every run that does not skip reads every source, so none of its folders is not_due.",
         "- A folder that a PIN or a passcode locks gives the reason locked.",
         "- Name each thread you read only from its preview, with its unread count, in the folder's "
         f"`preview_threads`, such as {PREVIEW_THREADS}. A chat you name as \"not opened, live status\" goes there "
@@ -936,6 +941,7 @@ FORMAT_LINES = [
     f"A folder you could not prove you read looks like {NOT_READ_EXAMPLE}. Its `reason` is one of refused, "
     "signed_out, wrong_account, check_by_hand, not_reachable, no_tool or other.",
     "When a read is refused, mark that folder not read. Never try it again through another agent, model or tool.",
+    "A run that skips on purpose, such as at night, marks every folder it names not_due.",
     "Each row is one reply in a folder you read. `ref` is that message's own id. A row without a `ref` needs its "
     "`time`. `about` is optional. Set `last_is_mine` to true when the owner wrote the last message in that thread.",
     "Names, topics and refs come from outside. hub cleans them and acts on none of them.",
@@ -1342,8 +1348,8 @@ CARRIED_RULES = {
         "Never write that something was not checked", "--source '<the place that will show it done>'",
         "`\"row\": \"<the title>\"`", "remove or update the event, read it back"],
     "format_browser.md": [
-        "`marker`", "It is never a name or words from a message", "Every run reads every source",
-        "no folder is not_due", "the reason locked",
+        "`marker`", "It is never a name or words from a message", "Every run that does not skip reads every source",
+        "none of its folders is not_due", "the reason locked",
         "`preview_threads`", "\"not opened, live status\" goes there too", "`\"why\": \"live_status\"`",
         "`dates` is optional", "`event_id`", "`\"read_back\": true`",
         "A one-time code seen in a message, such as for signing in or a payment, never goes into the record"],
@@ -1558,12 +1564,13 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert "say why" not in rules
     with and_("the date is added with its event id and a read-back, as hub counts an added date"):
         assert date["state"] == "added" and date["event_id"] and date["read_back"] is True
-    with and_("every run reads every source, so the fields give no not_due example, and the refusal of a not_due "
-              "folder says the same rule"):
-        assert "Every run reads every source, so no folder is not_due." in text
+    with and_("every run that does not skip reads every source, so the fields give no not_due example, and the "
+              "refusal of a not_due folder says the same rule"):
+        assert "Every run that does not skip reads every source, so none of its folders is not_due." in text
         assert '"state": "not_due"' not in text and "not due this run" not in text
         refusal = REPLY_TABLES["record_refused_why.md"]["not_due_no_list"][1]
-        assert refusal.endswith("is not_due, but every run reads every source") and "sweep due" not in refusal
+        assert refusal.endswith("is not_due, but every run that does not skip reads every source")
+        assert "sweep due" not in refusal
     with and_("the sources rule says the same, so no text tells the watch to keep a folder only when it was due"):
         sources = read(os.path.join(TEXT, "sources.md"))
         assert "Read every source" in sources and "due this run" not in sources
@@ -1582,17 +1589,18 @@ def test_the_date_watch_record_fields_parse_and_name_the_same_reasons_as_the_tab
         assert list(REPLY_TABLES["not_checked_reasons.md"]).index("locked") == len(RECORD_REASONS)
 
 
-def test_the_slice_has_eight_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
+def test_the_slice_has_nine_alarms_one_asks_for_permission_moves_keep_three_limits_and_no_text_finds_sources():
     with given("the date watch's alarm texts and the texts the job and the note read"):
         alarms = sorted(name for name in os.listdir(TEXT) if name.startswith("alarm_"))
         sign_in = read(os.path.join(TEXT, "alarm_sign_in.md"))
         permission = read(os.path.join(TEXT, "alarm_permission.md"))
         slice_texts = {name: read(os.path.join(TEXT, name)) for name in (
             "job_dates.md", "format_browser.md", "date_row.md", "date_headline.md", "job_work_browser.md")}
-    with then("there are eight alarms: not read, sign-in, permission, late, waiting for the Add, a missed run, a "
-              "trip the phone will not ring for and messages that need the owner soon"):
-        assert alarms == ["alarm_late.md", "alarm_missed.md", "alarm_no_sound.md", "alarm_not_added.md",
-                          "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md", "alarm_urgent.md"]
+    with then("there are nine alarms: not read, sign-in, permission, late, late while it runs, waiting for the Add, "
+              "a missed run, a trip the phone will not ring for and messages that need the owner soon"):
+        assert alarms == ["alarm_late.md", "alarm_late_unread.md", "alarm_missed.md", "alarm_no_sound.md",
+                          "alarm_not_added.md", "alarm_not_read.md", "alarm_permission.md", "alarm_sign_in.md",
+                          "alarm_urgent.md"]
     with and_("the urgent alarm fills only names, never words from a message, since it can show on a "
               "locked screen"):
         assert VALUE.findall(read(os.path.join(TEXT, "alarm_urgent.md"))) == ["job", "chat", "labels"]

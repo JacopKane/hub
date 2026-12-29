@@ -6,16 +6,18 @@ garden club write the messages. The schedule, mail, the band, the alarm store, t
 Only the hook input, the chat listing and the test clock are stand-ins, and Chrome and the calendar are what PORCH's
 record says it saw and did.
 """
+import datetime
 import fcntl
 import importlib
 import json
 import os
+import zoneinfo
 
 from steps import and_, given, then, when
 from test_mail import screen_in
 from test_reply_watch import (NOT_INSTRUCTIONS, TOPICS, done, not_read, read, record, replies, row, started,
-                              sweep, sweep_folder, user_notes)
-from test_schedule import alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
+                              status, sweep, sweep_folder, user_notes)
+from test_schedule import ZONE, alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
 from test_doors import mod_command
 from test_sweep_texts import CARRIED_RULES, INSTALL_STEP
 
@@ -29,6 +31,7 @@ NO_BROWSER = "Never read a website through a browser"
 PARTY = "Birthday at the shed"
 PARTY_DAY = "2026-12-12"  # the Saturday after the Monday evening the scenarios start on
 OTHER_PORCH = "00000000-0000-4000-8000-0000000000c9"  # a second chat that is also named PORCH
+LATE_RUNS = "runs, but since"  # the late alarm of a watch that still sends records
 PERMISSION_PROMPT = {"message": "Claude needs your permission to use Bash", "notification_type": "permission_prompt"}
 
 
@@ -391,15 +394,231 @@ def test_a_sign_in_a_waiting_prompt_and_a_late_run_raise_alarms_that_clear_but_n
     with and_("the other PORCH's prompt raised nothing, and PORCH's own prompt raised the permission alarm"):
         assert with_words(after_other_porch, "needs your permission") == [], after_other_porch
         assert len(with_words(after_prompt, "needs your permission")) == 1, after_prompt
-    with and_("the held lock gave no late alarm, the paused watch none, and the resumed late watch one"):
-        assert "has sent no good record" not in locked_check.stdout + locked_check.stderr
+    with and_("the held lock gave no late alarm, the paused watch none, and the resumed late watch one, which says it "
+              "runs and names the signed out folder"):
+        assert LATE_RUNS not in locked_check.stdout + locked_check.stderr
         assert "alarm store stayed locked" not in locked_check.stderr, locked_check.stderr
         assert "the schedule stayed locked" in locked_check.stderr, locked_check.stderr
-        assert with_words(after_locked, "has sent no good record") == [], after_locked
-        assert with_words(after_paused, "has sent no good record") == [], after_paused
-        assert len(with_words(after_late, "has sent no good record")) == 1, after_late
+        assert with_words(after_locked, LATE_RUNS) == [], after_locked
+        assert with_words(after_paused, LATE_RUNS) == [], after_paused
+        assert "has sent no good record" not in locked_check.stdout + locked_check.stderr
+        assert with_words(after_locked + after_paused, "has sent no good record") == []
+        [late] = with_words(after_late, LATE_RUNS)
+        assert late.endswith("it has not read Text messages."), late
+        assert with_words(after_late, "has sent no good record") == [], after_late
     with and_("the good record cleared all three"):
         assert after_good == [], after_good
+
+
+GATE = {"place": "gate", "folder": "inbox", "label": "Gate chat"}
+LANE = {"place": "lane", "folder": "inbox", "label": "Lane chat"}
+
+
+def job_status(home, porch):
+    [job] = status(home, porch)["jobs"]
+    return job
+
+
+def test_folders_the_owner_dropped_leave_the_watch_and_folders_out_of_reach_for_good_still_let_a_run_count_as_good(
+        home, chats):
+    with given("a date watch for PORCH whose first run reads six folders, and Gate chat and Lane chat ask for a check "
+               "by hand"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        by_hand = [not_read(GATE, "check_by_hand"), not_read(LANE, "check_by_hand")]
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40")]
+              + [read(folder, 1, empty=False) for folder in (SHED, POND, BARN, WELL)] + by_hand)
+        first_at = utc(home.env["HUB_TEST_NOW"])
+        notes_before = len(user_notes(home))
+    with and_("no run comes for a day and two hours, so the coordinator check raises the late alarm"):
+        at(home, stamp(first_at + 26 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        assert len(with_words(watch_alarms(home), "has sent no good record since")) == 1, watch_alarms(home)
+    with when("the owner drops Shed, Pond, Barn and Well chat, so the next run names only Text messages and the two "
+              "folders that still ask for a check by hand"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-09T08:00")] + by_hand, hours_later=1)
+        second_at = utc(home.env["HUB_TEST_NOW"])
+        job = job_status(home, porch)
+    with then("the good record clears the late alarm, and the next coordinator check does not raise it again"):
+        home.step_from_mod("alarm", "coordinator-check")
+        assert with_words(watch_alarms(home), LATE_RUNS) == [] and with_words(
+            watch_alarms(home), "has sent no good record") == [], watch_alarms(home)
+    with and_("that run is the last good record, and the four folders left the watch"):
+        assert job["last_good_at"] == second_at, job
+        assert sorted(folder["label"] for folder in job["folders"]) == ["Gate chat", "Lane chat", "Text messages"]
+        assert "the record does not name it" not in json.dumps(job)
+    with and_("one note names what the watch reads now"):
+        assert len(user_notes(home)) == notes_before + 1
+        assert "Watching: Text messages, Gate chat, Lane chat" in newest_note(home)["body"]
+        assert home.errors() == ""
+
+
+def test_a_watch_that_runs_but_times_out_on_a_folder_stays_late_and_the_alarm_names_that_folder_not_a_silent_watch(
+        home, chats):
+    with given("a date watch for PORCH that the owner Added"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        added_at = utc(home.env["HUB_TEST_NOW"])
+    with when("each run reads Text messages and Pond chat times out, and from the second run on the record leaves out "
+              "Shed chat, which the first run read"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False),
+                                          not_read(POND, "not_reachable")])
+        for hours in (6, 6, 6):
+            a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), not_read(POND, "not_reachable")],
+                  hours_later=hours)
+        last_record_at = utc(home.env["HUB_TEST_NOW"])
+    with and_("a day and two hours after the Add, the coordinator check runs"):
+        at(home, stamp(added_at + 26 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        late = watch_alarms(home)
+    with then("the timeout kept every run from counting as good"):
+        assert last_record_at > added_at + 18 * 3600
+        assert job_status(home, porch)["last_good_at"] is None
+    with and_("the late alarm says the watch runs and names Pond chat, and not the dropped Shed chat or the read "
+              "Text messages"):
+        [alarm] = with_words(late, LATE_RUNS)
+        assert alarm.endswith("it has not read Pond chat."), alarm
+        assert with_words(late, "has sent no good record") == [], late
+        assert home.errors() == ""
+    with when("the next run reads every folder"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-08T09:00"), read(POND, 1, empty=False)],
+              hours_later=1)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the good record clears it, and the check does not raise it again"):
+        assert with_words(watch_alarms(home), LATE_RUNS) == []
+
+
+def alarm_time(at):
+    """A time as an alarm text writes it, in the time zone these scenarios give hub."""
+    return datetime.datetime.fromtimestamp(at, zoneinfo.ZoneInfo(ZONE)).strftime("%Y-%m-%d %H:%M")
+
+
+def watch_alarm_rows(home):
+    """Each date watch alarm as its id, text and the time it was first raised."""
+    return sorted((alarm["id"], alarm["text"], alarm["raised_at"]) for alarm in alarms(home)
+                  if alarm["text"].startswith("The watch "))
+
+
+def test_a_run_that_skips_on_purpose_leaves_no_note_keeps_every_alarm_as_it_was_and_the_next_run_tells_nothing_twice(
+        home, chats):
+    with given("a date watch for PORCH whose first run, late in its first day, reads Text messages and Shed chat "
+               "while Pond chat times out"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        added_at = utc(home.env["HUB_TEST_NOW"])
+        [line] = a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False),
+                                                   not_read(POND, "not_reachable")], hours_later=20)
+    with and_("a day and two hours after the Add, the coordinator check raises the late alarm for Pond chat"):
+        at(home, stamp(added_at + 26 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        before = watch_alarm_rows(home)
+        notes_before = len(user_notes(home))
+        job_before = job_status(home, porch)
+        assert "Pond chat" in line["text"] and len(with_words(watch_alarms(home), LATE_RUNS)) == 1, before
+    with when("the night run skips on purpose, so it reads nothing and marks every folder not_due"):
+        a_run(home, lobby, porch, watch, [not_due(TEXTS), not_due(SHED), not_due(POND)], hours_later=1)
+        home.step_from_mod("alarm", "coordinator-check")
+        job = job_status(home, porch)
+    with then("no note comes for it"):
+        assert len(user_notes(home)) == notes_before, newest_note(home)["body"]
+    with and_("it counts as no failed run: the band keeps the same alarms, raised at the same times, and sweep "
+              "status still names only Pond chat as not checked"):
+        assert watch_alarm_rows(home) == before
+        assert job["records"] == job_before["records"] + 1
+        assert job["last_good_at"] == job_before["last_good_at"] and job["folders"] == job_before["folders"], job
+    with when("the morning run reads Text messages and Shed chat, and Pond chat still times out"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False),
+                                          not_read(POND, "not_reachable")], hours_later=6)
+    with then("Pond chat is not told again, in a note or a new line"):
+        assert len(user_notes(home)) == notes_before, newest_note(home)["body"]
+        assert [row for row in watch_alarm_rows(home) if row[0] == line["id"]] == \
+            [row for row in before if row[0] == line["id"]]
+    with when("the next run, four hours later since three runs in a row picked no gap, reads every folder"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-08T09:00"), read(SHED, 1, empty=False),
+                                          read(POND, 1, empty=False)], hours_later=4)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the good record clears the line and the late alarm"):
+        assert watch_alarms(home) == []
+    with and_("sweep format tells the job how to send such a skip"):
+        assert "A run that skips on purpose, such as at night, marks every folder it names not_due" in \
+            format_for(home, porch)
+        assert home.errors() == ""
+
+
+def test_a_watch_that_reads_well_then_skips_past_its_longest_gap_raises_no_late_alarm_and_leaves_no_note(home, chats):
+    with given("a date watch for PORCH whose run reads Text messages and Shed chat well"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False)])
+        good_at = utc(home.env["HUB_TEST_NOW"])
+        notes_before = len(user_notes(home))
+    with when("the next two runs skip on purpose, 12 and 25 hours after it, and the coordinator check runs an hour "
+              "after the last skip, past the watch's longest gap of a day plus an hour"):
+        for hours in (12, 13):
+            a_run(home, lobby, porch, watch, [not_due(TEXTS), not_due(SHED)], hours_later=hours)
+        skipped_at = utc(home.env["HUB_TEST_NOW"])
+        at(home, stamp(skipped_at + 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the band holds no alarm of the watch, and no note came"):
+        assert watch_alarms(home) == [], watch_alarms(home)
+        assert len(user_notes(home)) == notes_before, newest_note(home)["body"]
+    with and_("sweep status names the good read as the last good record and the last skip as the last record"):
+        job = job_status(home, porch)
+        assert (job["last_good_at"], job["last_record_at"]) == (good_at, skipped_at), job
+        assert home.errors() == ""
+
+
+def test_a_watch_that_only_skips_after_one_good_read_goes_late_a_skip_does_not_clear_it_and_a_good_read_does(
+        home, chats):
+    with given("a date watch for PORCH whose run reads Text messages and Shed chat well"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False)])
+        good_at = utc(home.env["HUB_TEST_NOW"])
+        notes_before = len(user_notes(home))
+    with when("every run after it skips on purpose, such as a job with a wrong clock, at 12, 24 and 36 hours, and "
+              "the coordinator check runs at 38 hours, 26 hours after the first skip"):
+        for hours in (12, 12, 12):
+            a_run(home, lobby, porch, watch, [not_due(TEXTS), not_due(SHED)], hours_later=hours)
+        at(home, stamp(good_at + 38 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("only the first skip kept the watch on time, so the late alarm comes and names the good read"):
+        [late] = with_words(watch_alarms(home), "has sent no good record since")
+        assert alarm_time(good_at) in late, late
+    with and_("sweep status names the good read as the last good record, not a skip"):
+        assert job_status(home, porch)["last_good_at"] == good_at
+    with when("one more run skips on purpose, at 48 hours"):
+        a_run(home, lobby, porch, watch, [not_due(TEXTS), not_due(SHED)], hours_later=10)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the late alarm stays, and no note came for any skip"):
+        assert with_words(watch_alarms(home), "has sent no good record since") == [late], watch_alarms(home)
+        assert len(user_notes(home)) == notes_before, newest_note(home)["body"]
+    with when("the next run, 12 hours later as the runs before it, reads every folder"):
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-09T09:00"), read(SHED, 1, empty=False)],
+              hours_later=12)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the good record clears the late alarm"):
+        assert watch_alarms(home) == [], watch_alarms(home)
+        assert home.errors() == ""
+
+
+def test_a_watch_that_went_silent_after_a_good_read_stays_late_when_a_skip_comes(home, chats):
+    with given("a date watch for PORCH whose run reads Text messages and Shed chat well, then sends nothing for a "
+               "day and two hours, so the coordinator check raises the late alarm"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        a_run(home, lobby, porch, watch, [texts_read(1, "2026-12-07T20:40"), read(SHED, 1, empty=False)])
+        good_at = utc(home.env["HUB_TEST_NOW"])
+        at(home, stamp(good_at + 26 * 3600))
+        home.step_from_mod("alarm", "coordinator-check")
+        [late] = with_words(watch_alarms(home), "has sent no good record since")
+    with when("the next run skips on purpose"):
+        a_run(home, lobby, porch, watch, [not_due(TEXTS), not_due(SHED)], hours_later=1)
+        home.step_from_mod("alarm", "coordinator-check")
+    with then("the skip does not clear the late alarm, and sweep status still names the good read"):
+        assert with_words(watch_alarms(home), "has sent no good record since") == [late], watch_alarms(home)
+        assert job_status(home, porch)["last_good_at"] == good_at
+        assert home.errors() == ""
 
 
 # scenario 4: the browser rule belongs to one job
@@ -534,6 +753,10 @@ def band_rows(home):
 
 def not_read_rows(home):
     return [row for row in band_rows(home) if "could not read" in row["text"]]
+
+
+def not_due(folder):
+    return dict(folder, state="not_due")
 
 
 def a_late_run(home, lobby, porch, hours):
@@ -842,7 +1065,7 @@ def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_r
         rules = format_for(home, porch)
         for words in ("Read every source", "Mail is a source too.",
                       "Open each unread chat you need, groups too",
-                      "read each one back 14 days before this run", "no folder is not_due"):
+                      "read each one back 14 days before this run", "none of its folders is not_due"):
             assert words in rules, (words, rules)
         assert '"state": "not_due"' not in rules and "not due this run" not in rules
 
@@ -851,10 +1074,11 @@ def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_r
             texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="not_due")]))
         made_up = record(home, porch, a_dated_record(run["fire"], [
             texts_read(1, "2026-12-07T20:40"), dict(GARDEN_CHAT, state="later")]))
-    with then("both are refused, the first with the rule that every run reads every source, the second with only "
-              "read and not_read as choices, and nothing is kept"):
+    with then("both are refused, the first with the rule that every run that does not skip reads every source, the "
+              "second with only read and not_read as choices, and nothing is kept"):
         assert skipped.returncode == 1
-        assert "the folder chat garden is not_due, but every run reads every source" in skipped.stderr, skipped.stderr
+        assert ("the folder chat garden is not_due, but every run that does not skip reads every source"
+                in skipped.stderr), skipped.stderr
         assert made_up.returncode == 1
         assert "is not one of read or not_read" in made_up.stderr, made_up.stderr
         assert user_notes(home) == [] and not os.path.exists(os.path.join(sweep_folder(home), "state.json"))

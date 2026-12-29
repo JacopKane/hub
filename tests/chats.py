@@ -168,18 +168,24 @@ class Chats:
             row.update(pid=pid, status=status)
         return row
 
-    def set_listing(self, rows, delay=0, exit_code=0, raw=None, background=()):
+    def set_listing(self, rows, delay=0, exit_code=0, raw=None, background=(), then=None):
         """What the fake `claude agents --json` prints: the rows, or the raw text when it is given.
 
         background holds (name, session, pid) for each chat that ran in the background before. A background resume
-        of it shows it live under that pid (fakes/claude_listing.py)."""
-        listing = {"rows": rows, "delay": delay, "exit": exit_code,
-                   "background": {session: pid for _, session, pid in background},
-                   "names": {session: name for name, session, _ in background}}
+        of it shows it live under that pid (fakes/claude_listing.py). then holds the rows that every call after the
+        first one gets, as when a chat opens right after one look at the listing."""
+        def listing_of(rows, delay, exit_code):
+            return {"rows": rows, "delay": delay, "exit": exit_code,
+                    "background": {session: pid for _, session, pid in background},
+                    "names": {session: name for name, session, _ in background}}
+        listing = listing_of(rows, delay, exit_code)
         if raw is not None:
             listing["raw"] = raw
-        with open(self.listing_file, "w") as handle:
+        if then is not None:
+            listing["then"] = listing_of(then, 0, 0)
+        with open(self.listing_file + ".part", "w") as handle:  # whole, so a listing call never reads half of it
             json.dump(listing, handle)
+        os.replace(self.listing_file + ".part", self.listing_file)
         cache = os.path.join(self.home.state, "sessions", "listing.json")
         if os.path.exists(cache):
             os.unlink(cache)

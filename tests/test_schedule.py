@@ -464,8 +464,7 @@ def take_at_its_listing(home, chats, session):
     """A take that has read the chat listing and waits for the slow program to end, with its process."""
     calls = chats.listing_calls()
     process = take_process(home, session)
-    wait_for(lambda: chats.listing_calls() > calls)
-    time.sleep(0.3)  # the fake reads its rows right after it counts the call
+    wait_for(lambda: chats.listing_calls() > calls)  # the fake counts the call once it has read its rows
     return process
 
 
@@ -512,10 +511,8 @@ def test_a_chat_the_user_has_open_is_never_taken_for_one_hub_reopened(home, chat
         with when("DOCS has a job, and the user opens DOCS between the take's look and the worker's look"):
             docs_event = added(home, hub, "Docs check", "DOCS", "30 11 * * *", "Check the docs.")
             at(home, "2026-12-08T10:30:10Z")
-            chats.set_listing(only_open, delay=1)
-            process = take_at_its_listing(home, chats, hub.session)
-            chats.set_listing([*only_open, chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION)])
-            answer = json.loads(process.communicate(timeout=60)[0])
+            chats.set_listing(only_open, then=[*only_open, chats.row("DOCS", pid=dummy.pid, session=DOCS_SESSION)])
+            answer = json.loads(take_process(home, hub.session).communicate(timeout=60)[0])
             docs_fire = f"{docs_event}-202612081030"
             wait_for(lambda: fire(home, docs_fire)["state"] == "live")
             [send] = take(home, hub.session)["sends"]

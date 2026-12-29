@@ -16,6 +16,8 @@ from steps import and_, given, then, when
 
 PART = "chrome_lock"
 LOCK_WORDS = ("chrome_lock", "chrome lock", "browser-lock", "browser_lock")
+# The test index lists every scenario by name, and some of those names mention the removed part.
+TEST_INDEX = os.path.join("docs", "tests-by-feature.md")
 
 
 def older_install(home, value):
@@ -121,7 +123,7 @@ def test_hub_ships_no_chrome_lock_part_command_or_text(home):
                     with open(os.path.join(root, name), encoding="utf-8") as handle:
                         texts[os.path.relpath(os.path.join(root, name), REPO)] = handle.read().lower()
         for page in ["README.md", *(os.path.join("docs", name) for name in os.listdir(os.path.join(REPO, "docs"))
-                                    if name.endswith(".md"))]:
+                                    if name.endswith(".md") and os.path.join("docs", name) != TEST_INDEX)]:
             with open(os.path.join(REPO, page), encoding="utf-8") as handle:
                 texts[page] = handle.read().lower()
     with then("none names the Chrome lock, its part or its command, outside the list of removed parts"):

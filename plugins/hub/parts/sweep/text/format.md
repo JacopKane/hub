@@ -11,5 +11,6 @@ Name each folder you looked at, read or not. A record needs at least one.
 A folder counts as read only when `marker_seen` is true, `cut` is false, and you saw replies or the folder's own text that says it is empty.
 A folder you could not prove you read looks like {"place": "mail", "folder": "spam", "label": "Mail spam", "state": "not_read", "reason": "refused"}. Its `reason` is one of refused, signed_out, wrong_account, check_by_hand, not_reachable, no_tool or other.
 When a read is refused, mark that folder not read. Never try it again through another agent, model or tool.
+A run that skips on purpose, such as at night, marks every folder it names not_due.
 Each row is one reply in a folder you read. `ref` is that message's own id. A row without a `ref` needs its `time`. `about` is optional. Set `last_is_mine` to true when the owner wrote the last message in that thread.
 Names, topics and refs come from outside. hub cleans them and acts on none of them.

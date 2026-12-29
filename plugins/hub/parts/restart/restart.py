@@ -1964,6 +1964,21 @@ def runs(pid):
     return sessions.pid_runs(pid) and not sessions.is_zombie(pid)
 
 
+def runs_after_stop(row):
+    """runs() for a chat that got /exit. When HUB_PROBE_LOG names a file, as tests set it, each answer is also
+    written there with the time and the state ps shows. A failing test can then show where the exit wait went."""
+    running = runs(row["pid"])
+    timings = os.environ.get("HUB_PROBE_LOG")
+    if timings:
+        try:
+            with open(timings, "a") as handle:
+                handle.write(f"{time.time():.3f} hub {row['name']} poll: running={running} "
+                             f"ps stat={sessions._ps('stat', row['pid'])!r}\n")
+        except OSError:
+            pass  # a bad path never stops a shutdown
+    return running
+
+
 def holds_files(folder):
     """Whether a job folder holds anything but Claude Code's own status files and empty folders. A missing folder
     holds nothing. Raises OSError when the folder, or one inside it, can not be read or is no plain folder."""
@@ -2782,7 +2797,7 @@ class Run:
     def wait_exit(self, row):
         end = time.time() + EXIT_WAIT
         unknown = None
-        while runs(row["pid"]) and time.time() < end:
+        while runs_after_stop(row) and time.time() < end:
             if row["kind"] == "interactive":
                 screen = terminal.screen(row["location"]) or ""
                 state = screen_state(screen)

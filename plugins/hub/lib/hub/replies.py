@@ -104,7 +104,6 @@ NO_MARKER = reason("no_marker")
 NO_ROWS = reason("no_rows")
 ROWS_AND_EMPTY = reason("rows_and_empty")
 WAS_CUT = reason("cut")
-NOT_NAMED = reason("not_named")
 # A not added date with a lasting reason lets its folder's marker move. A retry reason keeps the marker, so the next
 # run reads that date again.
 LASTING_REASONS = table_keys("date_reasons")
@@ -755,14 +754,10 @@ def why_not_checked(folder):
     return "" if folder["rows_seen"] or folder["empty_text_seen"] else NO_ROWS
 
 
-def folder_results(record_folders, watched):
-    """Each folder of the record, then each watched folder it leaves out, with the reason it counts as not checked
-    or an empty reason. watched is {(place, folder): label}."""
-    named = [(folder["place"], folder["folder"]) for folder in record_folders]
-    return ([{"place": folder["place"], "folder": folder["folder"], "label": folder["label"],
-              "reason": why_not_checked(folder)} for folder in record_folders]
-            + [{"place": key[0], "folder": key[1], "label": label, "reason": NOT_NAMED}
-               for key, label in watched.items() if key not in named])
+def folder_results(record_folders):
+    """Each folder of the record with the reason it counts as not checked, or an empty reason."""
+    return [{"place": folder["place"], "folder": folder["folder"], "label": folder["label"],
+             "reason": why_not_checked(folder)} for folder in record_folders]
 
 
 def shown_site(raw):

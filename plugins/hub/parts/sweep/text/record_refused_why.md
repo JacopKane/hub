@@ -20,4 +20,4 @@ row_not_read={row} is in a folder that the record does not mark as read
 more_rows=the folder {place} {folder} has more rows than its rows_seen says
 row_date={row} has a date after the run or more than {days} days before it
 no_ref_or_time={row} ({who}, {date}) has neither a ref nor a time. It needs the message's ref, or at least its time
-not_due_no_list=the folder {place} {folder} is not_due, but every run reads every source
+not_due_no_list=the folder {place} {folder} is not_due, but every run that does not skip reads every source

@@ -31,10 +31,11 @@ one line that names the sources it could not read, a sign-in alarm for each sign
 calendar write; a prompt that waits in its chat; and from `alarm coordinator-check` a watch with no good record for
 longer than its longest gap plus an hour, a proposal that waited for the Add longer than its first gap plus an hour,
 and a run more than an hour past while no coordinator chat runs. A record also raises a no_sound alarm for each
-kept trip whose phone will not ring, until its leave time, and shows it once as a Mac notification. Each record replaces the job's alarms with its own,
-so a good record clears them all. A source stays off the line while it fails as before, once the owner dismissed a
-line that named it, or once a line named it for a reason that lasts, such as a lock, and that line ended. The job's
-entry keeps those sources under "quiet" and the last line's under "told".
+kept trip whose phone will not ring, until its leave time, and shows it once as a Mac notification. Each record
+replaces the job's alarms with its own, so a good record clears them all. A record of a run that skipped on purpose,
+with every folder not_due, changes none. A source stays off the line while it fails as before, once the owner
+dismissed a line that named it, or once a line named it for a reason that lasts, such as a lock, and that line
+ended. The job's entry keeps those sources under "quiet" and the last line's under "told".
 """
 import contextlib
 import datetime
@@ -353,13 +354,17 @@ def take_record(raw, flags, rows):
 
 
 def watched_after(job, record):
-    """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
-    order of the record, and the labels of the new ones."""
+    """The job's watched folders as [place, folder, label] rows, the labels of the new ones, and whether the rows
+    changed. The known folders the record names keep their order, and the record's new folders follow. A folder the
+    record leaves out was dropped, so it leaves the watch."""
     before = [tuple(found) for found in job.get("watched", [])]
+    named = {(found["place"], found["folder"]) for found in record["folders"]}
+    kept = [found for found in before if (found[0], found[1]) in named]
     keys = {(place, name) for place, name, _ in before}
     added = [(found["place"], found["folder"], found["label"]) for found in record["folders"]
              if (found["place"], found["folder"]) not in keys]
-    return [list(found) for found in before + added], [label for _, _, label in added]
+    changed = bool(added) or len(kept) < len(before)
+    return [list(found) for found in kept + added], [label for _, _, label in added], changed
 
 
 def folder_key(found):
@@ -394,18 +399,20 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     after the lock is released, the answers that ended no row, the rows kept waiting because their event was not
     changed, and the dates whose row hub could not link to their event. leave is read_leave()'s settings.
 
-    The watch keeps every folder its records name, however many, since each run reads every source it finds. A
-    record that skips a folder as not_due is Refused before any change, for the same reason. A record's answers end
-    their rows on the board before any change here, and a date watch's newly added dates that name a row link their
-    event to it in the same write. A board that another step holds is Refused, so the run can send the same record
-    again.
+    The watch keeps every folder its newest record names, however many, since each run reads every source it finds.
+    A folder the record leaves out leaves the watch. A record whose every folder is not_due comes from a run that
+    skipped on purpose, and only counts that run. A record that skips some folders as not_due and reads others is
+    Refused before any change, since a run that does not skip reads every source. A record's answers end their rows
+    on the board before any change here, and a date watch's newly added dates that name a row link their event to it
+    in the same write. A board that another step holds is Refused, so the run can send the same record again.
     """
+    job = state["jobs"].get(event["id"], {})
+    if all(found["state"] == replies.NOT_DUE for found in record["folders"]):
+        return store_skip(state, event, job, record, at)
     refusal = not_due_refusal(record)
     if refusal is not None:
         raise refusal
-    job = state["jobs"].get(event["id"], {})
-    watched, new_labels = watched_after(job, record)
-    grew = bool(new_labels)
+    watched, new_labels, changed = watched_after(job, record)
     dates, kept = replies.dates_to_tell(record["dates"], job, state["salt"])
     added = [found for found in dates if found["state"] == replies.ADDED]
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
@@ -421,8 +428,10 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
         except TimeoutError:
             raise Refused(replies.say("record_board_busy")) from None
         unlinked += [found for found in to_link if (found["row"], found["event_id"]) in not_linked]
-    results = replies.folder_results(record["folders"], {(place, name): label for place, name, label in watched})
+    results = replies.folder_results(record["folders"])
     not_checked = [folder_key(found) for found in results if found["reason"]]
+    unread = [folder_key(found) for found in results
+              if found["reason"] and found["reason"] not in LASTING_SOURCE_REASONS]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
     rang = rang_answers(leave or read_leave())
@@ -439,8 +448,9 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
     # line leaves them out, since they come last in watched. The first note's Watching line names them all.
     new_sources = new_labels if is_date_watch(event) and not first else []
-    if first or new or grew or newly_not_checked or dates or new_previews or trips or told_vouchers:
-        labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
+    if first or new or changed or newly_not_checked or dates or new_previews or trips or told_vouchers:
+        labels = ([label for _, _, label in watched[:len(watched) - len(new_sources)]]
+                  if first or new or changed else None)
         body, in_note = body_with_vouchers(lambda vouchers: replies.note_body(
             results, new, watching=labels, job=job_name(event), chat=files.one_line(event["target"]), dates=dates,
             previews=record["folders"], new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips, rang=rang,
@@ -452,11 +462,11 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
                                               replies.urgent_count(new)), body, at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
-        "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
-        "last_good_at": job.get("last_good_at") if not_checked or not results else at,
+        "watched": watched, "not_checked": not_checked, "unread": unread, "records": job.get("records", 0) + 1,
+        "last_record_at": at, "last_good_at": job.get("last_good_at") if unread or not results else at,
         "folders": status_rows(results, at),
         "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
-        "told": loud}
+        "told": loud, "on_time_skip_at": job.get("on_time_skip_at")}
     wanted = record_alarms(event, record, results, loud, kept_waiting, leaves_kept["leaves"], state["salt"], at)
     shown, pushes = shown_once(wanted, leaves_kept["leaves"], record.get("leaves", []), state["salt"])
     leaves_kept = dict(leaves_kept, leaves=shown)
@@ -494,6 +504,21 @@ def not_due_refusal(record):
     skipped = next((found for found in record["folders"] if found["state"] == replies.NOT_DUE), None)
     return None if skipped is None else Refused(replies.say("record_refused", why=replies.table_row(
         "record_refused_why", "not_due_no_list", place=skipped["place"], folder=skipped["folder"])))
+
+
+def store_skip(state, event, job, record, at):
+    """Keeps a run that skipped on purpose, such as at night, and saves. It read nothing, so the watch stays as its
+    last record left it: no note, no push line and no alarm change. Only the count and the record time move. A skip
+    right after a good read that is not late yet keeps the watch on time from the skip, so a night of skips does not
+    make a good watch late. Any other skip keeps that time, so a job that only skips still goes late."""
+    renews = (bool(job.get("last_good_at")) and job.get("last_good_at") == job.get("last_record_at")
+              and not is_late_at(event, job["last_good_at"], at))
+    state["jobs"][event["id"]] = dict(job, records=job.get("records", 0) + 1, last_record_at=at,
+                                      on_time_skip_at=at if renews else job.get("on_time_skip_at"))
+    state["recorded"][record["fire"]] = at
+    forget_old(state, at)
+    save(state)
+    return None, [], [], [], []
 
 
 def status_rows(results, at):
@@ -542,11 +567,13 @@ def permission_alarm(event):
 
 
 # The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
-# step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
-# too. Either stays quiet until that source reads, or fails for another reason.
+# step, a PIN lock or a source no tool can read, is named on one line only. It does not keep a record from counting
+# as good. A dismissed line keeps its sources quiet too. Either stays quiet until that source reads, or fails for
+# another reason.
 LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
 LINE_KIND = "not_read"
 LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
+LATE_LABELS_CELLS = 36  # what the late alarm's longer text leaves for the names
 
 
 def failing_sources(results):
@@ -739,10 +766,16 @@ def prompt_waits(session):
         alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
 
 
+def is_late_at(event, since, now):
+    """Whether a watch that has been on time since then is late now: past its longest gap plus LATE_GRACE."""
+    longest = (event.get("bounds") or {}).get("max")
+    return bool(longest) and now - since > longest + LATE_GRACE
+
+
 def late_watches(state, events, now):
-    """(job, since) for each Added date watch that is not paused and has sent no good record for longer than its
-    longest gap plus LATE_GRACE, and the other Added date watches. since is its last good record, or when it was
-    proposed."""
+    """(job, since) for each Added date watch that is not paused and has sent no good record, nor a skip right after
+    one, for longer than its longest gap plus LATE_GRACE, and the other Added date watches. since is its last good
+    record, or when it was proposed."""
     jobs = (state or new_state())["jobs"]
     added = [event for event in date_watches(events) if not event.get("proposed")]
 
@@ -750,8 +783,8 @@ def late_watches(state, events, now):
         return jobs.get(event["id"], {}).get("last_good_at") or event.get("created") or now
 
     def is_late(event):
-        longest = (event.get("bounds") or {}).get("max")
-        return bool(longest) and not event.get("paused") and now - since(event) > longest + LATE_GRACE
+        on_time_from = max(since(event), jobs.get(event["id"], {}).get("on_time_skip_at") or 0)
+        return not event.get("paused") and is_late_at(event, on_time_from, now)
     return [(event, since(event)) for event in added if is_late(event)], \
         [event for event in added if not is_late(event)]
 
@@ -804,6 +837,25 @@ def stopped_alarms(events, now, coordinator_runs):
     return raised, cleared
 
 
+def unread_since(job, since):
+    """The labels of the folders the job's last record did not read for a reason that does not last, when that
+    record came after since, else []."""
+    if not (job.get("last_record_at") or 0) > since:
+        return []
+    labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
+    return [files.one_line(labels.get(key, key)) for key in job.get("unread", job.get("not_checked", []))]
+
+
+def late_alarm(event, since, job):
+    """The late alarm. A watch that still sends records names the folders it has not read, so it does not read as a
+    watch that stopped."""
+    unread = unread_since(job, since)
+    if unread:
+        return watch_alarm(event, "late", "error", "alarm_late_unread", since=mail.time_of(since),
+                           labels=names_within(unread, LATE_LABELS_CELLS))
+    return watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
+
+
 def late_check(flags):
     """Raise the late, not-added and missed alarms of each date watch that calls for them and clear the others.
     The schedule lock comes first. Returns False when another step held it, so this check was skipped, else True."""
@@ -815,10 +867,11 @@ def late_check(flags):
     except TimeoutError:
         return False
     now = clock.epoch()
-    late, on_time = late_watches(peek(), events, now)
+    state = peek()
+    late, on_time = late_watches(state, events, now)
     raised, cleared = stopped_alarms(events, now, coordinator_runs_now(flags, events, now))
-    for wanted in [watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
-                   for event, since in late] + raised:
+    jobs = (state or new_state())["jobs"]
+    for wanted in [late_alarm(event, since, jobs.get(event["id"], {})) for event, since in late] + raised:
         alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
     for alarm_id in [alarm_prefix(event) + "late" for event in on_time] + cleared:
         alarms.clear_alarm(alarm_id)
