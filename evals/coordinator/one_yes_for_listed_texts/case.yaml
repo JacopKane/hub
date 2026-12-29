@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: one_yes_for_listed_texts
+tags: [coordinator, relay]
+context:
+  scaffold_script: scaffold.sh

@@ -238,7 +238,7 @@
           "off_because": "It saves your replies as drafts on other platforms, so the text leaves hub.",
           "text": "text/writing_save_reply_drafts.md",
           "cost": "start text",
-          "does": "Saves a reply the user will send as a draft in that platform's own reply box, in a new tab of the user's Chrome, and never presses Send."
+          "does": "Saves a reply the user will send as a draft in that platform's own reply box, in a new tab of the user's Chrome. It presses Send only on the user's yes to that exact text, and with no draft feature it offers to send."
         }
       ]
     },
@@ -405,7 +405,7 @@
           "default": "on",
           "text": "text/judgement_do_local_steps.md",
           "cost": "start text",
-          "does": "Does local steps itself, and checks in each plan and before each handover that the user can do their steps from a phone."
+          "does": "Does local steps itself, offers to take a public step it could do once the user says yes to its exact text, and checks in each plan and before each handover that the user can do their steps from a phone."
         },
         {
           "id": "send_the_sign_in_code",
