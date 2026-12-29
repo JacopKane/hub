@@ -160,6 +160,9 @@ def test_a_wish_said_for_a_garden_job_is_shown_to_the_coordinator_at_each_start_
             pin = next(line for line in learn.splitlines() if line.startswith("1. **Pin the rule.**"))
             assert pin.index(PRINCIPLE_FIRST) < pin.index(TWO_CASES) < pin.index(NO_WIDER)
             assert "still needs the user's order for that exact step" in pin
+            for kind in ("spends money", "sends in the user's name", "goes public", "deletes what the job did not make",
+                         "uses a password", "changes a security setting"):
+                assert kind in pin, kind
             assert SEND_NOW in coordinator and "A broader lesson never widens a permission." in coordinator
         with and_("an order whose job comes later is delivered by hand the same day, a dated plan is acted on in "
                   "the same turn, and only a result seen arriving counts as done"):

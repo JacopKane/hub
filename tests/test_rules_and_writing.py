@@ -313,7 +313,7 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert all(text in before for text in other_rules)
     with and_("a harmless local step reaches the user as no question and no warning, and the rule says why"):
         assert "Settle a harmless local step yourself, with no question or warning" in harmless
-        assert "costs the user's attention and decides nothing" in harmless
+        assert "no question or warning, which cost attention and decide nothing" in harmless
     with and_("agents get the rule, it says nothing about Claude Code's own windows, and it is plain text"):
         assert "every agent brief" in harmless
         assert "permission" not in harmless.casefold() and "trust" not in harmless.casefold()
@@ -339,6 +339,7 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
         home.step("on", "coordinator")
         home.step("set", "coordinator.name", "LOBBY")
         harmless = text_of(home, "working_rules", "judgement_settle_harmless_steps.md")
+        public_step = text_of(home, "working_rules", "delivery_order_for_each_public_step.md")
         with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
             skill = handle.read()
         order_line = next(line for line in skill.splitlines()
@@ -351,18 +352,22 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
     with then("it reads that an order for a result covers the download, the converting and removing its own "
               "copies, so it asks nothing and passes the rule on in every agent brief"):
         assert harmless in start_text
-        assert "An order for a result covers each private, local step it needs" in harmless
-        for step in ("downloading the user's own files", "converting them", "deleting its own copies"):
+        assert "An order covers each private local step it needs" in harmless
+        for step in ("fetching the user's files", "converting them", "deleting its copies"):
             assert step in harmless, step
-        assert "look for that order before you ask" in harmless and "every agent brief" in harmless
+        assert "look for it before you ask" in harmless and "every agent brief" in harmless
     with and_("it still reads that money, sending in the user's name, public steps, deleting what the job did "
               "not make, passwords and security settings need a yes"):
         for kind in NEEDS_A_YES:
             assert kind in harmless, kind
         assert "need a yes" in harmless
-    with and_("no exception is left that reads as if a scratch copy or an undo needed its own order"):
-        for old in ("touches only the session's scratch folder", "One order covers one step"):
-            assert old not in start_text, old
+    with and_("a step in the scratch folder still gets at most one short line in the report"):
+        assert "Report a scratch folder step in one short line at most." in harmless
+    with and_("a public step still waits for the user's order for that exact step, each time it comes"):
+        assert public_step in start_text
+        assert "until the user orders that exact step, each time." in public_step
+    with and_("no exception is left that reads as if an undo needed its own order"):
+        assert "One order covers one step" not in start_text
         assert "cannot be undone" not in skill and "changes a setting" not in skill
     with and_("the coordinator's order rule says the same, and checks the order behind a question row first"):
         assert "covers every private, local step the result needs" in order_line
@@ -371,11 +376,13 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
             for step in ("downloading the user's own files", "converting them"):
                 assert step in line, step
         assert "deleting the copies the job made" in order_line and "deleting its own copies" in topic_line
+        assert "so look for that order before you ask" in topic_line
         for line in (order_line, by_hand_line, topic_line):
             for kind in NEEDS_A_YES:
                 assert kind in line, kind
     with and_("words such as later still ask when only for a step that needs its own yes"):
-        assert "sends in the user's name, goes public or deletes what the job did not make, ask when" in later_line
+        assert ("sends in the user's name, goes public, deletes what the job did not make, uses a password or "
+                "changes a security setting, ask when") in later_line
     with and_("the rule is plain text with no dash or colon"):
         assert DASH not in harmless and ":" not in harmless
 
