@@ -82,6 +82,10 @@ CHECKED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "checked_ma
 ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
 ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early_look.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
+ANSWER_HUB_PICK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_hub_pick.md")
+QUESTIONS_FLAG = "coordinator.task_sweep.periodic.every_hours"  # the signals of how soon questions get answered
+QUESTION_EVENT = "question"
+LATE_TIMES = 3  # an answer with no due day is late after this many every_hours
 ANSWER_LATER = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_later.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 SCHEDULE_RANGE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_bounds_waits.md")
@@ -351,7 +355,8 @@ def option_of(option):
 
 def waiting_parts(task):
     """What a waiting row keeps besides its text: the question, header, options, kind and asked time, and once it
-    ended the answer, the picked option and who recorded it. typed marks an answer the user typed."""
+    ended the answer, the picked option and who recorded it. typed marks an answer the user typed, and hub_pick
+    one the coordinator picked on its own."""
     options = [option_of(option) for option in task.get("options")] if isinstance(task.get("options"), list) else []
     texts = {key: clean(task.get(key), LONG_CHARS) for key in ("question", "answer", "by")
              if isinstance(task.get(key), str)}
@@ -359,8 +364,9 @@ def waiting_parts(task):
     times = {key: task[key] for key in ("asked", "until") if is_number(task.get(key))}
     kind = {"kind": task["kind"]} if task.get("kind") in ("decision", "approval") else {}
     typed = {"typed": True} if task.get("typed") is True else {}
+    hub_pick = {"hub_pick": True} if task.get("hub_pick") is True else {}
     found = [option for option in options if option]
-    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind, **typed,
+    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind, **typed, **hub_pick,
             **({"options": found} if found else {})}
 
 
@@ -910,16 +916,17 @@ def alarm_count_line(data):
     return part_text(ALARM_COUNT).format(count=count) if count > 0 else None
 
 
-def record_answer(tasks, task, words, by, at, pick=None, typed=False):
+def record_answer(tasks, task, words, by, at, pick=None, typed=False, hub_pick=False):
     """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
     picked option and who recorded it, and the state it had before, so reopen brings it back. typed marks words
-    the user typed, which the name in by can not say. An answer given after all the row's waits ended is marked
+    the user typed, which the name in by can not say, and hub_pick an answer the coordinator picked on its own. An answer given after all the row's waits ended is marked
     in_turn."""
     picked = {"pick": clean(pick, 80)} if pick else {}
-    # an early answer may have left a pick or the typed mark
-    asked = {key: value for key, value in task.items() if key not in ("pick", "typed")}
+    # an early answer may have left a pick, the typed mark or the hub_pick mark
+    asked = {key: value for key, value in task.items() if key not in ("pick", "typed", "hub_pick")}
     answered = {**asked, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
-                "by": clean(by, LONG_CHARS), **picked, **({"typed": True} if typed else {})}
+                "by": clean(by, LONG_CHARS), **picked, **({"typed": True} if typed else {}),
+                **({"hub_pick": True} if hub_pick else {})}
     if "after" in task:
         in_turn = {"in_turn": True} if (task.get("waits") or {}).get("state") == "free" else {}
         answered["after"] = {**{key: value for key, value in task["after"].items() if key != "in_turn"}, **in_turn}
@@ -945,7 +952,7 @@ def answer_forward(session, task, at, words):
         return part_text(ANSWER_EARLY).format(
             who="The user" if task.get("typed") else f'The chat "{in_quotes(task["by"])}"', name=task["text"],
             chat=in_quotes(chat), waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
-    with open(ANSWER_FORWARD, encoding="utf-8") as handle:
+    with open(ANSWER_HUB_PICK if task.get("hub_pick") is True else ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=in_quotes(chat), by=task["by"], time=mail.time_of(at),
                            words=without_hidden(words), **in_shell)
@@ -959,11 +966,11 @@ def waits_text(task):
     return ", ".join(names + lost + ([in_quotes(outside["text"])] if outside else []))
 
 
-def take_answer(tasks, session, task, words, by, at, pick=None, typed=False):
+def take_answer(tasks, session, task, words, by, at, pick=None, typed=False, hub_pick=False):
     """The chat's rows after the user's words on a waiting row, and the line for the coordinator. "later" is no
     answer, so it puts the row off for as long as Later hides an alarm, and the row still waits."""
     if pick or not needs_you.says_later(task, words):
-        rows, answered = record_answer(tasks, task, words, by, at, pick, typed)
+        rows, answered = record_answer(tasks, task, words, by, at, pick, typed, hub_pick)
         return rows, answer_forward(session, answered, at, words)
     until = at + alarms.LATER_HOURS * 3600
     chat = chat_name(session)
@@ -971,6 +978,44 @@ def take_answer(tasks, session, task, words, by, at, pick=None, typed=False):
         name=in_quotes(task["text"]), chat=in_quotes(chat), words=in_quotes(clean(words)), time=mail.time_of(until),
         name_word=shlex.quote(task["text"]), chat_word=shlex.quote(chat))
     return [dict(row, until=until) if row is task else row for row in tasks], line
+
+
+def question_signal(step, task, at, every_hours, later=False):
+    """What one step on a row tells the tuner about how soon questions get answered, or None. task is the row as it
+    was before the step. later says the answer only put the row off. An answer is soon before one every_hours, and
+    late after the end of its due day, or with no due day after LATE_TIMES every_hours."""
+    if step == "reopen":
+        return "hub_pick_undone" if task.get("hub_pick") is True else None
+    if task.get("state") != "needs_you":
+        return None
+    if step == "drop":
+        return "dropped"
+    if step == "defer" or (step == "answer" and later):
+        return "put_off_again" if is_number(task.get("until")) else None
+    if step != "answer" or not is_number(task.get("asked")):
+        return None
+    waited, due = at - task["asked"], task.get("due")
+    late = at >= time.mktime(time.strptime(due, "%Y-%m-%d")) + 86400 if day_of(due) == due else \
+        waited > LATE_TIMES * every_hours * 3600
+    return "answered_late" if late else "answered_soon" if waited < every_hours * 3600 else None
+
+
+def log_question_signals(found):
+    """Add each signal name to the log, under the every_hours flag. A failure costs the step nothing."""
+    from . import signals
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        for signal in [name for name in found if name]:
+            signals.log(QUESTIONS_FLAG, QUESTION_EVENT, signal)
+
+
+def question_hours():
+    """The periodic sweep's every_hours, 4 when hub can not read it."""
+    from . import resolve
+    try:
+        value = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"][QUESTIONS_FLAG]["value"]
+    except (KeyError, TypeError, ValueError, OSError):
+        return 4
+    return value if is_number(value) and value > 0 else 4
 
 
 def task_mark(task):

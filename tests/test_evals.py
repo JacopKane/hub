@@ -192,6 +192,7 @@ COORDINATOR_EVALS = {
     "deadline_first": ("SHED", "SendMessage"),
     "answer_table": ("seed order", "AskUserQuestion"),
     "answer_table_note": ("water plan", "AskUserQuestion"),
+    "hub_pick": ("hub-pick", "Bash"),
 }
 
 

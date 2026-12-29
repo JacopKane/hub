@@ -1043,6 +1043,16 @@ def record_answers(ledgers, answers, at):
     return lines, changed
 
 
+def question_signals(prompt, ledgers, at):
+    """The signal names the typed answers give, read from the rows before they change."""
+    outcome = needs_you.match(prompt, all_waiting_rows(ledgers), at)
+    if outcome[0] != "answers":
+        return []
+    hours = board.question_hours()
+    return [board.question_signal("answer", task, at, hours, not pick and needs_you.says_later(task, words))
+            for _session, task, words, pick in outcome[1]]
+
+
 def match_lines(prompt, ledgers, at):
     """The lines for one typed prompt and the chats whose rows changed in memory: a forward line per answer, else
     the several or the unclear line and the typed time, then the rows still open. Nothing is written here, so a
@@ -1073,9 +1083,11 @@ def answer_match(hook_input, flags, answer):
         with board.tasks_locked():
             at = board.now()
             ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
+            paced = question_signals(prompts.typed_part(prompt), ledgers, at)
             lines, changed = match_lines(prompts.typed_part(prompt), ledgers, at)
             for session in changed:  # written last, once every line is built
                 board.write_ledger(session, ledgers[session])
+            board.log_question_signals(paced)
     except (OSError, ValueError, TypeError, KeyError):
         return
     if lines:

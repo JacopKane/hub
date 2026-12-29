@@ -43,6 +43,7 @@ An option changes the profile of this machine with `machine`, or flags with `fla
 Sometimes the brief holds a list of changes hub's rules found, one per line, such as `- path_rules off: you went past it 9 times`. Then reply with only `{"pick": ["path_rules"]}`, naming the changes to make. hub makes only changes from the list, and it never changes a flag the user set by hand.
 
 - Pick a change when its reason shows the user does not want the flag. Leave out a change you are unsure of. The rules list it again if the signals go on.
+- A candidate for `every_hours` already carries its new value, which code chose from the question counts. Pick it unless its reason looks wrong to you.
 <!-- hub:section tuner.tune.instructions.one_line -->
 - Each change you pick reaches the user as one line with an undo, so pick few.
 <!-- hub:end -->
