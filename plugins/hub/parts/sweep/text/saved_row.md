@@ -1,0 +1,10 @@
+group={group} ({count})
+added=- "{title}" from {label}, added to "{list}", {day}
+waits=- "{title}" from {label}, waits to be added, {day}
+asked=- "{title}" from {label}, waits for your yes, {day}
+ready=- "{title}" from {label}, ready for you, {day}
+idea=- "{title}" from {label}, kept as an idea, {day}
+unclear=- "{title}" from {label}, to check, {day}
+gone=- "{title}" from {label}, gone, {day}
+renamed=The group "{old}" is now "{new}", and hub keeps the new name.
+forgot=hub forgot {count} saved items. What it added stays in your own apps.
