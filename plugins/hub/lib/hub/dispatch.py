@@ -21,7 +21,9 @@ A second run of the same tool call (the same session, event and call id), as
 when two copies of the plugin load, waits for the first, returns its stored
 answer and logs nothing. When a part failed in the first, no answer is stored, so the
 second asks the parts again. When the first still holds the call's lock after
-CALL_LOCK_WAIT seconds, the second run ends in an error, as below. After the step's uninstall it does nothing at all. At
+CALL_LOCK_WAIT seconds, the second run ends in an error, as below. A run that was
+stopped before it finished, as at Claude Code's time limit, leaves one line in
+errors.log that names the part it ran (cut_calls). After the step's uninstall it does nothing at all. At
 SessionStart it also does its own work, see session_start, and tells the user
 once that hub updates itself, and after an update which flags are still off
 because of a bug, see with_update_lines. An error goes to
@@ -49,7 +51,8 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import chat_notices, files, private_chats, private_starts, prompts, resolve, signals, uninstall  # noqa: E402
+from hub import chat_notices, cut_calls, files, private_chats, private_starts, prompts, resolve  # noqa: E402
+from hub import signals, uninstall  # noqa: E402
 
 CALLS = "calls"
 CALL_AGE = 24 * 3600  # stored answers older than this are removed
@@ -242,10 +245,11 @@ def own_copy(hook_input):
         return hook_input
 
 
-def handle_all(event, hook_input, parts, flags, private=False):
+def handle_all(event, hook_input, parts, flags, private=False, before_part=lambda part: None):
     """Run each part in order. Returns the joined answer and the parts that failed. What a part said before it
     failed still counts, such as a refusal, but not its change to the input. Each part gets its own copy of the
-    input, so only rewrite() reaches the parts after it. A private chat's signals are not logged."""
+    input, so only rewrite() reaches the parts after it. A private chat's signals are not logged. before_part gets
+    the name of each part, and of each part's callback, before it runs."""
     answer = Answer()
     failed_parts = []
     current_input = hook_input
@@ -253,6 +257,7 @@ def handle_all(event, hook_input, parts, flags, private=False):
     for part in parts:
         before, finished = answer.updated_input, False
         answer.part = part
+        before_part(part)
         with fails_alone(part, failed_parts):
             load_handler(part).handle(event, own_copy(current_input), flags, answer)
             finished = True
@@ -269,6 +274,7 @@ def handle_all(event, hook_input, parts, flags, private=False):
         if answer.refusal is None:  # another part's refusal stands, and its text is not read at all
             answer.refuse(kept_as_written_refusal(changed_by[0]))
     for part, callback in answer.callbacks:
+        before_part(part)
         with fails_alone(part, failed_parts):
             callback(answer)
     with fails_alone("signals"):
@@ -466,11 +472,16 @@ def answer_for(event, hook_input, tool, private=False):
         result, _failed_parts = handle_all(event, hook_input, parts, flags, private)
         return dict(result, **extra)
     stored_path = files.state_path(os.path.join(CALLS, key + ".json"))
-    with files.locked(os.path.join(CALLS, key + ".lock"), wait=CALL_LOCK_WAIT):
+    with files.locked(os.path.join(CALLS, key + ".lock"), wait=CALL_LOCK_WAIT) as lock:
+        cut_calls.report(lock)  # an earlier run of this call that was stopped left its part in the lock
         stored = files.read_json(stored_path)
         if stored is not None:
             return stored
-        result, failed_parts = handle_all(event, hook_input, parts, flags)
+        try:
+            result, failed_parts = handle_all(event, hook_input, parts, flags,
+                                              before_part=lambda part: cut_calls.running(lock, event, part))
+        finally:
+            cut_calls.ended(lock)
         if failed_parts:  # a second run of this call asks every part again, so a gate that failed once can still refuse
             return result
         try:

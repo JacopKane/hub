@@ -396,14 +396,15 @@ def take_lock(handle, wait):
 def locked(name="settings.lock", wait=None):
     """Hold one lock file in the state folder for the length of the block.
 
-    With wait, a lock another process holds longer than wait seconds raises TimeoutError.
+    With wait, a lock another process holds longer than wait seconds raises TimeoutError. The block gets the open
+    lock file, so it can keep a note in it for the next holder (cut_calls).
     """
     path = state_path(name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a") as handle:
+    with open(path, "a+", encoding="utf-8") as handle:
         take_lock(handle, wait)
         try:
-            yield
+            yield handle
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 

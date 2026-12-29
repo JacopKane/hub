@@ -652,3 +652,78 @@ def test_the_doctor_counts_the_periodic_checks_errors_under_their_parts_with_the
                 "(RuntimeError).") in lines[0], lines
     with and_("none of the errors' own text shows"):
         assert "hidden" not in lines[0] and "chat listing" not in lines[0], lines
+
+
+# a hook call that Claude Code cut at its time limit
+
+WAITS_ON_ITS_FIRST_RUN = """
+import os
+import time
+
+
+def handle(event, hook_input, flags, answer):
+    runs = os.path.join(flags.state_dir, "gate-runs")
+    with open(runs, "a") as handle:
+        handle.write("r")
+    if os.path.getsize(runs) == 1:
+        open(os.path.join(flags.state_dir, "gate-waits"), "w").close()
+        time.sleep(60)  # as a part that waits on a busy lock
+    answer.refuse("the gate refuses")
+"""
+
+
+def cut_at_the_time_limit(home, hook_input):
+    """Run the hook for one call through pre_check.sh, as hooks.json starts it, and stop it while the gate waits, as
+    Claude Code stops a hook at its time limit."""
+    waits = os.path.join(home.state, "gate-waits")
+    script = os.path.join(home.plugin, "lib", "hub", "pre_check.sh")
+    process = subprocess.Popen(["sh", script, "PreToolUse"], cwd=home.work, env=home.env,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        process.stdin.write(json.dumps(hook_input))
+        process.stdin.close()
+        deadline = time.monotonic() + 30
+        while not os.path.exists(waits) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert os.path.exists(waits), "the gate never started"
+    finally:
+        process.kill()
+        process.communicate(timeout=10)
+    os.unlink(waits)
+
+
+def test_a_call_cut_at_the_time_limit_leaves_one_line_that_the_doctor_counts_under_the_part_that_ran(home):
+    def cut_lines():
+        return [line for line in home.errors().splitlines() if "stopped before it finished" in line]
+
+    with given("hub is installed with the made-up gate, which waits on its first run, as a part that waits on a busy "
+               "lock"):
+        home.install(demo_refusal=True)
+        write_text(os.path.join(home.plugin, "parts", "demo_refusal", "handler.py"), WAITS_ON_ITS_FIRST_RUN)
+        first = home.hook_input("claude_code", "PreToolUse", "echo hidden words", tool_use_id="call_cut_then_again")
+    with when("Claude Code cuts a call at its time limit while the gate waits, and a second copy of hub's hook runs "
+              "the same call"):
+        cut_at_the_time_limit(home, first)
+        again = home.send("claude_code", "PreToolUse", first, errors_expected=True)
+    with then("the second copy asks the gate again, which refuses, and errors.log has one line that names the gate, "
+              "the event and the cut, and none of the call's words"):
+        assert again.refused, again.process
+        assert len(cut_lines()) == 1, home.errors()
+        assert " dispatch demo_refusal PreToolUse: stopped before it finished" in cut_lines()[0], home.errors()
+        assert "hidden" not in home.errors()
+
+    with when("Claude Code cuts another call the same way, no second copy runs it, and the user runs hub doctor "
+              "twice"):
+        os.unlink(os.path.join(home.state, "gate-runs"))
+        cut_at_the_time_limit(home, home.hook_input("claude_code", "PreToolUse", "echo hidden words"))
+        doctor = [home.step("doctor").stdout for _ in range(2)]
+    with then("the doctor counts both cuts under the gate each time, and errors.log has a line for each cut, once"):
+        for output in doctor:
+            lines = [line for line in output.splitlines() if "in the last day" in line]
+            assert len(lines) == 1, output
+            assert "hub's parts failed 2 times in the last day: demo_refusal 2 (stopped before it finished)." in lines[0]
+        assert len(cut_lines()) == 2, home.errors()
+    with and_("a call that ends as usual leaves no line"):
+        home.hook("claude_code", "PreToolUse", "echo REFUSE_ME", errors_expected=True)
+        home.step("doctor")
+        assert len(cut_lines()) == 2, home.errors()
