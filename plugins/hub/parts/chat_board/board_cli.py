@@ -26,8 +26,9 @@ chats write their rows with `board task`. None of it is a terminal command.
 A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. done and drop end a row,
 and so does answer, which also prints where to send the user's words. A
-waiting row's --source names where its answer would show, and the reply watch
-may end such a row when it finds the answer there. An answer such as "later" ends nothing. It puts the row off
+waiting row's --source names where its answer would show. When the reply watch
+finds the answer there, it drops a question, or clears a row's wait outside
+the board and leaves the row open. An answer such as "later" ends nothing. It puts the row off
 for a few hours. defer puts a waiting row off until a later time. Until then
 it stays off the band and the coordinator's waiting lines, and only its name
 answers it. reopen brings an ended row back as it was. answer and defer
@@ -229,6 +230,8 @@ def set_waits(tasks, everyone, session, args, words, at):
         raise Refused(text(os.path.join(TEXT, "link_refused.md"), name=words, steps=", ".join(f'"{value}"' for value in wrong),
                            open=", ".join(free[:NAMED] + more) or NONE))
     outside = args.waits_for or ""
+    if outside and not clears(outside):
+        tasks[index].pop("settled", None)  # a new wait outside is not settled yet
     tasks[index] = roadmap.with_after(tasks[index], links, any(clears(value) for value in args.after or []),
                                       "" if clears(outside) else board.clean(outside, board.WAIT_CHARS), clears(outside), at)
 
@@ -401,13 +404,10 @@ def event_left(session, row, made=False):
     return EVENT_LEFT.format(event=row["event"], name=row["text"], chat=board.chat_name(session))
 
 
-def waits_on_someone(row, everyone):
-    """Whether the row waits for something outside the board or for a row that waits on the user."""
-    after = (row or {}).get("after") or {}
-    if after.get("outside"):
-        return True
-    return any(task["text"] == link["text"] and task["state"] == "needs_you"
-               for link in after.get("steps", []) for task in everyone.get(link["session"], []))
+def waits_outside(row):
+    """Whether the row waits for something outside the board. A row that waits only for a question gets no source,
+    since the watch reads the question's."""
+    return bool(((row or {}).get("after") or {}).get("outside"))
 
 
 def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=False, source=None):
@@ -573,7 +573,7 @@ def change_rows(targets, args, words, by):
         if args.after or args.waits_for:
             set_waits(ledgers[home], everyone, home, args, words, at)
             waiting = open_row(ledgers[home], words)
-            if args.verb not in ("ask", "done") and not only_clears and waits_on_someone(waiting, everyone):
+            if args.verb not in ("ask", "done") and not only_clears and waits_outside(waiting):
                 hint = "\n".join(line for line in (hint, source_hint(home, waiting, args, "add")) if line)
         aside = board.write_ledger(home, ledgers[home])
     broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""

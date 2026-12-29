@@ -403,8 +403,8 @@ def task_of(task, ledger_time):
     an ended row the state it had before (was), a row the old timer closed why it closed, any row what the user
     sees once it is done (sees) and the local day it is due (due), kept only in the "YYYY-MM-DD" form a write
     stores, an open row the mark that somebody waits for it (waited), any row the place where its answer would show
-    (source), a row that ended at its source what settled it there (settled), and a row a date watch linked the id
-    of the calendar event it made for it (event)."""
+    (source), a row the reply watch settled at its source what settled it there (settled), and a row a date watch
+    linked the id of the calendar event it made for it (event)."""
     state = task.get("state") if task.get("state") in STORED else "queued"
     row = {"text": clean(task["text"]), "state": state,
            "time": task["time"] if is_number(task.get("time")) else ledger_time,
@@ -415,7 +415,7 @@ def task_of(task, ledger_time):
     sees = clean(task.get("sees")) if isinstance(task.get("sees"), str) else ""
     due = task.get("due") if day_of(task.get("due")) == task.get("due") else ""
     source = clean(task.get("source"), WAIT_CHARS) if isinstance(task.get("source"), str) else ""
-    settled = clean(task.get("settled")) if state in SETTLED_AS and isinstance(task.get("settled"), str) else ""
+    settled = clean(task.get("settled")) if isinstance(task.get("settled"), str) else ""
     event = clean(task.get("event"), EVENT_CHARS) if isinstance(task.get("event"), str) else ""
     return {**row, **waiting_parts(task), **was, **marks, **after_parts(task), **({"sees": sees} if sees else {}),
             **({"due": due} if due else {}), **checked_part(task, state),
@@ -625,15 +625,20 @@ def end_row(task, state, at, **marks):
 
 
 EVENT_CHARS = 200  # a calendar event's id, as the date watch's record may give it
-SETTLED_AS = ("dropped", "done")  # how a question and a waiting row end when the reply watch settles them
 USER_SOURCE = "user"  # a source that only the user can answer, which nothing reads
+
+
+def waits_outside(task):
+    """Whether the row is queued or later and still waits for something outside the board."""
+    return task["state"] in ("queued", "later") and bool((task.get("after") or {}).get("outside"))
 
 
 def to_read(task):
     """Whether the reply watch reads the row's source. That holds for a question with a source, and for a queued or
-    later row that waits and has one. --source user gives nothing to read."""
+    later row with one that still waits for something outside the board. A row that waits only for other rows is
+    never read, since an answer never frees a step. --source user gives nothing to read."""
     source = task.get("source") or ""
-    waits = task["state"] == "needs_you" or (task["state"] in ("queued", "later") and bool(task.get("after")))
+    waits = task["state"] == "needs_you" or waits_outside(task)
     return waits and bool(source) and source.strip().lower() != USER_SOURCE
 
 
@@ -657,18 +662,21 @@ def source_rows(dated_chat=None):
 
 
 def settle_at_source(answers, at, dated_chat=None, links=()):
-    """End each listed row that the watch found settled at its source, with what settled it, and link the date
+    """Settle each listed row that the watch found settled at its source, with what settled it, and link the date
     watch's new events to their rows, in one write. Returns (skipped, kept_waiting, unlinked).
 
-    An answer ends a row only when its chat and its text name a row that source_rows lists to this watch. A question
-    is dropped, and a waiting row is done, so the steps after it go on. A row with an event ends only when the answer
-    says the event was removed or updated and read back, and then loses its event in the same write. Otherwise it
-    keeps waiting and is returned in kept_waiting, as (chat, row, event). A row this step already ended for the same
-    words counts as done again. Every other answer is returned, in order, as skipped.
+    An answer settles a row only when its chat and its text name a row that source_rows lists to this watch. A
+    question is dropped. A queued or later row only loses its wait outside the board and stays open, since only its
+    chat ends its own work, and the steps after it wait until that chat does. A row with an event is settled only
+    when the answer says the event was removed or updated and read back, and then loses its event in the same write.
+    Otherwise it keeps waiting and is returned in kept_waiting, as (chat, row, event). A row this step already
+    settled for the same words counts as done again. Every other answer is returned, in order, as skipped.
 
     links are (row, event id) pairs of the date watch of dated_chat. Each sets the event on that chat's row of that
-    name whose source the watch reads, and the links that found no such row are returned as unlinked. Raises
-    TimeoutError when another writer holds the task ledgers' lock."""
+    name whose source the watch reads, unless the row already has another event, which it keeps. The links that
+    found no such row are returned as unlinked. Raises TimeoutError when another writer holds the task ledgers'
+    lock."""
+    from . import roadmap  # only a record with answers or links clears a wait
     skipped, kept_waiting, unlinked = [], [], []
     with tasks_locked():
         ledgers = {session: tasks for session, (_, tasks) in task_ledgers().items()}
@@ -685,14 +693,19 @@ def settle_at_source(answers, at, dated_chat=None, links=()):
                     kept_waiting += [kept] * (kept not in kept_waiting)
                     continue
                 task.pop("event", None)
-                end_row(task, "dropped" if task["state"] == "needs_you" else "done", at, settled=found["said"])
+                if task["state"] == "needs_you":
+                    end_row(task, "dropped", at, settled=found["said"])
+                else:
+                    chat_rows = ledgers[session]
+                    index = next(index for index, stored in enumerate(chat_rows) if stored is task)
+                    chat_rows[index] = dict(roadmap.with_after(task, [], False, "", True, at), settled=found["said"])
                 changed.add(session)
-            if not waiting and not any(task["state"] in SETTLED_AS and task.get("settled") == found["said"]
-                                       for _, task in rows):
+            if not waiting and not any(task.get("settled") == found["said"] for _, task in rows):
                 skipped.append(found)
         for row, event in links:
             rows = [(session, task) for session, tasks in ledgers.items() if dated_chat is not None
-                    and of_chat(session, dated_chat) for task in tasks if task["text"] == row and to_read(task)]
+                    and of_chat(session, dated_chat) for task in tasks if task["text"] == row and to_read(task)
+                    and task.get("event", event) == event]
             for session, task in rows:
                 task["event"] = event
                 changed.add(session)
@@ -1174,7 +1187,8 @@ def ended_long_ago(task, at):
 def column_entry(task):
     """A task in a column. A task that closed on its own also carries why, a waiting row its question and options,
     a dropped or answered row its state and answer, a proposed job's row the job's id, a row with a source that
-    source and, once dropped, what settled it, and a row with a calendar event hub made for it that event's id."""
+    source and, once the reply watch settled it, what settled it, and a row with a calendar event hub made for it
+    that event's id."""
     entry = {"text": task["text"], "chat": task["chat"], "from": task.get("from", "hub")}
     entry.update({"job": task["job"]} if "job" in task else {})
     kept = {key: task[key] for key in WAITING_KEYS if key in task}

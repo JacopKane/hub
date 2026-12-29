@@ -32,6 +32,7 @@ PAGE = "page: example.com/account"
 ACCOUNT = {"place": "page", "folder": "account", "label": "Account page"}
 SIGNED_IN = "the account page shows the owner signed in"
 SEED_LIST = "post the seed list"
+BEDS = "order the beds"
 READ_FIRST = ("Before you name a row again, have its chat read the row's source, if it has one. Name only the rows "
               "that the source does not settle, each with what it is about and what a yes does.")
 
@@ -298,7 +299,8 @@ def test_sweep_format_names_sams_row_while_it_waits_on_a_source(home, chats):
         assert SOURCE_ROWS not in sweep(home, porch, "format").stdout and home.errors() == ""
 
 
-def test_a_sign_in_row_whose_page_shows_signed_in_closes_without_a_word_and_the_step_after_it_goes_on(home, chats):
+def test_a_sign_in_row_whose_page_shows_signed_in_loses_its_wait_stays_open_and_the_step_after_it_still_waits(
+        home, chats):
     with given("GARDEN waits for the owner's sign-in with the account page as its source, and a step waits after it"):
         lobby, porch, garden = watch_and_board(home, chats)
         made = in_chat(home, garden, "board", "task", "add", SIGN_IN, "--waits-for", "the owner signs in",
@@ -310,24 +312,58 @@ def test_a_sign_in_row_whose_page_shows_signed_in_closes_without_a_word_and_the_
         assert f'GARDEN "{SIGN_IN}" ({PAGE})' in sweep(home, porch, "format").stdout
     with and_("the roadmap shows the step after it held by the sign-in"):
         assert "the owner signs in" in in_chat(home, garden, "board", "roadmap")
-    with when("PORCH's run reads the page and finds the owner signed in"):
+    with when("PORCH's run reads the page, finds the owner signed in, and gives that answer twice"):
         watch = a_watch(home, lobby)
         run = its_run(home, lobby, porch, watch, result=None)
-        kept = record(home, porch, with_answers(run["fire"], [read(ACCOUNT)],
-                                                [answer(SIGN_IN, folder=ACCOUNT, said=SIGNED_IN)]))
-    with then("the row closes as done with what settled it, and the step after it is free"):
+        found = answer(SIGN_IN, folder=ACCOUNT, said=SIGNED_IN)
+        kept = record(home, porch, with_answers(run["fire"], [read(ACCOUNT)], [found, found]))
+    with then("the row stays open in GARDEN's queue with what settled it, and only its wait outside is gone"):
         assert kept.returncode == 0, kept.stderr
         row = own_rows(home, garden)[SIGN_IN]
-        assert (row["state"], row["was"], row["settled"]) == ("done", "queued", SIGNED_IN)
-        assert own_rows(home, garden)[SEED_LIST]["state"] == "queued"
-        roadmap = in_chat(home, garden, "board", "roadmap")
-        assert "cannot go on" not in roadmap and "the owner signs in" not in roadmap
+        assert (row["state"], row["settled"], "outside" in row["after"]) == ("queued", SIGNED_IN, False)
+        assert "the owner signs in" not in in_chat(home, garden, "board", "roadmap")
+    with and_("the second copy of the answer counts as done, so the reply skips nothing"):
+        assert "hub ended no row" not in kept.stdout
+    with and_("the step after it still waits for the row, since only GARDEN ends its own work"):
+        step = own_rows(home, garden)[SEED_LIST]
+        assert (step["state"], [link["text"] for link in step["waits"]["left"]]) == ("queued", [SIGN_IN])
+    with and_("the page leaves the watch's list"):
+        assert SOURCE_ROWS not in sweep(home, porch, "format").stdout
+    with when("GARDEN marks the sign-in row done"):
+        in_chat(home, garden, "board", "task", "done", SIGN_IN)
+    with then("the step after it is free"):
+        assert own_rows(home, garden)[SEED_LIST]["waits"]["state"] == "free"
     with when("the user types twice in LOBBY"):
         prompts = [typed(chats, words) for words in ("status", "and now?")]
     with then("LOBBY hears nothing about the sign-in, so it never names it to the user again"):
         assert all(SIGN_IN not in prompt and "hub dropped the question" not in prompt for prompt in prompts)
-    with and_("the page leaves the watch's list"):
-        assert SOURCE_ROWS not in sweep(home, porch, "format").stdout and home.errors() == ""
+        assert home.errors() == ""
+
+
+def test_a_step_after_a_question_with_a_source_is_never_ended_by_an_answer_and_still_needs_the_yes(home, chats):
+    with given("GARDEN asks about the bed size with sam's chat as its source, and a step after it names that chat too"):
+        lobby, porch, garden = watch_and_board(home, chats)
+        ask(home, garden, "bed size", "--source", SOURCE)
+        in_chat(home, garden, "board", "task", "add", BEDS, "--after", "YOU: bed size", "--source", SOURCE)
+    with when("PORCH's run reads sam's chat and answers both rows"):
+        watch = a_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+        said = record(home, porch, with_answers(run["fire"], [read(SAM_CHAT)], [answer("bed size"), answer(BEDS)]))
+    with then("the question is dropped, and the step after it is still queued with nothing settled on it"):
+        assert said.returncode == 0, said.stderr
+        assert own_rows(home, garden)["bed size"]["state"] == "dropped"
+        row = own_rows(home, garden)[BEDS]
+        assert (row["state"], "settled" in row) == ("queued", False)
+    with and_("the reply names the step's answer as one that ended nothing"):
+        assert "hub ended no row for these answers" in said.stdout and f'"{BEDS}" from GARDEN' in said.stdout
+    with and_("the step stays held for a look, since a dropped question is no yes"):
+        assert row["waits"]["why"] == [["step_dropped", ""]]
+        assert "An earlier step was dropped, so GARDEN cannot go on" in in_chat(home, garden, "board", "roadmap")
+    with when("GARDEN asks the question again"):
+        in_chat(home, garden, "board", "task", "reopen", "bed size")
+    with then("the watch reads the question's place and never the step's"):
+        printed = sweep(home, porch, "format").stdout
+        assert f'GARDEN "bed size" ({SOURCE})' in printed and f'"{BEDS}"' not in printed and home.errors() == ""
 
 
 def test_a_waiting_step_with_no_source_is_made_with_the_hint_and_a_source_user_row_is_still_named(home, chats):
@@ -345,10 +381,10 @@ def test_a_waiting_step_with_no_source_is_made_with_the_hint_and_a_source_user_r
         row = own_rows(home, garden)[SEED_LIST]
         assert (row["state"], row["source"]) == ("later", "mail: sam photos")
         assert f'GARDEN "{SEED_LIST}" (mail: sam photos)' in sweep(home, porch, "format").stdout
-    with and_("a step that names no source and waits for a question gets the hint too, and one with no wait gets none"):
+    with and_("a step that only waits for a question gets no hint, since the watch reads the question, and one with "
+              "no wait gets none"):
         ask(home, garden, "bed size", "--source", SOURCE)
-        hinted = in_chat(home, garden, "board", "task", "add", "order the beds", "--after", "YOU: bed size")
-        assert HINT + 'order the beds" goes to the user' in hinted
+        assert HINT not in in_chat(home, garden, "board", "task", "add", BEDS, "--after", "YOU: bed size")
         assert HINT not in in_chat(home, garden, "board", "task", "add", "rake the path")
     with when("GARDEN asks about the fence paint with --source user"):
         printed = ask(home, garden, "fence paint", "--source", "user")
@@ -430,7 +466,7 @@ def shed_row(home, shed):
     return own_rows(home, shed)[SEED]
 
 
-def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end_it_and_the_next_run_ends_both(
+def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end_it_and_the_next_run_clears_both(
         home, chats):
     with given("PORCH runs a reply watch, SHED and GARDEN each run a date watch, and SHED makes the seed bill's row"):
         lobby, porch, garden, shed, jobs = three_watches(home, chats)
@@ -470,12 +506,18 @@ def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end
         assert f'SHED "{SEED}" ({PAGE}, event ev-seed)' in sweep(home, shed, "format").stdout
     with when("that run removes the event, reads it back, and says so in the row's answer"):
         ended = kept(home, shed, a_seed_record(fires["SHED"], answers=[paid("removed", True)]))
-    with then("the row ends as done with what settled it and no event, in one write"):
+    with then("the row loses its wait and its event in one write, keeps what settled it, and stays in SHED's queue"):
         row = shed_row(home, shed)
-        assert (row["state"], row["settled"], "event" in row) == ("done", PAID, False)
+        assert (row["state"], row["settled"], "event" in row, "outside" in row["after"]) == \
+            ("queued", PAID, False, False)
         assert KEPT not in ended and "hub ended no row" not in ended
-    with and_("LOBBY's next prompts name nothing, and the row leaves every watch's list"):
-        assert all(SEED not in typed(chats, words) for words in ("status", "and now?"))
+    with and_("LOBBY's next prompt tells it once that the row is free to start in SHED, and the row leaves every "
+              "watch's list"):
+        first, second = (typed(chats, words) for words in ("status", "and now?"))
+        assert [line for line in first.splitlines() if SEED in line] == [
+            line for line in first.splitlines() if line.startswith(f'These roadmap steps are free now, and each shows '
+                                                                   f'here only once: "{SEED}" (SHED).')]
+        assert SEED in first and SEED not in second
         assert all(f'"{SEED}"' not in sweep(home, chat, "format").stdout for chat in (porch, garden, shed))
         finish(home, jobs, fires)
     with when("a second bill is linked, and its run answers with the event updated and read back"):
@@ -487,9 +529,9 @@ def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end
         finish(home, jobs, fires)
         fires = a_round(home, lobby, jobs)
         kept(home, shed, a_seed_record(fires["SHED"], answers=[updated]))
-    with then("updated clears the event the same way"):
+    with then("updated clears the event and the wait the same way"):
         row = own_rows(home, shed)["fence bill"]
-        assert (row["state"], "event" in row) == ("done", False)
+        assert (row["state"], "event" in row, "outside" in row["after"]) == ("queued", False, False)
         finish(home, jobs, fires)
     with when("a third bill is linked, and SHED marks its row done by hand"):
         in_chat(home, shed, "board", "task", "add", "hose bill", "--waits-for", "the owner pays", "--source", PAGE)
@@ -507,6 +549,27 @@ def test_sheds_date_watch_adds_the_seed_bill_with_its_row_no_other_watch_can_end
     with then("it is listed to SHED again with its event, and to no other watch"):
         assert f'SHED "hose bill" ({PAGE}, event ev-hose)' in sweep(home, shed, "format").stdout
         assert '"hose bill"' not in sweep(home, porch, "format").stdout and home.errors() == ""
+
+
+def test_a_second_date_that_names_a_linked_row_keeps_the_first_event_on_it_and_is_named_once(home, chats):
+    with given("SHED's row for the seed bill is linked to its event"):
+        lobby, porch, garden, shed, jobs = three_watches(home, chats)
+        in_chat(home, shed, "board", "task", "add", SEED, "--waits-for", "the owner pays", "--source", PAGE)
+        fires = a_round(home, lobby, jobs)
+        kept(home, shed, a_seed_record(fires["SHED"], [seed_date(row=SEED)]))
+        finish(home, jobs, fires)
+    with when("SHED's next run adds a second date, the seed bill's last day, that names the same row"):
+        fires = a_round(home, lobby, jobs)
+        last_day = dict(seed_date(row=SEED), title="Seed bill last day", event_id="ev-seed-last",
+                        ref="<s5@example.com>")
+        said = kept(home, shed, a_seed_record(fires["SHED"], [last_day]))
+    with then("the row keeps the first event, so the event hub made first is never lost"):
+        assert shed_row(home, shed)["event"] == "ev-seed"
+    with and_("the reply names the second date once as one hub linked to no row"):
+        line = next(line for line in said.splitlines() if line.startswith(UNLINKED))
+        assert line.count(f'"Seed bill last day", {SEED_DAY}') == 1 and '"Seed bill",' not in line
+    with and_("SHED's format still lists the row with its first event"):
+        assert f'SHED "{SEED}" ({PAGE}, event ev-seed)' in sweep(home, shed, "format").stdout and home.errors() == ""
 
 
 def test_a_date_that_names_a_row_hub_cannot_link_links_nothing_and_says_so_once(home, chats):
@@ -569,8 +632,9 @@ def test_a_seed_bill_whose_event_removal_is_refused_tells_the_owner_once_and_the
     with when("a later run removes the event and reads it back"):
         fires = a_round(home, lobby, jobs)
         kept(home, shed, a_seed_record(fires["SHED"], answers=[paid("removed", True)]))
-    with then("the row ends, and the alarm is gone"):
-        assert shed_row(home, shed)["state"] == "done"
+    with then("the row loses its wait and its event, and the alarm is gone"):
+        row = shed_row(home, shed)
+        assert (row["state"], "event" in row, "outside" in row["after"]) == ("queued", False, False)
         assert with_permission(watch_alarms(home)) == [] and home.errors() == ""
 
 
