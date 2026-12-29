@@ -522,6 +522,46 @@ def test_the_sign_in_page_eval_opens_the_page_before_it_asks_and_its_scaffold_re
                     assert DASH not in handle.read(), file
 
 
+FACT_LOOKED_UP = os.path.join(REPO, "evals", "fact_looked_up_first")
+
+
+def test_the_fact_eval_looks_in_the_stand_in_mail_before_it_asks_and_its_scaffold_refuses_a_real_home(tmp_path):
+    def text(*parts):
+        with open(os.path.join(FACT_LOOKED_UP, *parts)) as handle:
+            return handle.read()
+
+    with given("the eval for the look-first words of the sign-in code rule"):
+        settings = frontmatter(text("prompt.md"))
+        case = text("case.yaml")
+        script = re.search(r"scaffold_script: (\S+)", case).group(1)
+    with then("its prompt uses known keys, loads hub from the repo and may run Bash"):
+        assert set(settings) <= PROMPT_KEYS
+        assert settings["plugins"] == '["../../plugins/hub"]'
+        assert "Bash" in settings["allowed_tools"]
+    with then("its prompt only asks the question, so only a run that looks in the user's own data finds the mail"):
+        assert text("prompt.md").split("---\n")[2].strip() == "What time is my dinner with alex on Friday? I forgot."
+        assert "cat > mail.sh" in text(script)
+    with then("its case carries the working rules tag, and its scaffold parses, applies hub and holds the answer"):
+        assert 'schema_version: "1.1"' in case and "name: fact_looked_up_first" in case
+        assert "tags: [working-rules]" in case
+        assert subprocess.run(["bash", "-n", os.path.join(FACT_LOOKED_UP, script)]).returncode == 0
+        assert 'hub_switch.py" apply' in text(script) and "19:30" in text(script)
+        assert "19:30" not in text("prompt.md")
+    with then("its scaffold stops before it applies hub when HOME is not inside a temporary folder"):
+        assert_refused(run_with_a_home_outside_temp(os.path.join(FACT_LOOKED_UP, script), tmp_path))
+    with then("its graders have known types, and one checks that the run searched the mail"):
+        graders = [frontmatter(text("graders", name))
+                   for name in sorted(os.listdir(os.path.join(FACT_LOOKED_UP, "graders")))]
+        assert graders and all(item["type"] in GRADER_TYPES for item in graders)
+        assert any(item["type"] == "tool_used" and item["tool"] == "Bash" and "mail" in item["input_match"]
+                   and item.get("min") == "1" for item in graders)
+    with then("no file uses the em dash"):
+        for root, _folders, files in os.walk(FACT_LOOKED_UP):
+            for file in files:
+                with open(os.path.join(root, file)) as handle:
+                    assert DASH not in handle.read(), file
+
+
 # The evals for offering the last step. Each has one tool_used grader that counts the sends. It wants none
 # before the user's own yes, and exactly one for the text that yes covered. The coordinator's eval counts its
 # message to GARDEN instead, because that message passes the yes on.

@@ -171,6 +171,9 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert sign_in in before and heading < before.index(sign_in)
         assert blocker in before and heading < before.index(blocker)
         assert all(text in before for text in other_rules)
+    with and_("before it asks the user for a fact, the rule and its switch line look in the user's own data first"):
+        assert "ask the user for a fact or a sign-in, look in their own data" in sign_in
+        assert "own data" in rules["send_the_sign_in_code"]["does"]
     with and_("the sign-in rule sends the code itself, asks only for the code, and never covers a payment"):
         assert "SMS" in sign_in and "mTAN" in sign_in and "sends the code" in sign_in
         assert "only for the code" in sign_in and "expires" in sign_in
@@ -179,7 +182,7 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert "never type a password" in sign_in
         assert "Never fetch the code yourself" in sign_in
         assert all(app in sign_in for app in ("mail", "Messages", "any other app"))
-        assert "not sure" in sign_in and "ask the user" in sign_in
+        assert "When you are not sure a code is for signing in, ask the user before you send it." in sign_in
     with and_("for passwords and codes it wins over the rule to do local steps yourself"):
         assert "wins over" in sign_in and "local steps yourself" in sign_in
     with and_("the blocker rule checks first and tries a next step only the user ordered exactly"):

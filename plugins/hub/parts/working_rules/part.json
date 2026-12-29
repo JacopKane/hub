@@ -413,7 +413,7 @@
           "default": "on",
           "text": "text/judgement_send_the_sign_in_code.md",
           "cost": "start text",
-          "does": "Opens the site in the user's own Chrome to try first, and leaves a sign-in page open for the user. Sends an SMS sign-in code itself and asks only for the code. Never types a password, fetches the code from another app or covers a payment."
+          "does": "Looks in the user's own data before it asks for a fact. Opens the site in the user's own Chrome to try first, and leaves a sign-in page open for the user. Sends an SMS sign-in code itself and asks only for the code. Never types a password, fetches the code from another app or covers a payment."
         },
         {
           "id": "check_before_blocked",
