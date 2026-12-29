@@ -123,8 +123,8 @@ SEES_HINT = ('"{name}" has no --sees yet, so the map can not say what the user g
              "Add --due YYYY-MM-DD too when the user can expect it on a known day.")
 # The part of SOURCE_HINT that only a question gets, since a row of work that waits outside is the step itself.
 ORDER_FIRST = ("look for an earlier order of theirs that covers its step. When one does, drop this row and take the "
-               "step now. No order covers money, sending in the user's name, a public step, deleting what the job did "
-               "not make, a password or a security setting. Otherwise ")
+               "step now. No order covers money, sending in the user's name, a public step, deleting or overwriting "
+               "what the job did not make, a password or a security setting. Otherwise ")
 SOURCE_HINT = ('Before "{name}" goes to the user, ' + ORDER_FIRST + "read the place that may already show it settled "
                "or done, such as a page, a mail search, a chat, a file or a command. Then name that place with "
                "{command} --source '<where it would show, such as page: example.com/account>', so hub reads it again "

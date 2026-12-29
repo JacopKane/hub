@@ -313,10 +313,10 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         rank_line = next(line for line in shipped.splitlines() if "Then live risk goes first" in line)
         assert "then an order whose result is worth nothing after a time that is near" in rank_line
         assert rank_line.index("worth nothing after a time") < rank_line.index("After that comes the user's own order")
-    with and_("the rule still keeps money, sending in the user's name, public steps, deleting what the job did not make, passwords and security settings to their own order"):
+    with and_("the rule still keeps money, sending in the user's name, public steps, deleting or overwriting what the job did not make, passwords and security settings to their own order"):
         rule_line = next(line for line in shipped.splitlines() if order_rule in line)
         assert "never ask the user to confirm it again" in rule_line
-        assert "never covers money, sending in the user's name, a public step such as a push or a merge, deleting what the job did not make, a password or a security setting" in rule_line
+        assert "never covers money, sending in the user's name, a public step such as a push or a merge, deleting or overwriting what the job did not make, a password or a security setting" in rule_line
         assert "needs the user's order for that exact step" in rule_line
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -763,7 +763,7 @@ def ask_for_a_yes(home, chat, name, question, yes, follows):
 
 def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carried_out_while_a_money_ask_stays_asked(
         home, chats):
-    from test_rules_and_writing import NEEDS_A_YES
+    from test_rules_and_writing import NEEDS_A_YES_IN_THE_SKILL
     with given("LOBBY is the coordinator, and the user ordered GARDEN to gather all of their Fern Feed saves"):
         lobby, garden = start_with_board(home, chats, "GARDEN")
         in_chat_task(home, garden, "now", "gather Fern Feed saves", "--sees", "the Fern Feed saves to read")
@@ -777,7 +777,7 @@ def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carr
         assert hint.startswith('Before "export saves" goes to the user, look for an earlier order of theirs that '
                                "covers its step. When one does, drop this row and take the step now.")
     with and_("it names the six kinds of step that no order covers, before the source part it already had"):
-        for kind in NEEDS_A_YES:
+        for kind in NEEDS_A_YES_IN_THE_SKILL:
             assert kind in hint.split(" Otherwise read the place")[0], kind
         assert "Otherwise read the place that may already show it settled or done" in hint
     with and_("a row of work that waits for something outside gets the source part alone, since it is the step"):
@@ -811,8 +811,9 @@ def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carr
                      "none", "--sees", "the saves with their notes")
     with then("the board ask text and the coordinator's step both keep money for the user's own order"):
         assert "No order covers money, sending in the user's name, a public step" in money
-        assert ("No order covers money, sending in the user's name, a public step, deleting what the job did not "
-                "make, a password or a security setting, which still need the user's order for that exact step.") in rule
+        assert ("No order covers money, sending in the user's name, a public step, deleting or overwriting what the "
+                "job did not make, a password or a security setting, which still need the user's order for that exact "
+                "step.") in rule
     with and_("so the money ask still waits on the user, and the map shows it under Needs you"):
         assert state_of(home, "pay for export") == "needs_you"
         drawn = home.step("board", "roadmap").stdout

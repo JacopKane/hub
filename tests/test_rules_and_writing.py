@@ -329,6 +329,9 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
 
 NEEDS_A_YES = ("money", "sending in the user's name", "public step", "deleting what the job did not make",
                "password", "security setting")
+# The coordinator's own lines also keep overwriting what the job did not make for its own order.
+NEEDS_A_YES_IN_THE_SKILL = tuple("deleting or overwriting what the job did not make" if kind.startswith("deleting")
+                                 else kind for kind in NEEDS_A_YES)
 
 
 def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_and_removing_its_copies(home):
@@ -382,16 +385,43 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
         assert "ask for a step that needs the user's hands while the rest runs" in order_line
         assert "which never makes code wait for a yes the user did not ask for" in topic_line
         question_line = next(line for line in skill.splitlines() if line.startswith("- Keep each question whole"))
-        assert ("so a question with a recommended answer goes under Assumed, unless its answer needs the user's "
-                "order for that exact step") in question_line
+        assert ("so a question about how to carry out an order, with a recommended answer, goes under Assumed, "
+                "unless it is a decision or fact only the user has or needs the user's order for that exact step"
+                ) in question_line
         for line in (order_line, by_hand_line, topic_line):
-            for kind in NEEDS_A_YES:
+            for kind in NEEDS_A_YES_IN_THE_SKILL:
                 assert kind in line, kind
     with and_("words such as later still ask when only for a step that needs its own yes"):
         assert ("sends in the user's name, goes public, deletes what the job did not make, uses a password or "
                 "changes a security setting, ask when") in later_line
     with and_("the rule is plain text with no dash or colon"):
         assert DASH not in harmless and ":" not in harmless
+
+
+def test_a_choice_between_two_product_directions_is_still_asked_though_it_has_a_recommended_answer(home):
+    with given("the coordinator LOBBY is on, and GARDEN has a question for sam with a recommended answer, whether "
+               "Star Pilot grows into a game or a reading app, where GARDEN recommends the reading app"):
+        home.install()
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        planner = read(agent_link(home, "planner"))
+    with when("LOBBY decides whether that question goes in the dialog or under Assumed"):
+        question_line = next(line for line in skill.splitlines() if line.startswith("- Keep each question whole"))
+    with then("only a question about how to carry out an order goes under Assumed, so a product direction, a "
+              "decision only sam has, stays in the dialog"):
+        assert "Put only the user's own decisions in the dialog" in question_line
+        assert "a question about how to carry out an order, with a recommended answer, goes under Assumed" in question_line
+        assert "unless it is a decision or fact only the user has" in question_line
+        assert "so a question with a recommended answer goes under Assumed" not in skill
+    with and_("a step that needs sam's own order is still asked"):
+        assert question_line.endswith("or needs the user's order for that exact step.")
+    with and_("the planner leaves such a decision or fact as a question too, next to the six kinds and sam's hands"):
+        asked = planner.split("Leave as a question for the user only")[1]
+        assert "a decision or fact only the user has" in asked
+        for kind in NEEDS_A_YES + ("a step that needs the user's hands",):
+            assert kind in asked, kind
 
 
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):

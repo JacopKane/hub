@@ -161,8 +161,8 @@ def test_a_waiting_row_hints_at_a_source_and_now_refuses_one():
         filled = hint.format(name="sign in at example.com", command="board task add 'sign in at example.com'")
         assert filled == ('Before "sign in at example.com" goes to the user, look for an earlier order of theirs '
                           "that covers its step. When one does, drop this row and take the step now. No order covers "
-                          "money, sending in the user's name, a public step, deleting what the job did not make, a "
-                          "password or a security setting. Otherwise read the place that may already show it "
+                          "money, sending in the user's name, a public step, deleting or overwriting what the job did "
+                          "not make, a password or a security setting. Otherwise read the place that may already show it "
                           "settled or done, such as a page, a mail search, a chat, a file or a command. Then name that "
                           "place with board task add 'sign in at example.com' --source '<where it would show, such as "
                           "page: example.com/account>', so hub reads it again before each repeat. If only the user can "
