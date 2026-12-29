@@ -147,6 +147,7 @@ WHY_NOT_FREED = {  # the reasons of needs_you.answer_problem, in words for the c
     "approval": "it is not a clear yes",
     "decision": "it is not one of the options",
     "who": "a yes counts only when the user types it in the coordinator chat or the coordinator records it",
+    "hub_pick": "it is hub's own pick, never the user's yes",
 }
 NONE = "none"  # the value that clears one kind of wait
 NEEDS_WORDS = ("board task answer needs the row's name and the user's words, "
