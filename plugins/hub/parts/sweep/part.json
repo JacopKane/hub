@@ -17,6 +17,8 @@
      "needs": ["mail.deliver", "coordinator.schedule"],
      "does": "Keeps the record of a live run of a job you added, leaves one note for what is new, and says once when a run ended with no record."},
     {"id": "leave_times", "kind": "behavior", "default": "on", "cost": "per use", "needs": ["sweep.replies"],
-     "does": "Lets the date watch add its own \"Leave now\" event, with reminders for your phone, before each event in the next 24 hours that has a place. hub tells you each leave time once."}
+     "does": "Lets the date watch add its own \"Leave now\" event, with reminders for your phone, before each event in the next 24 hours that has a place. hub tells you each leave time once."},
+    {"id": "vouchers", "kind": "behavior", "default": "on", "cost": "per use", "needs": ["sweep.replies"],
+     "does": "Tells you once about each voucher, coupon, credit or gift balance the date watch reads for a shop you order from, with its terms and why now is a good time. Entering a code and ordering stay with you."}
   ]
 }
