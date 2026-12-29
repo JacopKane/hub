@@ -12,7 +12,7 @@ import pytest
 from chats import SESSIONS, Chats
 from conftest import PLUGIN, HookResult, load_fixture
 from steps import and_, given, then, when
-from test_other_tiers import agent_transcript, agent_transcript_path, main_transcript
+from test_other_tiers import agent_transcript, agent_transcript_path, main_transcript, named_matcher, takes
 
 EVERY_TOOL_PARTS = "every_tool_parts"
 POST_TOOL_PARTS = "post_tool_parts"
@@ -63,10 +63,10 @@ def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():
             with then("PreToolUse has the Bash entry, one entry for the other tools a part names, "
                       "and one for every other tool except Monitor"):
                 matchers = [entry.get("matcher") for entry in claude[event]]
-                assert matchers[:2] == ["Bash", "|".join(named)] and len(matchers) == 3
+                assert matchers[:2] == ["Bash", named_matcher(named)] and len(matchers) == 3
                 every_other = re.compile(matchers[2])
-                for name in tools + ["Read", "Edit", "Monitor", "WebFetch"]:
-                    hits = [name == "Bash", name in named, bool(every_other.search(name))]
+                for name in tools + ["Read", "Edit", "Monitor", "WebFetch", "NotebookEdit"]:
+                    hits = [name == "Bash", takes(matchers[1], name), bool(every_other.search(name))]
                     assert sum(hits) == (0 if name == "Monitor" else 1), name
         elif event == "PostToolUse" and tools and event in claude_every:
             with then("PostToolUse has one entry for the tools a part names and one for every other tool, "
@@ -352,9 +352,12 @@ def test_the_group_for_named_tools_starts_python_only_for_a_tool_that_a_running_
         agent_part(home)
         home.step("apply")
         group = EveryToolGroup(home, "PreToolUse", 1)
-    with then("apply marks only the coordinator's tools"):
+    with then("apply marks only the coordinator's tools, and the three browser tools that can open a page"):
         assert sorted(os.listdir(os.path.join(home.state, TOOL_PARTS))) == [
-            "Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write"]
+            "Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "SendMessage", "Write",
+            "mcp__claude-in-chrome__browser_batch", "mcp__claude-in-chrome__navigate",
+            "mcp__claude-in-chrome__tabs_create_mcp"]
+        assert tool_marker(home, "mcp__claude-in-chrome__navigate") == ["tier_rule"]
         assert tool_marker(home, "Read") == ["coordinator"]
     with when("the main chat reads, greps, globs, edits, writes, edits a notebook, asks and sends through the group"):
         calls = [("Read", None), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}), ("Edit", None),

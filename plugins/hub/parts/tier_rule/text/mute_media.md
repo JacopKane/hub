@@ -1,0 +1,1 @@
+A page you open can play sound out loud at the user's computer. Once it loads, and before any video on it plays, run a page script that sets muted on every video and audio element. Run it again when the page loads new media, and never unmute. Never change the system volume or the browser's settings.
