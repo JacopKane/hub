@@ -56,6 +56,15 @@ Both live in computer-blocked.json in hub's state folder, which the computer
 block, unblock and reset commands write with a fingerprint. The user's own
 computer-never.json blocks apps too. A launch_app of a blocked app is refused,
 by bundle id or by name.
+
+macOS runs each app's open-file window in a separate process and holds the
+app responsible for it. The manifest lists that program by its path, so the
+daemon reaches it but never opens or ends it. That one entry reaches the file
+window of every app. So a call that names a file window's pid goes through
+only when the chat reached its app under the current daemon. The chat reached
+an app when it launched it, or when a call named one of its windows and the
+driver answered. Window lists leave out the other file windows. step_check
+checks the rows of a file window like those of any other window.
 """
 import atexit
 import contextlib
@@ -101,6 +110,12 @@ STOP_WAIT = 5  # seconds for the stop command, and for each signal after it
 MANIFEST_VERSION = 3
 CALL_WAIT = 120  # seconds for one call
 EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
+# The program that shows an app's open-file window. HUB_TEST_PANEL_SERVICE stands in for it in the scenarios.
+PANEL_SERVICE = ("/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/"
+                 "com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/"
+                 "com.apple.appkit.xpc.openAndSavePanelService")
+OTHER_APPS_PANEL = ("That file window belongs to another app, which this chat has not launched or read since the "
+                    "computer tools last started. Use the file window of the app this chat works in.")
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
 BLOCKS = "computer_control.blocks."
@@ -547,15 +562,79 @@ def old_macos_refusal():
             "shortcuts.")
 
 
+def panel_service():
+    """The real path of the program that shows open-file windows, or None when this Mac has none."""
+    path = os.environ.get("HUB_TEST_PANEL_SERVICE") or PANEL_SERVICE
+    return os.path.realpath(path) if os.path.isfile(path) else None
+
+
+def process_facts(pid):
+    """(executable path or None, the pid macOS holds responsible for it, or -1). HUB_TEST_PROCESSES names a JSON
+    table of pid to executable and responsible pid, which stands in for the OS in the scenarios."""
+    table_path = os.environ.get("HUB_TEST_PROCESSES")
+    if table_path:
+        try:
+            with open(table_path) as handle:
+                row = json.load(handle).get(str(pid)) or {}
+        except (OSError, ValueError):
+            row = {}
+        return row.get("executable"), row.get("responsible", pid if row else -1)
+    import ctypes
+    try:
+        system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        system.proc_pidpath.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+        system.responsibility_get_pid_responsible_for_pid.argtypes = (ctypes.c_int,)
+        system.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(4096)
+        size = system.proc_pidpath(pid, buffer, len(buffer))
+        responsible = system.responsibility_get_pid_responsible_for_pid(pid)
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return None, -1
+    return (os.fsdecode(buffer.value) if size > 0 else None), responsible
+
+
+def pid_number(value):
+    """A pid as the driver reads it: a number, or a string of ASCII digits. None for anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    digits = value.strip() if isinstance(value, str) else ""
+    return int(digits) if digits and all("0" <= letter <= "9" for letter in digits) else None
+
+
+def named_pids(arguments):
+    """The pids a call names, at the top level and in its target."""
+    target = arguments.get("target")
+    named = (arguments.get("pid"), target.get("pid") if isinstance(target, dict) else None)
+    return frozenset(pid for pid in map(pid_number, named) if pid is not None)
+
+
+def panel_host(pid, panel):
+    """The pid of the app whose file window runs at pid, or None when pid is no file window."""
+    executable, responsible = process_facts(pid) if panel else (None, -1)
+    return responsible if panel and executable == panel else None
+
+
+def panel_entry(apps):
+    """The manifest entry of the file window program, which the daemon reaches but never opens or ends. Empty when
+    this Mac has no such program or an app already names it."""
+    panel = panel_service()
+    if panel is None or any(panel in app.get("executables", ()) for app in apps):
+        return ""
+    return f"    - executable: {json.dumps(panel)}\n      launch: false\n      windows: all\n      terminate: deny\n"
+
+
 def manifest_text(apps, terminate="any"):
     """The manifest for the daemon. terminate is driver_launched while the force-quit block is on, else any. Each app
     has an entry by bundle id, which opens it and reaches its windows, and one entry by executable per path, which
-    kill_app needs. The two kinds never share a pair of bundle id and executable, which the driver refuses."""
+    kill_app needs. The two kinds never share a pair of bundle id and executable, which the driver refuses. The file
+    window program comes last."""
     by_bundle = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
                         f"      terminate: {terminate}\n" for app in apps)
     by_path = "".join(f"    - executable: {json.dumps(path)}\n      launch: false\n      windows: all\n"
                       f"      terminate: {terminate}\n" for app in apps for path in app.get("executables", ()))
-    entries = by_bundle + by_path
+    entries = by_bundle + by_path + panel_entry(apps)
     tools = "".join(f"    - {tool['name']}\n" for tool in read_json("tested-driver.json")["tools"])
     return (f"version: {MANIFEST_VERSION}\nexpires_after: 1h\nidle_timeout: 20m\n\nallow:\n  tools:\n{tools}\n"
             f"resources:\n  apps:\n{entries}\n  desktop:\n    display: false\n")
@@ -795,6 +874,44 @@ def refused_by_driver(result):
     return result
 
 
+def reached_pids(name, arguments, result, panel):
+    """The pids a call that the driver answered shows the chat working in: the app a launch opened, or the pids the
+    call named that are no file window. A failed call, and a kill_app, which ends its app, show none."""
+    if result.get("isError") or name == "kill_app":
+        return frozenset()
+    if name == "launch_app":
+        pid = pid_number((result.get("structuredContent") or {}).get("pid"))
+        return frozenset() if pid is None else frozenset({pid})
+    return frozenset(pid for pid in named_pids(arguments) if panel_host(pid, panel) is None)
+
+
+def other_apps_panel(pid, panel, reached):
+    """Whether pid is the file window of an app outside reached."""
+    host = panel_host(pid, panel)
+    return host is not None and host not in reached
+
+
+def without_other_panels(result, panel, reached):
+    """A list_windows answer without the rows, and the lines of its text, of other apps' file windows."""
+    content = result.get("structuredContent") or {}
+    rows = content.get("windows")
+    if result.get("isError") or not isinstance(rows, list):
+        return result
+    hidden = [isinstance(row, dict) and other_apps_panel(pid_number(row.get("pid")), panel, reached) for row in rows]
+    if not any(hidden):
+        return result
+    hidden_ids = {str(row.get("window_id")) for row, hide in zip(rows, hidden) if hide}
+
+    def shows_hidden(line):
+        return any(re.search(rf"\b{re.escape(window)}\b", line) for window in hidden_ids)
+
+    texts = [dict(item, text="\n".join(line for line in item["text"].split("\n") if not shows_hidden(line)))
+             if item.get("type") == "text" and isinstance(item.get("text"), str) else item
+             for item in result.get("content") or []]
+    kept = [row for row, hide in zip(rows, hidden) if not hide]
+    return dict(result, content=texts, structuredContent=dict(content, windows=kept))
+
+
 def force_quit_refused(result):
     """The driver's refusal of kill_app on an app it did not launch, with the line that names the force-quit block.
     Any other answer, such as a pid that has already ended, passes on as the driver's own."""
@@ -816,6 +933,7 @@ class Server:
         self.found = None  # the reachable apps read at the start of the current call
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
+        self.reached = frozenset()  # the pids of the apps this chat works in, under the current daemon
         self.last_expiry = None
 
     def instructions(self):
@@ -857,9 +975,19 @@ class Server:
         barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(blocked_refusal(barred, state_folder()))
-        result, why = self.relay(name, step_check.with_elements(name, text_first(name, arguments), self.windows))
+        arguments = step_check.with_elements(name, text_first(name, arguments), self.windows)
+        why = self.ensure_daemon()
         if why:
             return refused(why)
+        panel = panel_service()
+        if any(other_apps_panel(pid, panel, self.reached) for pid in named_pids(arguments)):
+            return refused(OTHER_APPS_PANEL)
+        result, why = self.relay(name, arguments)
+        if why:
+            return refused(why)
+        self.reached = self.reached | reached_pids(name, arguments, result, panel)
+        if name == "list_windows":
+            result = without_other_panels(result, panel, self.reached)
         if name == "get_window_state":
             self.windows = step_check.remember(self.windows, result)
             self.secret_windows |= step_check.secret_windows(self.windows)
@@ -901,7 +1029,7 @@ class Server:
         self.daemon = Daemon(self.driver, self.apps, self.terminate)
         why = self.daemon.start()
         if why is None:
-            self.windows = {}
+            self.windows, self.reached = {}, frozenset()
         else:
             self.daemon = None
         return why

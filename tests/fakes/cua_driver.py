@@ -18,7 +18,16 @@ session_manifest.rs, 1323-1326 at cua-driver-rs-v0.79.3).
 The made-up processes it knows are in the JSON file $FAKE_CUA_APPS, a table of
 pid to the bundle id and the executable path the OS would attest for it. It is
 read at each call, so an app a scenario adds mid-chat is known at once. Without
-it, only Calculator and TextEdit run, at the pids of the real reads.
+it, only Calculator and TextEdit run, at the pids of the real reads. A row may
+also give the process's name, the pid macOS holds responsible for it (its own
+pid when left out), its windows, each a window_id and a title, and the fixture
+its window read answers with, such as open_panel for an app's file window.
+list_windows answers with those windows in the shape tested-driver.json gives:
+by pid, the windows of that pid and of the processes it is responsible for, as
+the file window an app opens runs in a process of its own; without a pid, the
+windows of every process the manifest grants, filtered by app name. hub's skill
+says the real daemon refuses a list without a pid. The fake answers one, so a
+scenario can show that hub still drops another app's file window from a list.
 
 mcp --socket S answers MCP calls on stdin from the real window reads in
 tests/fixtures/computer_control, and records each call in calls.jsonl, keys and
@@ -422,10 +431,30 @@ def launched_answer(pid, process):
 
 
 def made_up_read(answer, pid, window_id):
-    """A read of a made-up app's window: the TextEdit read with that app's pid and window_id."""
+    """A read of a made-up app's window: the TextEdit read, or the read its row names, with that app's pid and
+    window_id."""
     content = answer["structuredContent"]
     return {**answer, "structuredContent": {**content, "pid": pid,
                                             "window_id": window_id if window_id is not None else content["window_id"]}}
+
+
+def window_list(apps, running, pid, app):
+    """The answer to list_windows from the windows the made-up processes give."""
+    rows = []
+    for owner, process in running.items():
+        host = process.get("responsible", owner)
+        name = process.get("name") or ""
+        if pid is not None and pid not in (owner, host):
+            continue
+        if pid is None and not pid_granted(apps, process, True):
+            continue
+        if app and app.lower() not in name.lower() and app != process.get("bundle_id"):
+            continue
+        rows += [{"app_name": name, "layer": 0, "pid": owner, "title": window.get("title", ""),
+                  "window_id": window["window_id"], "z_index": None} for window in process.get("windows", [])]
+    lines = [f"- {row['title'] or '(no title)'} [window_id: {row['window_id']}, pid: {row['pid']}]" for row in rows]
+    said = "Windows:\n" + "\n".join(lines) if lines else "No windows."
+    return {"content": [{"type": "text", "text": said}], "structuredContent": {"windows": rows}}
 
 
 class Windows:
@@ -493,6 +522,8 @@ class Windows:
             return self.window_read(pid, arguments)
         if by_position(name, arguments) and not pictured_window(self.pictured, arguments):
             return screenshot_context_missing()
+        if name == "list_windows":
+            return window_list(apps, running, pid, arguments.get("app"))
         if name == "click":
             row = (arguments.get("element_token") or ":").split(":")[1]
             self.pressed.append({"23": "Two", "25": "Add", "24": "Three", "29": "Equals"}.get(row, row))
@@ -505,6 +536,9 @@ class Windows:
 
     def window_read(self, pid, arguments):
         """The read of the window the call names, from the real reads, with its picture as the call asks."""
+        named_read = (running_apps().get(pid) or {}).get("read")
+        if named_read:
+            return shaped_read(made_up_read(fixture(named_read), pid, arguments.get("window_id")), arguments)
         if pid == CALCULATOR_PID:
             return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
                                        else "calculator_read"), arguments)

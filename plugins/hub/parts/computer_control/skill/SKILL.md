@@ -14,6 +14,8 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach every app in the Mac'
 3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from. A token holds only for the read it came from, so after the app shows another chat, page or window, read the window again before the next step.
 4. Read it again to check the result.
 
+To attach a file, such as a CV to a web form, first launch or read the app that opens the file window. For a web form, that is the browser. Click its upload button, then call `list_windows` with the app's `pid`. The file window runs in a separate process, so use the `pid` in its row. If a read answers `window_owner_pid_mismatch`, read again with the `owner_pid` it names. To open the Go to the folder field, type `/` on the file list, or press Cmd-Shift-G while the shortcut block is off. Type the file's full path there, press Return, then press Open by its `element_token`. hub refuses the file window of an app this chat has not launched or read.
+
 To close an app, use `invoke_menu` on its Quit item, such as `["TextEdit", "Quit TextEdit"]`, so it can ask to save its work first. `kill_app` force quits.
 
 When `launch_app` opens a file in Downloads, Documents or Desktop, macOS may first ask the user to let the driver read that folder. `launch_app` waits for that answer and fails after 30 seconds, so tell the user to answer the prompt on their screen, then try once more.

@@ -162,7 +162,8 @@ def fake_driver(home):
     """The fake cua-driver, and the settings that point the launcher and the fake at their folders. The only app
     folder is a test folder with Calculator and TextEdit, running at the pids of the real reads, so no scenario
     reads this Mac's own app folders. The fake's table of processes is the launcher's list of running apps too, so
-    no scenario reads the apps that run on this Mac."""
+    no scenario reads the apps that run on this Mac. The launcher reads processes from the fake's table, and the
+    program of the file window is a test path that only a scenario with a file window creates."""
     folder = os.path.join(home.root, "cua-bin")
     os.makedirs(folder, exist_ok=True)
     driver = os.path.join(folder, "cua-driver")
@@ -172,7 +173,9 @@ def fake_driver(home):
     home.env.update(HUB_CUA_DRIVER=driver, HUB_TEST_SYSTEM="Darwin", HUB_TEST_MACOS_VERSION="15.1",
                     FAKE_CUA_DIR=os.path.join(home.root, "fake-cua"),
                     FAKE_CUA_FIXTURES=os.path.join(FIXTURES, "computer_control"),
-                    FAKE_CUA_APPS=os.path.join(home.root, "fake-cua-apps.json"), HUB_TEST_APP_FOLDERS=apps)
+                    FAKE_CUA_APPS=os.path.join(home.root, "fake-cua-apps.json"), HUB_TEST_APP_FOLDERS=apps,
+                    HUB_TEST_PROCESSES=os.path.join(home.root, "fake-cua-apps.json"),
+                    HUB_TEST_PANEL_SERVICE=os.path.join(home.root, "PanelService", "openAndSavePanelService"))
     home.env["HUB_TEST_RUNNING_APPS"] = home.env["FAKE_CUA_APPS"]
     made_up_app(home, apps, "Calculator", "com.apple.calculator", pid=CALCULATOR["pid"])
     made_up_app(home, apps, "TextEdit", "com.apple.TextEdit", pid=TEXTEDIT["pid"])
