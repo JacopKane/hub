@@ -128,6 +128,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
 if LIB not in sys.path:
@@ -666,10 +667,11 @@ def held_up(ledgers):
     return held
 
 
-def waiting_rows(at):
+def waiting_rows(at, ledgers=None):
     """The rows that wait on the user now, oldest wait first, as (session, row), and what each holds up (held_up).
-    A row put off to a later time is left out until then."""
-    ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
+    A row put off to a later time is left out until then. ledgers is {session: rows}, read here when not given."""
+    if ledgers is None:
+        ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
     rows = needs_you.counted(all_waiting_rows(ledgers), at)
     return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), held_up(ledgers)
 
@@ -686,11 +688,46 @@ def holds_up(session, task, held):
     return ", ".join(named_tasks(steps, lambda step: f'{step[0]} "{step[1]}"'))
 
 
-def new_row_text(session, task, held):
-    """One waiting row in full: its name, chat, question and options, why it needs a look before its turn, the
-    steps it holds up, and, on an approval row, each option that sends a text. The text never goes into the line,
-    so a row takes the same room for a long text as for a short one. The coordinator reads the text whole in
-    board --json."""
+def clock_time(at):
+    return time.strftime("%H:%M", time.localtime(at))
+
+
+def text_row(file_name, key, **values):
+    """One row of a key=text table in the part's own folder, filled with values."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", file_name), encoding="utf-8") as handle:
+        rows = dict(line.split("=", 1) for line in files.fill_step(handle.read().strip()).splitlines() if "=" in line)
+    return rows[key].format(**values)
+
+
+def source_dialogs(last):
+    """{row key: when a coordinator dialog last named the row} for the rows with a source, from the stored pairs."""
+    pairs = last.get("source_asked") if isinstance(last.get("source_asked"), list) else []
+    return {tuple(pair[0]): pair[1] for pair in pairs if isinstance(pair, list) and len(pair) == 2
+            and isinstance(pair[0], list) and all(isinstance(part, (str, int, float)) for part in pair[0])
+            and isinstance(pair[1], (int, float))}
+
+
+def source_part(session, task, source_asked):
+    """Where a waiting row's answer would show and whether its chat read it since the last dialog that named the row,
+    or "" for a row with no source. With no dialog yet, the ask counts as the read. A read that is not fresh sends
+    the row to its chat first, or brings that chat back once it has ended."""
+    if not task.get("source") or task["source"].strip().lower() == board.USER_SOURCE:
+        return ""
+    chat, read_at = board.chat_name(session), checked_at(task)
+    dialog = source_asked.get(tuple(row_key(session, task)))
+    if dialog is None or read_at > dialog:
+        read_at = read_at if dialog is not None else max(read_at, task.get("asked", task["time"]))
+        return ", and " + text_row("row_source.md", "fresh", source=task["source"], chat=chat, time=clock_time(read_at))
+    key = "closed" if board.chats_ended({session}) else "stale"
+    return ", and " + text_row("row_source.md", key, source=task["source"], chat=chat, time=clock_time(dialog),
+                               session=session)
+
+
+def new_row_text(session, task, held, source_asked):
+    """One waiting row in full: its name, chat, question and options, why it needs a look before its turn, where its
+    answer would show and whether it was read there (source_part), the steps it holds up, and, on an approval row,
+    each option that sends a text. The text never goes into the line, so a row takes the same room for a long text
+    as for a short one. The coordinator reads the text whole in board --json."""
     options = ", ".join(f'"{option["label"]}" ({option["leads"]})' if option.get("leads") else f'"{option["label"]}"'
                         for option in task.get("options", []))
     question = board.clean(task.get("question"), NEEDS_YOU_CHARS)
@@ -702,7 +739,7 @@ def new_row_text(session, task, held):
     texts = "".join(" " + part_text("option_text.md", label=option["label"])
                     for option in task.get("options", []) if sends and option.get("preview"))
     return (f'"{task["text"]}" from {board.chat_name(session)}, asking "{question}", with the options '
-            f'{options}{look}{blocks}{texts}')
+            f'{options}{look}{source_part(session, task, source_asked)}{blocks}{texts}')
 
 
 def named_in(rows, words):
@@ -765,7 +802,20 @@ def note_dialog_opens(hook_input, flags, final):
     opened = last.get("open_dialog") if isinstance(last.get("open_dialog"), dict) else {}
     earlier = opened.get("added") if call and opened.get("id") == call and isinstance(opened.get("added"), list) else []
     board.write(files.state_path(NEEDS_YOU_STATE),
-                dict(last, asked=asked + added, open_dialog={"id": call, "added": earlier + added}))
+                dict(last, asked=asked + added, open_dialog={"id": call, "added": earlier + added},
+                     source_asked=source_asked_after(hook_input, last)))
+
+
+def source_asked_after(hook_input, last):
+    """The stored dialog times plus this dialog's. Each waiting row with a source that this dialog names gets now,
+    also a row that holds up nothing, since a chance match costs one more read and never a missed one. Pairs whose
+    row no longer waits are dropped."""
+    waiting = all_waiting_rows({session: tasks for session, (_, tasks) in board.task_ledgers().items()})
+    keys = [row_key(*row) for row in waiting]
+    named = [row_key(*row) for row in named_in([row for row in waiting if row[1].get("source")],
+                                                dialog_words(hook_input.get("tool_input")))]
+    kept = [[list(key), at] for key, at in source_dialogs(last).items() if list(key) in keys and list(key) not in named]
+    return kept + [[key, board.now()] for key in named]
 
 
 def note_dialog_closes(hook_input, flags):
@@ -798,7 +848,8 @@ def needs_you_lines(at, came_back=None, asked=""):
     last = needs_you_state()
     told = {key: told_keys(last, key) for key in ("named", "asked")}
     told_return = last["returned"] if isinstance(last.get("returned"), (int, float)) else 0
-    rows, held = waiting_rows(at)
+    ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
+    rows, held = waiting_rows(at, ledgers)
     holding = [row for row in rows if (row[0], row[1]["text"]) in held]
     others = [row for row in rows if row not in holding]
     skipped = []
@@ -812,10 +863,29 @@ def needs_you_lines(at, came_back=None, asked=""):
         listed = [row for row in others if not row_told(last, row_key(*row), False)]
         still_asked = [key for key in told["asked"] if key in [row_key(*row) for row in holding]]
     shown = [row_key(*row) for row in rows if row not in skipped or row_key(*row) in told["named"]]
+    settled, source_told = settled_lines(last, ledgers)
     board.write(files.state_path(NEEDS_YOU_STATE),
-                dict(last, named=shown, asked=still_asked, returned=came_back or told_return))
-    return [part_text(name, rows="; ".join(new_row_text(*row, held) for row in named))
-            for name, named in (("ask_now.md", dialog), ("needs_you_new.md", listed)) if named]
+                dict(last, named=shown, asked=still_asked, returned=came_back or told_return, source_told=source_told))
+    source_asked = source_dialogs(last)
+    return [part_text(name, rows="; ".join(new_row_text(*row, held, source_asked) for row in named))
+            for name, named in (("ask_now.md", dialog), ("needs_you_new.md", listed)) if named] + settled
+
+
+def settled_lines(last, ledgers):
+    """A line for each row that the reply watch dropped as settled at its source and no line has told yet, plus the
+    told keys to keep. A key is the row's key and the time it was dropped, so a row reopened and settled again is
+    told again. A key goes once its row leaves the ledgers."""
+    told = told_keys(last, "source_told")
+    found = [(session, task, row_key(session, task) + [task["time"]]) for session, tasks in sorted(ledgers.items())
+             for task in tasks if task["state"] == "dropped" and task.get("settled")]
+    lines = []
+    for session, task, key in found:
+        if key not in told:
+            chat = board.chat_name(session)
+            quoted = f"{shlex.quote(task['text'])} --chat {shlex.quote(chat)}"
+            lines.append(part_text("settled_at_source.md", row=task["text"], chat=chat, source=task.get("source", ""),
+                                   said=task["settled"], quoted=quoted))
+    return lines, [key for _, _, key in found]
 
 
 def user_came_back(hook_input, flags):
@@ -907,8 +977,10 @@ def forced_lines(mark, at, lines):
     keys = mark.get("rows") if isinstance(mark.get("rows"), list) else []
     rows, held = waiting_rows(at) if keys else ([], {})
     shown = " ".join(lines)
-    forced = [row for row in rows if row_key(*row) in keys and new_row_text(*row, held) not in shown]
-    return [part_text("ask_now.md", rows="; ".join(new_row_text(*row, held) for row in forced))] if forced else []
+    source_asked = source_dialogs(needs_you_state()) if keys else {}
+    forced = [row for row in rows if row_key(*row) in keys and new_row_text(*row, held, source_asked) not in shown]
+    return [part_text("ask_now.md", rows="; ".join(new_row_text(*row, held, source_asked) for row in forced))] \
+        if forced else []
 
 
 def task_sweep(session, flags, answer, came_back):

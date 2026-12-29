@@ -87,10 +87,10 @@ def proposed(home, work):
     return added_job.stdout.split("The job ", 1)[1].split(" ", 1)[0]
 
 
-def a_date_watch(home, lobby):
-    """The coordinator asks sweep job for the date watch, proposes it for PORCH, and the owner Adds it."""
+def a_date_watch(home, lobby, target="PORCH"):
+    """The coordinator asks sweep job for the date watch, proposes it for the target chat, and the owner Adds it."""
     _, work = browser_job(home, lobby)
-    event, _ = paced(home, lobby, "Date watch", "PORCH", work, "--every", "2h", "--min", "30m", "--max", "24h")
+    event, _ = paced(home, lobby, "Date watch", target, work, "--every", "2h", "--min", "30m", "--max", "24h")
     return event
 
 

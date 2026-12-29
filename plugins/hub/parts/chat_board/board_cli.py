@@ -10,10 +10,11 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task now|add|later|done|drop <row> [--session <id> | --chat <name>]
         [--after "<chat>: <row>" or none] ... (add, later and ask) [--waits-for <text> or none] (add, later, ask and now)
         [--sees <what the user gets> or none] [--due YYYY-MM-DD or none]   (now, add, later and ask)
-        [--waited]   (now and add)
+        [--waited]   (now and add)   [--source <place> or none]   (add, later and ask)
     board task checked <row> --why <reason> [--session <id> | --chat <name>]
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
-        [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--session <id> | --chat <name>]
+        [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--source <place> or none]
+        [--session <id> | --chat <name>]
     board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
     board task defer <name> --until "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" [--chat <name>]
     board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
@@ -23,9 +24,11 @@ chats write their rows with `board task`. None of it is a terminal command.
     board page no-room
 
 A row is work (now, add), later (never on the band) or needs you (ask), a
-question the user answers by the row's short name. Nothing ends a row on its
-own. done and drop end it, and so does answer, which also prints where to send
-the user's words. An answer such as "later" ends nothing. It puts the row off
+question the user answers by the row's short name. done and drop end a row,
+and so does answer, which also prints where to send the user's words. A
+waiting row's --source names where its answer would show. When the reply watch
+finds the answer there, it drops a question, or clears a row's wait outside
+the board and leaves the row open. An answer such as "later" ends nothing. It puts the row off
 for a few hours. defer puts a waiting row off until a later time. Until then
 it stays off the band and the coordinator's waiting lines, and only its name
 answers it. reopen brings an ended row back as it was. answer and defer
@@ -80,7 +83,8 @@ TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
 VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reopen", "checked", "list")
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
-ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until")  # what a reopened row no longer carries
+# what a reopened row no longer carries
+ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until", "settled")
 NAMED = 10  # rows a refusal names, the rest as a count
 ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 UNTIL_FORMATS = ASKED_FORMATS + ("%Y-%m-%d",)
@@ -122,18 +126,19 @@ SOURCE_HINT = ('Before "{name}" goes to the user, read the place that may alread
                "'<where it would show, such as page: example.com/account>', so hub reads it again before each repeat. "
                "If only the user can do the step, still name the place that will show it done, such as the page that "
                "asked for the sign-in, and say in --waits-for what you tried and the one step left. Only when no place "
-               "will ever show it, use --source user.")  # the next change prints it beside SEES_HINT
-# The next change prints it when a chat ends a row by hand that still names a calendar event hub made for it.
+               "will ever show it, use --source user.")
+# Printed when a chat ends a row by hand that still names a calendar event hub made for it.
 EVENT_LEFT = ('hub made the calendar event {event} for "{name}". In this same step, remove it or update its notes and '
               "read it back, or send that step to {chat} if this chat does not change calendar events.")
 AFTER_VERBS = ("add", "later", "ask")
 OUTSIDE_VERBS = AFTER_VERBS + ("now",)  # the verbs --waits-for works with
+SOURCE_VERBS = AFTER_VERBS  # the verbs --source works with
 NO_AFTER = ("--after and --waits-for take a value. --after works with add, later and ask, and --waits-for with those "
             "and now, so nothing changed.")
 NEEDS_WHY = ("board task checked needs the row and --why with the reason, such as "
              "board task checked \"fix login\" --why \"CI still runs\".")
 WHY_ONLY_CHECKED = "--why works only with checked, so nothing changed."
-SOURCE_ONLY_ON = "--source works only with ask, add and later, so nothing changed."  # the next change prints it
+SOURCE_ONLY_ON = "--source works only with ask, add and later, so nothing changed."
 NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
 NO_WAITS_LEFT = '"{name}" waits for nothing now.'
@@ -225,6 +230,8 @@ def set_waits(tasks, everyone, session, args, words, at):
         raise Refused(text(os.path.join(TEXT, "link_refused.md"), name=words, steps=", ".join(f'"{value}"' for value in wrong),
                            open=", ".join(free[:NAMED] + more) or NONE))
     outside = args.waits_for or ""
+    if outside and not clears(outside):
+        tasks[index].pop("settled", None)  # a new wait outside is not settled yet
     tasks[index] = roadmap.with_after(tasks[index], links, any(clears(value) for value in args.after or []),
                                       "" if clears(outside) else board.clean(outside, board.WAIT_CHARS), clears(outside), at)
 
@@ -326,8 +333,7 @@ def moved(task, **fields):
     task.update(**fields)
 
 
-def end(task, state, at, **marks):
-    moved(task, state=state, time=at, was=task["state"], **marks)
+end = board.end_row
 
 
 def put_sees(task, sees):
@@ -339,6 +345,17 @@ def put_sees(task, sees):
         task["sees"] = text
     else:
         task.pop("sees", None)
+
+
+def put_source(task, source):
+    """Give the row the --source place, one plain line. "none" or an empty text clears it, and no --source keeps it."""
+    if source is None:
+        return
+    text = "" if clears(source) else board.clean(source, board.WAIT_CHARS)
+    if text:
+        task["source"] = text
+    else:
+        task.pop("source", None)
 
 
 def put_due(task, due):
@@ -368,12 +385,38 @@ def sees_hint(session, row, made, args):
     return SEES_HINT.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
 
 
-def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=False):
+def source_hint(session, row, args, verb="ask"):
+    """SOURCE_HINT for a waiting row that names no source, outside the coordinator's own chat, or "". Its command
+    names the source with the given verb."""
+    from hub import roadmap  # only a row with no --source loads it
+    if row is None or row.get("source") or roadmap.in_coordinator_chat(session, roadmap.coordinator_name()):
+        return ""
+    chat = next((f" {flag} {shlex.quote(value)}" for flag, value in (("--chat", args.chat), ("--session", args.session))
+                 if value), "")
+    return SOURCE_HINT.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
+
+
+def event_left(session, row, made=False):
+    """EVENT_LEFT for a row ended by hand that still names the calendar event hub made for it, or "". The row keeps
+    the event, so a reopen brings it back to its date watch."""
+    if made or not row.get("event"):
+        return ""
+    return EVENT_LEFT.format(event=row["event"], name=row["text"], chat=board.chat_name(session))
+
+
+def waits_outside(row):
+    """Whether the row waits for something outside the board. A row that waits only for a question gets no source,
+    since the watch reads the question's."""
+    return bool(((row or {}).get("after") or {}).get("outside"))
+
+
+def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=False, source=None):
     """now, add, later and done on the chat's open row of that name, or a new row when it has none. add queues a
     later row, and leaves a row that is queued, working or waiting as it is. A given sees and due replace the row's,
     except on done, which ignores them. now queues the chat's other working rows, unless others_stay, since a row
     that gets a wait goes to the queue itself. waited marks the row of now or add as one somebody waits for. add
-    marks the row without moving it. Returns the row, whether it is new, and BAD_DUE or ""."""
+    marks the row without moving it. A given source replaces the row's too. Returns the row, whether it is new, and
+    BAD_DUE or ""."""
     found = open_row(tasks, words)
     made = found is None
     if verb == "now" and not others_stay:
@@ -392,6 +435,7 @@ def work(tasks, verb, words, at, sees=None, due=None, others_stay=False, waited=
     if verb == "done":
         return found, made, ""
     put_sees(found, sees)
+    put_source(found, source)
     return found, made, put_due(found, due)
 
 
@@ -448,9 +492,11 @@ def ask(tasks, args, words, at):
         row = dict(row, **{key: earlier[key] for key in ("sees", "due") if earlier.get(key)})
         tasks.append(row)
     else:
-        kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees", "due") if key in tasks[index]}
+        kept = {key: tasks[index][key] for key in ("from", "after", "waits", "sees", "due", "source")
+                if key in tasks[index]}
         row = tasks[index] = dict(row, **kept)
     put_sees(row, args.sees)
+    put_source(row, args.source)
     return row, index is None, put_due(row, args.due)
 
 
@@ -495,8 +541,8 @@ def change_rows(targets, args, words, by):
                 printed = NO_OPEN_ROW.format(name=words, open=named_rows(still_open))
             row, made, due_note = work(ledgers[home], args.verb, words, at, args.sees, args.due,
                                        others_stay=bool(args.waits_for) and not clears(args.waits_for),
-                                       waited=args.waited)
-            hint = sees_hint(home, row, made, args) if args.verb != "done" else ""
+                                       waited=args.waited, source=args.source)
+            hint = sees_hint(home, row, made, args) if args.verb != "done" else event_left(home, row, made)
         elif args.verb == "checked":
             named = open_row(ledgers[home], words)
             if named is None:
@@ -505,10 +551,11 @@ def change_rows(targets, args, words, by):
             check(ledgers[home], words, args.why, at)
         elif args.verb == "ask":
             row, made, due_note = ask(ledgers[home], args, words, at)
-            hint = sees_hint(home, row, made, args)
+            hint = "\n".join(line for line in (sees_hint(home, row, made, args), source_hint(home, row, args)) if line)
         elif args.verb == "drop":
             home, task = one_row(ledgers, "drop", words, board.is_open)
             end(task, "dropped", at)
+            hint = event_left(home, task)
         elif args.verb == "reopen":
             home, task = one_row(ledgers, "reopen", words, lambda row: not board.is_open(row))
             reopen(ledgers[home], task, args, at)
@@ -525,6 +572,9 @@ def change_rows(targets, args, words, by):
             ledgers[home], printed = board.take_answer(ledgers[home], home, task, said, by, at, args.pick)
         if args.after or args.waits_for:
             set_waits(ledgers[home], everyone, home, args, words, at)
+            waiting = open_row(ledgers[home], words)
+            if args.verb not in ("ask", "done") and not only_clears and waits_outside(waiting):
+                hint = "\n".join(line for line in (hint, source_hint(home, waiting, args, "add")) if line)
         aside = board.write_ledger(home, ledgers[home])
     broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""
     return "\n".join([line for line in [printed, due_note, hint, broken] if line]
@@ -581,6 +631,9 @@ def task_command(args):
         return 2
     if args.why is not None and args.verb != "checked":
         print(WHY_ONLY_CHECKED, file=sys.stderr)
+        return 2
+    if args.source is not None and args.verb not in SOURCE_VERBS:
+        print(SOURCE_ONLY_ON, file=sys.stderr)
         return 2
     if args.verb == "checked" and not board.clean(args.why):
         print(NEEDS_WHY, file=sys.stderr)
@@ -692,6 +745,7 @@ def task_parser():
     parser.add_argument("--pick")
     parser.add_argument("--until")
     parser.add_argument("--why")
+    parser.add_argument("--source")
     parser.add_argument("--as", dest="as_state", choices=REOPEN_AS)
     return parser
 
