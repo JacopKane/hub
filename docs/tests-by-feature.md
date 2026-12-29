@@ -2449,7 +2449,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-46 scenarios.
+51 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2469,6 +2469,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - an upgrade keeps the old files until the first change and a new shipped row reaches every user
 - the skill ships with the part and says never to go around a refusal
 - the hooks start python for the computer part only for an unblock or a reset
+- a helper app and a program an app started are reached but not a node process or an unrelated app
+- a block covers an apps helper and an app on the never list passes nothing to its children
+- an app on the never list nested inside an allowed app passes nothing to its own helpers
+- when the running apps cannot be read only the installed apps are reached as before
+- the list of running apps is read from lsappinfo with each apps parent
 
 `tests/test_computer_blocks.py`
 
