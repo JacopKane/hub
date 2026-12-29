@@ -518,8 +518,7 @@ FIRST_WORDS = (
     "message asks about something hub could have raised from its facts but did not, or when the user asks why hub "
     "did not. Leave `--first` out when neither fits. An `asked` result adds one Learn row to the chat the message "
     "was typed in, once per message, so never write that row yourself.")
-LATER_ROW = ("When the rule waits for a merge, keep its Learn row as a later row, and record the lesson once the rule "
-             "lands.")
+LATER_ROW = "When the rule waits for a merge, record the lesson once the rule lands."
 
 
 def test_the_words_for_raised_first_and_the_learn_row_are_ready_and_the_live_brief_asks_for_no_flag_before_its_code(
@@ -536,9 +535,10 @@ def test_the_words_for_raised_first_and_the_learn_row_are_ready_and_the_live_bri
         assert first == FIRST_WORDS + "\n"
         assert row == "Learn the rule behind message {id} with hub-learn\n"
         assert DASH not in first and DASH not in row
-    with and_("hub-learn keeps the Learn row of a rule that waits for a merge and records the lesson once it lands"):
+    with and_("hub-learn records the lesson of a rule that waits for a merge once it lands, and names no Learn row"):
         assert skill.count(LATER_ROW) == 1
         assert skill.index("record it with `{{step}} ledger learned") < skill.index(LATER_ROW)
+        assert "Learn row" not in skill
     with when("the coordinator is on and `orders list` prints the live brief"):
         coordinator_on(home)
         at(home, T)

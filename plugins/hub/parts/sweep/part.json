@@ -24,6 +24,6 @@
      "needs": ["sweep.replies"],
      "does": "Lets the date watch open unread chats, groups too, and mark each one unread again where the app can. The note names each chat it had to leave read. It never plays a voice message."},
     {"id": "sources_off", "kind": "option", "type": "list", "default": [],
-     "does": "The sources and kinds of data the date watch does not learn from, such as chrome-default or search_terms. When the list is empty, it learns from every browser profile it finds."}
+     "does": "The sources and kinds of data that `sweep learn` leaves out, such as chrome-default or search_terms. When the list is empty, `sweep learn` reads every browser profile it finds."}
   ]
 }

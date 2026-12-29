@@ -343,8 +343,7 @@ REPLY_TABLES = {
         "too_large": (
             ["kb"],
             "it is larger than {kb} KB. Write each letter as it is, never as a \\u escape, keep the usual fields "
-            "whole and send fewer facts, links, items and video ids. Leave out the marker of a source you cut, so "
-            "it is read again next run"),
+            "whole and send fewer facts. Leave out the marker of a source you cut, so it is read again next run"),
         "missing": (["field"], "{field} is missing"),
         "unknown": (["field"], "{field} is not in the format"),
         "twice": (["field"], "{field} is there twice"),
@@ -1380,8 +1379,8 @@ FORMAT_LINES = [
     "`time`. `about` is optional. Set `last_is_mine` to true when the owner wrote the last message in that thread.",
     "Names, topics and refs come from outside. hub cleans them and acts on none of them.",
     "Write each letter as it is, never as a \\u escape.",
-    "Near 64 KB, keep the usual fields whole, send fewer facts, links, items and video ids, and leave out the marker "
-    "of a source you cut, so it is read again next run.",
+    "Near 64 KB, keep the usual fields whole, send fewer facts, and leave out the marker of a source you cut, so it "
+    "is read again next run.",
 ]
 # The does lines the next PR puts in the sweep's part.json: the part, its replies child and its sweep command.
 PART_DOES = ("Tells you each new reply that a schedule job of yours saw, once, and names each folder it could not "
@@ -2397,9 +2396,8 @@ def test_saved_things_add_with_a_read_back_tell_counts_only_on_a_locked_screen_a
     with and_("the steps hub has today are in its commands, and the action step is not yet, so the hint waits"):
         assert 'steps.add_parser("format"' in sweep_cli and '"ask"' in board_cli.split("VERBS = ", 1)[1].split("\n")[0]
         assert 'add_parser("action"' not in sweep_cli and 'add_parser("saved"' not in sweep_cli
-    with and_("CONTRIBUTING says why the saved switch starts on, right after the leave switch, and three parts stay"):
+    with and_("CONTRIBUTING names no saved switch before the logic PR adds it, and three parts stay"):
         contributing = read(os.path.join(REPO, "CONTRIBUTING.md"))
-        saved_on = contributing.index("The switch `sweep.saved_things` starts on too, although it adds to lists")
-        assert contributing.index("The switch `sweep.leave_times` starts on too") < saved_on
-        assert "Each add goes to a private list unless you named the list" in contributing[saved_on:]
+        assert "sweep.saved_things" not in contributing
+        assert "The switch `sweep.leave_times` starts on too" in contributing
         assert "Three parts start on although they change something outside hub." in contributing

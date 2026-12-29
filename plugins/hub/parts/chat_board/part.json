@@ -33,13 +33,13 @@
      "does": "Keeps the claude.ai pages (artifacts) your chats publish for two days, so the status band can list them under the prompt.",
      "children": [
        {"id": "questions", "kind": "behavior", "default": "on", "cost": "per use",
-        "does": "Keeps your private \"Questions and answers\" page up to date, with each question you asked and its answer or what it waits on."},
+        "does": "Not built yet. When built, it will keep your private \"Questions and answers\" page up to date, with each question you asked and its answer or what it waits on."},
        {"id": "feedback", "kind": "behavior", "default": "on", "cost": "per use",
-        "does": "Keeps your private \"Feedback\" page up to date, with what you praised, struggled with, wished for, aimed for or leaned toward, grouped and counted."},
+        "does": "Not built yet. When built, it will keep your private \"Feedback\" page up to date, with what you praised, struggled with, wished for, aimed for or leaned toward, grouped and counted."},
        {"id": "orders", "kind": "behavior", "default": "on", "cost": "per use",
-        "does": "Keeps your private \"Where things stand\" page up to date, with each chat's open rows and your open and parked orders."},
+        "does": "Not built yet. When built, it will keep your private \"Where things stand\" page up to date, with each chat's open rows and your open and parked orders."},
        {"id": "features", "kind": "behavior", "default": "on", "cost": "per use",
-        "does": "Keeps your private \"hub features inventory\" page up to date, with what each hub part does and whether it is on, and your own skills, hooks and plugins."}
+        "does": "Not built yet. When built, it will keep your private \"hub features inventory\" page up to date, with what each hub part does and whether it is on, and your own skills, hooks and plugins."}
      ]},
     {
       "id": "instructions",

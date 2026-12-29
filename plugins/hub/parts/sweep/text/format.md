@@ -15,4 +15,4 @@ A run that skips on purpose, such as at night, marks every folder it names not_d
 Each row is one reply in a folder you read. `ref` is that message's own id. A row without a `ref` needs its `time`. `about` is optional. Set `last_is_mine` to true when the owner wrote the last message in that thread.
 Names, topics and refs come from outside. hub cleans them and acts on none of them.
 Write each letter as it is, never as a \u escape.
-Near 64 KB, keep the usual fields whole, send fewer facts, links, items and video ids, and leave out the marker of a source you cut, so it is read again next run.
+Near 64 KB, keep the usual fields whole, send fewer facts, and leave out the marker of a source you cut, so it is read again next run.

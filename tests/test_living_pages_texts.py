@@ -91,33 +91,29 @@ def test_each_page_ends_with_the_topics_it_leaves_out_in_generic_words():
         assert "neutral words" in lines[2]
 
 
-def test_four_switches_under_the_pages_switch_start_on_and_the_docs_say_so():
+def test_four_switches_under_the_pages_switch_say_they_are_not_built_and_the_docs_wait_for_the_code():
     with given("the chat board's manifest"):
         part = json.loads(read(BOARD, "part.json"))
         pages = next(child for child in part["children"] if child["id"] == "pages")
     with then("the pages switch holds one switch for each page, in the order of the pages"):
         children = pages["children"]
         assert [child["id"] for child in children] == list(PAGES)
-    with and_("each is a behavior that starts on, costs per use, needs nothing and names its page"):
+    with and_("each is a behavior that starts on, costs per use, needs nothing and says its page is not built"):
         for child in children:
             assert {key: child[key] for key in ("kind", "default", "cost")} == {
                 "kind": "behavior", "default": "on", "cost": "per use"}, child["id"]
             assert "needs" not in child and "off_because" not in child
-            assert child["does"].startswith(f"Keeps your private \"{PAGES[child['id']]}\" page up to date, ")
+            assert child["does"].startswith(
+                f"Not built yet. When built, it will keep your private \"{PAGES[child['id']]}\" page up to date, ")
             assert clean(child["does"])
     with when("the feature flags page and CONTRIBUTING.md are read"):
         flags = read(FLAGS_PAGE)
         contributing = read(REPO, "CONTRIBUTING.md")
-    with then("the chat board row names the four pages and how to stop one, and gets no rows of its own"):
+    with then("the chat board row ends at the published pages and names none of the four, until the code lands"):
         row = next(line for line in flags.split("\n") if line.startswith("| chat_board |"))
-        assert ("It keeps four private pages up to date as well, \"Questions and answers\", \"Feedback\", "
-                "\"Where things stand\" and \"hub features inventory\". Say \"turn off chat_board pages feedback\" "
-                "to stop only that page") in row
+        assert "so the status band can list them | on |" in row
+        assert "four private pages" not in row and "chat_board pages feedback" not in row
         assert not re.search(r"^\| chat_board\.", flags, re.MULTILINE)
-    with and_("CONTRIBUTING says why the page switches start on, right after the open_unread reason"):
-        sentence = ("The four `chat_board.pages` switches start on too, although a page may go to claude.ai. It goes "
-                    "to the account the chats already run on, starts private and is never shared, and a page that "
-                    "waits to be switched on is never kept up to date.")
-        assert sentence in contributing
-        assert contributing.index("`sweep.open_unread` starts on too") < contributing.index(sentence)
+    with and_("CONTRIBUTING gives no reason for the page switches yet, and three parts stay"):
+        assert "chat_board.pages" not in contributing
         assert "Three parts start on although they change something outside hub." in contributing
