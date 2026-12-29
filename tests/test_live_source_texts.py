@@ -9,7 +9,11 @@ an `answers` field in the reply watch's record. Its lines are pinned here
 first, so they can be reviewed before the logic: how a waiting row names its
 source, the line that tells the user once that hub dropped a settled question,
 the watch's list of rows and its answers field, and the hint and refusal on
-`board task ask`. The sweep's own texts are pinned in test_sweep_texts.py.
+`board task ask`. A date the owner must act on is checked at its source before
+the date watch adds it, and the event hub made for its waiting row ends with
+the row. Those rules sit in texts of their own that nothing prints until the
+next change, and they are pinned here too. The sweep's own texts are pinned in
+test_sweep_texts.py.
 """
 import os
 import re
@@ -133,7 +137,8 @@ def test_a_waiting_row_hints_at_a_source_and_now_refuses_one():
         sys.path.insert(0, os.path.join(PLUGIN, "parts", "chat_board"))
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
         import board_cli
-    with then("the hint asks for a read before the user hears it, names the kinds of place, and offers --source user"):
+    with then("the hint asks for a read before the user hears it, names the kinds of place, still names a place for "
+              "a step only the user can do, and keeps --source user for a wait no place will show"):
         hint = board_cli.SOURCE_HINT
         assert VALUE.findall(hint) == ["name", "command"]
         filled = hint.format(name="sign in at example.com", command="board task add 'sign in at example.com'")
@@ -141,12 +146,21 @@ def test_a_waiting_row_hints_at_a_source_and_now_refuses_one():
                           "settled or done, such as a page, a mail search, a chat, a file or a command. Then name that "
                           "place with board task add 'sign in at example.com' --source '<where it would show, such as "
                           "page: example.com/account>', so hub reads it again before each repeat. If only the user can "
-                          "answer it, use --source user.")
+                          "do the step, still name the place that will show it done, such as the page that asked for "
+                          "the sign-in, and say in --waits-for what you tried and the one step left. Only when no "
+                          "place will ever show it, use --source user.")
+        assert "use --source user" in hint
+    with and_("a row ended by hand that still names hub's calendar event says to end the event in the same step"):
+        assert VALUE.findall(board_cli.EVENT_LEFT) == ["event", "name", "chat"]
+        left = board_cli.EVENT_LEFT.format(event="ev-seed", name="seed bill", chat="SHED")
+        assert left == ('hub made the calendar event ev-seed for "seed bill". In this same step, remove it or update '
+                        "its notes and read it back, or send that step to SHED if this chat does not change calendar "
+                        "events.")
     with and_("the refusal on now says nothing changed, in the shape of the --why refusal"):
         assert board_cli.SOURCE_ONLY_ON == "--source works only with ask, add and later, so nothing changed."
         assert board_cli.WHY_ONLY_CHECKED == "--why works only with checked, so nothing changed."
-    with and_("neither has an em dash"):
-        assert is_public(board_cli.SOURCE_HINT) and is_public(board_cli.SOURCE_ONLY_ON)
+    with and_("none has an em dash"):
+        assert all(is_public(line) for line in (board_cli.SOURCE_HINT, board_cli.SOURCE_ONLY_ON, board_cli.EVENT_LEFT))
 
 
 def test_the_watch_answer_names_its_place_and_folder_and_a_busy_board_refuses_the_whole_record():
@@ -165,3 +179,52 @@ def test_the_watch_answer_names_its_place_and_folder_and_a_busy_board_refuses_th
         assert busy == ("hub kept nothing from this record, because another step held the chat board, so no row was "
                         "ended either. Send the same record again before the run's done step.")
         assert "board_busy" not in why and "Fix" not in busy
+
+
+def test_the_seed_bill_is_checked_before_it_is_added_and_its_event_rule_reaches_only_the_watch_that_made_it():
+    sweep = os.path.join(PLUGIN, "parts", "sweep", "text")
+    with given("the new texts of the sweep, each of which nothing prints until the next change"):
+        new_texts = ("job_dates_check.md", "format_answers_event.md", "event_not_changed.md", "dates_unlinked.md")
+        missing = [name for name in new_texts if not os.path.isfile(os.path.join(sweep, name))]
+    with then("each new text is there, so a lost one fails here by name"):
+        assert missing == []
+    with given("the check rules, the record fields, the reason table and the answers texts of the sweep"):
+        dates = read(os.path.join(sweep, "job_dates_check.md")).splitlines()
+        live_dates = read(os.path.join(sweep, "job_dates.md"))
+        fields = read(os.path.join(sweep, "format_browser.md"))
+        reasons = [row.split("=", 1)[0] for row in read(os.path.join(sweep, "date_reasons.md")).splitlines()]
+        answers = read(os.path.join(sweep, "format_answers.md"))
+        event_rule = read(os.path.join(sweep, "format_answers_event.md"))
+    with then("before a date the owner must act on is added, the watch tries the check itself, and a date found done "
+              "is not added with a reason that lets the marker move"):
+        check = [line for line in dates if "try the check yourself" in line]
+        assert len(check) == 1 and check[0].endswith("with the reason done_at_source.")
+        assert reasons[-1] == "done_at_source" and "preview_only or done_at_source," in fields
+    with and_("its notes say what to do and what was found, or what was tried and the one step only the owner can "
+              "do, and no rule tells the watch never to ask the owner"):
+        whole = "\n".join(dates)
+        assert whole.count("Ask the owner only for a step that only the owner can do") == 1
+        assert whole.count("Never write that something was not checked") == 1
+        assert "pay the seed bill by Friday, the account page shows it unpaid" in whole
+        assert "never ask the owner" not in whole.lower()
+        assert "mail search" not in whole, "the browser rules say never to type, so the check names no search"
+    with and_("the date rules that hub prints today hold none of the check rules, since a row and its source come "
+              "with the next change, and their source line stays, so the check for an event already there still "
+              "finds it"):
+        assert all(line not in live_dates for line in dates)
+        assert "--source" not in live_dates and '"row"' not in live_dates
+        assert 'one notes line that says where it came from, such as "from alex\'s message"' in live_dates
+    with and_("the date names its waiting row with the place that will show it done"):
+        assert sum("board task add '<the title>'" in line and "--source '<the place that will show it done>'" in line
+                   for line in dates) == 1
+    with and_("the event rule sits in its own text, so a reply watch that prints the answers field never reads it"):
+        assert "event" not in answers
+        assert event_rule.endswith("\n") and "\n" not in event_rule[:-1]
+        assert '`"event": "removed"` or `"event": "updated"` with `"read_back": true`' in event_rule
+        assert event_rule.rstrip().endswith("Never change any other event.")
+    with and_("each new line fills with made-up values as one plain line that passes the scan"):
+        kept = read(os.path.join(sweep, "event_not_changed.md")).strip().format(rows='SHED "seed bill" (event ev-seed)')
+        unlinked = read(os.path.join(sweep, "dates_unlinked.md")).strip().format(dates='"Seed bill", 2026-12-31')
+        for line in (kept, unlinked, event_rule):
+            assert "\n" not in line.strip() and not VALUE.search(line) and is_public(line)
+        assert 'read back: SHED "seed bill" (event ev-seed). At the next run' in kept

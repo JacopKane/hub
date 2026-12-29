@@ -7,3 +7,4 @@ no_date=the message gives no clear date
 out_of_window=it is more than a day before the run or more than a year after it
 cancelled=it was cancelled later in the same thread
 preview_only=it was seen only in a preview, and the watch leaves that thread unread
+done_at_source=the watch checked it at its source and found nothing left to do
