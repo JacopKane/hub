@@ -339,6 +339,7 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
         home.step("on", "coordinator")
         home.step("set", "coordinator.name", "LOBBY")
         harmless = text_of(home, "working_rules", "judgement_settle_harmless_steps.md")
+        local = text_of(home, "working_rules", "judgement_do_local_steps.md")
         public_step = text_of(home, "working_rules", "delivery_order_for_each_public_step.md")
         with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
             skill = handle.read()
@@ -349,20 +350,27 @@ def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_
         later_line = next(line for line in skill.splitlines() if "such a word is never a yes" in line)
     with when("the topic chat starts"):
         start_text, _ = session_start(home)
-    with then("it reads that an order for a result covers the download, the converting and removing its own "
-              "copies, so it asks nothing and passes the rule on in every agent brief"):
+    with then("it reads that a yes to the job covers the download, the converting and removing its own copies, "
+              "so it asks nothing, takes each step, names it in the report and passes the rule on in every agent "
+              "brief"):
         assert harmless in start_text
-        assert "An order covers any private local step it needs" in harmless
-        for step in ("fetching and converting the user's files", "deleting its copies"):
+        assert "A yes to a job covers every private local step and download it needs" in harmless
+        for step in ("converting the user's files", "deleting its copies"):
             assert step in harmless, step
-        assert "look for it before asking" in harmless and "every agent brief" in harmless
-    with and_("it still reads that money, sending in the user's name, public steps, deleting or overwriting what "
-              "the job did not make, passwords and security settings need a yes"):
-        for kind in NEEDS_A_YES:
+        assert "so take each and name it in one report line." in harmless and "every agent brief" in harmless
+    with and_("it still reads that money, public steps, deleting or overwriting what the job did not make and "
+              "security settings need their own yes, while a send stays a public step and a password is never typed"):
+        for kind in ("money", "public step", "deleting or overwriting what the job did not make", "security setting"):
             assert kind in harmless, kind
-        assert "need a yes" in harmless
-    with and_("a step in the scratch folder still gets at most one line in the report"):
-        assert "Note a scratch folder step in one line at most." in harmless
+        assert "need their own yes" in harmless
+        assert "Never hand them a public step you could take, such as sending a reply." in local
+        assert "never type a password" in start_text
+    with and_("before an approval card that needs a click at the computer, it tries the app's own route first, "
+              "and a step a check refused is never tried another way"):
+        assert local in start_text
+        assert ("Before an approval card that needs their click, try the app's command line or files, but never "
+                "retry a refused step another way.") in local
+        assert "Otherwise mark the step for their return and keep going." in local
     with and_("a public step still waits for the user's order for that exact step, each time it comes"):
         assert public_step in start_text
         assert "until the user orders that exact step, each time." in public_step
