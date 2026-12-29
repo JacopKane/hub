@@ -59,17 +59,24 @@ def screen(home, *args, cwd=None):
     return json.loads(home.step("screen", "--json", *args, cwd=cwd).stdout)
 
 
+def is_hub_module(name):
+    return name == "hub" or name.startswith("hub.")
+
+
 def textview(home):
-    """The copy's own text view, imported from its lib folder."""
+    """The copy's own text view, imported from its lib folder. Afterwards hub's own modules go back in place, so
+    later tests in the same run fill their texts with the repo's step."""
     lib = os.path.join(home.plugin, "lib")
+    repo_modules = {name: sys.modules.pop(name) for name in list(sys.modules) if is_hub_module(name)}
     sys.path.insert(0, lib)
     try:
-        for name in [name for name in sys.modules if name == "hub" or name.startswith("hub.")]:
-            del sys.modules[name]
         from hub import textview as module
         return module
     finally:
         sys.path.remove(lib)
+        for name in [name for name in sys.modules if is_hub_module(name)]:
+            del sys.modules[name]
+        sys.modules.update(repo_modules)
 
 
 def strip_line(model, line_id):
