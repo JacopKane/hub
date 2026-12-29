@@ -1517,8 +1517,9 @@ def held_up(ledgers):
 
 
 def table_cell(text):
-    """A cell's text with | escaped and each line break or run of spaces as one space, so no text breaks the table."""
-    return " ".join(str(text).replace("|", "\\|").split())
+    """A cell's text, made so it cannot break the table. Each | is escaped, with any backslash before it doubled so
+    the escape still counts, and each line break or run of spaces becomes one space."""
+    return " ".join(re.sub(r"(\\*)\|", lambda match: match.group(1) * 2 + "\\|", str(text)).split())
 
 
 def is_question(task, at):
@@ -1572,7 +1573,8 @@ def state_line(tasks, waits):
 def table_topics(data, at):
     """Each chat the table shows, with its name, whether it ended, its waiting rows, the jobs that wait for Add
     under it and its state line, in the band's order: the chats on the board, the ended ones, then any other chat a
-    job would run in. A chat with no row and no job is left out."""
+    job would run in. A chat with no waiting row, no job and no state line is left out, such as one whose rows were
+    all answered or dropped."""
     chats = [(chat, False) for chat in data["cards"]] + [(chat, True) for chat in data.get("ended", [])]
     topics = [{"name": chat["name"], "session": safe(chat["session"]), "ended": ended,
                "rows": [task for task in chat.get("shown_tasks", []) if is_question(task, at)],
@@ -1585,8 +1587,8 @@ def table_topics(data, at):
                     "position": len(topics)}
             topics.append(home)
         home["jobs"].append(job)
-    return [dict(topic, state=state_line(topic["tasks"], topic["rows"] or topic["jobs"])) for topic in topics
-            if topic["tasks"] or topic["jobs"]]
+    shown = [dict(topic, state=state_line(topic["tasks"], topic["rows"] or topic["jobs"])) for topic in topics]
+    return [topic for topic in shown if topic["rows"] or topic["jobs"] or topic["state"]]
 
 
 def table_order(topics, held, at):

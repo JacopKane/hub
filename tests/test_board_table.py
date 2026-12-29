@@ -24,6 +24,7 @@ DAY = 86400
 FRIDAY = "2027-01-22"
 PORCH = "00000000-0000-4000-8000-0000000000c1"  # a chat that ended, with a row that still waits on the user
 BROKEN = "00000000-0000-4000-8000-0000000000c2"
+SHED_DONE = "00000000-0000-4000-8000-0000000000c3"  # an ended chat whose rows were all answered or dropped
 TASKS_OFF = "The task list is off. The user can turn it on by saying \"turn on chat_board.tasks\"."
 LONG_LEADS = "fills a deep tray with the spring soil mix, then sets it by the window so the seeds get the morning " \
              "sun, and waters it twice a day"
@@ -103,7 +104,7 @@ def test_a_busy_evening_reads_from_one_table_with_waiting_topics_first_and_nothi
         at(home, T + 3 * MINUTE)
         in_chat(home, garden, "board", "task", "ask", "pot size", "--question", "Which pot | size for the herbs?",
                 "--option", "small", "a small pot, small | 3 EUR", "--option", "big (recommended)",
-                "a big pot, 5 EUR")
+                r"a big pot, 5 EUR \| or 9 EUR for two")
     with and_("GARDEN also has a question put off until tomorrow and a later row"):
         in_chat(home, garden, "board", "task", "ask", "soil test", "--question", "Test the soil now?",
                 "--option", "yes", "sends a sample")
@@ -141,8 +142,10 @@ def test_a_busy_evening_reads_from_one_table_with_waiting_topics_first_and_nothi
             f'↳ "deep" {LONG_LEADS[:119]}…',
             "**pot size**",
             "↳ Which pot \\| size for the herbs?",
-            '↳ "big (recommended)" a big pot, 5 EUR',
+            r'↳ "big (recommended)" a big pot, 5 EUR \\\| or 9 EUR for two',
         ]
+    with and_("a backslash before a pipe is doubled, so a renderer that counts backslashes keeps the cell whole"):
+        assert all(re.search(r"(?<!\\)(\\\\)*\|", cell) is None for cell in cells)
     with and_("the board's own cut of 120 characters stays, and the table adds no shorter one"):
         assert len(LONG_LEADS) > 120 and len(cells[9]) == len('↳ "deep" ') + 120
     with and_("the row put off and the later row never show"):
@@ -205,6 +208,12 @@ def test_an_empty_board_a_broken_ledger_thirty_topics_and_the_tasks_switch_off(h
         folder = os.path.join(home.state, "board", "tasks")
         with open(os.path.join(folder, BROKEN + ".json"), "w", encoding="utf-8") as handle:
             handle.write("{not a ledger")
+    with and_("SHED ended an hour ago with every row answered or dropped, so the board still shows its rows"):
+        write_ledger(home, SHED_DONE, "SHED", [
+            dict(waiting("paint colour", "Which colour?", "green", "paints it green", asked=T - 2 * 3600),
+                 state="answered", pick="green", time=T - 3600),
+            {"text": "sweep the floor", "state": "dropped", "time": T - 3600, "from": "hub"}])
+        assert "SHED" in [chat["name"] for chat in json.loads(home.step("board", "--json").stdout)["ended"]]
         shown = table(home)
         cells = cells_of(shown)
     with then("all thirty topics show, the fifteen that wait on the user first, and the broken one costs only "
@@ -215,6 +224,8 @@ def test_an_empty_board_a_broken_ledger_thirty_topics_and_the_tasks_switch_off(h
         assert names[15:] == [f"PLOT {number:02d}" for number in range(2, 31, 2)]
         assert "queued: dig plot 02" in cells and '↳ "beans" plants beans, 2 EUR' in cells
         assert BROKEN not in shown
+    with and_("SHED, with nothing open and no state to show, gets no bare name line"):
+        assert "SHED" not in shown and "paint colour" not in shown
     with when("the user turns the task list off"):
         home.step("off", "chat_board.tasks")
         result = home.step("board", "table", check=False)
