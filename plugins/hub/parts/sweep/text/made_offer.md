@@ -1,0 +1,1 @@
+Offer a reply about an item only after the owner says they listened to it or read it. Draft it in the owner's own words and give no opinion of your own about the item. It goes out only after the owner says yes to the exact text.

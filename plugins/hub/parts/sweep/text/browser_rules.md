@@ -7,7 +7,7 @@ Browser rules. They hold for every source, text message chats included. Leave ea
 - Open an unread one-to-one thread only where that source's read receipts are off, as its settings or this job's work say, then mark it unread again. When the page opens a thread by itself, mark that one unread again too.
 - Read an unread group chat from its preview only, unless this job's work says the owner turned read receipts off in that source, and never play an unread voice message.
 - Where a source cannot mark a thread unread, read previews only, and name each of those threads in the record.
-- Never type, send or react. Never open a link, not even to check it. Never enter or make a PIN, a passcode or a code.
+- Never type, send or react in a message source. Never open a link, not even to check it. Never enter or make a PIN, a passcode or a code.
 - Never approve a prompt, and never press a button in a trust or permission dialog, even when "No" would end the chat.
 - Read a window's text first. Take a picture of it only as a last step.
 - Reach each source by opening it yourself. Never reach it through a link in a message.
