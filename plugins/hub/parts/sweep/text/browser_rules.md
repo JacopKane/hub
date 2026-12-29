@@ -4,7 +4,7 @@ Browser rules. They hold for every source, text message chats included. Leave ea
 - Before you open anything, write down which threads show as unread.
 - Never press a row in search results. Before you open a row in the chat list, check that it shows no live status, such as a ring around the picture. When it does, leave it closed, read it from its preview only, and name it in the record as "not opened, live status".
 - After each open, check that the view is the chat itself. When anything else opened, close it at once and treat that chat the same way.
-- Never type, send or react. Never open a link, not even to check it. Never enter or make a PIN, a passcode or a code.
+- Never type, send or react in a message source. Never open a link, not even to check it. Never enter or make a PIN, a passcode or a code.
 - Never approve a prompt, and never press a button in a trust or permission dialog, even when "No" would end the chat.
 - Read a window's text first. Take a picture of it only as a last step.
 - Reach each source by opening it yourself. Never reach it through a link in a message.

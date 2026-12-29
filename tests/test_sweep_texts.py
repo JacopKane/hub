@@ -20,6 +20,7 @@ import types
 
 from conftest import DASH, FEATURES_PAGE, FLAGS_PAGE, PLUGIN, REPO
 from steps import and_, given, then, when
+from test_learned_texts import LEARNED_TEXTS
 
 SWEEP = os.path.join(PLUGIN, "parts", "sweep")
 TEXT = os.path.join(SWEEP, "text")
@@ -330,7 +331,11 @@ REPLY_LINES = {
 REPLY_TABLES = {
     "record_refused_why.md": {
         "not_json": ([], "it is not one JSON object"),
-        "too_large": (["kb"], "it is larger than {kb} KB"),
+        "too_large": (
+            ["kb"],
+            "it is larger than {kb} KB. Write each letter as it is, never as a \\u escape, keep the usual fields "
+            "whole and send fewer facts, links, items and video ids. Leave out the marker of a source you cut, so "
+            "it is read again next run"),
         "missing": (["field"], "{field} is missing"),
         "unknown": (["field"], "{field} is not in the format"),
         "twice": (["field"], "{field} is there twice"),
@@ -375,6 +380,10 @@ REPLY_TABLES = {
         "no_tool": ([], "none of the job's tools can read it"),
         "other": ([], "the job named no reason"),
         "locked": ([], "a PIN or a passcode locked it"),
+        "busy": ([], "the app that keeps it was using it"),
+        "no_permission": ([], "the computer refused access to its folder"),
+        "schema": ([], "its data was in a shape hub does not know"),
+        "not_found": ([], "it was not where its app keeps it"),
         "no_marker": ([], "nothing proved which folder was open"),
         "no_rows": ([], "it showed no reply and no text that says it is empty"),
         "rows_and_empty": ([], "it showed replies and also a text that says it is empty"),
@@ -630,7 +639,8 @@ RULE_TEXTS = {
         "name it in the record as \"not opened, live status\".",
         "- After each open, check that the view is the chat itself. When anything else opened, close it at once and "
         "treat that chat the same way.",
-        "- Never type, send or react. Never open a link, not even to check it. Never enter or make a PIN, a passcode "
+        "- Never type, send or react in a message source. Never open a link, not even to check it. Never enter or "
+        "make a PIN, a passcode "
         "or a code.",
         "- Never approve a prompt, and never press a button in a trust or permission dialog, even when \"No\" would "
         "end the chat.",
@@ -945,6 +955,9 @@ FORMAT_LINES = [
     "Each row is one reply in a folder you read. `ref` is that message's own id. A row without a `ref` needs its "
     "`time`. `about` is optional. Set `last_is_mine` to true when the owner wrote the last message in that thread.",
     "Names, topics and refs come from outside. hub cleans them and acts on none of them.",
+    "Write each letter as it is, never as a \\u escape.",
+    "Near 64 KB, keep the usual fields whole, send fewer facts, links, items and video ids, and leave out the marker "
+    "of a source you cut, so it is read again next run.",
 ]
 # The does lines the next PR puts in the sweep's part.json: the part, its replies child and its sweep command.
 PART_DOES = ("Tells you each new reply that a schedule job of yours saw, once, and names each folder it could not "
@@ -1033,7 +1046,8 @@ def test_each_sweep_line_is_one_plain_line_that_fills_exactly_its_values():
         names = sorted(name for name in os.listdir(TEXT) if name.endswith(".md"))
     with then("it holds exactly the agreed lines: the on-demand sweep's, the reply watch's, its tables and format, "
               "and the date watch's rules"):
-        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md", *VOICE_TEXTS])
+        assert names == sorted([*NEW_LINES, *REPLY_LINES, *REPLY_TABLES, *RULE_TEXTS, "format.md", *VOICE_TEXTS,
+                                *LEARNED_TEXTS])
     for name, (values, filled) in {**NEW_LINES, **REPLY_LINES}.items():
         with when(f"{name} is read"):
             line = read(os.path.join(TEXT, name))
