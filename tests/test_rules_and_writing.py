@@ -311,13 +311,9 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert before.count(harmless) == 1
         assert before.index(text_of(home, "working_rules", "judgement.md")) < before.index(harmless)
         assert all(text in before for text in other_rules)
-    with and_("a harmless local step never reaches the user as their choice or as a mistake, and the rule says why"):
-        assert "Settle a harmless local step yourself" in harmless
-        assert "as their choice" in harmless and "as a mistake that needs them" in harmless
-        assert "costs their attention and decides nothing" in harmless
-    with and_("a step that can be undone and touches only the session's scratch folder gets at most one line"):
-        assert "can be undone" in harmless and "touches only the session's scratch folder" in harmless
-        assert "no question and no warning" in harmless and "at most one short line in the report" in harmless
+    with and_("a harmless local step reaches the user as no question and no warning, and the rule says why"):
+        assert "Settle a harmless local step yourself, with no question or warning" in harmless
+        assert "no question or warning, which cost attention and decide nothing" in harmless
     with and_("agents get the rule, it says nothing about Claude Code's own windows, and it is plain text"):
         assert "every agent brief" in harmless
         assert "permission" not in harmless.casefold() and "trust" not in harmless.casefold()
@@ -329,6 +325,144 @@ def test_a_harmless_local_step_is_settled_without_a_question_or_a_warning_and_th
         assert harmless not in after
         assert all(text in after for text in other_rules)
         assert all(len(slot) < SLOT_LIMIT for slot in slot_files(home, "claude_code"))
+
+
+NEEDS_A_YES = ("money", "sending in the user's name", "public step",
+               "deleting or overwriting what the job did not make", "password", "security setting")
+
+
+def test_an_order_to_read_the_users_own_file_covers_the_download_the_converting_and_removing_its_copies(home):
+    with given("working_rules and the coordinator LOBBY are on, and sam orders a topic chat to say what sam's "
+               "own Moss Notes export holds, which means downloading it, converting it and removing the copies"):
+        home.install()
+        home.step("on", "working_rules")
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        harmless = text_of(home, "working_rules", "judgement_settle_harmless_steps.md")
+        local = text_of(home, "working_rules", "judgement_do_local_steps.md")
+        public_step = text_of(home, "working_rules", "delivery_order_for_each_public_step.md")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        order_line = next(line for line in skill.splitlines()
+                          if "When the user gives a clear, direct order" in line)
+        topic_line = next(line for line in skill.splitlines() if "put this bullet in each agent's brief" in line)
+        by_hand_line = next(line for line in skill.splitlines() if "delivers it by hand the same day" in line)
+        later_line = next(line for line in skill.splitlines() if "such a word is never a yes" in line)
+    with when("the topic chat starts"):
+        start_text, _ = session_start(home)
+    with then("it reads that a yes to the job covers the download, the converting and removing its own copies, "
+              "so it asks nothing, takes each step, names it in the report and passes the rule on in every agent "
+              "brief"):
+        assert harmless in start_text
+        assert "A yes to a job covers every private local step and download it needs" in harmless
+        for step in ("converting the user's files", "deleting its copies"):
+            assert step in harmless, step
+        assert "so take each and name it in one report line." in harmless and "every agent brief" in harmless
+    with and_("it still reads that money, public steps, deleting or overwriting what the job did not make, "
+              "passwords and security settings need their own yes, while a send stays a public step and a password "
+              "is never typed"):
+        for kind in ("money", "public step", "deleting or overwriting what the job did not make", "passwords",
+                     "security setting"):
+            assert kind in harmless, kind
+        assert "need their own yes" in harmless
+        assert "Never hand them a public step you could take, such as sending a reply." in local
+        assert "never type a password" in start_text
+    with and_("before a computer-use approval card, it tries the app's own route first, and never to get past "
+              "a permission prompt or a refusal"):
+        assert local in start_text
+        assert ("Before a computer-use approval card, try the app's command line or files, never to get past a "
+                "permission prompt or a refusal.") in local
+        assert "Otherwise mark it for their return and go on." in local
+    with and_("a public step still waits for the user's order for that exact step, each time it comes"):
+        assert public_step in start_text
+        assert "until the user orders that exact step, each time." in public_step
+    with and_("no exception is left that reads as if an undo needed its own order"):
+        assert "One order covers one step" not in start_text
+        assert "cannot be undone" not in skill and "changes a setting" not in skill
+    with and_("the coordinator's order rule says the same, and checks the order behind a question row first"):
+        assert "covers every private, local step the result needs" in order_line
+        assert "Before you write a question row, look for the order behind it" in order_line
+        for line in (order_line, topic_line):
+            for step in ("downloading the user's own files", "converting them"):
+                assert step in line, step
+        assert "deleting the copies the job made" in order_line and "deleting its own copies" in topic_line
+        assert "so look for that order before you ask" in topic_line
+        assert "and for a need they state, which orders the build that meets it" in order_line
+        assert "A plan that passed its critic starts on its recommended answers." in order_line
+        assert "ask for a step that needs the user's hands while the rest runs" in order_line
+        assert "which never makes code wait for a yes the user did not ask for" in topic_line
+        question_line = next(line for line in skill.splitlines() if line.startswith("- Keep each question whole"))
+        assert ("so a question about how to carry out an order, with a recommended answer, goes under Assumed, "
+                "unless it is a decision or fact only the user has or needs the user's order for that exact step"
+                ) in question_line
+        for line in (order_line, by_hand_line, topic_line):
+            for kind in NEEDS_A_YES:
+                assert kind in line, kind
+    with and_("words such as later still ask when only for a step that needs its own yes"):
+        assert ("sends in the user's name, goes public, deletes or overwrites what the job did not make, uses a "
+                "password or changes a security setting, ask when") in later_line
+    with and_("the rule is plain text with no dash or colon"):
+        assert DASH not in harmless and ":" not in harmless
+
+
+def test_a_choice_between_two_product_directions_is_still_asked_though_it_has_a_recommended_answer(home):
+    with given("the coordinator LOBBY is on, and GARDEN has a question for sam with a recommended answer, whether "
+               "Star Pilot grows into a game or a reading app, where GARDEN recommends the reading app"):
+        home.install()
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        planner = read(agent_link(home, "planner"))
+    with when("LOBBY decides whether that question goes in the dialog or under Assumed"):
+        question_line = next(line for line in skill.splitlines() if line.startswith("- Keep each question whole"))
+    with then("only a question about how to carry out an order goes under Assumed, so a product direction, a "
+              "decision only sam has, stays in the dialog"):
+        assert "Put only the user's own decisions in the dialog" in question_line
+        assert "a question about how to carry out an order, with a recommended answer, goes under Assumed" in question_line
+        assert "unless it is a decision or fact only the user has" in question_line
+        assert "so a question with a recommended answer goes under Assumed" not in skill
+    with and_("a step that needs sam's own order is still asked"):
+        assert question_line.endswith("or needs the user's order for that exact step.")
+    with and_("the planner leaves such a decision or fact as a question too, next to the six kinds and sam's hands"):
+        asked = planner.split("Leave as a question for the user only")[1]
+        assert "a decision or fact only the user has" in asked
+        for kind in NEEDS_A_YES + ("a step that needs the user's hands",):
+            assert kind in asked, kind
+
+
+def test_after_a_yes_to_a_job_its_questions_wait_until_the_result_runs_and_was_checked_then_come_together(home):
+    with given("the coordinator LOBBY is on, sam said yes to GARDEN building a Moon Rover player, and GARDEN "
+               "has two questions about it, a button colour and whether to keep the old menu"):
+        home.install()
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        order_line = next(line for line in skill.splitlines()
+                          if "When the user gives a clear, direct order" in line)
+        topic_line = next(line for line in skill.splitlines()
+                          if line.startswith("- Ask the user nothing in its own window."))
+    with when("LOBBY and GARDEN decide when those questions reach sam"):
+        waits = ("ask nothing more about the job until its result runs and its chat has built it, started it and "
+                 "seen it work. Then bring the open questions together in one dialog.")
+    with then("LOBBY asks nothing more until the player runs and GARDEN checked it, then asks both in one go"):
+        assert "After the user's yes, " + waits in order_line
+    with and_("GARDEN sends both questions together, only after it started the player and saw it working"):
+        assert ("For a job the user ordered, send its questions together once its result runs and you have built "
+                "it, started it and seen it work.") in topic_line
+        assert topic_line.index("Send the whole question to the coordinator") < topic_line.index("For a job")
+    with and_("a step that needs its own order, or a decision or fact only sam has, is still asked before that"):
+        assert ("Before that, bring the user only a new blocker that the order does not settle, such as a step "
+                "below that needs its own order or a decision or fact only the user has.") in order_line
+        assert ("A step that needs the user's own order, or a decision or fact only the user has, still goes at "
+                "once.") in topic_line
+        for kind in NEEDS_A_YES:
+            assert kind in order_line, kind
+    with and_("the rule is written once for LOBBY and once for its topic chats, and never in the start text"):
+        assert skill.count("its result runs") == 2
+        start_text, _ = session_start(home)
+        assert "its result runs" not in start_text
 
 
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
@@ -505,6 +639,12 @@ def test_the_planner_opens_with_the_summary_and_draws_plain_diagrams_also_when_t
         assert planner.index('"Read in 1 minute"') < planner.index("the split into pull requests")
     with and_("its diagrams are in plain words and have a caption"):
         assert "in plain words and with a one-line caption" in planner
+    with and_("each open question carries a recommended answer for Assumed, and only the six kinds and the "
+              "user's hands are left to ask, with hub's route first"):
+        assert "a recommended answer that goes under Assumed" in planner
+        for kind in NEEDS_A_YES + ("a step that needs the user's hands",):
+            assert kind in planner, kind
+        assert "name first the route by which hub could take it" in planner
     with when("the user turns the chat's two rules off"):
         home.step("off", "working_rules.writing.plan_summary")
         home.step("off", "working_rules.writing.plain_charts")

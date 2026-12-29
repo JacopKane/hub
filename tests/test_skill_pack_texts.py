@@ -65,7 +65,8 @@ LEARN_FIXED = ("another skill whose description says it turns corrections into l
                "Never soften or delete one of the user's rules", "Apply it now",
                "Write the principle first", "name two cases in other topics that it covers",
                "A broader rule never widens a permission", "apply it to the other work that runs now",
-               "the redo is that result, delivered by hand now")
+               "the redo is that result, delivered by hand now",
+               "When it is that hub asked the user for a step hub could take, the redo is hub taking that step now")
 # The room the learn skill's name and description may take in every chat's skill list once it goes live.
 LEARN_LISTING_LIMIT = 300
 # What the user says or does that should start the learn skill.

@@ -122,12 +122,16 @@ BAD_DUE = '--due takes a date such as "2026-12-28", or none, so the row has no n
 SEES_HINT = ('"{name}" has no --sees yet, so the map can not say what the user gets from it. Give it one now: '
              "{command} --sees '<what the user gets, a noun phrase such as the new seed tray>'. "
              "Add --due YYYY-MM-DD too when the user can expect it on a known day.")
-SOURCE_HINT = ('Before "{name}" goes to the user, read the place that may already show it settled or done, such as '
-               "a page, a mail search, a chat, a file or a command. Then name that place with {command} --source "
-               "'<where it would show, such as page: example.com/account>', so hub reads it again before each repeat. "
-               "If only the user can do the step, still name the place that will show it done, such as the page that "
-               "asked for the sign-in, and say in --waits-for what you tried and the one step left. Only when no place "
-               "will ever show it, use --source user.")
+# The part of SOURCE_HINT that only a question gets, since a row of work that waits outside is the step itself.
+ORDER_FIRST = ("look for an earlier order of theirs that covers its step. When one does, drop this row and take the "
+               "step now. No order covers money, sending in the user's name, a public step, deleting or overwriting "
+               "what the job did not make, a password or a security setting. Otherwise ")
+SOURCE_HINT = ('Before "{name}" goes to the user, ' + ORDER_FIRST + "read the place that may already show it settled "
+               "or done, such as a page, a mail search, a chat, a file or a command. Then name that place with "
+               "{command} --source '<where it would show, such as page: example.com/account>', so hub reads it again "
+               "before each repeat. If only the user can do the step, still name the place that will show it done, "
+               "such as the page that asked for the sign-in, and say in --waits-for what you tried and the one step "
+               "left. Only when no place will ever show it, use --source user.")
 # Printed when a chat ends a row by hand that still names a calendar event hub made for it.
 EVENT_LEFT = ('hub made the calendar event {event} for "{name}". In this same step, remove it or update its notes and '
               "read it back, or send that step to {chat} if this chat does not change calendar events.")
@@ -391,13 +395,14 @@ def sees_hint(session, row, made, args):
 
 def source_hint(session, row, args, verb="ask"):
     """SOURCE_HINT for a waiting row that names no source, outside the coordinator's own chat, or "". Its command
-    names the source with the given verb."""
+    names the source with the given verb, and only a question looks for the order that covers it first."""
     from hub import roadmap  # only a row with no --source loads it
     if row is None or row.get("source") or roadmap.in_coordinator_chat(session, roadmap.coordinator_name()):
         return ""
     chat = next((f" {flag} {shlex.quote(value)}" for flag, value in (("--chat", args.chat), ("--session", args.session))
                  if value), "")
-    return SOURCE_HINT.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
+    hint = SOURCE_HINT if verb == "ask" else SOURCE_HINT.replace(ORDER_FIRST, "", 1)
+    return hint.format(name=row["text"], command=f"board task {verb} {shlex.quote(row['text'])}{chat}")
 
 
 def event_left(session, row, made=False):
