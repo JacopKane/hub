@@ -31,10 +31,11 @@ one line that names the sources it could not read, a sign-in alarm for each sign
 calendar write; a prompt that waits in its chat; and from `alarm coordinator-check` a watch with no good record for
 longer than its longest gap plus an hour, a proposal that waited for the Add longer than its first gap plus an hour,
 and a run more than an hour past while no coordinator chat runs. A record also raises a no_sound alarm for each
-kept trip whose phone will not ring, until its leave time, and shows it once as a Mac notification. Each record replaces the job's alarms with its own,
-so a good record clears them all. A source stays off the line while it fails as before, once the owner dismissed a
-line that named it, or once a line named it for a reason that lasts, such as a lock, and that line ended. The job's
-entry keeps those sources under "quiet" and the last line's under "told".
+kept trip whose phone will not ring, until its leave time, and shows it once as a Mac notification. Each record
+replaces the job's alarms with its own, so a good record clears them all. A record of a run that skipped on purpose,
+with every folder not_due, changes none. A source stays off the line while it fails as before, once the owner
+dismissed a line that named it, or once a line named it for a reason that lasts, such as a lock, and that line
+ended. The job's entry keeps those sources under "quiet" and the last line's under "told".
 """
 import contextlib
 import datetime
@@ -399,15 +400,18 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     changed, and the dates whose row hub could not link to their event. leave is read_leave()'s settings.
 
     The watch keeps every folder its newest record names, however many, since each run reads every source it finds.
-    A folder the record leaves out leaves the watch. A record that skips a folder as not_due is Refused before any
-    change, for the same reason. A record's answers end their rows on the board before any change here, and a date
-    watch's newly added dates that name a row link their event to it in the same write. A board that another step
-    holds is Refused, so the run can send the same record again.
+    A folder the record leaves out leaves the watch. A record whose every folder is not_due comes from a run that
+    skipped on purpose, and only counts that run. A record that skips some folders as not_due and reads others is
+    Refused before any change, since a run that does not skip reads every source. A record's answers end their rows
+    on the board before any change here, and a date watch's newly added dates that name a row link their event to it
+    in the same write. A board that another step holds is Refused, so the run can send the same record again.
     """
+    job = state["jobs"].get(event["id"], {})
+    if all(found["state"] == replies.NOT_DUE for found in record["folders"]):
+        return store_skip(state, event, job, record, at)
     refusal = not_due_refusal(record)
     if refusal is not None:
         raise refusal
-    job = state["jobs"].get(event["id"], {})
     watched, new_labels, changed = watched_after(job, record)
     dates, kept = replies.dates_to_tell(record["dates"], job, state["salt"])
     added = [found for found in dates if found["state"] == replies.ADDED]
@@ -462,7 +466,7 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
         "last_record_at": at, "last_good_at": job.get("last_good_at") if unread or not results else at,
         "folders": status_rows(results, at),
         "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
-        "told": loud}
+        "told": loud, "on_time_skip_at": job.get("on_time_skip_at")}
     wanted = record_alarms(event, record, results, loud, kept_waiting, leaves_kept["leaves"], state["salt"], at)
     shown, pushes = shown_once(wanted, leaves_kept["leaves"], record.get("leaves", []), state["salt"])
     leaves_kept = dict(leaves_kept, leaves=shown)
@@ -500,6 +504,21 @@ def not_due_refusal(record):
     skipped = next((found for found in record["folders"] if found["state"] == replies.NOT_DUE), None)
     return None if skipped is None else Refused(replies.say("record_refused", why=replies.table_row(
         "record_refused_why", "not_due_no_list", place=skipped["place"], folder=skipped["folder"])))
+
+
+def store_skip(state, event, job, record, at):
+    """Keeps a run that skipped on purpose, such as at night, and saves. It read nothing, so the watch stays as its
+    last record left it: no note, no push line and no alarm change. Only the count and the record time move. A skip
+    right after a good read that is not late yet keeps the watch on time from the skip, so a night of skips does not
+    make a good watch late. Any other skip keeps that time, so a job that only skips still goes late."""
+    renews = (bool(job.get("last_good_at")) and job.get("last_good_at") == job.get("last_record_at")
+              and not is_late_at(event, job["last_good_at"], at))
+    state["jobs"][event["id"]] = dict(job, records=job.get("records", 0) + 1, last_record_at=at,
+                                      on_time_skip_at=at if renews else job.get("on_time_skip_at"))
+    state["recorded"][record["fire"]] = at
+    forget_old(state, at)
+    save(state)
+    return None, [], [], [], []
 
 
 def status_rows(results, at):
@@ -747,10 +766,16 @@ def prompt_waits(session):
         alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
 
 
+def is_late_at(event, since, now):
+    """Whether a watch that has been on time since then is late now: past its longest gap plus LATE_GRACE."""
+    longest = (event.get("bounds") or {}).get("max")
+    return bool(longest) and now - since > longest + LATE_GRACE
+
+
 def late_watches(state, events, now):
-    """(job, since) for each Added date watch that is not paused and has sent no good record for longer than its
-    longest gap plus LATE_GRACE, and the other Added date watches. since is its last good record, or when it was
-    proposed."""
+    """(job, since) for each Added date watch that is not paused and has sent no good record, nor a skip right after
+    one, for longer than its longest gap plus LATE_GRACE, and the other Added date watches. since is its last good
+    record, or when it was proposed."""
     jobs = (state or new_state())["jobs"]
     added = [event for event in date_watches(events) if not event.get("proposed")]
 
@@ -758,8 +783,8 @@ def late_watches(state, events, now):
         return jobs.get(event["id"], {}).get("last_good_at") or event.get("created") or now
 
     def is_late(event):
-        longest = (event.get("bounds") or {}).get("max")
-        return bool(longest) and not event.get("paused") and now - since(event) > longest + LATE_GRACE
+        on_time_from = max(since(event), jobs.get(event["id"], {}).get("on_time_skip_at") or 0)
+        return not event.get("paused") and is_late_at(event, on_time_from, now)
     return [(event, since(event)) for event in added if is_late(event)], \
         [event for event in added if not is_late(event)]
 
