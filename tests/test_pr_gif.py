@@ -25,6 +25,7 @@ OUTLINE = [
     "record again",
     "outside the repo",
     "Never `git add`",
+    "the repo's own README shows",
     "GitHub attachment",
     "waits for the user's order",
     "night hold",

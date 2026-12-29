@@ -259,7 +259,7 @@ def test_what_did_not_go_in_is_told_once_a_refused_write_or_a_missing_read_back_
         for words in ('"Concert tickets"', "the message says only to view it on a phone",
                       '"Garden club meetup"', "it is an open group meetup, not one you agreed to",
                       '"Pottery class"', "the details sit behind a link on example.com",
-                      '"Seed swap"', "it was seen only in a preview, and the watch leaves that thread unread",
+                      '"Seed swap"', "it was seen only in a preview",
                       '"Allotment renewal"', "it is more than a day before the run or more than a year after it",
                       "In Text messages, only the previews of these threads were read", "garden club"):
             assert words in body, (words, body)
@@ -837,11 +837,11 @@ def test_one_run_reads_every_source_adds_the_dates_from_texts_and_a_group_chat_r
     with then("the first run is due 30 minutes after the Add"):
         run = its_run(home, lobby, porch, watch, result=None)
         assert utc(home.env["HUB_TEST_NOW"]) - added_at == 30 * 60 + 20
-    with and_("PORCH's first sweep format says to read every source, mail too, opens threads only where the job's "
-              "work says read receipts are off, reads back 14 days and gives no not_due example"):
+    with and_("PORCH's first sweep format says to read every source, mail too, opens unread chats, groups too, "
+              "reads back 14 days and gives no not_due example"):
         rules = format_for(home, porch)
         for words in ("Read every source", "Mail is a source too.",
-                      "unless this job's work says the owner turned read receipts off in that source",
+                      "Open each unread chat you need, groups too",
                       "read each one back 14 days before this run", "no folder is not_due"):
             assert words in rules, (words, rules)
         assert '"state": "not_due"' not in rules and "not due this run" not in rules

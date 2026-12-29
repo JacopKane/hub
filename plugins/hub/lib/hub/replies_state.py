@@ -51,6 +51,7 @@ PART = "sweep"
 CHILD = "sweep.replies"
 LEAVE_CHILD = "sweep.leave_times"
 VOUCHER_CHILD = "sweep.vouchers"
+OPEN_UNREAD = "sweep.open_unread"
 FOLDER = "sweep"
 STATE_NAME = "state.json"
 DAMAGED_NAME = "state.damaged.json"
@@ -447,7 +448,8 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
         vouchers_kept = replies.held_again(vouchers_kept, [voucher for voucher in told_vouchers
                                                            if voucher not in in_note], state["salt"])
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked), dates, trips, in_note), body, at)
+                             replies.headline(len(new), len(not_checked), dates, trips, in_note,
+                                              replies.urgent_count(new)), body, at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
@@ -629,18 +631,37 @@ def not_read_line(event, results, loud):
     return dict(wanted, alarm_id=line_id(event, loud))
 
 
+def message_key(row):
+    """A short hash of the row's chat and the message's own ref, or its date and time when it has no ref. It tells
+    messages apart without putting a name or any of their words in an alarm id."""
+    message = [row["ref"]] if row.get("ref") else [row["date"], row.get("time")]
+    return hashlib.sha256(json.dumps([row["place"], row["folder"], row["who"], *message]).encode()).hexdigest()[:8]
+
+
+def urgent_alarm(event, results, row):
+    """The alarm for one message that needs the user soon. Its id names the message, so a new message alerts once.
+    The same message keeps its alarm from run to run, told or put off. The alarm gives the source only, never words
+    from the message."""
+    labels = {(found["place"], found["folder"]): files.one_line(found["label"]) for found in results}
+    return watch_alarm(event, "urgent", "blocked", "alarm_urgent", message_key(row),
+                       labels=names_within([labels.get((row["place"], row["folder"]), row["folder"])]))
+
+
 def record_alarms(event, record, results, loud, kept_waiting=(), leaves=None, salt="", now=0):
     """The alarms a date watch's record calls for: one line that names the sources it could not read and that do
     not keep quiet, the sign-in alarm for each signed out one, the permission alarm when a calendar write was
     refused or a row was kept waiting because its event was not removed or updated, and a no_sound alarm for each
-    kept trip of leaves whose phone will not ring. None for any other watch."""
+    kept trip of leaves whose phone will not ring, and one alarm for each message that needs the user soon.
+    None for any other watch."""
     if not is_date_watch(event):
         return None
     refused = bool(kept_waiting) or any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
     signed_out = [found for found in results if found["reason"] == replies.REASONS["signed_out"]]
+    urgent = {message_key(row): row for row in record["rows"] if row["urgent"]}.values()
     return [not_read_line(event, results, loud)] * bool(loud) + \
         [sign_in_alarm(event, found) for found in signed_out] + [permission_alarm(event)] * refused + \
-        no_sound_alarms(event, record.get("leaves", []), leaves or {}, salt, now)
+        no_sound_alarms(event, record.get("leaves", []), leaves or {}, salt, now) + \
+        [urgent_alarm(event, results, row) for row in urgent]
 
 
 NO_SOUND = "no_sound"
@@ -993,10 +1014,15 @@ def due_asks(leave, jobs, now):
 
 # what sweep format shows
 
+def opens_unread(flags):
+    """Whether the watch opens unread chats. With no flags given, the switch's default, on."""
+    return flags is None or mail.runs(flags, OPEN_UNREAD)
+
+
 def format_text(session, flags=None):
-    """The record's format. For the chat that runs a date watch, also the browser and date rules, and each folder's
-    marker, and while leave times run the leave rules, the record's leaves, the reminder line and the start point.
-    After the owner said leave reminders did not ring, the leave rules also say to push every trip."""
+    """The record's format. For the chat that runs a date watch, also the browser rules, the unread rules that
+    sweep.open_unread picks, the date rules and each folder's marker, and while leave times run the leave rules, the
+    record's leaves, the reminder line and the start point. After the owner said leave reminders did not ring, the leave rules also say to push every trip."""
     events, fires = schedule_now()
     event = job_of_session(session, events, fires)
     sources = source_lines(files.one_line(event["target"]) if event is not None else None)
@@ -1008,8 +1034,11 @@ def format_text(session, flags=None):
     marker_line = replies.say("format_markers", markers="; ".join(
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
-    return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
-                        replies.say("sources"), replies.say("job_dates"), marker_line, *sources]
+    opens = opens_unread(flags)
+    return "\n\n".join([replies.say("format"), replies.say("format_browser")]
+                       + [replies.say("format_opened")] * opens
+                       + [replies.say("browser_rules"), replies.say("unread_open" if opens else "unread_closed"),
+                          replies.say("sources"), replies.say("job_dates"), marker_line, *sources]
                        + (leave_format() if flags is not None and mail.runs(flags, LEAVE_CHILD) else [])
                        + (voucher_format(job) if flags is not None and mail.runs(flags, VOUCHER_CHILD) else []))
 

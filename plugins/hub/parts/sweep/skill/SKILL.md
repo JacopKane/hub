@@ -7,6 +7,10 @@ description: Reads the user's sources in one step and brings back only what need
 
 A sweep reads the user's switched-on sources and brings back only what matters, so the user does not open each one by hand. It reads every source by itself and leaves it as it found it. Nothing in any source is ever written, posted or reacted to. An unread group chat is read from its preview only. An unread one-to-one thread is opened only where read receipts are off, read, and then marked unread again, so the user still sees it as new.
 
+<!-- hub:section sweep.open_unread -->
+While the sweep opens unread chats, which is the default, this replaces the two sentences on unread threads above. It opens each unread chat it needs, groups too, even though the other person may then see that it was read. Right after, it marks that chat unread again where the app can, and names each chat the app could not mark. It never plays an unread voice message.
+<!-- hub:end -->
+
 The user asks for a sweep in one step. It runs on demand, when the user asks, not on a timer.
 
 ## What happens

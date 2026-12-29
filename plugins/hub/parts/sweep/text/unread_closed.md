@@ -1,0 +1,3 @@
+- Open an unread one-to-one thread only where that source's read receipts are off, as its settings or this job's work say, then mark it unread again. When the page opens a thread by itself, mark that one unread again too.
+- Read an unread group chat from its preview only, unless this job's work says the owner turned read receipts off in that source, and never play an unread voice message.
+- Where a source cannot mark a thread unread, read previews only, and name each of those threads in the record.

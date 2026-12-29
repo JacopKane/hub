@@ -17,7 +17,7 @@ import unicodedata
 import pytest
 
 from chats import Chats
-from conftest import PLUGIN, REPO
+from conftest import FEATURES_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 T = 1_800_000_000
@@ -188,7 +188,7 @@ def test_a_page_leaves_when_its_chat_deletes_it_and_after_two_days_and_stays_acr
         assert sorted(os.listdir(pages_folder(home))) == ["00000000.json"]
 
 
-def test_the_two_switches_turn_the_store_and_the_row_off_and_the_readme_words_name_the_row(home, chats):
+def test_the_two_switches_turn_the_store_and_the_row_off_and_the_feature_page_names_the_row(home, chats):
     with given("the chat board runs and GARDEN is open, with no page yet"):
         board_on(home)
         found = start(chats, "GARDEN")
@@ -196,7 +196,7 @@ def test_the_two_switches_turn_the_store_and_the_row_off_and_the_readme_words_na
         model = screen_in(home, found["GARDEN"], T)
         assert model["band"]["pages"] is True and model["board"]["pages"] == []
     with when("the user says \"turn off the pages row\", which the switch skill turns into off status_band.pages"):
-        with open(os.path.join(REPO, "README.md"), encoding="utf-8") as handle:
+        with open(FEATURES_PAGE, encoding="utf-8") as handle:
             assert 'say "turn off the pages row"' in handle.read()
         with open(os.path.join(PLUGIN, "skills", "switch", "SKILL.md"), encoding="utf-8") as handle:
             assert '`off status_band.pages` for "turn off the pages row"' in handle.read()

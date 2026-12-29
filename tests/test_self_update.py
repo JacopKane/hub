@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from conftest import REPO, load_fixture
+from conftest import FLAGS_PAGE, INSTALL_PAGE, REPO, load_fixture
 from steps import and_, given, then, when
 from test_parts_on_by_default import update_lines
 
@@ -1261,16 +1261,18 @@ def test_a_variable_that_forces_plugin_updates_outranks_an_opt_out_variable(home
 def test_the_readme_and_the_security_page_say_what_an_update_means():
     with given("the public pages"):
         pages = {}
-        for name in ("README.md", "SECURITY.md", "CONTRIBUTING.md"):
+        for name in ("README.md", "SECURITY.md", "CONTRIBUTING.md", INSTALL_PAGE, FLAGS_PAGE):
             with open(os.path.join(REPO, name), encoding="utf-8") as handle:
                 pages[name] = handle.read()
-    with then("the README and the security page say that a version arrives before it is read, and how to stop that"):
-        for name in ("README.md", "SECURITY.md"):
+    with then("the README, its install page and the security page say that a version arrives before it is read, "
+              "and how to stop that"):
+        for name in ("README.md", INSTALL_PAGE, "SECURITY.md"):
             assert "before you read" in pages[name] and "turn off self_update" in pages[name], name
     with and_("they say that hub's marketplace stays off after an uninstall"):
-        assert "stays off after you uninstall hub" in pages["README.md"]
-    with and_("both say that hub leaves a marketplace with other plugins to the user"):
-        for name in ("README.md", "SECURITY.md"):
+        assert "stays off after you uninstall hub" in pages[INSTALL_PAGE]
+    with and_("the feature flags page and the security page say that hub leaves a marketplace with other plugins "
+              "to the user"):
+        for name in (FLAGS_PAGE, "SECURITY.md"):
             assert "offers other plugins too" in pages[name], name
     with and_("the guide names the three parts that start on and change something outside hub"):
         assert "Three parts start on although they change something outside hub." in pages["CONTRIBUTING.md"]

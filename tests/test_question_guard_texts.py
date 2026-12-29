@@ -8,7 +8,7 @@ the README says, so the words can be reviewed before the logic.
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "question_guard.md")
@@ -77,9 +77,9 @@ def test_the_question_guard_line_sends_the_whole_question_to_the_coordinator():
         assert line.strip().format(name="LOBBY", address="uds:lobby.sock", urgent="[urgent]") == FILLED
 
 
-def test_the_readme_says_other_chats_send_questions_to_the_coordinator_and_how_to_stop_it():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_says_other_chats_send_questions_to_the_coordinator_and_how_to_stop_it():
+    with given("the feature flags page the README links to"):
+        readme = read(FLAGS_PAGE)
     with when("the feature flags table is read"):
         row = next(row for row in table_rows(readme) if row.startswith("| coordinator |"))
     with then("the coordinator row says other chats send their questions to it, and names the words that stop it"):

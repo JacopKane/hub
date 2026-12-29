@@ -1,1 +1,1 @@
-A sweep reader leaves every source as it found it. It reads an unread group chat from its preview only, and opens an unread one-to-one thread only where read receipts are off, then marks it unread again. This call would write, post or leave something marked read, so it is refused.
+A sweep reader leaves every source as it found it, apart from what the unread rules allow. It never writes, posts or reacts, and it marks each unread chat it opens unread again. This call would write, post or leave something marked read, so it is refused.

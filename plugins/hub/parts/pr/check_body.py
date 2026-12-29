@@ -1,6 +1,7 @@
 """The step's `pr-check` verb: check a PR body before the user sees it.
 
     pr-check <file> [--json]    a body file, or - to read it from stdin
+    pr-check --readme <file>    a README file, or - to read it from stdin
 
 It names each finding by its kind and line, never by the text it found, and
 never changes the body. The kinds:
@@ -32,6 +33,12 @@ HTML comments, which is more than a minute's read, gets a notice. So does a
 body in hub's own shape with no image and no mermaid chart, and a list of
 private words that can not be read. A notice is not a finding. The exit code
 is 0 without findings, 1 with one and 2 on wrong words.
+
+With --readme, only one check runs. A README with more than 600 words gets
+one notice. The words are counted as for a body, without images and their alt
+text and without the marks of tables, which a reader sees but does not read.
+Under the limit it prints nothing. The README's content never makes it fail,
+so the exit code is 0. Only an unreadable file or wrong words give 2.
 """
 import json
 import os
@@ -50,8 +57,9 @@ from hub import resolve  # noqa: E402
 from hub.settings import find_repo  # noqa: E402
 from texts import text  # noqa: E402
 
-USAGE = "usage: pr-check <file> [--json], where - reads the body from stdin"
+USAGE = "usage: pr-check <file> [--json] or pr-check --readme <file>, where - reads the file from stdin"
 WORDS_A_MINUTE = 240
+README_LIMIT = 600
 DASH = chr(0x2014)
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t#]*$")
 # A template heading is its testing part when, without case and punctuation, it is one of these.
@@ -85,6 +93,9 @@ LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 MENTION = re.compile(r"(?<![\w@.+/-])@[A-Za-z0-9][\w-]*"
                      r"|(?<![\w@.+/-])[_.+-]+@(?![\w-]*(?:/|\.\w))[A-Za-z0-9][\w-]*")
 WORD = re.compile(r"\S+")
+# A README's count leaves out an image with its alt text, and a table's | marks and rule rows such as |---|---|.
+PICTURE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+TABLE_MARK = re.compile(r"^\|[-|: ]+\|$|(?<!\S)\|(?!\S)")
 TEMPLATE_NAME = "pull_request_template.md"
 TEMPLATE_FOLDER = "pull_request_template"
 TEMPLATE_PLACES = ("", ".github", "docs")
@@ -179,6 +190,15 @@ def readable_lines(lines):
             kept.append(line)
         depth = max(0, depth + opened - closed)
     return kept
+
+
+def word_count(lines, count_alt_text_and_table_marks=True):
+    """The words of plain_lines outside <details> blocks. Without count_alt_text_and_table_marks, images with
+    their alt text and the marks of tables are left out too."""
+    readable = readable_lines(lines)
+    if not count_alt_text_and_table_marks:
+        readable = [TABLE_MARK.sub(" ", PICTURE.sub(" ", line)) for line in readable]
+    return sum(len(WORD.findall(line)) for line in readable)
 
 
 def headings_of(body):
@@ -379,11 +399,19 @@ def check(body, cwd):
             findings.append({"kind": "em_dash", "line": number})
         if number in private_lines:
             findings.append({"kind": "private_word", "line": number})
-    count = sum(len(WORD.findall(line)) for line in readable_lines(lines))
+    count = word_count(lines)
     if count > WORDS_A_MINUTE:
         notices.append(text("check_length.md", words=count))
     return {"findings": findings, "notice": "\n".join(notices) or None, "headings_from": headings_from,
             "tested": {"heading": tested["heading"], "near_miss": tested["near_miss"]}}
+
+
+def readme_notice(readme):
+    """The notice for a README over README_LIMIT words, or None."""
+    count = word_count(plain_lines(readme), count_alt_text_and_table_marks=False)
+    if count <= README_LIMIT:
+        return None
+    return text("check_readme_length.md", words=count, minutes=round(count / WORDS_A_MINUTE))
 
 
 def sentences(result):
@@ -395,20 +423,32 @@ def sentences(result):
     return found
 
 
+def read_file(name):
+    """The text of the file, or of stdin for -. None, with a line on stderr, when it can not be read."""
+    try:
+        if name == "-":
+            return sys.stdin.read()
+        with open(name, encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"pr-check: {name} can not be read ({error.__class__.__name__})", file=sys.stderr)
+        return None
+
+
 def main(words):
+    as_readme = words[:1] == ["--readme"]
     as_json = words[1:] == ["--json"]
-    if len(words) != (2 if as_json else 1):
+    if len(words) != (2 if as_json or as_readme else 1):
         print(USAGE, file=sys.stderr)
         return 2
-    try:
-        if words[0] == "-":
-            body = sys.stdin.read()
-        else:
-            with open(words[0], encoding="utf-8") as handle:
-                body = handle.read()
-    except (OSError, UnicodeDecodeError) as error:
-        print(f"pr-check: {words[0]} can not be read ({error.__class__.__name__})", file=sys.stderr)
+    body = read_file(words[-1] if as_readme else words[0])
+    if body is None:
         return 2
+    if as_readme:
+        notice = readme_notice(body)
+        if notice:
+            print(notice)
+        return 0
     result = check(body, os.getcwd())
     if as_json:
         print(json.dumps(result, indent=2))

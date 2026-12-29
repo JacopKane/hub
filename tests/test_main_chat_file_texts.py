@@ -10,7 +10,7 @@ before the logic.
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 LINE = os.path.join(PLUGIN, "parts", "main_chat_file", "text", "doctor_missing.md")
@@ -60,9 +60,9 @@ def test_the_start_text_line_names_the_sections_left_out_and_points_to_the_file(
         assert line.strip().format(path="~/.claude/main-chat.md", sections="Part 9, Part 10") == LEFT_OUT_FILLED
 
 
-def test_the_readme_lists_the_main_chat_file_after_the_working_rules_and_says_it_starts_on():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_the_main_chat_file_after_the_working_rules_and_says_it_starts_on():
+    with given("the feature flags page the README links to"):
+        readme = read(FLAGS_PAGE)
     with when("the feature flags table is read"):
         rows = [row for row in readme.splitlines() if row.startswith("| ")]
     with then("the main_chat_file row comes right after the working_rules row and says it starts on"):
@@ -71,6 +71,6 @@ def test_the_readme_lists_the_main_chat_file_after_the_working_rules_and_says_it
     with and_("the row has no em dash, and the table's summary counts the new part"):
         assert DASH not in ROW
         assert "Core, 39 parts and one planned part" in readme
-    with and_("the README's list of the parts that start on names it"):
+    with and_("the page's list of the parts that start on names it"):
         start_small = next(line for line in readme.splitlines() if "parts start on" in line)
         assert start_small.startswith("Thirty-eight parts start on") and "the main chat file" in start_small

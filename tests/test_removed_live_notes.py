@@ -166,15 +166,17 @@ def test_hub_ships_no_live_notes_part_text_or_default(home):
         assert PART not in manifests
         assert not [name for name in named_flags(model) if name.split(".")[0] == PART]
         assert model["header"]["parts_total"] == len(manifests)
-    with when("every text the plugin ships, and the README, are read"):
+    with when("every text the plugin ships, the README and the pages it links to are read"):
         texts = {}
         for root, _dirs, names in os.walk(PLUGIN):
             for name in names:
                 if name.endswith((".md", ".json", ".py", ".sh", ".ts", ".tsx")):
                     with open(os.path.join(root, name), encoding="utf-8") as handle:
                         texts[os.path.relpath(os.path.join(root, name), REPO)] = handle.read().lower()
-        with open(os.path.join(REPO, "README.md"), encoding="utf-8") as handle:
-            texts["README.md"] = handle.read().lower()
+        for page in ["README.md", *(os.path.join("docs", name) for name in os.listdir(os.path.join(REPO, "docs"))
+                                    if name.endswith(".md"))]:
+            with open(os.path.join(REPO, page), encoding="utf-8") as handle:
+                texts[page] = handle.read().lower()
     with then("none names live notes, the part or its file, outside the lists of removed parts and their state"):
         named = {path for path, text in texts.items() if any(word in text for word in NOTES_WORDS)}
         assert named == {os.path.join("plugins", "hub", "lib", "hub", name) for name in ("files.py", "apply.py")}, named

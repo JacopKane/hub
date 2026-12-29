@@ -6,7 +6,7 @@ wrote it. These scenarios pin what each line tells Claude, so the words can be r
 import os
 import re
 
-from conftest import DASH, PLUGIN, REPO
+from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 TEXT = os.path.join(PLUGIN, "parts", "own_repos", "text")
@@ -74,9 +74,9 @@ def test_each_own_repos_line_is_one_plain_line_that_names_what_runs_and_what_sti
         assert "--match-head-commit" in read(os.path.join(TEXT, "delivers.md"))
 
 
-def test_the_readme_lists_own_repos_after_the_pr_rules_and_says_it_starts_off():
-    with given("the README"):
-        readme = read(os.path.join(REPO, "README.md"))
+def test_the_flags_page_lists_own_repos_after_the_pr_rules_and_says_it_starts_off():
+    with given("the feature flags page the README links to"):
+        readme = read(FLAGS_PAGE)
     with when("the feature flags table is read"):
         rows = table_rows(readme)
     with then("the own_repos row comes right after the pr row and says it starts off"):
