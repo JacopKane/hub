@@ -624,7 +624,8 @@ def _record_fact(fact, where, folders, learn):
         raise _FactDropped("no_brand")
     if any(UNSAFE_FACT.search(found) or has_card(found) for found in [text, brand, *raw_sites]):
         raise _FactDropped("unsafe")
-    if read_kind and (folders.get((LEARN_PLACE, name), {}).get("state") != READ or read_kind not in READ_KINDS):
+    if read_kind and (folders.get((LEARN_PLACE, name), {}).get("state") != READ
+                      or read_kind not in learn.get(name, {}).get("kinds", READ_KINDS)):
         raise _FactDropped("not_source")
     if read_kind and "synced" in extra.get("devices", []) and learn.get(name, {}).get("synced") is False:
         raise _FactDropped("not_devices")

@@ -45,12 +45,15 @@ import secrets
 import time
 
 from . import alarms, clock, files, learned, mail, replies, schedule, sessions
+from .sources import chromium, digest as digests, found as found_sources
 from .adapters import terminal
 
 PART = "sweep"
 CHILD = "sweep.replies"
 LEAVE_CHILD = "sweep.leave_times"
 VOUCHER_CHILD = "sweep.vouchers"
+SOURCES_OFF = "sweep.sources_off"
+LEARN_BACK_DAYS = 14  # how far back the first sweep learn of a source reads
 FOLDER = "sweep"
 STATE_NAME = "state.json"
 DAMAGED_NAME = "state.damaged.json"
@@ -320,7 +323,7 @@ def take_record(raw, flags, rows):
     at = clock.epoch()
     try:
         data = replies.parse(raw)
-        record = replies.check_record(data, mail.date_of(at), learn_seen(data.get("fire")))
+        record = replies.check_record(data, mail.date_of(at), learn_now(learn_seen(data.get("fire")), off_list(flags)))
     except replies.Invalid as problem:
         raise Refused(replies.say("record_refused", why=str(problem))) from None
     event, _ = live_run(record["fire"])
@@ -363,6 +366,18 @@ def learn_seen(fire_id):
     return state["jobs"].get(fire_id.rsplit("-", 1)[0], {}).get("learn", {})
 
 
+def off_list(flags):
+    found = mail.value(flags, SOURCES_OFF, [])
+    return [name for name in found if isinstance(name, str)] if isinstance(found, list) else []
+
+
+def learn_now(seen, off):
+    """seen, minus each kind the owner turned off after that sweep learn ran, so the facts of that kind drop."""
+    return {name: dict(source, kinds=[kind for kind in source.get("kinds", replies.READ_KINDS)
+                                      if not found_sources.is_off(off, name, source.get("entry", ""), kind)])
+            for name, source in seen.items()}
+
+
 def watched_after(job, record):
     """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
     order of the record, and the labels of the new ones."""
@@ -380,8 +395,10 @@ def folder_key(found):
 def learned_after(record, run_day, vouchers_on):
     """The learned facts with the record's added and the old ones gone, saved when they changed. While vouchers are
     off, the facts from messages go too. Runs inside the state lock."""
-    before = learned.load()
-    after = learned.aged(learned.merged(before, record.get("facts", []), run_day), run_day)
+    before, forgotten = learned.load(), learned.load_forgotten()
+    facts = [fact for fact in record.get("facts", [])
+             if not any(learned.is_forgotten(forgotten, site, run_day) for site in fact.get("sites", []))]
+    after = learned.aged(learned.merged(before, facts, run_day), run_day)
     after = after if vouchers_on else learned.drop_source(after, learned.MESSAGES)
     if after != before and (learned.exists() or after["facts"]):
         learned.save(after)
@@ -446,7 +463,7 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     told_vouchers, vouchers_kept = replies.vouchers_to_tell(
         record.get("vouchers", []), job, state["salt"],
         lambda brand, site: learned.brand_known(known_facts, brand, site), run_day)
-    first = not job
+    first = not job.get("records")  # sweep learn may have made the entry before the first record
     # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
     # line leaves them out, since they come last in watched. The first note's Watching line names them all.
     new_sources = new_labels if is_date_watch(event) and not first else []
@@ -466,7 +483,7 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
         "last_good_at": job.get("last_good_at") if not_checked or not results else at,
         "folders": status_rows(results, at),
         "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
-        "told": loud}
+        "told": loud, **({"learn": job["learn"]} if "learn" in job else {})}
     wanted = record_alarms(event, record, results, loud, kept_waiting, leaves_kept["leaves"], state["salt"], at)
     shown, pushes = shown_once(wanted, leaves_kept["leaves"], record.get("leaves", []), state["salt"])
     leaves_kept = dict(leaves_kept, leaves=shown)
@@ -1017,7 +1034,7 @@ def format_text(session, flags=None):
         return "\n\n".join([replies.say("format"), *sources])
     job = (peek() or new_state())["jobs"].get(event["id"], {})
     labels = {f"{place}/{name}": label for place, name, label in job.get("watched", [])}
-    markers = job.get("markers", {})
+    markers = learn_markers(job.get("markers", {}), flags)
     marker_line = replies.say("format_markers", markers="; ".join(
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
@@ -1025,6 +1042,83 @@ def format_text(session, flags=None):
                         replies.say("sources"), replies.say("job_dates"), marker_line, *sources]
                        + (leave_format() if flags is not None and mail.runs(flags, LEAVE_CHILD) else [])
                        + (voucher_format(job) if flags is not None and mail.runs(flags, VOUCHER_CHILD) else []))
+
+
+def learn_markers(markers, flags):
+    """The markers without those of a found source that is off or no longer found, so the run never reads one."""
+    if not any(key.startswith(replies.LEARN_PLACE + "/") for key in markers):
+        return markers
+    names = {source["name"] for source in found_sources.found(clock.epoch(), off_list(flags or {}))}
+    return {key: marker for key, marker in markers.items()
+            if not key.startswith(replies.LEARN_PLACE + "/") or key.partition("/")[2] in names}
+
+
+def since_of(marker, now):
+    return int(marker) if isinstance(marker, str) and marker.isdigit() else chromium.micro_of(
+        now - LEARN_BACK_DAYS * DAY)
+
+
+def read_source(source, marker, off, now, forgotten):
+    """(the source's folder line, its digest block, what it read) for one found source."""
+    kinds = found_sources.read_kinds(source, off)
+    read = chromium.read(source["path"], since_of(marker, now), now, kinds)
+    name = source["name"]
+    if read["state"] != replies.READ:
+        return ({"place": replies.LEARN_PLACE, "folder": name, "label": name, "state": "not_read",
+                 "reason": read["reason"]}, [], read)
+    lines = digests.visit_lines(digests.visit_groups(read["visits"], forgotten)) \
+        + digests.search_lines(read["searches"])
+    folder = {"place": replies.LEARN_PLACE, "folder": name, "label": name, "state": "read",
+              "marker": str(read["newest"]), "marker_seen": True, "rows_seen": 0, "empty_text_seen": True,
+              "cut": False}
+    return folder, [f"[{name}]", *lines] if lines else [], dict(read, kinds=kinds, entry=source["entry"])
+
+
+def learned_kept(data, sources, off, reads):
+    """data without the facts of a source that is gone or off, or of a visit that is gone."""
+    entry_ids = [entry["id"] for entry in found_sources.entries()]
+    data = learned.drop_gone(data, {source["name"] for source in sources},
+                             {name: read["sites_present"] for name, read in reads.items()
+                              if read["state"] == replies.READ and "browser_history" in read["kinds"]})
+    for name in off:
+        data = learned.drop_source(data, name, entry_ids)
+    return data
+
+
+def learn_text(session, flags):
+    """What `sweep learn` prints for the chat that runs a date watch. That is the learning rules, the digest of each
+    found source since its marker, and the folder line the record must carry for each source."""
+    events, fires = schedule_now()
+    event = job_of_session(session, events, fires)
+    rules = replies.say("learn_rules")
+    if event is None:
+        return rules
+    now, off = clock.epoch(), off_list(flags)
+    every = found_sources.found(now)
+    sources = [source for source in every if not found_sources.is_source_off(off, source)]
+    if not every or not sources:
+        return "\n\n".join([rules, replies.say("sources_none" if not every else "learn_off")])
+    markers = (peek() or new_state())["jobs"].get(event["id"], {}).get("markers", {})
+    today = mail.date_of(now)
+    forgotten = learned.load_forgotten()
+    results = [read_source(source, markers.get(f"{replies.LEARN_PLACE}/{source['name']}"), off, now,
+                           lambda site: learned.is_forgotten(forgotten, site, today)) for source in sources]
+    reads = {source["name"]: read for source, (_, _, read) in zip(sources, results)}
+    with changing() as state:
+        before = learned.load()
+        after = learned_kept(before, every, off, reads)
+        if after != before and learned.exists():
+            learned.save(after)
+        job = state["jobs"].get(event["id"], {})
+        state["jobs"][event["id"]] = dict(job, learn={
+            name: {"synced": read["synced"], "entry": read["entry"], "kinds": read["kinds"]}
+            for name, read in reads.items() if read["state"] == replies.READ})
+        save(state)
+    text = digests.digest([block for _, block, _ in results])
+    count = sum(1 for line in text.splitlines() if not line.startswith("["))
+    kb = -(-len(text.encode("utf-8")) * 10 // 1024) / 10
+    return "\n\n".join([rules, replies.say("learn_digest_head", count=count, kb=kb)] + ([text] if text else [])
+                         + ["\n".join(json.dumps(folder, ensure_ascii=False) for folder, _, _ in results)])
 
 
 def voucher_format(job):
