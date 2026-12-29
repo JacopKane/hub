@@ -17,3 +17,4 @@ tool=hub looked it up with {tool}.
 no_service=no shop or service was found for it
 no_private_list={service} has no private list
 no_match=nothing on {service} matches it exactly
+signed_out={site} still shows its sign-in page

@@ -6,5 +6,6 @@ ready=- "{title}" from {label}, ready for you, {day}
 idea=- "{title}" from {label}, kept as an idea, {day}
 unclear=- "{title}" from {label}, to check, {day}
 gone=- "{title}" from {label}, gone, {day}
+not_added=- "{title}" from {label}, not added, {day}
 renamed=The group "{old}" is now "{new}", and hub keeps the new name.
 forgot=hub forgot {count} saved items. What it added stays in your own apps.

@@ -3,7 +3,7 @@ Action rules. They hold for each item, with the step that the action table gives
 - A step may name a skill the owner has. Load it, and keep these rules inside it too, since a skill's name does not show what it does.
 - Use the service the owner named. Else use the one they use most, from the services `sweep format` prints, else one whose app is on this computer. No kind of thing has a service built in.
 - Do each add on that service's own site in this Chrome profile. Never open the link in a message or a caption.
-- Before the first add to a list, read who can see it. A list the owner named, in their own words or in a row of their own, gets the add, and the item gives "named": true. For any other list, use a private one, or make one such as "Saved films", and ask nothing.
+- Before the first add to a list, read who can see it. A list that a row of the owner's own names gets the add, and the item gives "named": true. For any other list, use a private one, or make one such as "Saved films", and ask nothing.
 - Search by title and maker, and add only an exact match.
 - Read the list back after each add. An add counts only with the list's name, "read_back": true and, for a list the owner did not name, "private": true.
 - When a list you picked now shows to others, give the item the state not_private, and add to a private list from then on.
@@ -14,6 +14,6 @@ Action rules. They hold for each item, with the step that the action table gives
 - On a sign-in page, take the sign-in path of the browser rules. Give the item the state signed_out with that site, and name the site once in `signed_out_sites`. Check such a site once per run, and while it shows its sign-in page, try none of its items.
 - An RSVP, a follow, joining a group, a booking or a sign-up with no payment asks first. Ask with `{{step}} board task ask '<row>' --question '<the exact details>' --option 'yes' '<what hub then does>' --option 'no' 'nothing is done' --approval --source user`, with a row name of at most 6 words and no commas, and give the item the state asked. Do a booking or a sign-up only after the owner's yes to those details.
 - Never order, pay, post or send a message, not even inside a skill or a row of the owner's own. Open the page, give the item the state ready with what is ready, and leave the last press to the owner.
-- When a step needs a search or an AI tool from outside, such as a picture search, a song finder or a map search, use the best one this Chrome can reach, and name it in the item's `tool`. Send it only the thing, its own picture or its title, maker and kind. When a picture shows more than the thing, such as a chat around it, search by name and kind instead.
+- When a step needs a search or an AI tool from outside, such as a picture search, a song finder or a map search, use the best one this Chrome can reach, and name it in the item's `used`. Send it only the thing, its own picture or its title, maker and kind. When a picture shows more than the thing, such as a chat around it, search by name and kind instead.
 - Never enter a code, a password or a card number.
 - A place add carries the save's link in the list's note.

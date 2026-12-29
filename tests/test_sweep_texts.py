@@ -568,7 +568,7 @@ REPLY_TABLES = {
             "Go on with the 90-day look from {day}, oldest first."),
     },
     # The saved things' tables: hub's action per kind of save, the note's item rows and its headline, which counts
-    # only, and the answers of `sweep saved`, `sweep saved sources`, `sweep source` and the action steps.
+    # only, and the answers of `sweep saved`, `sweep saved sources`, `sweep saved source` and the action steps.
     "actions.md": {
         "film": (
             [],
@@ -684,6 +684,9 @@ REPLY_TABLES = {
         "no_match": (
             ["service"],
             "nothing on {service} matches it exactly"),
+        "signed_out": (
+            ["site"],
+            "{site} still shows its sign-in page"),
     },
     "item_headline.md": {
         "added": (
@@ -754,6 +757,9 @@ REPLY_TABLES = {
         "gone": (
             ["title", "label", "day"],
             "- \"{title}\" from {label}, gone, {day}"),
+        "not_added": (
+            ["title", "label", "day"],
+            "- \"{title}\" from {label}, not added, {day}"),
         "renamed": (
             ["old", "new"],
             "The group \"{old}\" is now \"{new}\", and hub keeps the new name."),
@@ -868,7 +874,7 @@ ITEM_EXAMPLE = ('{"place": "saved", "folder": "fernfeed-example", "kind": "produ
                 '"day": "2026-12-28", "state": "added", "service": "Oak Rest", "list": "Saved: furniture", '
                 '"read_back": true, "private": true}')
 FIND_EXAMPLE = ('{"shop": "Moss Market", "site": "mossmarket.example.com", "path": "/item/4821337", '
-                '"price": "59 EUR", "match": "same"}')
+                '"price": 59, "currency": "EUR", "match": "same"}')
 SAVED_SOURCE_EXAMPLE = '{"site": "pinepost.example", "saves": false}'
 RULE_TEXTS = {
     "browser_rules.md": [
@@ -1181,8 +1187,8 @@ RULE_TEXTS = {
         "else one whose app is on this computer. No kind of thing has a service built in.",
         "- Do each add on that service's own site in this Chrome profile. Never open the link in a message or a "
         "caption.",
-        "- Before the first add to a list, read who can see it. A list the owner named, in their own words or in a "
-        "row of their own, gets the add, and the item gives \"named\": true. For any other list, use a private one, "
+        "- Before the first add to a list, read who can see it. A list that a row of the "
+        "owner's own names gets the add, and the item gives \"named\": true. For any other list, use a private one, "
         "or make one such as \"Saved films\", and ask nothing.",
         "- Search by title and maker, and add only an exact match.",
         "- Read the list back after each add. An add counts only with the list's name, \"read_back\": true and, for "
@@ -1208,7 +1214,7 @@ RULE_TEXTS = {
         "- Never order, pay, post or send a message, not even inside a skill or a row of the owner's own. Open the "
         "page, give the item the state ready with what is ready, and leave the last press to the owner.",
         "- When a step needs a search or an AI tool from outside, such as a picture search, a song finder or a map "
-        "search, use the best one this Chrome can reach, and name it in the item's `tool`. Send it only the thing, "
+        "search, use the best one this Chrome can reach, and name it in the item's `used`. Send it only the thing, "
         "its own picture or its title, maker and kind. When a picture shows more than the thing, such as a chat "
         "around it, search by name and kind instead.",
         "- Never enter a code, a password or a card number.",
@@ -1229,9 +1235,9 @@ RULE_TEXTS = {
         "- A not_added item gives a `reason`. Its `reason` is no_service, no_private_list or no_match.",
         "- An unclear item gives its best match in `candidate` when there is one. An asked or ready item gives its "
         "`step`, and a signed_out item the `site` that shows its sign-in page.",
-        "- An item looked up with an outside tool names it in `tool`.",
-        "- A product gives its `price` as its page shows it, such as \"89 EUR\". Each cheaper find goes in its "
-        f"`finds`, such as {FIND_EXAMPLE}. `match` is same or similar.",
+        "- An item looked up with an outside tool names it in `used`.",
+        "- A product gives its `price`, a number, and its `currency`, such as 89 and \"EUR\", as its page shows "
+        f"them. Each cheaper find goes in its `finds`, such as {FIND_EXAMPLE}. `match` is same or similar.",
         "- An item that `sweep format` names for another try or a price check is given by its `id`, with this run's "
         "`state` or `price`.",
         "- `saved_sources` is optional. It names each hint you opened whose saves did not show while signed in, such "
@@ -1761,13 +1767,13 @@ CARRIED_RULES = {
         "Check such a site once per run", "`{{step}} board task ask '<row>'", "--approval --source user",
         "at most 6 words and no commas", "only after the owner's yes to those details",
         "Never order, pay, post or send a message, not even inside a skill or a row of the owner's own",
-        "leave the last press to the owner", "name it in the item's `tool`", "Send it only the thing",
+        "leave the last press to the owner", "name it in the item's `used`", "Send it only the thing",
         "search by name and kind instead", "Never enter a code, a password or a card number"],
     "format_items.md": [
         "`items`, `saved_sources` and `signed_out_sites`", "with place saved",
         "Its marker is the newest save you read there", "`items` is optional",
         "A save with no link gives no `site` and no `path`", "unless it gives `\"named\": true`",
-        "no_service, no_private_list or no_match", "`candidate`", "names it in `tool`", "`finds`",
+        "no_service, no_private_list or no_match", "`candidate`", "names it in `used`", "`finds`",
         "`match` is same or similar", "is given by its `id`", "`saved_sources` is optional",
         "`signed_out_sites` is optional", "send it again in this run with fewer items",
         "keeps its marker where it was"],
@@ -2144,7 +2150,8 @@ SAVED_ACTION_HINT = (
     "kind, `sweep action list` shows the user's rows and `sweep action remove '<what>'` drops one.")
 # The steps the saved texts may name: two that hub has today, and the ones the logic PR adds.
 SAVED_STEPS_TODAY = {"sweep format", "board task ask"}
-SAVED_STEPS_LATER = {"sweep saved", "sweep saved sources", "sweep source off", "sweep source on", "sweep source add",
+SAVED_STEPS_LATER = {"sweep saved", "sweep saved sources", "sweep saved source off",
+                     "sweep saved source on", "sweep saved source add",
                      "sweep action add", "sweep action off", "sweep action list", "sweep action remove"}
 NAMED_STEP = re.compile(r"`(?:\{\{step\}\} )?((?:sweep|board) [a-z]+(?: [a-z]+)*)")
 
@@ -2167,13 +2174,14 @@ def test_saved_things_add_with_a_read_back_tell_counts_only_on_a_locked_screen_a
         listed = re.search(r"Its `reason` is ([a-z_, ]+) or ([a-z_]+)\.", fields)
         reasons = [*listed.group(1).split(", "), listed.group(2)]
         keys = list(rows)
-        assert keys[keys.index("tool") + 1:] == reasons == ["no_service", "no_private_list", "no_match"]
+        assert reasons == ["no_service", "no_private_list", "no_match"]
+        assert keys[keys.index("tool") + 1:] == [*reasons, "signed_out"]
         assert all(not rows[reason][1][0].isupper() and not rows[reason][1].endswith(".") for reason in reasons)
         assert all("because {reason}" in rows[key][1] for key in ("not_added", "not_added_last"))
     with and_("each state but signed_out has its own note row, and signed_out names its site once in the record"):
         states = re.search(r"`state` is ([a-z_, ]+) or ([a-z_]+)\.", fields)
         listed_states = [*states.group(1).split(", "), states.group(2)]
-        assert [state for state in listed_states if state not in rows] == ["signed_out"]
+        assert [state for state in listed_states if state not in keys[:keys.index("tool")]] == ["signed_out"]
         assert "name the site once in `signed_out_sites`" in texts["action_rules.md"]
     with and_("an add counts only once it is read back, and a list someone else can see is told as such"):
         assert "An added item counts only with its `list`, `\"read_back\": true`" in fields
