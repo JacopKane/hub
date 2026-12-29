@@ -1,0 +1,14 @@
+leave_stop=Leave by {leave_at} for "{title}" at {when}. The way takes about {minutes} minutes from your start point.
+leave_before=Leave by {leave_at} for "{title}" at {when}. The way takes about {minutes} minutes from the event before it.
+estimate=This is an estimate.
+changed=Now leave by {leave_at} for "{title}", not {before}, because the way or the time changed.
+place_from_chat=The place of "{title}", {place}, comes from "{who}" in {label}, not from the calendar.
+bring=For "{title}", bring or prepare: {bring}.
+overlaps="{title}" at {when} overlaps "{other}".
+too_far="{title}" at {when} starts {gap} minutes after "{other}" ends, and the way takes about {minutes} minutes.
+no_start="{title}" at {when} has no leave time, because no start point is set.
+set_elsewhere=The leave time for "{title}" is already in your calendar, so the watch added no "Leave now" event.
+gone="{title}" was cancelled or is gone, so its "Leave now" event was deleted.
+not_set=Your phone will not ring to leave for "{title}" at {leave_at}, because its "Leave now" event could not be set. Set an alarm yourself.
+rang_no=Your phone will not ring to leave for "{title}" at {leave_at}, because you said leave reminders did not ring. Check the calendar app's sound on your phone, and set an alarm yourself.
+not_proven=Leave reminders are not proven to ring on your phone yet.

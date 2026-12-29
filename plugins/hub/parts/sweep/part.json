@@ -10,11 +10,13 @@
     "UserPromptSubmit": {"tools": [], "needs": ["sweep.replies"], "coordinator_chat": true},
     "Notification": {"tools": [], "needs": ["sweep.replies"]}},
   "commands": {"sweep": {"script": "sweep_cli.py",
-    "does": "the reply watch, with sweep job for a watch job's work, sweep record for a run's record, sweep status, and sweep format for the record's shape"}},
+    "does": "the reply watch, with sweep job for a watch job's work, sweep record for a run's record, sweep status, sweep format for the record's shape, sweep made for whether the watch added an event, and sweep start-point, leave-reminders and sound for leave times"}},
   "does": "Tells you each new reply that a schedule job of yours saw, once, and names each folder it could not prove it read. It works only while the coordinator chat runs.",
   "children": [
     {"id": "replies", "kind": "behavior", "default": "on", "cost": "per use",
      "needs": ["mail.deliver", "coordinator.schedule"],
-     "does": "Keeps the record of a live run of a job you added, leaves one note for what is new, and says once when a run ended with no record."}
+     "does": "Keeps the record of a live run of a job you added, leaves one note for what is new, and says once when a run ended with no record."},
+    {"id": "leave_times", "kind": "behavior", "default": "on", "cost": "per use", "needs": ["sweep.replies"],
+     "does": "Lets the date watch add its own \"Leave now\" event, with reminders for your phone, before each event in the next 24 hours that has a place. hub tells you each leave time once."}
   ]
 }

@@ -267,26 +267,52 @@ def test_a_folder_without_proof_is_not_checked_and_a_folder_left_out_stays_so(ho
             assert (updates["state"], updates["reason"]) == ("NOT CHECKED", "the record does not name it")
             assert job["last_good_at"] == good_at
 
-    with when("a run names 20 new folders, so the watch would name 23"):
-        before = status(home, porch)
-        run = its_run(home, lobby, porch, watch, result=None)
-        many = [read({"place": "mail", "folder": f"box-{number}", "label": f"Mail box {number}"})
-                for number in range(20)]
-        crowded = record(home, porch, a_record(run["fire"], many))
-    with then("the record is refused with the cap in its line, and nothing changed"):
-        assert crowded.returncode == 1
-        assert "more than 20 folders" in crowded.stderr, crowded.stderr
-        assert status(home, porch) == before and len(user_notes(home)) == 2
-    with and_("the same run can still send a record within the cap"):
-        assert record(home, porch, a_record(run["fire"], [read(INBOX), read(SPAM)])).returncode == 0
-        done(home, porch, run["fire"])
-
     with when("a record names no folder"):
         run = its_run(home, lobby, porch, watch, result=None)
         empty = record(home, porch, a_record(run["fire"], []))
     with then("it is refused, and no agent started during any of it"):
         assert empty.returncode == 1
         assert not os.path.exists(chats.listing_file + ".launches")
+        assert home.errors() == ""
+
+
+def albums(first, last):
+    return [read({"place": "photos", "folder": f"album-{number}", "label": f"Photo album {number}"})
+            for number in range(first, last + 1)]
+
+
+def test_a_watch_keeps_every_folder_it_finds_25_then_50_and_refuses_folders_that_are_no_list(home, chats):
+    with given("a reply watch for PORCH and a run PORCH started"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_watch(home, lobby)
+        run = its_run(home, lobby, porch, watch, result=None)
+    with when("the run records 25 photo albums it found, all read and empty"):
+        sent = record(home, porch, a_record(run["fire"], albums(1, 25)))
+        done(home, porch, run["fire"])
+    with then("the record is kept and the watch names all 25, in sweep status and in the note"):
+        assert sent.returncode == 0, sent.stderr
+        shown = status(home, porch)["jobs"][0]["folders"]
+        assert [folder["label"] for folder in shown] == [f"Photo album {number}" for number in range(1, 26)]
+        assert {folder["state"] for folder in shown} == {"READ"}
+        [note] = user_notes(home)
+        assert "Watching: " + ", ".join(f"Photo album {number}" for number in range(1, 26)) in note["body"]
+
+    with when("the next run finds 25 more albums, so the watch names 50"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        grown = record(home, porch, a_record(run["fire"], albums(1, 50)))
+        done(home, porch, run["fire"])
+    with then("that record is kept too, and one new note names all 50"):
+        assert grown.returncode == 0, grown.stderr
+        assert len(status(home, porch)["jobs"][0]["folders"]) == 50
+        newest = max(user_notes(home), key=lambda note: note["time"])["body"]
+        assert len(user_notes(home)) == 2 and "Photo album 1, " in newest and "Photo album 50" in newest
+
+    with when("a record gives its folders as one object instead of a list"):
+        run = its_run(home, lobby, porch, watch, result=None)
+        odd = record(home, porch, a_record(run["fire"], []) | {"folders": albums(1, 1)[0]})
+    with then("it is refused with a line that names the field, and nothing changed"):
+        assert odd.returncode == 1 and "folders is not a list of 1 or more entries" in odd.stderr, odd.stderr
+        assert len(status(home, porch)["jobs"][0]["folders"]) == 50 and len(user_notes(home)) == 2
         assert home.errors() == ""
 
 

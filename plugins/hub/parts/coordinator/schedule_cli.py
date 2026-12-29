@@ -19,8 +19,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import (alarms, clock, closed_chats, files, idle_chats, mail, resolve, restart_answers,  # noqa: E402
-                 schedule, sessions)
+from hub import (alarms, clock, closed_chats, files, idle_chats, mail, replies_state, resolve,  # noqa: E402
+                 restart_answers, schedule, sessions)
 
 PART = "schedule"
 FLAG = "coordinator.schedule"
@@ -505,7 +505,19 @@ def pick(event_id, label):
         else:
             print(f"The dialog has no button {label!r}.", file=sys.stderr)
             return 1
+    if label == schedule.say("schedule_confirm_reject"):
+        kept_reject(event)
     return 0
+
+
+def kept_reject(event):
+    """Keeps the owner's Reject or removal of a date watch, after the schedule lock is let go. When the sweep's
+    state stays busy, the coordinator hears at its next prompt that no job reached the schedule, and proposes the
+    watch again."""
+    try:
+        replies_state.rejected(event)
+    except replies_state.Refused:
+        pass
 
 
 def sent(fire_id, attempt, result, reason=None):
@@ -727,10 +739,12 @@ def pause(event_id, pause_it):
 
 def remove(event_id):
     with files.locked(schedule.LOCK):
-        gone = schedule.read_event(event_id) is not None and schedule.remove_event(event_id)
+        event = schedule.read_event(event_id)
+        gone = event is not None and schedule.remove_event(event_id)
     if not gone:
         print(f"hub's schedule has no job {event_id}.", file=sys.stderr)
         return 1
+    kept_reject(event)
     print(f"The job {event_id} is removed from hub's schedule.")
     return 0
 

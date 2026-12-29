@@ -11,4 +11,7 @@ Date rules.
 - Read the event back after you add it. A date counts as added only with its event id and a read-back.
 - Never make a test event, not even to check that the calendar works.
 - When the details sit behind a link, add nothing. Mark the date not added with the reason behind_link, and name the site, such as example.com.
+- When a later message moves or cancels a date that already has an event, ask hub first. Pipe that thread's place, folder and who, with the event's id, to `{{step}} sweep made` as JSON, such as {"place": "texts", "folder": "inbox", "who": "alex", "event_id": "<the event's id>"}.
+- Move or delete the event only when `sweep made` says yes and the event has no guests. Read it back. Then give the date the state moved, with its new day and time, or the state removed.
+- When the event has guests, leave it and mark the date not added with the reason has_guests. When `sweep made` says no, leave it and use the reason not_own_event. Never move or delete any other event.
 - Never answer an invitation, add guests or send updates.

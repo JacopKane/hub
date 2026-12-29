@@ -1,10 +1,13 @@
 """The reply watch's store and steps: the state file, the notes and the no-record lines.
 
     <state>/sweep/state.json     per watch job its watched folders, last records and folder markers and salted
-                                 hashes of its told dates, salted hashes of told replies, the runs that sent a
+                                 hashes of its told dates and of the events it added with their threads,
+                                 salted hashes of told replies, the runs that sent a
                                  record and the no-record lines already given
-    <state>/sweep/proposal.json  whether a date watch was asked for or turned down
-    <state>/sweep/state.lock     held for each change to either file
+    <state>/sweep/proposal.json  whether a date watch was asked for or the owner turned it down
+    <state>/sweep/leave.json     the leave times' start point, reminder minutes, the owner's last answer for each
+                                 route with its time, and which asks the coordinator gave
+    <state>/sweep/state.lock     held for each change to any of them
 
 The folder is 0700 and each file 0600. Nothing is written before the first record hub takes or the first
 `sweep job --browser`. state.json keeps version 1 and its first seven fields, since an older hub that still runs,
@@ -20,28 +23,36 @@ own files say which runs those are, and this module never changes them.
 
 A date watch also raises the sweep source's band alarms: when its record comes in, after the state lock is let go,
 one line that names the sources it could not read, a sign-in alarm for each signed out one and one for a refused
-calendar write; a prompt that waits in its chat; and a watch with no good record for longer than its longest gap
-plus an hour, from `alarm coordinator-check`. Each record replaces the job's alarms with its own, so a good record
-clears them all. A source stays off the line while it fails as before, once the owner dismissed a line that named
-it, or once a line named it for a reason that lasts, such as a lock, and that line ended. The job's entry keeps
-those sources under "quiet" and the last line's under "told".
+calendar write; a prompt that waits in its chat; and from `alarm coordinator-check` a watch with no good record for
+longer than its longest gap plus an hour, a proposal that waited for the Add longer than its first gap plus an hour,
+and a run more than an hour past while no coordinator chat runs. A record also raises a no_sound alarm for each
+kept trip whose phone will not ring, until its leave time, and shows it once as a Mac notification. Each record replaces the job's alarms with its own,
+so a good record clears them all. A source stays off the line while it fails as before, once the owner dismissed a
+line that named it, or once a line named it for a reason that lasts, such as a lock, and that line ended. The job's
+entry keeps those sources under "quiet" and the last line's under "told".
 """
 import contextlib
+import datetime
 import hashlib
 import json
 import os
 import secrets
 import time
 
-from . import alarms, clock, files, mail, replies, schedule
+from . import alarms, clock, files, mail, replies, schedule, sessions
+from .adapters import terminal
 
 PART = "sweep"
 CHILD = "sweep.replies"
+LEAVE_CHILD = "sweep.leave_times"
 FOLDER = "sweep"
 STATE_NAME = "state.json"
 DAMAGED_NAME = "state.damaged.json"
 LOCK_NAME = "state.lock"
 PROPOSAL_NAME = "proposal.json"
+LEAVE_NAME = "leave.json"
+DEFAULT_REMINDERS = [10, 0]
+START_ASK, SOUND_ASK = "start_point", "sound"
 LOCK_WAIT = 5
 WORK_MARK = "sweep record"
 STARTED = "started"
@@ -55,6 +66,8 @@ ALARM_SOURCE = "sweep"
 LATE_GRACE = 60 * 60  # how long past its longest gap a watch may go without a good record
 LATE_LOCK_WAIT = 2  # seconds the late check waits for the schedule lock
 WRITE_REFUSED = "write_refused"
+NOT_ADDED, MISSED = "not_added", "missed"
+STOPPED_ALARMS = {NOT_ADDED: ("blocked", "alarm_not_added", "since"), MISSED: ("error", "alarm_missed", "due")}
 
 
 class Refused(Exception):
@@ -126,6 +139,67 @@ def read_proposal():
 def save_proposal(answer, at):
     """Keeps the proposal's answer. Only under held(), as the state's own changes are."""
     write_private(proposal_file(), {"state": answer, "at": at})
+
+
+def leave_file():
+    return os.path.join(folder(), LEAVE_NAME)
+
+
+def read_leave():
+    """The leave times' settings: the start point or None, the reminder minutes, the owner's last answer for each
+    route as {route: {"answer", "at"}} and the asks given as {ask: at}. A file that can not be used counts as none
+    kept, so the worst it costs is the start point ask once more."""
+    try:
+        data = files.read_json(leave_file())
+    except ValueError:
+        data = None
+    data = data if isinstance(data, dict) else {}
+
+    def kept(name, kind, default):
+        return data[name] if isinstance(data.get(name), kind) else default
+    return {"stop": kept("stop", str, None), "reminders": kept("reminders", list, list(DEFAULT_REMINDERS)),
+            "rang": kept("rang", dict, {}), "asked": kept("asked", dict, {})}
+
+
+def save_leave(leave):
+    """Keeps the leave times' settings. Only under held(), as the state's own changes are."""
+    write_private(leave_file(), leave)
+
+
+def rang_answers(leave):
+    """{route: "yes" or "no"}, the owner's last answer for each route."""
+    return {route: entry.get("answer") for route, entry in leave["rang"].items() if isinstance(entry, dict)}
+
+
+def changed_leave(change):
+    """Read leave.json under the lock, keep what change returns and give that back."""
+    with held():
+        leave = change(read_leave())
+        save_leave(leave)
+    return leave
+
+
+def keep_start_point(stop):
+    """Keeps the stop that leave times start from. The step checked that it is one short line."""
+    changed_leave(lambda leave: dict(leave, stop=stop))
+    return replies.say("start_point_kept")
+
+
+def keep_reminders(minutes):
+    """Keeps the reminder minutes of each "Leave now" event and gives the rule line the watch reads. The step
+    checked the minutes."""
+    leave = changed_leave(lambda leave: dict(leave, reminders=list(minutes)))
+    return reminders_line(leave)
+
+
+def keep_sound_answer(route, answer):
+    """Keeps the owner's answer whether the phone rang by this route, with its time."""
+    changed_leave(lambda leave: dict(leave, rang=dict(leave["rang"], **{route: {"answer": answer,
+                                                                               "at": clock.epoch()}})))
+
+
+def reminders_line(leave):
+    return replies.say("leave_reminders", minutes=names_within([str(number) for number in leave["reminders"]]))
 
 
 @contextlib.contextmanager
@@ -243,11 +317,15 @@ def take_record(raw, flags, rows):
     except replies.Invalid as problem:
         raise Refused(replies.say("record_refused", why=str(problem))) from None
     event, _ = live_run(record["fire"])
+    if not mail.runs(flags, LEAVE_CHILD):
+        record = dict(record, leaves=[])
     with changing() as state:
         if record["fire"] in state["recorded"]:
             raise not_live("recorded", record["fire"])
-        wanted, skipped, kept_waiting, unlinked = store_record(state, event, record, at)
+        wanted, pushes, skipped, kept_waiting, unlinked = store_record(state, event, record, at, read_leave())
         finish_pending(state, flags, rows, at)  # a note that could not be written is told at the next prompt
+    for line in pushes:  # osascript can take seconds, so this runs after the lock is released
+        terminal.notify("hub", line)
     set_watch_alarms(event, wanted)
     lines = [replies.say("record_kept", fire=record["fire"])]
     if skipped:
@@ -264,36 +342,38 @@ def take_record(raw, flags, rows):
 
 def watched_after(job, record):
     """The job's watched folders as [place, folder, label] rows, first the known ones, then the new ones in the
-    order of the record, and whether the set grew. A folder that was not due this run is not added."""
+    order of the record, and the labels of the new ones."""
     before = [tuple(found) for found in job.get("watched", [])]
     keys = {(place, name) for place, name, _ in before}
     added = [(found["place"], found["folder"], found["label"]) for found in record["folders"]
-             if (found["place"], found["folder"]) not in keys and found["state"] != replies.NOT_DUE]
-    return [list(found) for found in before + added], bool(added)
+             if (found["place"], found["folder"]) not in keys]
+    return [list(found) for found in before + added], [label for _, _, label in added]
 
 
 def folder_key(found):
     return f"{found['place']}/{found['folder']}"
 
 
-def store_record(state, event, record, at):
+def store_record(state, event, record, at, leave=None):
     """Keeps the record's outcome in state, queues a note when the user should hear of it and saves. Returns the
-    alarms the record calls for, or None for a watch that raises none, the answers that ended no row, the rows kept
-    waiting because their event was not changed, and the dates whose row hub could not link to their event.
+    alarms the record calls for, or None for a watch that raises none, the push lines to show as Mac notifications
+    after the lock is released, the answers that ended no row, the rows kept waiting because their event was not
+    changed, and the dates whose row hub could not link to their event. leave is read_leave()'s settings.
 
-    A record that would make the watch name more than replies.FOLDERS_LIMIT folders is Refused before any change, so
-    a job that names new folders at each run can not make its notes and lines grow without end. Its answers end
+    The watch keeps every folder its records name, however many, since each run reads every source it finds. A
+    record that skips a folder as not_due is Refused before any change, for the same reason. A record's answers end
     their rows on the board before any change here, and a date watch's newly added dates that name a row link their
     event to it in the same write. A board that another step holds is Refused, so the run can send the same record
     again.
     """
+    refusal = not_due_refusal(record)
+    if refusal is not None:
+        raise refusal
     job = state["jobs"].get(event["id"], {})
-    watched, grew = watched_after(job, record)
-    if len(watched) > replies.FOLDERS_LIMIT:
-        raise Refused(replies.say("record_refused", why=replies.table_row(
-            "record_refused_why", "too_many_watched", most=replies.FOLDERS_LIMIT)))
-    added, missed, made, told = replies.dates_to_tell(record["dates"], job.get("made_events", {}),
-                                                      job.get("told_dates", {}), state["salt"])
+    watched, new_labels = watched_after(job, record)
+    grew = bool(new_labels)
+    dates, kept = replies.dates_to_tell(record["dates"], job, state["salt"])
+    added = [found for found in dates if found["state"] == replies.ADDED]
     dated_chat = files.one_line(event["target"]) if is_date_watch(event) else None
     to_link = [found for found in added if found.get("row") and dated_chat is not None]
     unlinked = [found for found in record["dates"] if found.get("row") and found["state"] == replies.NOT_ADDED
@@ -311,38 +391,63 @@ def store_record(state, event, record, at):
     not_checked = [folder_key(found) for found in results if found["reason"]]
     newly_not_checked = set(not_checked) - set(job.get("not_checked", []))
     new, known = replies.new_rows(record["rows"], state["known"], state["salt"])
+    rang = rang_answers(leave or read_leave())
+    trips, leaves_kept = replies.leaves_to_tell(record.get("leaves", []), job, state["salt"], rang, leave_epoch)
     quiet, loud = quiet_after(event, job, results, stored_lines(event, at))
     previews = replies.previews_key(state["salt"], record["folders"])
     new_previews = previews is not None and previews != job.get("previews")
     first = not job
-    if first or new or grew or newly_not_checked or added or missed or new_previews:
-        labels = [label for _, _, label in watched] if first or new or grew else None
+    # A date watch adds sources at run time, so a later note names each new one once, on its own line. The Watching
+    # line leaves them out, since they come last in watched. The first note's Watching line names them all.
+    new_sources = new_labels if is_date_watch(event) and not first else []
+    if first or new or grew or newly_not_checked or dates or new_previews or trips:
+        labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked), len(added), len(missed)),
+                             replies.headline(len(new), len(not_checked), dates, trips),
                              replies.note_body(results, new, watching=labels, job=job_name(event),
-                                               chat=files.one_line(event["target"]), dates=added + missed,
-                                               previews=record["folders"])[:mail.BODY_LIMIT], at)
+                                               chat=files.one_line(event["target"]), dates=dates,
+                                               previews=record["folders"],
+                                               new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips,
+                                               rang=rang), at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
         "last_good_at": job.get("last_good_at") if not_checked or not results else at,
-        "folders": status_rows(job.get("folders", []), results, record["folders"], at),
-        "markers": markers_after(job.get("markers", {}), record), "made_events": made, "told_dates": told,
-        "previews": previews, "quiet": quiet, "told": loud}
+        "folders": status_rows(results, at),
+        "markers": markers_after(job.get("markers", {}), record), **kept, "previews": previews, "quiet": quiet,
+        "told": loud}
+    wanted = record_alarms(event, record, results, loud, kept_waiting, leaves_kept["leaves"], state["salt"], at)
+    shown, pushes = shown_once(wanted, leaves_kept["leaves"], record.get("leaves", []), state["salt"])
+    leaves_kept = dict(leaves_kept, leaves=shown)
+    # A watch that never kept a trip, such as a reply watch, keeps its entry's shape.
+    state["jobs"][event["id"]].update({name: kept for name, kept in leaves_kept.items() if kept or name in job})
     state["known"] = known
     state["recorded"][record["fire"]] = at
     forget_old(state, at)
     save(state)
-    return record_alarms(event, record, results, loud, kept_waiting), skipped, kept_waiting, \
-        [found for found in record["dates"] if found in unlinked]
+    return wanted, pushes, skipped, kept_waiting, [found for found in record["dates"] if found in unlinked]
 
 
-def status_rows(before, results, record_folders, at):
-    """sweep status's folder rows: one per result, and the earlier row of each folder that was not due this run."""
-    not_due = {found["label"] for found in record_folders if found["state"] == replies.NOT_DUE}
-    return ([{"label": found["label"], "state": replies.NOT_CHECKED if found["reason"] else READ,
-              "reason": found["reason"], "as_of": at} for found in results]
-            + [row for row in before if row["label"] in not_due])
+def leave_epoch(trip):
+    """A trip's leave time in epoch seconds, on the day before when the leave time is later than its start, or
+    None when it has none."""
+    if not trip.get("leave_at"):
+        return None
+    day = datetime.date.fromisoformat(trip["date"]) - datetime.timedelta(days=trip["leave_at"] > trip["time"])
+    return int(time.mktime(time.strptime(f"{day.isoformat()} {trip['leave_at']}", "%Y-%m-%d %H:%M")))
+
+
+def not_due_refusal(record):
+    """The refusal of a record that names a folder as not_due, or None."""
+    skipped = next((found for found in record["folders"] if found["state"] == replies.NOT_DUE), None)
+    return None if skipped is None else Refused(replies.say("record_refused", why=replies.table_row(
+        "record_refused_why", "not_due_no_list", place=skipped["place"], folder=skipped["folder"])))
+
+
+def status_rows(results, at):
+    """sweep status's folder rows, one per result."""
+    return [{"label": found["label"], "state": replies.NOT_CHECKED if found["reason"] else READ,
+             "reason": found["reason"], "as_of": at} for found in results]
 
 
 def markers_after(markers, record):
@@ -386,7 +491,7 @@ def permission_alarm(event):
 
 # The one not read line of a watch. A source whose reason holds until someone changes something, such as a refused
 # step, a PIN lock or a source no tool can read, is named on one line only. A dismissed line keeps its sources quiet
-# too. Either stays quiet until that source reads, or fails for another reason. A source not due this run keeps it.
+# too. Either stays quiet until that source reads, or fails for another reason.
 LASTING_SOURCE_REASONS = frozenset(replies.REASONS[key] for key in ("refused", "locked", "no_tool", "check_by_hand"))
 LINE_KIND = "not_read"
 LABELS_CELLS = 64  # what the line's text leaves for the names in the alarm store's 120 cells
@@ -417,8 +522,8 @@ def line_id(event, loud):
 def quiet_after(event, job, results, lines):
     """(quiet, loud): the sources that stay quiet after this run, and the ones its line names, each {key: reason}.
 
-    A quiet source stays quiet while it fails for the same reason or is not due. The sources of the last line join
-    them once the owner dismissed that line, and the lasting ones also once that line has ended."""
+    A quiet source stays quiet while it fails for the same reason. The sources of the last line join them once the
+    owner dismissed that line, and the lasting ones also once that line has ended."""
     failing = failing_sources(results)
     checked = {folder_key(found) for found in results}
 
@@ -474,16 +579,67 @@ def not_read_line(event, results, loud):
     return dict(wanted, alarm_id=line_id(event, loud))
 
 
-def record_alarms(event, record, results, loud, kept_waiting=()):
+def record_alarms(event, record, results, loud, kept_waiting=(), leaves=None, salt="", now=0):
     """The alarms a date watch's record calls for: one line that names the sources it could not read and that do
-    not keep quiet, the sign-in alarm for each signed out one, and the permission alarm when a calendar write was
-    refused or a row was kept waiting because its event was not removed or updated. None for any other watch."""
+    not keep quiet, the sign-in alarm for each signed out one, the permission alarm when a calendar write was
+    refused or a row was kept waiting because its event was not removed or updated, and a no_sound alarm for each
+    kept trip of leaves whose phone will not ring. None for any other watch."""
     if not is_date_watch(event):
         return None
     refused = bool(kept_waiting) or any(found.get("reason") == WRITE_REFUSED for found in record["dates"])
     signed_out = [found for found in results if found["reason"] == replies.REASONS["signed_out"]]
     return [not_read_line(event, results, loud)] * bool(loud) + \
-        [sign_in_alarm(event, found) for found in signed_out] + [permission_alarm(event)] * refused
+        [sign_in_alarm(event, found) for found in signed_out] + [permission_alarm(event)] * refused + \
+        no_sound_alarms(event, record.get("leaves", []), leaves or {}, salt, now)
+
+
+NO_SOUND = "no_sound"
+ALARM_CELLS = 120  # what the alarm store keeps of a text
+
+
+def no_sound_alarms(event, trips, leaves, salt, now):
+    """A no_sound alarm for each kept trip with no route whose leave time is ahead, ending at that time. A trip the
+    record left out keeps the text the alarm store holds, since hub keeps no title."""
+    titles = {replies.trip_key(salt, trip): trip["title"] for trip in trips}
+    stored = {alarm["id"]: alarm["text"] for alarm in alarms.read_store()[0]}
+
+    def alarm_of(key, kept):
+        alarm_id = no_sound_id(event, key)
+        if key in titles:
+            return dict(no_sound_alarm(event, titles[key], kept["leave_at"]), alarm_id=alarm_id, ends_at=kept["at"])
+        if alarm_id in stored:
+            return dict(watch_alarm(event, NO_SOUND, "error", "alarm_no_sound", title="", leave_at=""),
+                        alarm_id=alarm_id, text=stored[alarm_id], ends_at=kept["at"])
+        return None
+    found = [alarm_of(key, kept) for key, kept in leaves.items()
+             if kept.get("route") == replies.NO_ROUTE and kept.get("at") and kept["at"] > now]
+    return [alarm for alarm in found if alarm]
+
+
+def no_sound_id(event, key):
+    return f"{alarm_prefix(event)}{NO_SOUND}:{key[:12]}"
+
+
+def no_sound_alarm(event, title, leave_at):
+    """The alarm, with the title cut so the text fits the alarm store's cells."""
+    room = ALARM_CELLS - len(replies.say("alarm_no_sound", title="", leave_at=leave_at))
+    return watch_alarm(event, NO_SOUND, "error", "alarm_no_sound", title=replies.shown_name(title, room),
+                       leave_at=leave_at)
+
+
+def shown_once(wanted, leaves, trips, salt):
+    """(the kept trips, each marked once its push line is due as a Mac notification with a sound, and the lines due
+    now). A trip of this record whose no_sound alarm is new shows it once."""
+    alarm_ids = {alarm["alarm_id"] for alarm in wanted or [] if alarm["kind"] == NO_SOUND}
+    titles = {replies.trip_key(salt, trip): trip["title"] for trip in trips}
+
+    def due(key, kept):
+        return key in titles and kept.get("notified") is None and any(
+            alarm_id.endswith(f":{key[:12]}") for alarm_id in alarm_ids)
+    pushes = [replies.say("leave_push", leave_at=kept["leave_at"],
+                          title=replies.shown_name(titles[key], replies.SHOWN_TITLE_LIMIT))
+              for key, kept in leaves.items() if due(key, kept)]
+    return {key: dict(kept, notified=True) if due(key, kept) else kept for key, kept in leaves.items()}, pushes
 
 
 def log_error(error):
@@ -529,9 +685,57 @@ def late_watches(state, events, now):
         [event for event in added if not is_late(event)]
 
 
+def stopped(event, now, coordinator_runs):
+    """(kind, since) for a date watch that does not run, else None. NOT_ADDED while its proposal has waited for the
+    Add longer than its first gap plus LATE_GRACE. MISSED while no coordinator chat runs and its next run is more than
+    LATE_GRACE past. While the coordinator runs, its next take sends that run, so a run that is past just after a wake
+    is not missed. A paused watch is neither."""
+    if event.get("paused"):
+        return None
+    if event.get("proposed"):
+        asked, first_gap = event.get("created"), event.get("period")
+        return (NOT_ADDED, asked) if asked and first_gap and now - asked > first_gap + LATE_GRACE else None
+    due = event.get("next_at")
+    return (MISSED, due) if due and not coordinator_runs and now - due > LATE_GRACE else None
+
+
+def stopped_alarm(event, kind, since):
+    level, text_name, value = STOPPED_ALARMS[kind]
+    return watch_alarm(event, kind, level, text_name, **{value: mail.time_of(since)})
+
+
+def stopped_lines(events, now):
+    """The coordinator's start lines for each date watch that waits for its Add or missed a run. The coordinator
+    chat is only starting, so it did not run before."""
+    found = [(event, stopped(event, now, coordinator_runs=False)) for event in date_watches(events)]
+    return [stopped_alarm(event, *kind_since)["text"] for event, kind_since in found if kind_since]
+
+
+def coordinator_runs_now(flags, events, now):
+    """Whether a coordinator chat runs, or None when the chat listing failed. The listing is read only when a date
+    watch's run is past, since only a missed run needs it."""
+    if not any((stopped(event, now, coordinator_runs=False) or ("",))[0] == MISSED for event in date_watches(events)):
+        return True
+    rows = sessions.listing()
+    return None if rows is None else mail.coordinator_running(flags, rows)
+
+
+def stopped_alarms(events, now, coordinator_runs):
+    """(raised, cleared): the not-added and missed alarms each date watch calls for, and the ids of the others.
+    When nobody can tell whether the coordinator runs, a missed alarm stays as it is."""
+    kinds = (NOT_ADDED,) if coordinator_runs is None else tuple(STOPPED_ALARMS)
+    found = {event["id"]: stopped(event, now, bool(coordinator_runs)) for event in date_watches(events)}
+    raised = [stopped_alarm(event, *found[event["id"]]) for event in date_watches(events)
+              if found[event["id"]] and found[event["id"]][0] in kinds]
+    raised_ids = {alarm["alarm_id"] for alarm in raised}
+    cleared = [alarm_prefix(event) + kind for event in date_watches(events) for kind in kinds
+               if alarm_prefix(event) + kind not in raised_ids]
+    return raised, cleared
+
+
 def late_check(flags):
-    """Raise the late alarm for each late date watch and clear it for the others. The schedule lock comes first.
-    Returns False when another step held it, so this check was skipped, else True."""
+    """Raise the late, not-added and missed alarms of each date watch that calls for them and clear the others.
+    The schedule lock comes first. Returns False when another step held it, so this check was skipped, else True."""
     if not mail.runs(flags, CHILD):
         return True
     try:
@@ -539,12 +743,14 @@ def late_check(flags):
             events = schedule.read_events()
     except TimeoutError:
         return False
-    late, on_time = late_watches(peek(), events, clock.epoch())
-    for event, since in late:
-        wanted = watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
+    now = clock.epoch()
+    late, on_time = late_watches(peek(), events, now)
+    raised, cleared = stopped_alarms(events, now, coordinator_runs_now(flags, events, now))
+    for wanted in [watch_alarm(event, "late", "error", "alarm_late", since=mail.time_of(since))
+                   for event, since in late] + raised:
         alarms.raise_alarm(wanted.pop("alarm_id"), ALARM_SOURCE, **wanted)
-    for event in on_time:
-        alarms.clear_alarm(alarm_prefix(event) + "late")
+    for alarm_id in [alarm_prefix(event) + "late" for event in on_time] + cleared:
+        alarms.clear_alarm(alarm_id)
     return True
 
 
@@ -552,7 +758,8 @@ def forget_old(state, at):
     oldest_known = mail.date_of(at - KNOWN_DAYS * DAY)
     oldest_run = at - RUN_DAYS * DAY
     state["known"] = {key: row for key, row in state["known"].items() if row["date"] >= oldest_known}
-    state["jobs"] = {event_id: recent_dates(job, oldest_known) for event_id, job in state["jobs"].items()}
+    state["jobs"] = {event_id: recent_trips(recent_dates(job, oldest_known), at)
+                     for event_id, job in state["jobs"].items()}
     for name in ("recorded", "no_record_told"):
         state[name] = {fire: when for fire, when in state[name].items() if when >= oldest_run}
     state["notes"] = [entry for entry in state["notes"] if entry["at"] > at - KNOWN_DAYS * DAY
@@ -560,9 +767,20 @@ def forget_old(state, at):
 
 
 def recent_dates(job, oldest):
-    """The job's entry with only the made and told dates from oldest on. A reply watch's entry has neither."""
+    """The job's entry with only the made and told dates from oldest on. A reply watch's entry has none of them."""
     return dict(job, **{name: {key: day for key, day in job[name].items() if day >= oldest}
-                        for name in ("made_events", "told_dates") if name in job})
+                        for name in ("made_events", "made_threads", "told_dates", "leave_events") if name in job})
+
+
+def recent_trips(job, at):
+    """The job's entry without the trips more than a day past. A trip with no leave time goes by its day."""
+    if "leaves" not in job:
+        return job
+    oldest_day = mail.date_of(at - DAY)
+
+    def lasts(kept):
+        return kept["at"] > at - DAY if kept.get("at") else kept.get("date", "") >= oldest_day
+    return dict(job, leaves={key: kept for key, kept in job["leaves"].items() if lasts(kept)})
 
 
 def drop_gone_jobs(state, events):
@@ -615,7 +833,8 @@ def has_work(state, events, fires):
 
 
 def proposal_lapsed(proposal, events):
-    """A date watch was asked for, and no job for it is proposed or Added any more: the owner turned it down."""
+    """A date watch was asked for, and no job for it is proposed or Added. A Reject and a removal are kept as
+    REJECTED, so this ask never reached the schedule, or its job is gone without a Reject or a removal."""
     return proposal.get("state") == ASKED and not date_watches(events)
 
 
@@ -629,25 +848,43 @@ def mark_asked():
         save_proposal(ASKED, clock.epoch())
 
 
-def turn_down(events):
-    """Keeps that the owner turned the date watch down, when that still holds under the lock."""
-    with held():
-        if proposal_lapsed(read_proposal(), events):
+def rejected(event):
+    """Keeps the owner's Reject of a date watch, or the removal of one, so the propose line stays away. pick and
+    remove call it after they let go of the schedule lock."""
+    if is_date_watch(event):
+        with held():
             save_proposal(REJECTED, clock.epoch())
 
 
+def lapse(events):
+    """Clears an ask that no job reached, when that still holds under the lock, so the propose line comes back.
+    Returns when it was asked, or None."""
+    with held():
+        proposal = read_proposal()
+        if not proposal_lapsed(proposal, events):
+            return None
+        os.remove(proposal_file())
+    asked = proposal.get("at")
+    return asked if isinstance(asked, (int, float)) else clock.epoch()
+
+
 def prompt_lines(flags, rows, starting=False):
-    """The coordinator's lines at a prompt: at its start the line that proposes a date watch while none exists and
-    none was asked for or turned down, then each run that ended with no record, once, and a note that could not be
-    written. Writes nothing when no watch job exists and no proposal lapsed. rows is the chat listing, or a step that
-    reads it, so a quiet prompt never reads it."""
+    """The coordinator's lines at a prompt: once, the line that an ask for a date watch never reached the schedule;
+    at its start the line that proposes a date watch while none exists and none was asked for or turned down, and
+    the lines of each date watch that waits for its Add or missed a run; then each run that ended with no record,
+    once, and a note that could not be written. While leave times run and a date watch is Added, it also asks once
+    for the start point while none is kept, and once whether the phone rang after a route's first leave minute.
+    Writes nothing when no watch job exists and no proposal lapsed. rows
+    is the chat listing, or a step that reads it, so a quiet prompt never reads it."""
     events, fires = schedule_now()
-    proposal = read_proposal()
-    if proposal_lapsed(proposal, events):
-        turn_down(events)
-    propose = [replies.say("watch_propose")] if starting and wants_proposal(proposal, events) else []
+    asked = lapse(events) if proposal_lapsed(read_proposal(), events) else None
+    not_reached = [] if asked is None else [replies.say("watch_not_reached", since=mail.time_of(asked))]
+    propose = [replies.say("watch_propose")] if starting and not not_reached and wants_proposal(
+        read_proposal(), events) else []
+    head = not_reached + propose + (stopped_lines(events, clock.epoch()) if starting else []) + leave_asks(
+        flags, events)
     if not watches(events) or not has_work(peek() or new_state(), events, fires):
-        return propose
+        return head
     rows = rows() if callable(rows) else rows
     at = clock.epoch()
     titles = {event["id"]: event for event in events}
@@ -658,15 +895,48 @@ def prompt_lines(flags, rows, starting=False):
         forget_old(state, at)
         save(state)
         written = finish_pending(state, flags, rows, at)
-    return propose + [no_record_line(titles[fire["event"]], fire) for fire in runs] + (
+    return head + [no_record_line(titles[fire["event"]], fire) for fire in runs] + (
         [] if written else [replies.say("note_not_written")])
+
+
+def leave_asks(flags, events):
+    """The coordinator's leave time asks that are due, each given once. Takes the lock only when one is due."""
+    if not mail.runs(flags, LEAVE_CHILD) or not any(not event.get("proposed") for event in date_watches(events)):
+        return []
+    now = clock.epoch()
+    due = due_asks(read_leave(), (peek() or new_state())["jobs"], now)
+    if not due:
+        return []
+    with held():
+        leave = read_leave()
+        due = due_asks(leave, (peek() or new_state())["jobs"], now)
+        save_leave(dict(leave, asked=dict(leave["asked"], **{name: now for name, _ in due})))
+    return [line for _, line in due]
+
+
+def due_asks(leave, jobs, now):
+    """[(ask, line)]: the start point ask while no stop is kept, and the sound ask for each route whose first leave
+    minute has passed with no answer from the owner yet."""
+    start = [(START_ASK, replies.say("start_point_ask"))] if leave["stop"] is None and \
+        START_ASK not in leave["asked"] else []
+    passed = sorted((kept["at"], kept["route"]) for job in jobs.values() for kept in job.get("leaves", {}).values()
+                    if kept.get("at") and kept["at"] <= now and kept.get("route") == replies.LEAVE_EVENT)
+    first = {}
+    for at, route in passed:
+        first.setdefault(route, at)
+    sound = [(f"{SOUND_ASK}:{route}", replies.say("leave_sound_ask", route=route, times=names_within(
+        [time.strftime("%H:%M", time.localtime(at - minutes * 60)) for minutes in sorted(leave["reminders"],
+                                                                                          reverse=True)])))
+        for route, at in first.items() if f"{SOUND_ASK}:{route}" not in leave["asked"] and route not in leave["rang"]]
+    return start + sound
 
 
 # what sweep format shows
 
-def format_text(session):
+def format_text(session, flags=None):
     """The record's format. For the chat that runs a date watch, also the browser and date rules, and each folder's
-    marker."""
+    marker, and while leave times run the leave rules, the record's leaves, the reminder line and the start point.
+    After the owner said leave reminders did not ring, the leave rules also say to push every trip."""
     events, fires = schedule_now()
     event = job_of_session(session, events, fires)
     sources = source_lines(files.one_line(event["target"]) if event is not None else None)
@@ -679,7 +949,8 @@ def format_text(session):
         f"{labels.get(key, key)} ({marker})" for key, marker in markers.items())) if markers else \
         replies.say("format_no_marker")
     return "\n\n".join([replies.say("format"), replies.say("format_browser"), replies.say("browser_rules"),
-                        replies.say("job_dates"), marker_line, *sources])
+                        replies.say("sources"), replies.say("job_dates"), marker_line, *sources]
+                       + (leave_format() if flags is not None and mail.runs(flags, LEAVE_CHILD) else []))
 
 
 def source_lines(dated_chat=None):
@@ -694,6 +965,34 @@ def source_lines(dated_chat=None):
                        for chat, row, source, event in rows)
     return [replies.say("source_rows", rows=listed), replies.say("format_answers")] + \
         [replies.say("format_answers_event")] * any(event for *_, event in rows)
+
+
+def leave_format():
+    leave = read_leave()
+    start = replies.table_row("start_point_line", "stop", stop=leave["stop"]) if leave["stop"] else \
+        replies.table_row("start_point_line", "none")
+    rang_no = [replies.say("leave_rang_no")] if rang_answers(leave).get(replies.LEAVE_EVENT) == "no" else []
+    return [replies.say("leave_rules"), *rang_no, replies.say("format_leaves"), reminders_line(leave), start]
+
+
+def made_answer(raw, session):
+    """What `sweep made` answers: yes only when the date watch that runs in this chat added this event from this
+    thread, or made this "Leave now" event for this trip and still keeps it. raw is the question's bytes. It changes
+    nothing."""
+    try:
+        asked = replies.check_made_question(replies.parse(raw))
+    except replies.Invalid as problem:
+        raise Refused(replies.say("made_refused", why=str(problem))) from None
+    event = job_of_session(session, *schedule_now())
+    state = peek()
+    job = state["jobs"].get(event["id"], {}) if event and state else {}
+    if "trip" in asked:
+        own = bool(job) and replies.leave_event_key(state["salt"], asked["event_id"], asked["trip"]) in job.get(
+            "leave_events", {})
+    else:
+        own = bool(job) and replies.is_own_event(asked, job.get("made_events", {}), job.get("made_threads", {}),
+                                                 state["salt"])
+    return replies.say("made_yes" if own else "made_no")
 
 
 # what sweep status shows

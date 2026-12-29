@@ -1,8 +1,9 @@
 """The sweep part, in Claude Code: the reply watch's lines in the coordinator chat.
 
-At the coordinator's start it proposes a date watch while none exists and none was asked for or turned down. At
-its start and at each of its prompts it names, once, each watch run that ended done with no record, and says
-when a note about new replies could not be written. It knows the coordinator by its title, and
+At the coordinator's start it proposes a date watch while none exists and none was asked for or turned down, and
+names each date watch that waits for its Add or missed a run. At its start and at each of its prompts it names,
+once, an ask for a date watch that never reached the schedule and each watch run that ended done with no record,
+and says when a note about new replies could not be written. It knows the coordinator by its title, and
 reads the chat listing only when it has a note to write. Other chats and agents get no lines. At a notification
 that a prompt waits for the user, a chat that runs a date watch, matched by its job's session and not by its name,
 raises the watch's permission alarm. An error is logged and skipped, so the other parts still answer.

@@ -17,7 +17,6 @@ from . import files
 TEXT_DIR = os.path.join(files.PARTS_DIR, "sweep", "text")
 RECORD_BYTES = 64 * 1024
 ROWS_LIMIT = 200
-FOLDERS_LIMIT = 20
 ROWS_SEEN_LIMIT = 100_000
 RAW_NAME_LIMIT = 200
 REF_LIMIT = 200
@@ -48,7 +47,11 @@ RECORD_REASONS = ("refused", "signed_out", "wrong_account", "check_by_hand", "no
                   "locked")
 NOT_CHECKED = "NOT CHECKED"
 ADDED, THERE, NOT_ADDED = "added", "there", "not_added"
-DATE_STATES = (ADDED, THERE, NOT_ADDED)
+MOVED, REMOVED = "moved", "removed"  # a later message in the invite's own thread changed an event the watch added
+CHANGES = (MOVED, REMOVED)
+DATE_STATES = (ADDED, THERE, NOT_ADDED, MOVED, REMOVED)
+NOT_OWN = "not_own"  # hub gives this state itself, to a change of an event the watch did not add from that thread
+TOLD_ORDER = (ADDED, MOVED, REMOVED, NOT_OWN, NOT_ADDED)  # the order a note tells its dates in
 LIVE_STATUS = "live_status"
 NOT_PROVEN = "not_proven"  # hub gives this reason itself, to an added date with no event id or no read-back
 OUT_OF_WINDOW = "out_of_window"
@@ -164,9 +167,10 @@ def _fields(data, where, needed, optional=()):
         raise Invalid("unknown", field=_in(shown_name(unknown[0]), where))
 
 
-def _list(data, field, most, least=0):
-    if not isinstance(data, list) or not least <= len(data) <= most:
-        raise Invalid("not_list", field=field, least=least, most=most)
+def _list(data, field, most=None, least=0):
+    """data when it is a list with no fewer entries than least, and no more than most when most is given."""
+    if not isinstance(data, list) or len(data) < least or (most is not None and len(data) > most):
+        raise Invalid("not_list" if most is not None else "not_list_from", field=field, least=least, most=most)
     return data
 
 
@@ -198,20 +202,21 @@ def _text(value, field, most):
 
 def check_record(data, run_day):
     """The record as hub keeps it, or Invalid. run_day is the day of the run, as YYYY-MM-DD."""
-    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates", "answers"))
+    _fields(data, "", ("format", "fire", "folders", "rows"), ("dates", "answers", "leaves"))
     if type(data["format"]) is not int or data["format"] != 1:
         raise Invalid("format")
     fire = _matches(FIRE, data["fire"], "not_name", "fire")
     folders = _record_folders(data)
     return {"fire": fire, "folders": list(folders.values()), "rows": _record_rows(data, folders, run_day),
-            "dates": _record_dates(data, folders, run_day), "answers": _record_answers(data, folders)}
+            "dates": _record_dates(data, folders, run_day), "answers": _record_answers(data, folders),
+            "leaves": _record_leaves(data)}
 
 
 def _record_folders(data):
     if isinstance(data["folders"], list) and not data["folders"]:
         raise Invalid("no_folder")
     folders = {}
-    for number, folder in enumerate(_list(data["folders"], "folders", FOLDERS_LIMIT, 1), 1):
+    for number, folder in enumerate(_list(data["folders"], "folders", least=1), 1):
         where = f"folder {number}"
         state = _object(folder, where).get("state")
         if state == READ:
@@ -229,7 +234,7 @@ def _record_folders(data):
         elif state == NOT_DUE:
             _fields(folder, where, ("place", "folder", "label", "state"))
         else:
-            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ}, {NOT_READ} or {NOT_DUE}")
+            raise Invalid("not_one_of", field=_in("state", where), choices=f"{READ} or {NOT_READ}")
         label = folder["label"]
         if _text(label, _in("label", where), LABEL_LIMIT) != shown_name(label, LABEL_LIMIT):
             raise Invalid("not_text", field=_in("label", where), most=LABEL_LIMIT)
@@ -324,7 +329,8 @@ def _record_answers(data, folders):
 
 def _record_dates(data, folders, run_day):
     """The record's dates, each with the state hub tells it by: a date outside the window, unless it is already
-    there, is not added because of the window, and an added date with no event id or no read-back is not proven."""
+    there, moved or removed, is not added because of the window, and an added, moved or removed date with no event id
+    or no read-back is not proven."""
     dates = []
     for number, found in enumerate(_list(data.get("dates", []), "dates", ROWS_LIMIT), 1):
         where = f"date {number}"
@@ -365,11 +371,92 @@ def _record_dates(data, folders, run_day):
     return dates
 
 
+# leave times
+
+LEAVE_EVENT, NO_ROUTE, SET_ELSEWHERE = "leave_event", "none", "set_elsewhere"
+ROUTES = (LEAVE_EVENT, NO_ROUTE, SET_ELSEWHERE)
+STARTS = ("stop", "before", "missing")
+PLACE_FROM = ("event", "chat")
+PUSHES = ("sent", "not_sent", "none")
+CLASHES = ("overlap", "too_far")
+LEAVE_TITLES = ("leave now for", "leave for")  # a leave event, never a trip of its own
+TRIP_NEEDED = ("event_id", "title", "date", "time", "start", "route")
+TRIP_OPTIONAL = ("place", "place_from", "who", "label", "minutes", "estimate", "leave_at", "leave_event_id",
+                 "reminders_read_back", "push", "bring", "clash", "gone")
+
+
+def is_leave_event(title):
+    return _plain(title).startswith(LEAVE_TITLES)
+
+
+def _record_leaves(data):
+    """The record's trips, each checked against format_leaves. A leave event given as a trip is left out."""
+    trips = [_record_trip(trip, f"trip {number}")
+             for number, trip in enumerate(_list(data.get("leaves", []), "leaves", ROWS_LIMIT), 1)]
+    return [trip for trip in trips if not is_leave_event(trip["title"])]
+
+
+def _needs(trip, where, *names):
+    missing = [name for name in names if name not in trip]
+    if missing:
+        raise Invalid("missing", field=_in(missing[0], where))
+
+
+def _record_trip(trip, where):
+    _fields(trip, where, TRIP_NEEDED, TRIP_OPTIONAL)
+    _one_line_text(trip["event_id"], _in("event_id", where), REF_LIMIT)
+    for name in ("title", "place", "who", "bring"):
+        if name in trip:
+            _text(trip[name], _in(name, where), RAW_NAME_LIMIT)
+    if "label" in trip:
+        _text(trip["label"], _in("label", where), LABEL_LIMIT)
+    _day(_matches(DATE, trip["date"], "not_date", _in("date", where)), _in("date", where))
+    for name in ("time", "leave_at"):
+        if name in trip:
+            _matches(TIME, trip[name], "not_time", _in(name, where))
+    start = _one_of(trip["start"], STARTS, _in("start", where))
+    route = _one_of(trip["route"], ROUTES, _in("route", where))
+    gone = _yes_or_no(trip.get("gone", False), _in("gone", where))
+    if _one_of(trip.get("place_from", "event"), PLACE_FROM, _in("place_from", where)) == "chat":
+        _needs(trip, where, "who", "label")
+    _one_of(trip.get("push", "none"), PUSHES, _in("push", where))
+    estimate = _yes_or_no(trip.get("estimate", True), _in("estimate", where))
+    if "minutes" in trip:
+        _whole(trip["minutes"], _in("minutes", where), ROWS_SEEN_LIMIT)
+    if start != "missing" and route != SET_ELSEWHERE and not gone:
+        _needs(trip, where, "minutes", "leave_at")
+    if route == LEAVE_EVENT and not gone:
+        _needs(trip, where, "leave_event_id", "reminders_read_back")
+    if "leave_event_id" in trip:
+        _one_line_text(trip["leave_event_id"], _in("leave_event_id", where), REF_LIMIT)
+    read_back = _list(trip.get("reminders_read_back", []), _in("reminders_read_back", where), ROWS_LIMIT)
+    for minutes in read_back:
+        _whole(minutes, _in("reminders_read_back", where), ROWS_SEEN_LIMIT)
+    clash = _record_clash(trip["clash"], _in("clash", where)) if "clash" in trip else None
+    return {"event_id": trip["event_id"], "title": trip["title"], "date": trip["date"], "time": trip["time"],
+            "place": trip.get("place"), "place_from": trip.get("place_from", "event"), "who": trip.get("who"),
+            "label": trip.get("label"), "start": start, "minutes": trip.get("minutes"), "estimate": estimate,
+            "leave_at": None if start == "missing" else trip.get("leave_at"), "route": route,
+            "leave_event_id": trip.get("leave_event_id"), "reminders_read_back": list(read_back),
+            "push": trip.get("push", "none"), "bring": trip.get("bring"), "clash": clash, "gone": gone}
+
+
+def _record_clash(clash, where):
+    _fields(clash, where, ("with", "kind"), ("gap",))
+    _text(clash["with"], _in("with", where), RAW_NAME_LIMIT)
+    if _one_of(clash["kind"], CLASHES, _in("kind", where)) == "too_far":
+        _needs(clash, where, "gap")
+    if "gap" in clash:
+        _whole(clash["gap"], _in("gap", where), ROWS_SEEN_LIMIT)
+    return {"with": clash["with"], "kind": clash["kind"], "gap": clash.get("gap")}
+
+
 def told_state(found, day, read_back, run_day):
-    """The state and reason hub tells a date by."""
-    if found["state"] != THERE and not in_window(day, run_day):
+    """The state and reason hub tells a date by. A moved or removed date tells a change the watch already made in the
+    calendar, so no window holds it."""
+    if found["state"] not in (THERE, *CHANGES) and not in_window(day, run_day):
         return {"state": NOT_ADDED, "reason": OUT_OF_WINDOW}
-    if found["state"] == ADDED and not (found["event_id"] and read_back):
+    if found["state"] in (ADDED, *CHANGES) and not (found["event_id"] and read_back):
         return {"state": NOT_ADDED, "reason": NOT_PROVEN}
     return {}
 
@@ -387,7 +474,7 @@ def _year_after(day):
 
 def is_handled(found):
     """Whether a date lets its folder's marker move past it."""
-    return found["state"] in (ADDED, THERE) or found["reason"] in LASTING_REASONS
+    return found["state"] in (ADDED, THERE, *CHANGES) or found["reason"] in LASTING_REASONS
 
 
 def _day(value, field):
@@ -412,10 +499,10 @@ def why_not_checked(folder):
 
 def folder_results(record_folders, watched):
     """Each folder of the record, then each watched folder it leaves out, with the reason it counts as not checked
-    or an empty reason. watched is {(place, folder): label}. A folder that was not due this run is in neither."""
+    or an empty reason. watched is {(place, folder): label}."""
     named = [(folder["place"], folder["folder"]) for folder in record_folders]
     return ([{"place": folder["place"], "folder": folder["folder"], "label": folder["label"],
-              "reason": why_not_checked(folder)} for folder in record_folders if folder["state"] != NOT_DUE]
+              "reason": why_not_checked(folder)} for folder in record_folders]
             + [{"place": key[0], "folder": key[1], "label": label, "reason": NOT_NAMED}
                for key, label in watched.items() if key not in named])
 
@@ -483,18 +570,162 @@ def not_added_key(salt, found):
     return _salted(salt, "date", *source, _plain(found["title"]), found["date"], found["reason"])
 
 
-def dates_to_tell(dates, made, told, salt):
-    """(the added dates no note named yet, the not added ones no note named yet, made and told with these added).
-    A date that is already there is never told."""
-    made, told, added, missed = dict(made), dict(told), [], []
+def made_thread_key(salt, found):
+    """The salted hash of an event the watch added and the thread it came from: its place, folder and who."""
+    return _salted(salt, "thread", found["event_id"], found["place"], found["folder"], _plain(found["who"]))
+
+
+def change_key(salt, found):
+    """A moved or removed date's salted hash: the change, the event and its day and time, so a change is told once."""
+    return _salted(salt, "change", found["state"], found["event_id"], found["date"], found["time"] or "")
+
+
+def is_own_event(found, made, threads, salt):
+    """Whether the watch added this event, from the thread this date names. hub keeps both only as salted hashes."""
+    return made_event_key(salt, found) in made and made_thread_key(salt, found) in threads
+
+
+def check_made_question(data):
+    """The thread and event, or the "Leave now" event and its trip, that `sweep made` asks about, or Invalid."""
+    if isinstance(data, dict) and "trip" in data:
+        _fields(data, "", ("event_id", "trip"))
+        return {"event_id": _one_line_text(data["event_id"], "event_id", REF_LIMIT),
+                "trip": _one_line_text(data["trip"], "trip", REF_LIMIT)}
+    _fields(data, "", ("place", "folder", "who", "event_id"))
+    place, folder = _place(data, "")
+    _text(data["who"], "who", RAW_NAME_LIMIT)
+    _one_line_text(data["event_id"], "event_id", REF_LIMIT)
+    return {"place": place, "folder": folder, "who": data["who"], "event_id": data["event_id"]}
+
+
+def dates_to_tell(dates, kept, salt):
+    """(the dates no note named yet, in the order a note tells them, and kept with these added). kept holds the
+    job's made_events, made_threads and told_dates. A date that is already there is never told. A moved or removed
+    date of an event the watch added from that thread changes the made events with it. Any other change is told as
+    not_own, so the owner checks that event."""
+    made, threads, told = (dict(kept.get(name, {})) for name in ("made_events", "made_threads", "told_dates"))
+    tell = []
     for found in dates:
         if found["state"] == ADDED and made_event_key(salt, found) not in made:
-            made[made_event_key(salt, found)] = found["date"]
-            added.append(found)
+            made[made_event_key(salt, found)] = threads[made_thread_key(salt, found)] = found["date"]
+            tell.append(found)
+        elif found["state"] in CHANGES and change_key(salt, found) not in told:
+            told[change_key(salt, found)] = found["date"]
+            if not is_own_event(found, made, threads, salt):
+                tell.append(dict(found, state=NOT_OWN))
+                continue
+            if found["state"] == MOVED:
+                made[made_event_key(salt, found)] = threads[made_thread_key(salt, found)] = found["date"]
+            else:
+                del made[made_event_key(salt, found)], threads[made_thread_key(salt, found)]
+            tell.append(found)
         elif found["state"] == NOT_ADDED and not_added_key(salt, found) not in told:
             told[not_added_key(salt, found)] = found["date"]
-            missed.append(found)
-    return added, missed, made, told
+            tell.append(found)
+    return (sorted(tell, key=lambda found: TOLD_ORDER.index(found["state"])),
+            {"made_events": made, "made_threads": threads, "told_dates": told})
+
+
+def trip_key(salt, trip):
+    """A trip's salted hash: its event's id, so each trip has one entry."""
+    return _salted(salt, "trip", trip["event_id"])
+
+
+def leave_event_key(salt, leave_event_id, trip_event_id):
+    """The salted hash of a "Leave now" event the watch made for this trip."""
+    return _salted(salt, "leave", leave_event_id, trip_event_id)
+
+
+def route_of(trip, rang):
+    """The route hub counts. After the owner said leave reminders did not ring, a "Leave now" event counts as none."""
+    return NO_ROUTE if trip["route"] == LEAVE_EVENT and rang.get(LEAVE_EVENT) == "no" else trip["route"]
+
+
+def _told_hash(salt, trip, route):
+    shown = [route] + [trip[name] for name in ("date", "time", "leave_at", "start", "minutes", "estimate", "place",
+                                               "place_from", "who", "label", "bring", "clash", "gone")]
+    return _salted(salt, "told", json.dumps(shown, sort_keys=True))
+
+
+def _trip_kind(trip, before):
+    if trip["gone"]:
+        return "gone"
+    if trip["route"] == SET_ELSEWHERE:
+        return SET_ELSEWHERE
+    if trip["leave_at"] is None:
+        return "no_start"
+    return "changed" if before and before != trip["leave_at"] else "set"
+
+
+def leaves_to_tell(trips, kept, salt, rang, epoch_of):
+    """(the trips no note told in this shape yet, each with its kind, counted route and earlier leave time, and kept
+    with these added). kept holds the job's leaves and leave_events. rang is the owner's last answer for each route.
+    epoch_of gives a trip's leave time in epoch seconds, or None. A trip left out of the record stays kept, so its
+    alarm holds until its leave time. The same holds for a trip given as set_elsewhere while the watch keeps its own
+    "Leave now" event for it, because the leave time that run saw is that event. Only a gone trip loses its event."""
+    stored, made = dict(kept.get("leaves", {})), dict(kept.get("leave_events", {}))
+    tell = []
+    for trip in trips:
+        key, route = trip_key(salt, trip), route_of(trip, rang)
+        old = stored.get(key, {})
+        if trip["route"] == SET_ELSEWHERE and not trip["gone"] and old.get("made") in made:
+            continue
+        own = (leave_event_key(salt, trip["leave_event_id"], trip["event_id"])
+               if trip["route"] == LEAVE_EVENT and trip["leave_event_id"] else None)
+        if trip["gone"]:
+            made.pop(old.get("made"), None)
+            made.pop(own, None)
+            own = None
+        elif own:
+            made[own] = trip["date"]
+        told = _told_hash(salt, trip, route)
+        if told != old.get("told"):
+            tell.append(dict(trip, kind=_trip_kind(trip, old.get("leave_at")), route=route, given_route=trip["route"],
+                             before=old.get("leave_at")))
+        stored[key] = {"told": told, "date": trip["date"], "leave_at": trip["leave_at"], "at": epoch_of(trip),
+                       "route": SET_ELSEWHERE if trip["gone"] else route, "push": trip["push"],
+                       "notified": old.get("notified") if old.get("leave_at") == trip["leave_at"] else None,
+                       "made": own or (None if trip["gone"] else old.get("made"))}
+    return tell, {"leaves": stored, "leave_events": made}
+
+
+def leave_counts(told):
+    """{headline key: count} of the told trips."""
+    counted = {"set": sum(1 for trip in told if trip["kind"] == "set" and trip["route"] == LEAVE_EVENT),
+               "changed": sum(1 for trip in told if trip["kind"] == "changed"),
+               "no_ring": sum(1 for trip in told if trip["kind"] in ("set", "changed") and trip["route"] == NO_ROUTE)}
+    return {key: count for key, count in counted.items() if count}
+
+
+def leave_lines(told, rang):
+    """The note's lines for the told trips, then once the line that leave reminders are not proven yet."""
+    lines = [line for trip in told for line in _trip_lines(trip, rang)]
+    unproven = any(trip["route"] == LEAVE_EVENT and trip["kind"] in ("set", "changed") for trip in told) \
+        and rang.get(LEAVE_EVENT) != "yes"
+    return lines + ([table_row("leave_row", "not_proven")] if unproven else [])
+
+
+def _trip_lines(trip, rang):
+    shown = {"title": shown_name(trip["title"], SHOWN_TITLE_LIMIT), "when": f"{trip['date']} {trip['time']}"}
+    if trip["kind"] in ("gone", SET_ELSEWHERE, "no_start"):
+        return [table_row("leave_row", trip["kind"], **shown)]
+    timed = dict(shown, leave_at=trip["leave_at"], minutes=trip["minutes"])
+    first = (table_row("leave_row", "changed", before=trip["before"], **timed) if trip["kind"] == "changed"
+             else table_row("leave_row", "leave_before" if trip["start"] == "before" else "leave_stop", **timed))
+    clash = trip["clash"]
+    return [" ".join([first] + [table_row("leave_row", "estimate")] * trip["estimate"])] + (
+        [table_row("leave_row", "place_from_chat", place=shown_name(trip["place"] or ""),
+                   who=shown_name(trip["who"]), label=shown_name(trip["label"], LABEL_LIMIT), **shown)]
+        if trip["place_from"] == "chat" else []) + (
+        [table_row("leave_row", "bring", bring=shown_name(trip["bring"], SHOWN_TITLE_LIMIT), **shown)]
+        if trip["bring"] else []) + (
+        [table_row("leave_row", "too_far", other=shown_name(clash["with"], SHOWN_TITLE_LIMIT), gap=clash["gap"],
+                   minutes=trip["minutes"], when=shown["when"], title=shown["title"])
+         if clash["kind"] == "too_far" else
+         table_row("leave_row", "overlaps", other=shown_name(clash["with"], SHOWN_TITLE_LIMIT), **shown)]
+        if clash else []) + (
+        [table_row("leave_row", "rang_no" if trip["given_route"] == LEAVE_EVENT else "not_set", **timed)]
+        if trip["route"] == NO_ROUTE else [])
 
 
 def previews_key(salt, folders):
@@ -511,15 +742,16 @@ def _counted(name, one, many, count):
     return table_row(name, one) if count == 1 else table_row(name, many, count=count)
 
 
-def headline(new, not_checked, added=0, not_added=0):
-    """Counts only, since it can show on a locked screen. A note that tells dates names replies only when it has
-    some."""
-    dates = ([_counted("date_headline", "added", "added_many", added)] if added else []) + (
-        [_counted("date_headline", "not_added", "not_added_many", not_added)] if not_added else [])
-    replies = [] if dates and not new else [
+def headline(new, not_checked, dates=(), leaves=()):
+    """Counts only, since it can show on a locked screen. dates are the dates to tell, each counted by its state, and
+    leaves the trips to tell. A note that tells dates or leave times names replies only when it has some."""
+    counts = [(state, sum(1 for found in dates if found["state"] == state)) for state in TOLD_ORDER]
+    counted = [_counted("date_headline", state, state + "_many", count) for state, count in counts if count] + [
+        _counted("leave_headline", key, key + "_many", count) for key, count in leave_counts(leaves).items()]
+    replies = [] if counted and not new else [
         table_row("note_headline", "none") if not new else _counted("note_headline", "reply", "replies", new)]
     folders = [_counted("note_headline", "folder", "folders", not_checked)] if not_checked else []
-    return ", ".join(replies + dates + folders)
+    return ", ".join(replies + counted + folders)
 
 
 def not_checked_folders(folders):
@@ -551,6 +783,8 @@ def date_line(found, labels):
              "label": labels.get((found["place"], found["folder"]), found["folder"])}
     if found["state"] == NOT_ADDED:
         return table_row("date_row", "not_added", reason=date_reason(found), **shown)
+    if found["state"] in (*CHANGES, NOT_OWN):
+        return table_row("date_row", found["state"], **shown)
     if found.get("overlaps"):
         return table_row("date_row", "added_overlaps", other=shown_name(found["overlaps"], SHOWN_TITLE_LIMIT),
                          **shown)
@@ -575,19 +809,40 @@ def preview_lines(record_folders):
     return lines
 
 
-def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=()):
+def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previews=(), new_sources=(), most=None,
+              leaves=(), rang=None):
     """folders come from folder_results. watching is the list of watched labels, or None for no Watching line.
     job and chat name the watch job and the chat that ran it, for the closing line. dates are the dates to tell,
-    added first, and previews are the record's folders, for the lines on threads read only from their preview."""
+    in the order dates_to_tell gives, and previews are the record's folders, for the lines on threads read only from
+    their preview. new_sources are the labels of the folders this record named first, for the line that names each
+    once. most cuts the body to that many letters at a line end, and the cut keeps the closing line, which says whose
+    word the note is. leaves are the trips to tell, from leaves_to_tell, and rang the owner's answers for each route."""
+    closing = "\n\n" + say("note_word", job=job, chat=chat) if job and chat else ""
+    lines = _note_lines(folders, new, watching, dates, previews, new_sources, leaves, rang or {})
+    return "\n".join(lines if most is None else fitted_lines(lines, most - len(closing))) + closing
+
+
+def fitted_lines(lines, room):
+    """The most lines from the start that fit in room letters, with a last line that counts the lines left out.
+    Blank lines are not counted. Lines that fit whole come back as they are."""
+    def cut_at(kept):
+        return lines[:kept] + [say("note_cut", count=sum(1 for line in lines[kept:] if line))]
+    if len("\n".join(lines)) <= room:
+        return lines
+    return next((cut_at(kept) for kept in range(len(lines) - 1, -1, -1) if len("\n".join(cut_at(kept))) <= room),
+                cut_at(0))
+
+
+def _note_lines(folders, new, watching, dates, previews, new_sources, leaves=(), rang=None):
     labels = {(folder["place"], folder["folder"]): folder["label"] for folder in folders}
     skipped = not_checked_folders(folders)
     more = len(new) - NAMES_IN_NOTE
     more_dates = len(dates) - NAMES_IN_NOTE
     shown_dates = list(dates)[:NAMES_IN_NOTE]
-    added = sum(1 for found in dates if found["state"] == ADDED)
     after = preview_lines(previews)
-    return "\n".join(
-        [headline(len(new), len(skipped), added, len(dates) - added), say("note_data"), ""]
+    trips = leave_lines(leaves, rang or {})
+    return (
+        [headline(len(new), len(skipped), dates, leaves), say("note_data"), ""]
         + [row_line(row, labels) for row in new[:NAMES_IN_NOTE]]
         + ([say("note_more", count=more)] if more > 0 else [])
         + ([""] if new else [])
@@ -595,8 +850,10 @@ def note_body(folders, new, watching=None, job=None, chat=None, dates=(), previe
         + ([say("note_more", count=more_dates)] if more_dates > 0 else [])
         + [voice_line(found, labels) for found in shown_dates if found.get("voice_after")]
         + ([""] if dates else [])
+        + trips
+        + ([""] if trips else [])
         + after
         + ([""] if after else [])
         + [not_checked_line(folder) for folder in skipped]
-        + ([say("watching", folders=", ".join(watching))] if watching else [])
-        + (["", say("note_word", job=job, chat=chat)] if job and chat else []))
+        + ([say("note_new_sources", folders=", ".join(new_sources))] if new_sources else [])
+        + ([say("watching", folders=", ".join(watching))] if watching else []))

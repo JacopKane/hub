@@ -1,0 +1,1 @@
+Send the owner one push notification with the push line at once for every trip with a leave time, even when its "Leave now" event was made and read back, because the owner said leave reminders did not ring on the phone. Give its answer in `push`.
