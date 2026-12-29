@@ -15,7 +15,7 @@ chats write their rows with `board task`. None of it is a terminal command.
     board task ask <name> --question <text> --option <label> <what it leads to> [--preview <text>] ...
         [--header <text>] [--approval] [--asked-at "YYYY-MM-DD HH:MM"] [--source <place> or none]
         [--session <id> | --chat <name>]
-    board task answer <name> <the user's words> [--pick <label>] [--chat <name>]
+    board task answer <name> <the user's words> [--pick <label>] [--hub-pick] [--chat <name>]
     board task defer <name> --until "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" [--chat <name>]
     board task reopen <name> [--as queued|working|later|needs_you] [--chat <name>]
     board task list [--json] [--session <id> | --chat <name>]
@@ -84,7 +84,7 @@ VERBS = ("now", "add", "later", "done", "drop", "ask", "answer", "defer", "reope
 STATE_OF = {"now": "working", "add": "queued", "later": "later", "done": "done"}
 REOPEN_AS = ("queued", "working", "later", "needs_you")
 # what a reopened row no longer carries
-ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "closed", "told", "until", "settled")
+ENDED_KEYS = ("was", "answer", "pick", "by", "typed", "hub_pick", "closed", "told", "until", "settled")
 NAMED = 10  # rows a refusal names, the rest as a count
 ASKED_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 UNTIL_FORMATS = ASKED_FORMATS + ("%Y-%m-%d",)
@@ -138,6 +138,7 @@ NO_AFTER = ("--after and --waits-for take a value. --after works with add, later
 NEEDS_WHY = ("board task checked needs the row and --why with the reason, such as "
              "board task checked \"fix login\" --why \"CI still runs\".")
 WHY_ONLY_CHECKED = "--why works only with checked, so nothing changed."
+HUB_PICK_ONLY_ANSWER = "--hub-pick works only with answer, so nothing changed."
 SOURCE_ONLY_ON = "--source works only with ask, add and later, so nothing changed."
 NO_ROADMAP = "Nothing needs you, and no chat has an open step right now."
 WAITS_LEFT = '"{name}" still waits for {waits}.'
@@ -272,6 +273,7 @@ def not_freed_line(session, words):
         return None
     # anyone may record a decision, so there only the words can be wrong
     reason = "decision" if not needs_you.reads_as_approval(answered) else "approval" if problem[0] == "said" else "who"
+    reason = "hub_pick" if answered.get("hub_pick") is True and reason == "who" else reason
     return text(os.path.join(TEXT, "answer_not_freed.md"), steps=named_rows(waiting), why=WHY_NOT_FREED[reason])
 
 
@@ -531,6 +533,7 @@ def change_rows(targets, args, words, by):
         at = board.now()
         home = targets[0]
         printed = due_note = hint = ""
+        signal = None
         only_clears = all(clears(value) for value in [*(args.after or []), *([args.waits_for] if args.waits_for else [])])
         if (args.after or args.waits_for) and only_clears and args.verb != "ask":
             one_row({home: ledgers[home]}, args.verb, words, lambda task: task is open_row(ledgers[home], words))
@@ -555,28 +558,35 @@ def change_rows(targets, args, words, by):
             hint = "\n".join(line for line in (sees_hint(home, row, made, args), source_hint(home, row, args)) if line)
         elif args.verb == "drop":
             home, task = one_row(ledgers, "drop", words, board.is_open)
+            signal = board.question_signal("drop", task, at, None)
             end(task, "dropped", at)
             hint = event_left(home, task)
         elif args.verb == "reopen":
             home, task = one_row(ledgers, "reopen", words, lambda row: not board.is_open(row))
+            signal = board.question_signal("reopen", task, at, None)
             reopen(ledgers[home], task, args, at)
             older = [session for session, row in rows_where(ledgers, lambda row: not board.is_open(row))
                      if session != home and needs_you.same_name(row["text"], words)]
             printed = OLDER_ROW.format(name=task["text"], chats=chats_by_id(dict.fromkeys(older))) if older else ""
         elif args.verb == "defer":
             home, task = one_row(ledgers, "defer", words, lambda row: row["state"] == "needs_you")
+            signal = board.question_signal("defer", task, at, None)
             task["until"] = until_time(args.until, at)
         else:
             name, said = args.words[0], " ".join(args.words[1:])
             home, task = one_row(ledgers, "answer", name, lambda row: row["state"] == "needs_you")
             words = task["text"]  # the row's own name, since the one typed can differ in case
-            ledgers[home], printed = board.take_answer(ledgers[home], home, task, said, by, at, args.pick)
+            later = not args.pick and needs_you.says_later(task, said)
+            signal = board.question_signal("answer", task, at, None if later else board.question_hours(), later)
+            ledgers[home], printed = board.take_answer(ledgers[home], home, task, said, by, at, args.pick,
+                                                       hub_pick=args.hub_pick)
         if args.after or args.waits_for:
             set_waits(ledgers[home], everyone, home, args, words, at)
             waiting = open_row(ledgers[home], words)
             if args.verb not in ("ask", "done") and not only_clears and waits_outside(waiting):
                 hint = "\n".join(line for line in (hint, source_hint(home, waiting, args, "add")) if line)
         aside = board.write_ledger(home, ledgers[home])
+    board.log_question_signals([signal])
     broken = f"The chat's task list could not be read, so hub began a new one. The old file is at {aside}." if aside else ""
     return "\n".join([line for line in [printed, due_note, hint, broken] if line]
                      + lines_about_waits(before, home, args, words))
@@ -629,6 +639,9 @@ def task_command(args):
     if waits and ((args.after and args.verb not in AFTER_VERBS) or args.verb not in OUTSIDE_VERBS
                   or not all(needs_you.plain(value) for value in waits)):
         print(NO_AFTER, file=sys.stderr)
+        return 2
+    if args.hub_pick and args.verb != "answer":
+        print(HUB_PICK_ONLY_ANSWER, file=sys.stderr)
         return 2
     if args.why is not None and args.verb != "checked":
         print(WHY_ONLY_CHECKED, file=sys.stderr)
@@ -744,6 +757,7 @@ def task_parser():
     parser.add_argument("--waited", action="store_true")
     parser.add_argument("--asked-at")
     parser.add_argument("--pick")
+    parser.add_argument("--hub-pick", action="store_true")
     parser.add_argument("--until")
     parser.add_argument("--why")
     parser.add_argument("--source")

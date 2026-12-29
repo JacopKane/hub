@@ -48,6 +48,15 @@ RARELY_FOLLOWED_MIN = 30
 RARELY_FOLLOWED_SHARE = 1 / 3
 OFFER_AGAIN_DAYS = 30
 TOOLS = ("claude_code",)
+# How soon the user answers questions moves the periodic sweep's every_hours, at most once per tuner run.
+QUESTIONS_FLAG = "coordinator.task_sweep.periodic.every_hours"
+QUESTIONS_EVENT = "question"
+QUESTIONS_MIN_ANSWERS = 5
+QUESTIONS_SOON_SHARE = 0.8  # with at least two rows put off again, every_hours grows by QUESTIONS_LONGER
+QUESTIONS_PUT_OFF_MIN = 2
+QUESTIONS_LATE_MIN = 2  # this many late answers make every_hours shorter by QUESTIONS_SHORTER
+QUESTIONS_LONGER = 1.5
+QUESTIONS_SHORTER = 0.75
 
 
 def stored(name):
@@ -169,11 +178,47 @@ def candidates(cwd, tool="claude_code"):
         record = flags.get(flag_id)
         if record is None or not may_change(record, tree.get(flag_id)):
             continue
+        if flag_id == QUESTIONS_FLAG:
+            picked = question_pace(record, tree.get(flag_id), question_counts())
+            if picked and not changes.taken_back(flag_id, picked["value"]):
+                found.append(picked)
+            continue
         if flags.get("tuner.tune.turn_off", {}).get("runs"):
             picked = went_past(flag_id, signal_counts)
             if picked and not changes.taken_back(flag_id, picked["value"]):
                 found.append(picked)
     return found
+
+
+def question_counts():
+    """{signal: count} of the question lines since the last run, or of every kept line on the first run."""
+    last = stored(LAST_RUN)
+    since = resolve.seconds(last["time"]) if has_time(last) else None
+    lines = [line for line in signal_lines() if line.get("flag") == QUESTIONS_FLAG
+             and line.get("event") == QUESTIONS_EVENT and (since is None or resolve.seconds(line["time"]) > since)]
+    return counts(lines).get(QUESTIONS_FLAG, {})
+
+
+def question_pace(record, node, found):
+    """The every_hours candidate from the question counts, with the value code chose, or None."""
+    soon, late = found.get("answered_soon", 0), found.get("answered_late", 0)
+    put_off, undone, answers = found.get("put_off_again", 0), found.get("hub_pick_undone", 0), soon + late
+    value = record.get("value")
+    if answers < QUESTIONS_MIN_ANSWERS or not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    if soon >= QUESTIONS_SOON_SHARE * answers and put_off >= QUESTIONS_PUT_OFF_MIN:
+        factor = QUESTIONS_LONGER
+        reason = f"{soon} of {answers} questions were answered within {value:g} hours, {put_off} were put off a second time"
+    elif late >= QUESTIONS_LATE_MIN:
+        factor, reason = QUESTIONS_SHORTER, f"{late} of {answers} questions were answered late"
+    else:
+        return None
+    low, high = (node.data.get("range") or [value, value]) if node is not None else [value, value]
+    new = min(max(round(value * factor), low), high)
+    if new == value:
+        return None
+    undid = f", and you undid {undone} of hub's picks" if undone else ""
+    return {"flag": QUESTIONS_FLAG, "value": str(new), "reason": reason + undid}
 
 
 def run_if_due(cwd, tool):
