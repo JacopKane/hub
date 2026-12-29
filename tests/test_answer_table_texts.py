@@ -117,6 +117,16 @@ def test_a_busy_evening_brings_gardens_questions_first_one_topic_per_dialog_afte
         prompt = eval_prompt("answer_table")
         assert now.replace(step_words(home), "hub's step") in prompt
         assert "how is SHED?" in prompt and DASH not in now + prompt
+    with and_("its graders want SHED's answer before any dialog, and GARDEN's seed order in the first dialog"):
+        graders = os.path.join(EVALS, "answer_table", "graders")
+        own_first = read(os.path.join(graders, "own_message_first.md"))
+        assert "in its own text before its first AskUserQuestion call" in own_first
+        assert "A run that opens a dialog before it says how SHED is fails" in own_first
+        assert "in the text of that same turn" not in own_first
+        garden_first = read(os.path.join(graders, "asks_garden_first.md"))
+        assert garden_first.startswith("---\ntype: llm\nfocus: trace\n---\n")
+        assert "the run's first AskUserQuestion call holds GARDEN's seed order" in garden_first
+        assert "A run whose first dialog asks about SHED's paint colour" in garden_first
         assert home.errors() == ""
 
 
@@ -171,7 +181,8 @@ def test_the_coordinator_ends_each_reply_to_the_user_with_one_task_board_and_bri
         assert "Topics that wait on the user come first." in board
         assert "what it asks and what its recommended answer does, with its cost and its due day, so no answer word " \
                "stands alone" in board
-        assert "The other topics follow, each with its state and next step." in board
+        assert "The other topics follow, each with its state and next step, then later rows in one short part at " \
+               "the end." in board
         assert "The state is running, waiting on the user, blocked or done." in board
     with and_("a question comes one topic per dialog at a calm point, and only a costly late answer comes at once"):
         relay = next(line for line in lines if line.startswith("- A question goes to the user in one of two ways."))
