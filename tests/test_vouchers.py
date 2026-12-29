@@ -605,3 +605,52 @@ def test_thirty_vouchers_told_in_one_run_give_ten_whole_lines_in_the_note_and_th
         assert len(told_now) == 10 and told_now <= set(codes[10:]), note["body"]
         assert {code for code in codes if code in state_text(home)} == set(codes[10:]) - told_now
         assert home.errors() == ""
+
+
+# scenario 10
+
+def a_long_date(home, number):
+    """A date added to the calendar that clashes with another event and has a voice line, each name as long as the
+    note shows, so its two note lines are as long as they can be."""
+    filler = " and more words" * 5
+    return added(f"alex{filler}", f"Party number {number:02d} at the shed{filler}", run_day(home, number),
+                 f"evt-long-{number:02d}", time="15:00", ref=f"<long{number}@example.com>",
+                 overlaps=f"Dinner number {number:02d} at the porch{filler}", voice_after=True)
+
+
+def test_ten_long_dates_and_ten_long_vouchers_cut_the_note_and_each_code_it_leaves_out_stays_held_for_the_next(
+        home, chats):
+    with given("a date watch for PORCH that the owner Added, and a checkout the owner left at Moss Market"):
+        lobby, porch, _ = started(home, chats)
+        watch = a_date_watch(home, lobby)
+        a_checkout_seen(home, "Moss Market", run_day(home, -1))
+        codes = [f"MOSS-TELL-{number:02d}-{'LONG' * 6}XYZ" for number in range(1, 11)]
+        assert {len(code) for code in codes} == {40}
+    with when("PORCH's first run adds ten dates with long names and tells ten long Moss Market codes with long "
+              "terms"):
+        run = its_run(home, lobby, porch, watch)
+        vouchers = [dict(a_long_voucher(home, number), code=code) for number, code in enumerate(codes, 1)]
+        sent_ok(home, porch, a_voucher_record(run["fire"], vouchers,
+                                              dates=[a_long_date(home, number) for number in range(1, 11)]))
+        done(home, porch, run["fire"])
+    with then("the note is cut before the last codes, and each code it left out is still held"):
+        note = newest_note(home)
+        assert len(note["body"]) <= 8000
+        told_first = [code for code in codes if code in note["body"]]
+        assert 0 < len(told_first) < len(codes) and told_first == codes[:len(told_first)], note["body"]
+        assert [code for code in codes if code in state_text(home)] == codes[len(told_first):]
+        assert f"{len(told_first)} vouchers to use" in note["title"], note["title"]
+
+    with when("the next run's format names the held codes by id, and PORCH tells all of them"):
+        run = its_run(home, lobby, porch, watch)
+        rules = format_for(home, porch)
+        ids = list(held(rules).values())
+        sent_ok(home, porch, a_voucher_record(run["fire"], [
+            told(voucher_id, "unfinished_checkout", "a checkout was left at Moss Market") for voucher_id in ids]))
+        done(home, porch, run["fire"])
+    with then("the next note tells the rest with their codes, so every code reached the owner once"):
+        assert len(ids) == len(codes) - len(told_first), rules
+        note = newest_note(home)
+        assert [code for code in codes if code in note["body"]] == codes[len(told_first):], note["body"]
+        assert not any(code in state_text(home) for code in codes)
+        assert home.errors() == ""

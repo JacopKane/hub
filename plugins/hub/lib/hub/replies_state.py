@@ -440,13 +440,14 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     new_sources = new_labels if is_date_watch(event) and not first else []
     if first or new or grew or newly_not_checked or dates or new_previews or trips or told_vouchers:
         labels = [label for _, _, label in watched[:len(watched) - len(new_sources)]] if first or new or grew else None
+        body, in_note = body_with_vouchers(lambda vouchers: replies.note_body(
+            results, new, watching=labels, job=job_name(event), chat=files.one_line(event["target"]), dates=dates,
+            previews=record["folders"], new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips, rang=rang,
+            vouchers=vouchers), told_vouchers)
+        vouchers_kept = replies.held_again(vouchers_kept, [voucher for voucher in told_vouchers
+                                                           if voucher not in in_note], state["salt"])
         note = mail.new_note(files.one_line(event["target"]), False, mail.USER,
-                             replies.headline(len(new), len(not_checked), dates, trips, told_vouchers),
-                             replies.note_body(results, new, watching=labels, job=job_name(event),
-                                               chat=files.one_line(event["target"]), dates=dates,
-                                               previews=record["folders"],
-                                               new_sources=new_sources, most=mail.BODY_LIMIT, leaves=trips,
-                                               rang=rang, vouchers=told_vouchers), at)
+                             replies.headline(len(new), len(not_checked), dates, trips, in_note), body, at)
         state["notes"].append({"id": note["id"], "state": PENDING, "at": at, "note": note})
     state["jobs"][event["id"]] = {
         "watched": watched, "not_checked": not_checked, "records": job.get("records", 0) + 1, "last_record_at": at,
@@ -467,6 +468,14 @@ def store_record(state, event, record, at, leave=None, vouchers_on=True):
     forget_old(state, at)
     save(state)
     return wanted, pushes, skipped, kept_waiting, [found for found in record["dates"] if found in unlinked]
+
+
+def body_with_vouchers(body_of, told):
+    """(the note's body, and the told vouchers whose lines it holds). When a cut leaves a voucher's line out, the body
+    is built again without it, so its headline counts only the vouchers it tells."""
+    body = body_of(told)
+    in_note = replies.vouchers_in_note(body, told)
+    return (body, told) if in_note == told else body_with_vouchers(body_of, in_note)
 
 
 def leave_epoch(trip):

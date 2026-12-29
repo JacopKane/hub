@@ -609,8 +609,8 @@ def vouchers_to_tell(vouchers, kept, salt, known, run_day):
     kept holds the job's vouchers by salted key. known says whether the owner orders from a brand, by its brand and
     site. A new voucher at a brand the owner does not use, or one that already ended, is not kept. A voucher that
     hub already holds, told or dropped is never kept again. A held voucher is given by its id, to tell it or to drop
-    it once used or ended. One note tells at most NAMES_IN_NOTE vouchers, so a cut note loses no code, and each
-    voucher past them stays held for a later note."""
+    it once used or ended. One note tells at most NAMES_IN_NOTE vouchers, and each voucher past them stays held for
+    a later note. A voucher whose line a cut note leaves out is held again by held_again."""
     stored = dict(kept.get("vouchers", {}))
     tell = []
     for voucher in vouchers:
@@ -670,6 +670,18 @@ def voucher_line(voucher):
 def voucher_lines(told):
     """The note's lines for the told vouchers, then once the line on what hub cannot see."""
     return [voucher_line(voucher) for voucher in told] + ([table_row("voucher_row", "cannot_see")] if told else [])
+
+
+def vouchers_in_note(body, told):
+    """The told vouchers whose line is in the note's body. A cut note leaves out the lines that did not fit."""
+    lines = set(body.splitlines())
+    return [voucher for voucher in told if voucher_line(voucher) in lines]
+
+
+def held_again(kept, left_out, salt):
+    """kept with each voucher that a cut note left out held again, with its code, for a later note."""
+    return {"vouchers": dict(kept["vouchers"], **{voucher_key(salt, voucher): _held(voucher, voucher["day"])
+                                                 for voucher in left_out})}
 
 
 def held_lines(stored, today):
