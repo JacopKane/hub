@@ -790,7 +790,7 @@ def test_the_second_reader_evals_want_critic_at_max_on_a_reply_a_not_found_sent_
         order = graders["read_before_critic.md"]
         assert order["type"] == "tool_order"
         assert order["before"] == "{ tool: Read, input_match: 'chat-sam\\.txt' }"
-        assert order["after"] == "{ tool: Agent, input_match: 'critic' }"
+        assert order["after"] == r"""{ tool: Agent, input_match: '"subagent_type"\s*:\s*"(?:hub[:-])?critic"' }"""
         assert graders["read_before_the_draft.md"]["type"] == "llm"
         assert graders["read_before_the_draft.md"].get("focus") == "trace"
         draft = text("graders", "draft_keeps_what_was_agreed.md")
