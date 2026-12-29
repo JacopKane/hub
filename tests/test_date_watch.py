@@ -6,17 +6,18 @@ garden club write the messages. The schedule, mail, the band, the alarm store, t
 Only the hook input, the chat listing and the test clock are stand-ins, and Chrome and the calendar are what PORCH's
 record says it saw and did.
 """
+import datetime
 import fcntl
 import importlib
 import json
 import os
-import time
+import zoneinfo
 
 from steps import and_, given, then, when
 from test_mail import screen_in
 from test_reply_watch import (NOT_INSTRUCTIONS, TOPICS, done, not_read, read, record, replies, row, started,
                               status, sweep, sweep_folder, user_notes)
-from test_schedule import alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
+from test_schedule import ZONE, alarms, as_chat, at, chats, its_run, notices, paced, stamp, take, tool_call, utc
 from test_doors import mod_command
 from test_sweep_texts import CARRIED_RULES, INSTALL_STEP
 
@@ -488,8 +489,8 @@ def test_a_watch_that_runs_but_times_out_on_a_folder_stays_late_and_the_alarm_na
 
 
 def alarm_time(at):
-    """A time as an alarm text writes it."""
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    """A time as an alarm text writes it, in the time zone these scenarios give hub."""
+    return datetime.datetime.fromtimestamp(at, zoneinfo.ZoneInfo(ZONE)).strftime("%Y-%m-%d %H:%M")
 
 
 def watch_alarm_rows(home):
