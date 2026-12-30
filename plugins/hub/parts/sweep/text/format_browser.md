@@ -10,4 +10,5 @@ For this watch, a record also holds these fields.
 - A date counts as added only with its `event_id` and `"read_back": true`. Without them hub tells it as not added, and the marker stays.
 - A moved date gives the event's new `date` and `time`, and a removed date its old ones. `who` names the thread, as in the date that added the event. Each counts only with the `event_id` and `"read_back": true`, and only for an event the watch added from that thread.
 - An added date that overlaps an event already in a calendar gives that event's title in `overlaps`. A date whose thread has a voice message after it gives `"voice_after": true`.
+- Run `{{step}} sweep learn`, follow its rules for facts about the owner, and copy each folder line it prints into `folders`.
 - A one-time code seen in a message, such as for signing in or a payment, never goes into the record. A voucher code the owner received goes only into `vouchers`, while `sweep format` prints the voucher rules.
