@@ -10,7 +10,8 @@ optional keep_until. done says whether the job an item asked for was done.
 A kind with late_to COORDINATOR hands an item that is not done late_hours after it went out to the coordinator first,
 as a line with due_late.md, and its alarm comes late_hours after that. The item's own late_hours, when it has one,
 takes the kind's place at both steps. Its module also has late(record, now), which gives the chat's name, its
-session, what the result lacks and whether the chat has closed. An item whose chat has closed goes to the coordinator
+session, what the result lacks and whether the chat has closed. It may also give alarm_result, a shorter form of
+what the result lacks for the alarm, since an alarm keeps only its first alarms.TEXT_CELLS cells. An item whose chat has closed goes to the coordinator
 at once, and found marks a new one with closed. That line is the kind's closed_text, due_late.md unless the kind names
 its own, which is filled with the record's values, the chat's name and its quoted session.
 
@@ -186,7 +187,8 @@ def late_of(kind, functions, record, now):
     late = functions.late(record, now)
     own_text = late["closed"] and kind.closed_text != LATE_TEXT
     text = closed_line(kind, record, late) if own_text else late_line(kind, late, now)
-    return {"text": text, "result": late["result"], "closed": bool(late["closed"])}
+    return {"text": text, "result": late["result"], "alarm_result": late.get("alarm_result", late["result"]),
+            "closed": bool(late["closed"])}
 
 
 def rendered(kind, functions, item, now):
@@ -310,7 +312,8 @@ def next_step(kind, item_key, record, item, done, now, late=None, again_ids=froz
     if pending and kind.late_to and late and not record.get("late_to") and (overdue or late["closed"]):
         return "out", dict(with_late(record, late), late_to=kind.late_to), False
     if pending and overdue:
-        return "late", dict(record, state=LATE, late_at=now, **({"result": late["result"]} if late else {})), False
+        alarm_result = {"result": late["alarm_result"]} if late else {}
+        return "late", dict(record, state=LATE, late_at=now, **alarm_result), False
     if status in ENDED:
         again = now - record.get("ended_at", now) >= kind.again_hours * 3600
         if item is None:

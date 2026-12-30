@@ -40,7 +40,7 @@ When the repo has none of these files, say so once:
 <!-- hub:section pr.instructions.texts_first -->
 ## Texts first
 
-When a change adds or rewrites words that users read, put the texts and every translation in their own small PR, which merges before the logic. Its body names the feature that will use them, and the logic PR builds on it. This is the one exception to slicing by feature.
+When a change adds or rewrites words that users read and the texts are ready before their code, such as when a translator needs them first, put the texts and every translation in their own small PR, which merges before the logic. Its body names the feature that will use them, and the logic PR builds on it. This is the one exception to slicing by feature. When the texts and their code are ready at the same time, they go in one PR.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.slice_by_feature -->

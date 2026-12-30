@@ -8,6 +8,7 @@ user's words in a real transcript file.
 """
 import json
 import os
+import re
 import shlex
 import sys
 
@@ -38,7 +39,12 @@ def text(name, repo):
 
 
 def gets_rules(context, repo):
-    return text("delivers.md", repo) in context and text("still_asks.md", repo) in context
+    return all(filled_in(context, text(name, repo)) for name in ("delivers.md", "still_asks.md"))
+
+
+def filled_in(context, wanted):
+    """Whether the context holds the text with each {{step}} filled in by the step's command."""
+    return re.search(r"python3 -I \S+".join(map(re.escape, wanted.split("{{step}}"))), context) is not None
 
 
 def gets_nothing(context):
@@ -256,8 +262,9 @@ def test_a_cloned_repo_that_names_itself_gets_nothing_and_the_doctor_says_why(ho
 
 
 def test_repo_files_setup_and_the_tuner_can_not_turn_the_part_on(home, chats):  # noqa: F811
-    with given("own_repos off, as it ships, and the user's list names garden"):
+    with given("the user turned own_repos off, and the user's list names garden"):
         home.install()
+        home.step("off", "own_repos")
         home.step("set", "own_repos.repos", GARDEN)
         home.git("remote", "add", "origin", "https://example.com/sam/garden.git")
     with and_("garden commits a project file that turns own_repos on"):
@@ -270,7 +277,7 @@ def test_repo_files_setup_and_the_tuner_can_not_turn_the_part_on(home, chats):  
     with and_("an untracked local file in garden turns it on"):
         settings_file(home, home.work, "hub.local.json", on_with())
     with then("the user's file never turned it on"):
-        assert users_switch(home) != "on"
+        assert users_switch(home) == "off"
     with and_("a chat in garden gets nothing"):
         assert gets_nothing(start(chats, home.work))
     with and_("the doctor names the switch it skipped in both files"):
@@ -297,7 +304,6 @@ def test_repo_files_setup_and_the_tuner_can_not_turn_the_part_on(home, chats):  
 def test_an_empty_list_loads_nothing(home, chats):  # noqa: F811
     with given("own_repos on and the list empty, as it ships"):
         home.install()
-        home.step("on", "own_repos")
         home.git("remote", "add", "origin", "https://example.com/sam/garden.git")
     with then("the part's start handler is not among the resolved handlers"):
         handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
@@ -418,3 +424,35 @@ def test_only_the_users_own_words_add_a_repo(home, chats):  # noqa: F811
         refused(answer, PART_OFF)
         assert "question dialog" not in answer.stderr
         assert users_list(home) == [FERN]
+
+
+MERGE_RULES = ("Merge each finished PR at once", "feat/batch-<slug>", "Never force-push",
+               "gh pr edit <number> --base <default branch>", "keep its branch",
+               "--waits-for 'merge: <reason>' --waited", "board task checked '<row>' --why '<reason>'")
+
+
+def test_as_it_ships_naming_garden_alone_gives_a_chat_started_in_garden_or_its_worktree_the_merge_rules_and_a_chat_started_above_it_an_agent_or_fern_nothing(  # noqa: E501
+        home, chats):  # noqa: F811
+    with given("hub as it ships, and the user only names garden, with no step that turns own_repos on"):
+        home.install()
+        home.step("set", "own_repos.repos", GARDEN)
+        home.git("remote", "add", "origin", "https://example.com/sam/garden.git")
+        home.git("commit", "-q", "--allow-empty", "-m", "start")
+        worktree = os.path.join(os.path.dirname(home.work), "garden-batch")
+        home.git("worktree", "add", "-q", worktree)
+        fern = repo(home, "fern", "git@example.com:alex/fern.git")
+    with when("a main chat starts in garden, in its worktree, in the folder above garden and in fern"):
+        contexts = {name: start(chats, folder) for name, folder in
+                    (("garden", home.work), ("worktree", worktree), ("above", os.path.dirname(home.work)),
+                     ("fern", fern))}
+    with then("garden and its worktree get both texts, with the rules to merge finished PRs at once and together"):
+        for name in ("garden", "worktree"):
+            assert gets_rules(contexts[name], GARDEN), contexts[name]
+            for rule in MERGE_RULES:
+                assert rule in contexts[name], (name, rule)
+    with and_("the merge wait names the step's real command, so a chat can run it as it stands"):
+        assert re.search(r"python3 -I \S+ board task add '<row>' --waits-for 'merge: <reason>'", contexts["garden"])
+    with and_("a chat started above garden, as one that merges from outside the repo, gets nothing, nor do fern and"
+              " an agent in garden"):
+        assert gets_nothing(contexts["above"]) and gets_nothing(contexts["fern"])
+        assert gets_nothing(start(chats, home.work, **AGENT))

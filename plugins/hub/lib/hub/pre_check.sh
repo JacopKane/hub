@@ -41,7 +41,8 @@
 # The coordinator may skip it while no chat with its name may run, but never
 # a Bash call with pick in it, since it checks every chat for the schedule's
 # pick step. The setup guard may skip a Bash call whose input has no git or
-# gh in it, the key store one that names no key remove, and the computer control one
+# gh in it, the key store one that names no key remove, the own repos one that does not set
+# own_repos.repos, and the computer control one
 # with no computer unblock, no computer reset and no cua in it, in any letter case and with any dashes between
 # the letters, since its handler drops them when it looks for the CuaDriver app. Any other
 # part, or an empty marker, starts the dispatcher.
@@ -190,6 +191,8 @@ tool_asleep() {  # whether every part the tool marker $1 names surely has nothin
         case $input in *.[mM][dD]*|*state_files*|*allow-file*|*undo*) return 1 ;; esac ;;
       key_store)  # it acts only on hub's key remove
         case $input in *key*remove*) return 1 ;; esac ;;
+      own_repos)  # it acts only on a set of own_repos.repos, where it leaves the pass for the user's words
+        case $input in *set*own_repos.repos*) return 1 ;; esac ;;
       computer_control)  # it acts only on computer unblock and reset, cua-driver, or open of the CuaDriver app or a trycua path
         case $input in *computer*unblock*|*computer*reset*) return 1 ;; esac
         # The shell drops backslashes and quotes inside a word, so c\ua-driver and c'u'a-driver run the driver.

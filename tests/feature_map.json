@@ -208,6 +208,7 @@
   "core": ["the zone share and leak texts fill the values their logic passes"]
 },
 "tests/test_slot_hook_skips_subagents.py": ["core"],
+"tests/test_stalled_merge_reason.py": ["coordinator"],
 "tests/test_stalled_work.py": ["coordinator"],
 "tests/test_start_text_and_links.py": {
   "core": "rest",

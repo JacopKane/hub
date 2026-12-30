@@ -473,17 +473,22 @@ def test_without_a_done_mark_the_other_groups_start_the_dispatcher_too(home, eve
 
 
 def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(home):
-    with given("hub is installed without the parts that answer every call, where the coordinator, computer_control, "
-               "key_store and state_files name Bash, and no chat is HUB"):
+    with given("hub is installed without the parts that answer every call, where the coordinator, own_repos with "
+               "its empty list, computer_control, key_store and state_files name Bash, and no chat is HUB"):
         home.install_without(*AWAKE_PARTS)
         group = EveryToolGroup(home, "PreToolUse", 0)
         listing = home.hook_input("claude_code", "PreToolUse", "ls")
         listing.update(cwd=home.work)
-    with then("apply marks Bash for all four, and a command starts only the shell and cat, since the "
-              "coordinator's hooks sleep and the other three have nothing to check in it"):
-        assert tool_marker(home, "Bash") == ["coordinator", "computer_control", "key_store", "state_files"]
+    with then("apply marks Bash for all five, and a command starts only the shell and cat, since the "
+              "coordinator's hooks sleep and the other four have nothing to check in it"):
+        assert tool_marker(home, "Bash") == ["coordinator", "own_repos", "computer_control", "key_store",
+                                             "state_files"]
         result, _seconds = group.send(listing)
         assert result.output == {} and group.python_starts() == 0 and not any(group.errors)
+    with when("a chat sets the own repos list, where own_repos leaves the pass for the user's words"):
+        named_call(group, "Bash", {"command": "hub set own_repos.repos sam/garden"})
+    with then("the command starts the dispatcher"):
+        assert group.python_starts() == 1
     with when("a chat named HUB starts, which wakes the coordinator's hooks"):
         chats = Chats(home)
         try:
@@ -492,15 +497,16 @@ def test_the_bash_group_starts_python_only_while_a_part_that_names_bash_runs(hom
             chats.close()
         group.send(listing)
     with then("the command starts the dispatcher"):
-        assert group.python_starts() == 1
-    with when("the user switches all four parts off in /hub"):
+        assert group.python_starts() == 2
+    with when("the user switches all five parts off in /hub"):
         home.step_from_mod("off", "coordinator")
+        home.step_from_mod("off", "own_repos")
         home.step_from_mod("off", "computer_control")
         home.step_from_mod("off", "key_store")
         home.step_from_mod("off", "state_files")
         group.send(listing)
     with then("no marker is left, and Python does not start"):
-        assert tool_marker(home, "Bash") is None and group.python_starts() == 1
+        assert tool_marker(home, "Bash") is None and group.python_starts() == 2
 
 
 def test_the_bash_group_starts_python_for_computer_control_only_when_a_command_names_cua(home):
@@ -549,7 +555,8 @@ def test_a_handler_that_needs_an_empty_option_loads_only_once_the_option_is_fill
         assert home.show("--all")["flags"]["demo_needs"]["runs"]
         handlers = home.state_file("resolved.json")["tools"]["claude_code"]["handlers"]
         assert "demo_needs" not in [entry["part"] for entry in handlers.get("PreToolUse", [])]
-        assert tool_marker(home, "Bash") == ["coordinator", "computer_control", "key_store", "state_files"]
+        assert tool_marker(home, "Bash") == ["coordinator", "own_repos", "computer_control", "key_store",
+                                             "state_files"]
     with when("the user fills in the option"):
         home.step("set", "demo_needs.target", "example/hub")
     with then("the handler loads, and the Bash marker names the part"):

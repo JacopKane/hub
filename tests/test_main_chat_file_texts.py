@@ -73,4 +73,4 @@ def test_the_flags_page_lists_the_main_chat_file_after_the_working_rules_and_say
         assert "Core, 39 parts and one planned part" in readme
     with and_("the page's list of the parts that start on names it"):
         start_small = next(line for line in readme.splitlines() if "parts start on" in line)
-        assert start_small.startswith("Thirty-eight parts start on") and "the main chat file" in start_small
+        assert start_small.startswith("Thirty-nine parts start on") and "the main chat file" in start_small

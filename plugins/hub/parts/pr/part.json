@@ -23,7 +23,7 @@
         {"id": "repo_guide", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Read the repo's contributing guide, PR template and agent instructions first, and follow them."},
         {"id": "texts_first", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "New or changed words users read go in their own small PR, which merges before the logic."},
+         "does": "New or changed words users read that are ready before their code go in their own small PR, which merges before the logic. Words that are ready with their code go in the same PR."},
         {"id": "slice_by_feature", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "One feature per PR, with its first real use, and a split proposed before a PR grows too large."},
         {"id": "body", "kind": "instruction", "default": "on", "cost": "per use",

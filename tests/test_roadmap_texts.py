@@ -103,8 +103,11 @@ def test_a_free_step_still_needs_a_yes_and_an_early_answer_is_never_sent_on():
     for name in ("steps_freed.md", "step_freed.md"):
         with when(f"{name} tells that a step got free"):
             line = fill(name, '"publish the page" (SHOP)')
-        with then("a public step still needs the user's yes for that exact step"):
+        with then("a public step still needs the user's yes for that exact step, unless its chat may take it by "
+                  "itself, as a merge in a repo the user named for own repos"):
             assert "still needs the user's yes for that exact step" in line
+            assert "unless its chat may take that step by itself, such as a merge in a repo the user named for own " \
+                "repos" in line
     with when("the user answers an approval before its turn"):
         early = fill("answer_early.md")
         way_out = fill("answer_early_look.md", "cart")
