@@ -22,7 +22,7 @@ In a file window, hub lets through only these steps, and each one names the file
 - `/` on the file list, or Cmd-Shift-G while the shortcut block is off, to open the Go to the folder field;
 - one full path that starts with `/`, typed into that field by its `element_token`;
 - Return in that field, or a click on its Go button by its `element_token`;
-- a click on Open or Cancel by its `element_token`, or Escape.
+- a click by `element_token` on Open, only after that path was typed, or on Cancel, or Escape.
 
 hub refuses every other step in a file window, and every step but a read in a Save window. It knows the buttons only by their English titles Open, Cancel and Go, so on a Mac in another language it refuses them. It also refuses the file window of an app this chat has not launched or read.
 
