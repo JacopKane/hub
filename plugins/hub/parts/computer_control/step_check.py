@@ -264,7 +264,8 @@ def remember(windows, result):
     read that lists no rows, such as one with include_accessibility_tree
     false or a query that matched nothing, says nothing about the window's
     fields, so it changes nothing: the driver answers it with an empty tree
-    and a snapshot_id."""
+    and a snapshot_id. The read's tree is kept too, so a later read can show
+    whether the window changed."""
     content = (result or {}).get("structuredContent") or {}
     snapshot, tree = content.get("snapshot_id"), content.get("tree_markdown")
     if not snapshot or not isinstance(tree, str):
@@ -276,7 +277,7 @@ def remember(windows, result):
         return windows
     had_secret = any(window["secret"] for window in windows.values() if window["key"] == key)
     others = {name: window for name, window in windows.items() if window["key"] != key}
-    return {**others, snapshot: {"key": key, "rows": rows,
+    return {**others, snapshot: {"key": key, "rows": rows, "tree": tree,
                                  "secret": had_secret or any(map(is_secret, rows.values())),
                                  "fields_unknown": not all(row["element_read"] for row in rows.values())}}
 
