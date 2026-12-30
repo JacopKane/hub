@@ -766,6 +766,7 @@ TIMED = {
     "a payment at a set hour": "at 9 pm run the payment for the acme order",
     "a booking due by a clock time": "pay the Moss Market booking by 21:50",
     "a slot that ends at a clock time": "the delivery slot ends at 21:50, place the order",
+    "a booking that ends at a morning hour": "the Moss Market booking ends at 10 a.m., pay it first",
 }
 NEAR_MISSES = {
     "an expiry with no thing that expires": "the token count expires from the context, reorder the parts for acme",
@@ -782,6 +783,8 @@ NEAR_MISSES = {
     "a place in a queue": "the ticket is at 1 of 4 in the queue",
     "a plan to close a ticket": "I am going to close the ticket",
     "a plan to end the session": "going to end the session now, save the ledger",
+    "a plan to close several tickets": "I am going to close these tickets after the review",
+    "a plan to close out a task": "going to close out the login task today",
 }
 RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
               "prompt": "Find when the order slot for acme ends."}

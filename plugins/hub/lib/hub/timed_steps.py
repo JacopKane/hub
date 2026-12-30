@@ -20,13 +20,13 @@ ENDING = (r"(?:expires?|expiring|ends|ending|closes|closing|times?\s+out|signs?\
 AMOUNT = r"(?:\d+|a|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|few)"
 UNIT = r"(?:seconds?|secs?|minutes?|mins?)"
 HOUR = r"(?:[01]?\d|2[0-3])"
-CLOCK = rf"\b(?:at|by|until)\s+(?:{HOUR}:[0-5]\d|{HOUR}\s*(?:am|pm|o'?clock))\b"
+CLOCK = rf"\b(?:at|by|until)\s+(?:{HOUR}:[0-5]\d\b|{HOUR}\s*(?:[ap]\.?m\b|o'?clock\b))"
 LIVE = re.compile("|".join((
     rf"\b{ENDING}\s+(?:in|within)\s+(?:about\s+|only\s+|just\s+)?{AMOUNT}\s*{UNIT}\b",
     rf"\b{ENDING}\s+soon\b",
     r"\bbefore\s+(?:\S+\s+){0,3}?(?:signs?|logs?|times?|kicks?)\s+(?:me\s+|us\s+)?out\b",
     r"\b(?:about|going)\s+to\s+(?:expire|end|close|time\s+out|sign\s+(?:me\s+|us\s+)?out|log\s+(?:me\s+|us\s+)?out"
-    r"|run\s+out)\b(?!\s+(?:the|this|that|it|my|our|a|an|all)\b)",
+    r"|run\s+out)\b(?!\s+(?:the|this|that|these|those|it|them|my|our|your|their|a|an|all|every|each|both|some|out|up)\b)",
     rf"\b{AMOUNT}\s*{UNIT}\s+left\b",
     CLOCK,
 )), re.I)
