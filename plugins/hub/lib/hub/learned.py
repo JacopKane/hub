@@ -193,7 +193,7 @@ def forget(data, key=None, site=None, source=None, entry_ids=()):
             return fact["key"] == key
         if site is not None:
             wanted = replies.shown_site(site)
-            return any(same_site(wanted, known) for known in fact.get("sites", []))
+            return any(known == wanted or known.endswith("." + wanted) for known in fact.get("sites", []))
         return of_source(fact, source, entry_ids)
     kept = [fact for fact in data["facts"] if not matches(fact)]
     return dict(data, facts=kept), len(data["facts"]) - len(kept)
