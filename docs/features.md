@@ -7,6 +7,7 @@ This page holds the full detail of each part that the README shows. [Feature fla
 ## What works today and what is planned
 
 - You can already use the coordinator chat, mail between chats, the status band, the pull request rules, seven agents, the chat board, writing rules, the first-run setup, a learn skill, and a switch for every part except core.
+- The notes folder keeps copies of your CLAUDE.md, rules, skills and output styles, and of each project's ledger and memory notes, in `~/Notes/hub/texts`. A notes app such as Obsidian can show them, and a sync tool such as Syncthing can take them to your phone. The copies are for reading. An edit made in a copy stays in it and does not change the real file.
 - The on-demand sweep is planned, where hub's own reader agents read your sources for you. Its texts are in this repo, but you cannot turn it on yet. The sweep's first part, the reply watch, is on. A schedule job of yours reads where replies land, and hub tells you each new reply once. The date watch is on too. A schedule job of yours reads your messages in Chrome and adds to your calendar the dates you agreed to, and hub tells you once which dates it added and which it did not. If a later message in that thread moves or cancels the date, the job moves or deletes its event too.
 
 ## What you get
