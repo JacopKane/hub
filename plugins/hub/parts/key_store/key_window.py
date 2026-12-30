@@ -35,8 +35,11 @@ PURPOSE_FORM = ('one line in quotes, of at most 200 plain characters, with no " 
 # The window comes to the front also while the user types elsewhere, and then Enter may send half a sentence. A new key
 # can be replaced, so Enter stores it. On replace the old value would be lost, so that takes a click.
 ENTER_STORES = 'default button "Store" '
+# activate brings osascript's window in front of the app the user is in, even a full screen one. Without it the
+# window can open out of sight and close at its time limit.
 SCRIPT = """\
 try
+    activate
     set reply to display dialog "{text}" with title "hub key store" default answer "" with hidden answer \
 buttons {{"Cancel", "{button}"}} {enter}cancel button "Cancel" giving up after {seconds}
     if gave up of reply then return "closed"

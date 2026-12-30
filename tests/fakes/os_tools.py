@@ -56,7 +56,10 @@ there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
 types, cancels, closes (the time limit, with text half typed), refuses (no
 window may open, as over SSH), dies (it ends with no output, as without a screen),
 breaks (its output ends in the middle), fails (exit 1 after a whole answer) or
-hangs. With after, the window answers once that file exists. The fake answers
+hangs. With "covered" true, a full screen app covers the desktop, so a window
+that does not `activate` before `display dialog` opens out of sight, and the
+user never answers it before its time limit. With after, the window answers
+once that file exists. The fake answers
 through the script's own `return` lines, with the one line break that the real
 osascript adds. An error the script does not catch goes to stderr with exit 1.
 window-pid beside window.json holds the fake's process id while it is open.
@@ -164,6 +167,8 @@ if TOOL == "osascript" and "display dialog" in stdin:
         handle.write(str(os.getpid()))
     os.rename(f"{pid_path}.{os.getpid()}", pid_path)
     does, after = window["does"], window.get("after")
+    if window.get("covered") and not re.search(r"^\s*activate\s*$[\s\S]*display dialog", stdin, re.MULTILINE):
+        does, after = "closes", None  # out of sight behind the full screen app, so it gives up
     opened = time.monotonic()
     while (does == "hangs" or (after and not os.path.exists(after))) and time.monotonic() < opened + 60:
         time.sleep(0.01)
