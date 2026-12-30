@@ -197,14 +197,26 @@ def lacking_text(name, wait):
     return f"{text}, waits for {board.clean(wait, ROW_CHARS)}" if wait else text
 
 
+def alarm_lacking_text(name, wait):
+    """The alarm's shorter line for a row with no result. A row with an outside wait says only what it waits for, so
+    the reason fits in the cells an alarm keeps."""
+    if not wait:
+        return lacking_text(name, wait)
+    return f'"{board.clean(name, ROW_CHARS)}" waits for {board.clean(wait, ROW_CHARS)}'
+
+
 def late(record, now):
     """The chat's name and session, what the result lacks with what each such row waits for outside the board, the
-    count of each result, and whether it closed."""
+    count of each result, and whether it closed. alarm_result says the same in the alarm's shorter words."""
     values = record["values"]
     found_results = results(values)
     closed = bool(record.get("closed")) or values["session"] in closed_chats({values["session"]}, now)
-    lacking = [lacking_text(name, wait) for name, result, wait in found_results if result not in RESULTS]
+    lacking = [(name, wait) for name, result, wait in found_results if result not in RESULTS]
     counts = [f"{count} {words}" for count, words in
               ((sum(result == name for _, result, _ in found_results), words) for name, words in COUNTED) if count]
+
+    def joined(line_of):
+        return ", ".join(([CLOSED] if closed else []) + [line_of(name, wait) for name, wait in lacking] + counts)
+
     return {"chat": board.chat_name(values["session"]), "session": values["session"], "closed": closed,
-            "result": ", ".join(([CLOSED] if closed else []) + lacking + counts)}
+            "result": joined(lacking_text), "alarm_result": joined(alarm_lacking_text)}
