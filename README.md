@@ -112,6 +112,20 @@ Start a new chat, answer the setup questions, type `/rename HUB`, and open one m
 - [Help and privacy](docs/privacy.md) says what leaves your machine. hub sends no telemetry. Remote Control starts on, and Anthropic's servers keep the transcript of a connected chat.
 - Questions and bugs go to [GitHub issues](https://github.com/JacopKane/hub/issues), and security problems as [SECURITY.md](SECURITY.md) says.
 
+## Where the idea comes from
+
+hub's shape comes from two public talks, [Multi-Agent Systems: When More Agents Help or Hurt](https://www.youtube.com/watch?v=TlX_ft_PQIM) and [Why Domain-specific Agents Are the Future](https://www.youtube.com/watch?v=wIPr9GmLRaQ). The second argues for small agents that each know one domain.
+
+```mermaid
+flowchart LR
+    HUB["HUB, the chat you talk to"] --> API & DOCS & SHOP
+    API --> builder["builder on Opus"]
+    DOCS --> worker["worker on Sonnet"]
+    SHOP --> scout["scout on Haiku"]
+```
+
+*You talk to one coordinator chat. Each topic has its own chat, and each job goes to an agent sized for it.*
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
