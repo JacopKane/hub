@@ -7,6 +7,7 @@ hands out, with HUB_TEST_NOW as the clock.
 import calendar
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -286,16 +287,85 @@ def test_the_coordinator_check_leaves_the_alarms_folder_for_the_heartbeat(home):
         assert os.path.isdir(os.path.dirname(store_path(home)))
 
 
-def test_open_on_an_alarm_that_names_a_chat_runs_board_show_for_that_session(home):
+def test_open_on_an_alarm_that_names_a_chat_runs_alarm_open_for_that_alarm(home):
     session = "00000000-0000-4000-8000-0000000000a1"
     with given("an error alarm that names a chat"):
         set_up(home)
-        raise_alarm(home, alarm_id="schedule:career", source="schedule", kind="failed", level="error",
-                    text="The career read failed", chat={"name": "WEB", "session": session}, actions=[], subject=None)
+        raise_alarm(home, alarm_id="schedule:shed", source="schedule", kind="failed", level="error",
+                    text="The shed backup failed", chat={"name": "SHED", "session": session}, actions=[], subject=None)
     with when("its Open action runs, with the step recorded instead of started"):
         code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from hub import alarms; "
-                "steps = []; alarms.act('schedule:career', 'open', run=lambda args: steps.append(args) or 0); "
+                "steps = []; alarms.act('schedule:shed', 'open', run=lambda args: steps.append(args) or 0); "
                 "print(json.dumps(steps))")
         done = home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib")])
-    with then("the one step it runs is board show for that session"):
-        assert json.loads(done.stdout) == [["board", "show", session]]
+    with then("the one step it runs is alarm open for that alarm, which brings the chat up or shows the alarm in full"):
+        assert json.loads(done.stdout) == [["alarm", "open", "schedule:shed"]]
+
+
+def press_open(home, alarm_id):
+    """The Open button of an alarm row, as the mod presses it."""
+    return home.step_from_mod("alarm", "act", alarm_id, "open")
+
+
+def front_session(home):
+    with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "front.json")) as handle:
+        return json.load(handle)[0]["current"]
+
+
+def dismiss_words(alarm_id):
+    sys.path.insert(0, LIB) if LIB not in sys.path else None
+    from hub import alarms
+    return f"/hub alarm dismiss {alarms.code_of(alarm_id)}"
+
+
+LONG_FAILURE = "The shed backup failed because the site asked for a sign in again " * 3
+
+
+def test_open_brings_the_alarms_live_chat_to_the_front_and_otherwise_prints_the_alarm_in_full(home, chats):
+    from chats import FAKES
+    with given("SHED runs in an iTerm tab behind GARDEN's, and an error alarm with a long text names SHED"):
+        set_up(home)
+        fake_tmux = os.path.join(home.root, "replay-bin", "tmux")
+        shutil.copy(os.path.join(FAKES, "os_tools.py"), fake_tmux)
+        os.chmod(fake_tmux, 0o755)
+        shed = chats.start("SHED", title="SHED", live=True)
+        record_path = os.path.join(home.state, "sessions", shed.session + ".json")
+        with open(record_path) as handle:
+            record = json.load(handle)
+        with open(record_path, "w") as handle:
+            json.dump(dict(record, tty="ttys004"), handle)
+        tools = home.env["HUB_FAKE_TOOLS"]
+        with open(os.path.join(tools, "iterm.json"), "w") as handle:
+            json.dump([["ITERM-GARDEN", "ttys001"], ["ITERM-SHED", "/dev/ttys004"]], handle)
+        with open(os.path.join(tools, "front.json"), "w") as handle:
+            json.dump([{"sessions": ["ITERM-GARDEN", "ITERM-SHED"], "current": "ITERM-GARDEN"}], handle)
+        raise_alarm(home, alarm_id="schedule:shed", source="schedule", kind="failed", level="error",
+                    text=LONG_FAILURE, chat={"name": "SHED", "session": shed.session},
+                    detail="Exit code 2 after 3 tries.", actions=[], subject=None)
+        before = open(store_path(home)).read()
+
+    with when("the owner presses Open on the alarm about SHED"):
+        opened = press_open(home, "schedule:shed")
+    with then("SHED's tab comes to the front, and one line says so"):
+        assert front_session(home) == "ITERM-SHED"
+        assert opened.stdout.strip() == "hub brought the chat SHED to the front."
+
+    with when("the owner presses Open again while SHED is in front"):
+        again = press_open(home, "schedule:shed").stdout.splitlines()
+    with then("hub prints the whole alarm text, its cause and its next step, after a line that says why"):
+        assert again[0] == "The chat SHED is in front already, so here is the alarm in full."
+        assert again[1] == "✗ " + LONG_FAILURE.strip()
+        assert "Exit code 2 after 3 tries." in again
+        assert any(line.startswith("Error means ") for line in again)
+        assert any(dismiss_words("schedule:shed") in line for line in again)
+
+    with when("SHED has ended, and the owner presses Open"):
+        shed.process.kill()
+        shed.process.wait()
+        gone = press_open(home, "schedule:shed").stdout.splitlines()
+    with then("no tab moves, and hub prints the alarm in full after a line that says SHED has no tab"):
+        assert gone[0] == "The chat SHED has no tab hub can bring to the front, so here is the alarm in full."
+        assert gone[1] == "✗ " + LONG_FAILURE.strip()
+        assert front_session(home) == "ITERM-SHED"
+    with and_("Open changed nothing in the alarm store"):
+        assert open(store_path(home)).read() == before

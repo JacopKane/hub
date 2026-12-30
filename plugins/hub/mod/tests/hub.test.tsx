@@ -6,7 +6,7 @@ import type { Engine, FoundElement } from 'claude-code/testing'
 import type { ModelCompleteInput, ModelCompleteResult, On, PromptOrigin } from 'claude-code'
 
 import type { HubScreen } from '../types'
-import { ALARM_CHORDS, alarmLines, keptAfterFailure, noteAlarmChords, pressAlarmKey, register, submitJob } from '../register'
+import { ALARM_CHORDS, CLOSE_LABEL, IN_TRANSCRIPT_TEXT, alarmLines, keptAfterFailure, noteAlarmChords, pressAlarmKey, register, submitJob } from '../register'
 import { DAY9, DAY9_NOW, MINUTE } from './day9'
 
 const BAND = {
@@ -3314,18 +3314,198 @@ test('open alarms show as rows under the counts, worst first, with their buttons
     await ui.press({ key: `${BLOCKED_ROW.id}:run_now` })
     expect(stepArgs(calls).slice(-2)).toEqual([`alarm act ${BLOCKED_ROW.id} run_now`, 'screen --json --band'])
   }
-  const openPrintsTheChatsCard = async () => {
+  const openRunsTheAlarmsOpenStep = async () => {
     await ui.press({ key: `${ERROR_ROW.id}:open` })
     expect(stepArgs(calls).slice(-1)).toEqual([`alarm act ${ERROR_ROW.id} open`])
-    expect(logged).toEqual([CAREER_CARD.trimEnd()])
   }
 
   await countsShowEachLevelBeforeFeatures()
   await alarmRowsSitBetweenTheTopRowAndTheEvent()
   await eachAlarmRowTakesItsOwnLettersAndTheEventKeepsItsDigit()
   await runNowRunsTheAlarmStepAndRereadsTheScreen()
-  await openPrintsTheChatsCard()
+  await openRunsTheAlarmsOpenStep()
   await ui.unmount()
+})
+
+// What Open prints: one line when the chat's tab came to the front, else the alarm in full after a line that says why.
+const MOVED_TO_SHED = 'hub brought the chat SHED to the front.'
+const SHED_IN_FULL =
+  'The chat SHED has no tab hub can bring to the front, so here is the alarm in full.\n' +
+  '✗ the shed backup failed: exit code 2 after the site asked for a sign in again\n' +
+  'Error means something hub runs failed. It stays until the cause is gone or you dismiss it.\n' +
+  '/hub alarm dismiss 3f0a dismisses it in every chat.\n'
+
+test('a click or a ctrl+x key on Open always shows something: a toast when the tab came up, else the alarm in full in a dialog whose Dismiss works', async ($, on) => {
+  const fake = { printed: MOVED_TO_SHED, pick: 'Dismiss' as string | null }
+  const toasts: string[] = []
+  const logged: string[] = []
+  const asked: [string, string[]][] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logged.push(e.text)
+    return { value: undefined }
+  })
+  type Questions = { question: string; options: { label: string }[] }[]
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const question = (e.questions as unknown as Questions)[0]
+    asked.push([question.question, question.options.map(option => option.label)])
+    return fake.pick === null
+      ? { deny: 'The user dismissed the dialog.' }
+      : ({ result: { questions: e.questions, answers: { [question.question]: fake.pick } } } as never)
+  })
+  const calls = await start($, on, args => {
+    if (args[0] === 'alarm') {
+      return args[3] === 'open' ? ok(fake.printed) : ok('')
+    }
+    return json(withAlarms(ALARMS))
+  })
+  const ui = await $.ui.mount({ ...wide(120), surface: 'terminal', viewport: { columns: 120, rows: 40, isFullscreen: true } })
+
+  const aClickThatBringsTheTabUpSaysSoInAToast = async () => {
+    await ui.press({ key: `${ERROR_ROW.id}:open` })
+    expect(stepArgs(calls).slice(-1)).toEqual([`alarm act ${ERROR_ROW.id} open`])
+    expect(toasts).toEqual([MOVED_TO_SHED])
+    expect(asked).toEqual([])
+  }
+  const aClickWithNoTabShowsTheAlarmInFullInADialog = async () => {
+    fake.printed = SHED_IN_FULL
+    fake.pick = null
+    await ui.press({ key: `${ERROR_ROW.id}:open` })
+    expect(asked).toEqual([[SHED_IN_FULL.trimEnd(), ['Dismiss', 'Close']]])
+    expect(stepArgs(calls).slice(-1)).toEqual([`alarm act ${ERROR_ROW.id} open`])
+  }
+  // The test engine raises no ui.key and has no clock or process. So the key goes straight to the imported hook,
+  // with a stand-in engine as in startKeyed. Its steps answer as hub's step would, and a screen read never ends.
+  const theCtrlXKeyShowsTheSameDialogAndItsDismissDismissesTheAlarm = async () => {
+    noteAlarmChords(alarmLines(ALARMS, 120, true))
+    const pressed: string[] = []
+    const passed: string[] = []
+    const engine = {
+      plugin: { root: '/hub' },
+      process: {
+        run: (argv: string[]) => {
+          const args = argv.slice(3)
+          pressed.push(args.join(' '))
+          if (args[0] !== 'alarm') {
+            return new Promise(() => undefined)
+          }
+          return Promise.resolve(args[3] === 'open' ? ok(SHED_IN_FULL) : ok(''))
+        },
+      },
+      clock: { after: (_ms: number, run: () => void) => run() },
+      ui: {
+        ask: async (question: string, options: string[]) => {
+          asked.push([question, options])
+          return 'Dismiss'
+        },
+        toast: (text: string) => toasts.push(text),
+        log: (text: string) => logged.push(text),
+      },
+    }
+    const answer = await pressAlarmKey(engine as never, { component: 'Prompt', requestId: 'site:prompt', key: 'ctrl+x p' } as never, (async (e: { key: string }) => {
+      passed.push(e.key)
+      return {}
+    }) as never)
+    expect(answer).toEqual({})
+    for (let wait = 0; wait < 20 && !pressed.includes(`alarm act ${ERROR_ROW.id} dismiss`); wait++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(passed).toEqual([])
+    expect(asked).toHaveLength(2)
+    expect(asked.at(-1)).toEqual([SHED_IN_FULL.trimEnd(), ['Dismiss', 'Close']])
+    expect(pressed.slice(0, 2)).toEqual([`alarm act ${ERROR_ROW.id} open`, `alarm act ${ERROR_ROW.id} dismiss`])
+    expect(logged).toEqual([])
+    return { pressed, engine }
+  }
+  // Here the band's reread after that Dismiss never ends. The dialog still closed with the pick, so the next
+  // Open shows a dialog again, puts nothing in the transcript, and the Dismiss picked there runs too.
+  const afterDismissTheNextOpenShowsADialogAgain = async ({ pressed, engine }: Awaited<ReturnType<typeof theCtrlXKeyShowsTheSameDialogAndItsDismissDismissesTheAlarm>>) => {
+    const pressedBefore = pressed.length
+    await pressAlarmKey(engine as never, { component: 'Prompt', requestId: 'site:prompt', key: 'ctrl+x p' } as never, (async () => ({})) as never)
+    for (let wait = 0; wait < 20 && !pressed.slice(pressedBefore).includes(`alarm act ${ERROR_ROW.id} dismiss`); wait++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(pressed.slice(pressedBefore)).toEqual([`alarm act ${ERROR_ROW.id} open`, `alarm act ${ERROR_ROW.id} dismiss`])
+    expect(asked).toHaveLength(3)
+    expect(asked.at(-1)).toEqual([SHED_IN_FULL.trimEnd(), ['Dismiss', 'Close']])
+    expect(logged).toEqual([])
+    expect(toasts).toEqual([MOVED_TO_SHED])
+  }
+
+  await aClickThatBringsTheTabUpSaysSoInAToast()
+  await aClickWithNoTabShowsTheAlarmInFullInADialog()
+  await afterDismissTheNextOpenShowsADialogAgain(await theCtrlXKeyShowsTheSameDialogAndItsDismissDismissesTheAlarm())
+  await ui.unmount()
+})
+
+// A second Open while the first one's dialog is up does not wait behind it. The stand-in engine is the one the ctrl+x
+// step above uses, and each dialog stays up until the scenario closes it.
+test('a second Open while the alarm dialog is up puts the alarm in full in the transcript, and a toast says where it went', async () => {
+  noteAlarmChords(alarmLines(ALARMS, 120, true))
+  const pressed: string[] = []
+  const asked: string[] = []
+  const toasts: string[] = []
+  const logged: string[] = []
+  let closeDialog: (label: string) => void = () => undefined
+  const engine = {
+    plugin: { root: '/hub' },
+    process: {
+      run: (argv: string[]) => {
+        const args = argv.slice(3)
+        pressed.push(args.join(' '))
+        return args[0] === 'alarm' ? Promise.resolve(ok(SHED_IN_FULL)) : new Promise(() => undefined)
+      },
+    },
+    clock: { after: (_ms: number, run: () => void) => run() },
+    ui: {
+      ask: (question: string) => {
+        asked.push(question)
+        return new Promise<string>(resolve => {
+          closeDialog = resolve
+        })
+      },
+      toast: (text: string) => toasts.push(text),
+      log: (text: string) => logged.push(text),
+    },
+  }
+  const pressOpen = () =>
+    pressAlarmKey(engine as never, { component: 'Prompt', requestId: 'site:prompt', key: 'ctrl+x p' } as never, (async () => ({})) as never)
+  const until = async (done: () => boolean) => {
+    for (let wait = 0; wait < 20 && !done(); wait++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  const theFirstOpenShowsTheAlarmInADialog = async () => {
+    await pressOpen()
+    await until(() => asked.length === 1)
+    expect(asked).toEqual([SHED_IN_FULL.trimEnd()])
+  }
+  const aSecondOpenMeanwhileGoesToTheTranscriptAndAToastSaysWhere = async () => {
+    await pressOpen()
+    await until(() => toasts.length === 1)
+    expect(pressed).toEqual([`alarm act ${ERROR_ROW.id} open`, `alarm act ${ERROR_ROW.id} open`])
+    expect(asked).toHaveLength(1)
+    expect(logged).toEqual([SHED_IN_FULL.trimEnd()])
+    expect(toasts).toEqual([IN_TRANSCRIPT_TEXT])
+  }
+  const afterCloseTheNextOpenShowsADialogAgain = async () => {
+    closeDialog(CLOSE_LABEL)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await pressOpen()
+    await until(() => asked.length === 2)
+    expect(asked).toEqual([SHED_IN_FULL.trimEnd(), SHED_IN_FULL.trimEnd()])
+    expect(toasts).toEqual([IN_TRANSCRIPT_TEXT])
+    closeDialog(CLOSE_LABEL)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+
+  await theFirstOpenShowsTheAlarmInADialog()
+  await aSecondOpenMeanwhileGoesToTheTranscriptAndAToastSaysWhere()
+  await afterCloseTheNextOpenShowsADialogAgain()
 })
 
 test('alarm rows never fold with the event and task rows, and the counts stay yellow while only warnings are open', async ($, on) => {
