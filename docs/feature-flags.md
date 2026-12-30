@@ -4,7 +4,7 @@
 
 ## What starts on
 
-Thirty-nine parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
+Forty parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
