@@ -280,3 +280,31 @@ def test_a_hostile_list_line_is_quoted_a_wish_outside_the_list_is_not_shown_and_
             assert "dispatch learn\n" in home.errors() and "UnicodeDecodeError" in home.errors()
     finally:
         chats.close()
+
+
+PRAISE = ("When the user praises something hub did, add it as a Wish to keep doing it, so the praised behaviour "
+          "becomes a default wherever it fits, such as ")
+TIP = "When a chat finds a tip that saves the user time or money in the work at hand, pass it on in one line without being asked."
+NOW_VISIBLE = "Once it works there, tell the user in one line what they can now see or use, and where."
+
+
+def test_praise_for_closing_idle_garden_chats_becomes_a_wish_and_tips_and_new_features_reach_the_user_unasked(home):
+    with given("hub is installed with the coordinator on"):
+        home.install()
+        home.step("on", "coordinator")
+        learn, coordinator = installed(home, "hub-learn"), installed(home, "hub-coordinator")
+    with then("the learn skill turns praise into a Wish line, so the praised behaviour becomes a default"):
+        step = learn.split(PICTURE_STEP)[1]
+        assert step.count(PRAISE) == 1 and learn.count(PRAISE) == 1
+        assert '"bravo for closing the idle chats"' in step
+    with and_("the coordinator's list takes praise too, and a topic chat sends praise on in the user's words"):
+        keep = coordinator.split(KEEP_HEADING)[1].split("\n## ")[0]
+        assert keep.count("lean toward or praise") == 2
+    with and_("a tip that saves time or money comes unasked, and a change to hub that works says what is new"):
+        assert coordinator.count(TIP) == 1 and coordinator.count(NOW_VISIBLE) == 1
+        done = next(line for line in coordinator.splitlines() if "A change to hub itself is done only when" in line)
+        assert done.index("has not reached them.") < done.index(NOW_VISIBLE) < done.index("Other tasks")
+    with when("the user turns learn.picture off"):
+        home.step("off", "learn.picture")
+    with then("the praise step goes with the list steps"):
+        assert PRAISE not in installed(home, "hub-learn")

@@ -223,3 +223,24 @@ def test_the_coordinator_ends_each_reply_to_the_user_with_one_task_board_and_bri
                "badges and each offer's text under it." in shipped
         for text in (shipped, style, *flags.values()):
             assert DASH not in text
+
+
+ONE_LINE_ROWS = ("Put one line in each table row, and never a <br> inside a cell, because a terminal shows the tag as "
+                 "text. A topic that needs more lines gets more rows, with the first column left empty. This holds "
+                 "for every table in a reply.")
+
+
+def test_a_garden_topic_with_two_questions_takes_two_board_rows_because_a_br_in_a_cell_shows_as_text(home):
+    with given("hub is applied with the coordinator on, and the skill is installed"):
+        home.install()
+        home.step("on", "coordinator")
+        installed = read(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md"))
+        board = next(line for line in installed.splitlines() if line.startswith("- Each reply to the user's own"))
+    with then("the board line puts one line in each row and no <br> in a cell, for every table in a reply"):
+        assert installed.count(ONE_LINE_ROWS) == 1
+        assert board.index("never a third.") < board.index(ONE_LINE_ROWS) < board.index("Topics that wait on the user")
+        assert DASH not in board
+    with when("the user turns off the follow_through section"):
+        home.step("off", "coordinator.instructions.follow_through")
+    with then("the rule leaves with the board line"):
+        assert ONE_LINE_ROWS not in read(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md"))

@@ -824,3 +824,40 @@ def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carr
         drawn = home.step("board", "roadmap").stdout
         assert "Needs you" in drawn and "Pay 5 dollars a month for Fern Feed's export plan?" in drawn
         assert state_of(home, "export with the plan") == "queued"
+
+
+BASKET = ("In a basket or a form that hub prepares, fill every field hub may fill, a discount code too, so the user "
+          "only checks it. Payment details, passwords and sign-in codes stay with the user, and a send, pay or submit "
+          "button waits for the user's order for that step.")
+BASKET_TOPIC = ("In a basket or a form you prepare, fill every field you may fill, a discount code too, so the user "
+                "only checks it. Payment details, passwords and sign-in codes stay with the user, and a send, pay or "
+                "submit button waits for the user's order for that step.")
+ONE_USER_STEP = ("An order that waits on one step only the user can take, such as typing a code, still gets its "
+                 "dialog now. Meanwhile have its chat finish every other part, so that step is all that is left. "
+                 "Name the step in each status until it is done, then have the order delivered in the same turn. "
+                 "An order never ends as a waiting row.")
+
+
+def test_a_seed_basket_has_its_discount_code_filled_and_a_garden_order_waiting_on_one_code_is_pushed_to_delivery(home):
+    with given("the coordinator is on, and its skill is installed"):
+        coordinator_on(home)
+        link = os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")
+        with open(link) as handle:
+            installed = handle.read()
+    with then("a basket or a form hub prepares has every field it may fill filled, and payment, secrets and send wait"):
+        assert installed.count(BASKET) == 1
+        orders = next(line for line in installed.splitlines() if "Putting an item in a basket spends nothing" in line)
+        assert orders.endswith("so it goes ahead. " + BASKET)
+    with and_("each topic chat is told the same for the basket or form it prepares"):
+        assert installed.count(BASKET_TOPIC) == 1
+    with and_("an order that waits on one step from the user gets its dialog and is pushed to delivery"):
+        assert installed.count(ONE_USER_STEP) == 1
+        stuck = next(line for line in installed.splitlines() if "When neither you nor a chat can move an order" in line)
+        assert ONE_USER_STEP in stuck and DASH not in stuck + orders
+    with when("the user turns off the owed orders section and the topic chat section"):
+        home.step("off", "coordinator.instructions.owed_orders")
+        home.step("off", "coordinator.instructions.topic_chat")
+    with then("those two rules leave, and the basket rule of the orders part stays"):
+        with open(link) as handle:
+            installed = handle.read()
+        assert ONE_USER_STEP not in installed and BASKET_TOPIC not in installed and BASKET in installed

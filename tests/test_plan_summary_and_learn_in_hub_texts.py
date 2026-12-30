@@ -144,3 +144,39 @@ def test_a_big_plan_question_comes_after_a_one_minute_summary_and_a_lesson_is_bu
     with then("the learn rule and the correction rule are gone"):
         copy = installed_skill(home)
         assert LEARN_START not in copy and CORRECTION_START not in copy
+
+
+PAGE_LINE = ('Send a research result or a plan as a private page that only the user can open, with its link in your '
+             'note. Each item on the page carries its own content and is never only a pointer to another place, such '
+             'as "see the plan file". Lay the page out so it reads well on a phone. When the user decides from it, '
+             'give them a way to answer on the page, such as a reply box, and read its answers before you ask again.')
+PAGE_ASK = "When a chat sends a research result or a plan without a page, ask it for one, as What topic chats do says."
+LEFT_OUT_STATUS = ("Say what is being done, how far it got, what was assumed, which important part it leaves out and "
+                   "why, and what the user needs to do.")
+LEFT_OUT_NOTE = ("When a report or a plan you send leaves out an important part, such as a source you could not read "
+                 "or a step you skipped, say which part and why.")
+FOLLOW = "coordinator.instructions.follow_through"
+
+
+def test_a_garden_plan_reaches_the_user_as_a_private_page_whose_items_carry_their_content_and_name_what_is_left_out(
+        home):
+    with given("hub is applied with the coordinator on"):
+        home.install()
+        home.step("on", "coordinator")
+        shipped = read(os.path.join(home.plugin, "parts", "coordinator", "skill", "SKILL.md"))
+        copy = installed_skill(home)
+    with then("a topic chat sends a research result or a plan as a private page with its link, each item whole"):
+        assert copy.count(PAGE_LINE) == 1 and PAGE_LINE in section(shipped, TOPIC)
+        assert section(shipped, TOPIC).index(TOPIC_LINE) < section(shipped, TOPIC).index(PAGE_LINE)
+    with and_("the coordinator asks a chat for that page, as it asks for a missing summary"):
+        assert copy.count(PAGE_ASK) == 1 and PAGE_ASK in section(shipped, SUMMARY)
+    with and_("the status and each topic chat's note name an important part a report or plan leaves out, with why"):
+        assert copy.count(LEFT_OUT_STATUS) == 1 and LEFT_OUT_STATUS in section(shipped, FOLLOW)
+        assert copy.count(LEFT_OUT_NOTE) == 1 and LEFT_OUT_NOTE in section(shipped, TOPIC)
+        assert DASH not in section(shipped, TOPIC) + section(shipped, SUMMARY)
+    with when(f"the user turns off {TOPIC}"):
+        home.step("off", TOPIC)
+    with then("the page rule and the note rule go, and the coordinator's own lines stay"):
+        copy = installed_skill(home)
+        assert PAGE_LINE not in copy and LEFT_OUT_NOTE not in copy
+        assert PAGE_ASK in copy and LEFT_OUT_STATUS in copy
