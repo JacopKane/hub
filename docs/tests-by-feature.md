@@ -2543,7 +2543,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-58 scenarios.
+64 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2616,6 +2616,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a session call that names a pid does not count as working in that app
 - the file window program stays out of the manifest when hub cannot tell which app owns it
 - a call that names two apps counts as working in neither
+- one file by full path then open goes through and so do go cancel escape and an oddly written open
+- several files a second path and paths that are not one full path are refused
+- other buttons menus drags and keys in the file window are refused
+- a save window is refused altogether even with an open button in it
+- a file window step that names no pid or the apps pid is refused
+- a window of the app itself keeps every step it had before
 
 `tests/test_server_parts.py`
 
