@@ -50,3 +50,18 @@ def test_the_refusal_lists_the_closed_chats_and_says_how_to_go_on():
     with and_("filled in, it reads as the agreed line"):
         filled = line.strip().replace("{{step}}", STEP).format(chats=CHATS, switch="coordinator.resume_first")
         assert filled == FILLED
+
+
+TIMED_LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "timed_step_first.md")
+
+
+def test_the_timed_step_reminder_names_the_time_and_lets_the_call_run():
+    with when("the reminder for a start during a timed step is read"):
+        line = read(TIMED_LINE)
+    with then("it is one line that fills in only the time phrase"):
+        assert line.endswith("\n") and "\n" not in line[:-1]
+        assert VALUE.findall(line) == ["words"]
+    with and_("it has no em dash and no home or temp folder path"):
+        assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("it says the step goes first, by the coordinator itself, and that the call still runs"):
+        assert "Take that step yourself first" in line and "This call still runs" in line

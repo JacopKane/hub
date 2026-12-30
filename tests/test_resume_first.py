@@ -753,3 +753,85 @@ class flags_for:
     def text(self, flag_id):
         with open(os.path.join(PLUGIN, "parts", "coordinator", "text", "resume_first_refusal.md")) as handle:
             return handle.read().strip()
+
+
+# timed steps: a step in the newest typed message that runs out of time goes first, and no routing check holds it
+
+TIMED = {
+    "a checkout slot with minutes left": "the Moss Market checkout slot ends in 10 minutes, reorder the parts for acme",
+    "a session that waits before it signs out": "my payment session waits for one step, do it before it signs me out",
+    "a sign-in code": "the sign-in code expires in 2 minutes, then place the order",
+    "a waiting session marked urgent": "urgently, the Star Pilot login is still open and waits for the order step",
+    "a booking slot with time left": "the delivery slot has 5 minutes left, place the order",
+}
+NEAR_MISSES = {
+    "an expiry with no thing that expires": "the token count expires from the context, reorder the parts for acme",
+    "a session that expires with no time": "fix the bug where the login session expires too early in the order page",
+    "a timeout setting": "a session timeout of 10 minutes is too short for the order flow",
+    "urgent dev work": "fix the sign-in bug in the order page urgently",
+    "minutes with no ending": "the delivery tests for the order page run in 5 minutes",
+}
+RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
+              "prompt": "Find when the order slot for acme ends."}
+REMINDER = "names a step that runs out of time"
+
+
+def test_a_timed_step_in_the_newest_message_lets_the_coordinators_calls_through_at_once(home, chats):
+    with given("LOBBY coordinates and ORDERS, which owned the order work, closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+    for kind, prompt in TIMED.items():
+        with when(f"the user types {kind}, and LOBBY runs its own step, launches ORDERS and its agent launches too"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt=prompt)
+            own = chats.tool("LOBBY", "Bash", {"command": "open https://example.com/checkout"})
+            launch = chats.tool("LOBBY", "Bash", {"command": 'claude -n ORDERS "Place the order"'})
+            agent_launch = chats.tool("LOBBY", "Bash", {"command": "claude -n ORDERS"}, agent_id="agent-1")
+        with then("each runs at once, with no routing check in the way"):
+            assert own.ran and launch.ran, launch.reason
+            assert agent_launch.ran, agent_launch.reason
+            assert REMINDER not in own.context
+
+
+def test_an_agent_start_during_a_timed_step_gets_a_reminder_and_runs(home, chats):
+    with given("LOBBY coordinates and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+    with when("the user types that the checkout slot ends in 10 minutes, and LOBBY starts a worker and a researcher"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt=TIMED["a checkout slot with minutes left"])
+        worker = chats.tool("LOBBY", "Agent", WORKER)
+        researcher = chats.tool("LOBBY", "Agent", RESEARCHER)
+        launch = chats.tool("LOBBY", "Bash", {"command": "claude -n ORDERS"})
+    with then("each runs, and each carries the reminder that names the time phrase"):
+        for start in (worker, researcher, launch):
+            assert start.ran, start.reason
+            assert REMINDER in start.context and '("ends in 10 minutes")' in start.context
+            assert "Take that step yourself first" in start.context
+    with and_("an agent's own call gets no reminder"):
+        inner = chats.tool("LOBBY", "Agent", RESEARCHER, agent_id="agent-1")
+        assert inner.ran and REMINDER not in inner.context
+    with when("a task notice comes in as a prompt, and LOBBY starts the worker again"):
+        chats.send("LOBBY", "UserPromptSubmit",
+                   prompt='<task-notification id="job-7">The order notes are ready.</task-notification>')
+        after_notice = chats.tool("LOBBY", "Agent", WORKER)
+    with then("the step is still open, since the user typed nothing new"):
+        assert after_notice.ran and REMINDER in after_notice.context
+    with when("the user types a normal message, and LOBBY starts the worker"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="and the invoices for acme")
+        normal = chats.tool("LOBBY", "Agent", WORKER)
+    with then("the routing check holds it back once again, with no reminder"):
+        assert normal.refused and "ORDERS (session" in normal.reason
+        assert REMINDER not in normal.context
+
+
+def test_a_normal_message_or_a_near_miss_keeps_the_routing_check(home, chats):
+    with given("LOBBY coordinates and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+    for kind, prompt in {"a normal message": "reorder the parts for acme", **NEAR_MISSES}.items():
+        with when(f"the user types {kind}, and LOBBY starts a worker and sends it again"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt=prompt)
+            first = chats.tool("LOBBY", "Agent", WORKER)
+            again = chats.tool("LOBBY", "Agent", WORKER)
+        with then("the first is held back once with ORDERS, as before, and neither carries the reminder"):
+            assert first.refused and "ORDERS (session" in first.reason, prompt
+            assert again.ran and REMINDER not in first.context + again.context

@@ -44,7 +44,12 @@
   whose working folder is gone is left out. A `chats
   find` or `chats resume` the coordinator ran itself in that prompt lets
   every start run, and so does the resend. The rules are in
-  lib/hub/closed_chats.py.
+  lib/hub/closed_chats.py. When the newest message the user typed names a
+  step that runs out of time, such as a checkout slot that ends in 10
+  minutes, the check holds no call back until the next typed message, and
+  each Agent start or `claude -n` launch of the coordinator's own carries a
+  reminder to take that step first. lib/hub/timed_steps.py tells such a
+  message apart with plain word lists.
 - idle_sweep: the coordinator's chats are the ones it started with a
   `claude -n` launch, brought back with chats resume, or sent work with the
   idle notice. The coordinator is never one of them. Their record is kept
@@ -136,7 +141,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import (board, claims, clock, closed_chats, files, idle_chats, mail, needs_you, prompts,  # noqa: E402
-                 restart_answers, schedule, sessions, step_calls)
+                 restart_answers, schedule, sessions, step_calls, timed_steps)
 
 PART = "coordinator"
 SKILL = "hub-coordinator"
@@ -523,6 +528,20 @@ def check_resume_first(hook_input, flags, answer):
                        switch=RESUME_FIRST))
 
 
+def timed_step_first(hook_input, answer):
+    """True while the user's newest typed message names a step that runs out of time, so no routing check holds the
+    call back. A start of the coordinator's own, an Agent call or a `claude -n` launch, carries the reminder."""
+    data = sessions.record(hook_input.get("session_id"))
+    phrase = data.get("timed_step") if data and data.get("coordinator") else None
+    if not isinstance(phrase, str) or not phrase:
+        return False
+    tool_input = hook_input.get("tool_input") or {}
+    starts = hook_input.get("tool_name") == "Agent" or closed_chats.fresh_launch(tool_input.get("command")) is not None
+    if starts and not hook_input.get("agent_id"):
+        answer.add_context(part_text("timed_step_first.md", words=phrase))
+    return True
+
+
 def resume_first(hook_input, flags, answer):
     """The look-first check on a coordinator's Agent or Bash call. Any error lets the call run.
 
@@ -530,7 +549,8 @@ def resume_first(hook_input, flags, answer):
     if hook_input.get("tool_name") not in ("Agent", "Bash") or not flags.runs(RESUME_FIRST) or not awake():
         return
     try:
-        check_resume_first(hook_input, flags, answer)
+        if not timed_step_first(hook_input, answer):
+            check_resume_first(hook_input, flags, answer)
     except Exception as error:  # noqa: BLE001, the call runs whatever went wrong
         try:
             line = f"{clock.stamp()} {RESUME_FIRST} {type(error).__name__}\n"
@@ -1614,6 +1634,7 @@ def handle(event, hook_input, flags, answer):
         if event == "UserPromptSubmit" and prompts.from_user(hook_input):  # a notice or a chat's message keeps them
             values["verify_refused"] = False
             values["resume_first_passed"] = False
+            values["timed_step"] = timed_steps.time_phrase(hook_input.get("prompt"))
         if event == "SessionStart":
             values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))
