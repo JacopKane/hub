@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "subhub",
+  "family": "chats",
+  "kind": "skill",
+  "default": "on",
+  "runs_in": ["claude_code"],
+  "does": "A skill for a sub-hub, a background chat that the coordinator starts to take the idle notices and notes of a group of chats, so they stop crowding the coordinator."
+}

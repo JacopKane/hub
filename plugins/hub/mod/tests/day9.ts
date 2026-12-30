@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 39,
-    "parts_total": 41,
+    "parts_on": 40,
+    "parts_total": 42,
     "start_text": 16193
   },
   "strip": [
@@ -299,8 +299,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "chats",
-      "parts_on": 9,
-      "parts_total": 9,
+      "parts_on": 10,
+      "parts_total": 10,
       "parts": [
         {
           "id": "chat_board",
@@ -426,6 +426,23 @@ export const DAY9: HubScreen = /* json */ {
           "name": "restart",
           "depth": 0,
           "does": "Restarts the running chats, each in its own terminal under its own name, and the calling chat last.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "subhub",
+          "name": "subhub",
+          "depth": 0,
+          "does": "A skill for a sub-hub, a background chat that the coordinator starts to take the idle notices and notes of a group of chats, so they stop crowding the coordinator.",
           "value": "on",
           "effective": "on",
           "runs": true,

@@ -1,6 +1,6 @@
 ---
 name: hub-humanize
-description: Hands writing work to the user's own writing skill. Use it when someone asks for text that reads more naturally or less like a machine wrote it, and before text that other people will read is shown for approval, committed or published.
+description: Hands writing work to the user's own writing skill. Use it when someone asks for text that reads more naturally or less like a machine wrote it, and before text others will read is shown for approval, committed or published.
 ---
 
 # Use the user's own writing skill

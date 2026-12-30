@@ -221,6 +221,7 @@
 "tests/test_state_folder_move.py": ["core"],
 "tests/test_status_band_texts.py": ["status_band"],
 "tests/test_step_jump_texts.py": ["context_budget"],
+"tests/test_subhub_texts.py": ["subhub"],
 "tests/test_sweep_texts.py": {
   "sweep": "rest",
   "sweeper": ["the sweeper agent is read only walks the route ladder and leaves chats as it found them", "the flags page lists the sweep after mail and the sweeper after critic"]
