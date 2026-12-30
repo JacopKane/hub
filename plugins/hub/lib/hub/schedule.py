@@ -267,10 +267,11 @@ def once_skipped(event, fires):
 
 def released_from_pause(fire, event, now):
     """A one-time job's run that a pause held, claimed again from now, so it goes out as its next attempt. When the job
-    has a deadline and the run is late past DATED_GRACE, it waits for the owner instead, as in slot_fire."""
+    has a deadline and the run is late past DATED_GRACE, it waits for the owner instead, as in slot_fire. It also drops
+    the reason of a send refused before the pause, so no alarm shows that old reason for the new attempt."""
     late = bool(event.get("deadline")) and now - fire["slot"] > DATED_GRACE
     state = "decision" if late else "claimed"
-    return dict(fire, state=state, claimed_at=now, reason=None, skipped_at=None, noted=False)
+    return dict(fire, state=state, claimed_at=now, reason=None, skipped_at=None, noted=False, refused=None)
 
 
 def minute_of_day(text):

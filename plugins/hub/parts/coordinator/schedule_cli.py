@@ -751,8 +751,9 @@ def paused(event, pause_it, now):
 def unpaused_runs(event, runs, now):
     """The job's runs once it runs again. A one-time job's one run that the pause held is claimed again, or waits for
     the owner when it is late and the job has a deadline, since the job has no later time to run. Any other run stays
-    skipped."""
-    held = schedule.once_run(event, runs) if event.get("paused") else None
+    skipped. The held run is freed even when the saved job no longer says paused, such as a hand-edited or cut-off
+    job."""
+    held = schedule.once_run(event, runs)
     if not schedule.held_by_pause(held):
         return runs
     return dict(runs, **{held["id"]: schedule.released_from_pause(held, event, now)})
@@ -780,11 +781,16 @@ def pause(event_id, pause_it):
         now = clock.epoch()
         event = schedule.read_event(event_id)
         if event is not None:
-            schedule.write_event(paused(event, pause_it, now))
             before = {fire_id: fire for fire_id, fire in schedule.read_fires().items() if fire["event"] == event_id}
             after = {fire_id: schedule.held_for_pause(fire, now) for fire_id, fire in before.items()} if pause_it \
                 else unpaused_runs(event, before, now)
+            # A pause saves the job before it holds the runs. A run again frees the runs before it saves the job. When
+            # the step stops halfway, the job still reads as paused, so the list tells a chat to run it again.
+            if pause_it:
+                schedule.write_event(paused(event, pause_it, now))
             write_changed(before, after, now)
+            if not pause_it:
+                schedule.write_event(paused(event, pause_it, now))
     if event is None:
         print(f"hub's schedule has no job {event_id}.", file=sys.stderr)
         return 1

@@ -1897,6 +1897,87 @@ def test_a_one_time_job_runs_after_a_night_asleep_counts_as_waiting_until_its_ru
         assert bulb_run["state"] == "decision"
 
 
+def test_a_one_time_run_a_pause_held_goes_out_after_a_cut_off_run_again_with_no_old_refused_reason(home, chats):
+    with given("HUB and GARDEN run, and the owner added the frost check, whose first send Claude Code refused"):
+        hub, others = started(home, chats, "GARDEN")
+        frost = added_once(home, hub, "Frost check", "GARDEN", FROST_WORK)
+        at(home, "2026-12-07T19:15:30Z")
+        [send] = take(home, hub.session)["sends"]
+        held_fire = send["fire"]
+        home.step_from_mod("schedule", "sent", held_fire, "1", "refused", "--reason=the chat was busy")
+    with when("a chat pauses the job, so the pause holds its one run"):
+        tool_call(home, "schedule", "pause", frost)
+    with then("the run is held, and it still keeps the reason of its refused send"):
+        held = fire(home, held_fire)
+        assert (held["state"], held["reason"], held["refused"]) == ("skipped", "paused", "the chat was busy")
+    with when("a run again from an older hub was cut off after it saved the job and before it saved the job's runs"):
+        cut_off = dict(job(home, frost), paused=False)
+        with open(state_file(home, "schedule", "events", frost + ".json"), "w") as saved:
+            json.dump(cut_off, saved)
+        row = listed_job(home, frost)
+    with then("the job reads as running again, while its run is still held"):
+        assert (row["paused"], row["done"], row["skipped"], row["open"]) == (False, False, False, [])
+    with when("the chat runs the job again once more, and the coordinator takes"):
+        tool_call(home, "schedule", "pause", frost, "--off")
+        row = listed_job(home, frost)
+        resumed = take(home, hub.session)
+    with then("the held run goes out as its next attempt, and list shows it open with no refused reason"):
+        assert (row["open"], row["refused"], row["done"], row["skipped"]) == ([held_fire], {}, False, False)
+        [again] = resumed["sends"]
+        assert (again["fire"], again["attempt"], again["session"]) == (held_fire, 2, others["GARDEN"].session)
+        assert fire(home, held_fire)["refused"] is None
+    with when("the mod never reports the send, GARDEN does not start it, and the coordinator takes 11 minutes later"):
+        at(home, "2026-12-07T19:26:40Z")
+        take(home, hub.session)
+    with then("the alarm says only that the run has not started, not the old refused reason"):
+        [alarm] = alarm_of(home, "not_started")
+        assert "has not started after 10 minutes" in alarm["text"] and "the chat was busy" not in alarm["text"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a file or folder whatever its mode says")
+def test_a_one_time_job_whose_run_again_stops_halfway_still_reads_as_paused_until_a_run_again_ends(home, chats):
+    with given("HUB and GARDEN run, and a chat paused the frost check, so the pause holds its one run"):
+        hub, others = started(home, chats, "GARDEN")
+        frost = added_once(home, hub, "Frost check", "GARDEN", FROST_WORK)
+        at(home, "2026-12-07T19:15:30Z")
+        [send] = take(home, hub.session)["sends"]
+        held_fire = send["fire"]
+        home.step_from_mod("schedule", "sent", held_fire, "1", "refused", "--reason=the chat was busy")
+        tool_call(home, "schedule", "pause", frost)
+    with when("a run again stops because hub can not save the job's runs"):
+        runs_file = state_file(home, "schedule", "fires.jsonl")
+        os.chmod(runs_file, 0o444)
+        try:
+            stopped = tool_call(home, "schedule", "pause", frost, "--off", check=False)
+        finally:
+            os.chmod(runs_file, 0o644)
+        row = listed_job(home, frost)
+    with then("the job still reads as paused and its run is still held, so the list tells the chat to run it again"):
+        assert stopped.returncode != 0
+        assert (row["paused"], row["open"], row["done"]) == (True, [], False)
+        assert (fire(home, held_fire)["state"], fire(home, held_fire)["reason"]) == ("skipped", "paused")
+    with when("a run again frees the run and then stops because hub can not save the job, and the coordinator takes"):
+        jobs_folder = state_file(home, "schedule", "events")
+        os.chmod(jobs_folder, 0o555)
+        try:
+            stopped = tool_call(home, "schedule", "pause", frost, "--off", check=False)
+        finally:
+            os.chmod(jobs_folder, 0o755)
+        row = listed_job(home, frost)
+        while_paused = take(home, hub.session)
+    with then("the job still reads as paused with its run open, and the coordinator sends nothing yet"):
+        assert stopped.returncode != 0
+        assert (row["paused"], row["open"], row["done"]) == (True, [held_fire], False)
+        assert while_paused["sends"] == []
+    with when("the chat runs the job again once more, and the coordinator takes"):
+        tool_call(home, "schedule", "pause", frost, "--off")
+        resumed = take(home, hub.session)
+    with then("the run goes out as its next attempt to GARDEN"):
+        [again] = resumed["sends"]
+        assert (again["fire"], again["attempt"], again["session"]) == (held_fire, 2, others["GARDEN"].session)
+        assert listed_job(home, frost)["paused"] is False
+
+
 def test_a_self_paced_job_picks_its_own_gap_inside_its_range_and_a_refused_pick_changes_nothing(home, chats):
     with given("the coordinator HUB and the chat GARDEN run, on Monday 7 December 2026 at 20:15 in Berlin"):
         hub, others = started(home, chats, "GARDEN")
