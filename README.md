@@ -83,7 +83,7 @@ sequenceDiagram
 
 *hub has seven agents, so a simple search does not need the most expensive model.*
 
-Every agent, hub's own and any other, gets hub's rules for risky steps, public steps, browser tabs and the ledger when it starts.
+Each agent gets hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. That covers hub's own agents, agents from other plugins and Claude Code's own, such as Explore and Plan. The built-in web-fetch agent gets none, because Claude Code runs only managed hooks for it. Forks and workflow agents are not checked yet.
 
 ### Keys stay out of the chat
 
