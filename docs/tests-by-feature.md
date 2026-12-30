@@ -8,7 +8,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## core
 
-272 scenarios.
+273 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -62,6 +62,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - at 40 columns every name fits, and no does text is drawn
 - at 40 columns the legend, the keys and undo come after the list and stay in view wherever the ring is
 - at 40 columns Up and Down walk the ring one control at a time through the whole list, past ▼ and ▲, and round at both ends
+- at …x… opening N more on the bottom row scrolls its rows into view, and the wheel reaches both ends of the list
 - the list window keeps its last row for ▼, and a row for ▲ while lines are hidden above
 - at 140 columns the keys line is drawn after the list
 - at … columns no control comes before the first family row, also once undo shows

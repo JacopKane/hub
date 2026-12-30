@@ -488,6 +488,59 @@ async function moveRing($: EngineInterface, key: string) {
   } catch {}
 }
 
+// The window's new first line when the fold on `key` opens from `before` to `after`, so the rows
+// it opened show under it, as many as fit, with the fold row still drawn. Undefined when the
+// window draws them already or the fold opened nothing.
+export function openedTop(before: HubPicker, after: HubPicker, key: string, room: number) {
+  const earlier = listLines(before, before.screen)
+  const lines = listLines(after, after.screen)
+  const at = lines.findIndex(line => line.ring === key)
+  const next = earlier[earlier.findIndex(line => line.ring === key) + 1]?.id
+  const end = next === undefined ? lines.length : lines.findIndex(line => line.id === next)
+  if (at < 0 || end <= at + 1) {
+    return undefined
+  }
+  const top = topFor(lines, room, startOf(lines, before.top), end - 1)
+  return top === undefined ? undefined : lines[Math.min(top, at)].id
+}
+
+// Opens or closes the fold on `key`. When it opens rows below the window, the window moves down
+// to them, and the ring stays on the fold row, as it does when nothing moves.
+async function fold($: EngineInterface, key: string, room: number, change: (state: HubPicker) => HubPicker) {
+  const before = await read($, picker)
+  const top = openedTop(before, change(before), key, room)
+  const moved = (state: HubPicker): HubPicker =>
+    top === undefined ? change(state) : { ...change(state), top, focused: key }
+  const place = top === undefined ? undefined : placeFor(before, moved(before), room, key)
+  if (place !== undefined && place !== before.focused) {
+    await moveRing($, place)
+  }
+  await update($, picker, moved)
+}
+
+// The window's first line after the person's wheel or scroll keys move it `by` lines, held
+// between the top of the list and the window that ends on its last line.
+export function scrolledTop(state: HubPicker, by: number, room: number) {
+  const lines = listLines(state, state.screen)
+  const lowest = lines.length <= room - 1 ? 0 : lines.length - Math.max(1, room - 2)
+  const start = Math.min(Math.max(0, startOf(lines, state.top) + by), lowest)
+  return lines[start]?.id ?? null
+}
+
+// Where the ring goes when the window moves under it: it stays on its row while that row is
+// drawn, and otherwise goes to the first drawn list row, or the last one when the list moved up.
+export function scrolledRing(state: HubPicker, by: number, room: number) {
+  const rows = ringKeys(state, room).filter(key => !MARK_KEY.test(key) && key !== 'undo')
+  if (state.focused !== null && rows.includes(state.focused)) {
+    return state.focused
+  }
+  return by < 0 ? rows.at(-1) : rows[0]
+}
+
+// The list rows the pane drew last, so the scroll hook, which is not told the pane's width, can
+// move the same window the drawing shows.
+let drawnRoom = LIST_ROWS
+
 // The ▲ and ▼ rows are controls, so the ring can land on them. Their keys carry the list's room,
 // which the focus hook needs to move the window.
 const MARK_KEY = /^(above|below):(\d+)$/
@@ -534,6 +587,26 @@ export function registerPicker(on: On) {
     return result
   })
 
+  // The pane never scrolls on its own, as every line fits, so the wheel and the scroll keys move
+  // the list's window instead. The ring keeps its row while that row stays drawn.
+  on('ui.scroll', { component: 'Pane', requestId: PICKER }, async ($, e) => {
+    const before = await read($, picker)
+    const room = drawnRoom
+    const top = scrolledTop(before, e.by, room)
+    if (top === (before.top ?? listLines(before, before.screen)[0]?.id ?? null)) {
+      return {}
+    }
+    const moved = { ...before, top }
+    const ring = scrolledRing(moved, e.by, room)
+    const after = ring === undefined ? moved : { ...moved, focused: ring }
+    const place = ring === undefined ? undefined : placeFor(before, after, room, ring)
+    if (place !== undefined && place !== before.focused) {
+      await moveRing($, place)
+    }
+    await update($, picker, state => ({ ...state, top, focused: after.focused }))
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PICKER }, async ($, e) => {
     const { Box, Button, Select, Text } = $.ui.resolve(e)
     const state = await read($, picker)
@@ -549,6 +622,7 @@ export function registerPicker(on: On) {
     }
     const shown = state.screen
     const room = listRoom(columns, e.props.scroll.bodyRows)
+    drawnRoom = room
 
     // Every line is one row on screen, so the list and the footer always fit the pane and the
     // pane never scrolls. While it fits, Up and Down move the ring.
@@ -561,7 +635,7 @@ export function registerPicker(on: On) {
               plain
               key={line.ring}
               label={`${line.open ? '▾' : '▸'} ${group.label ?? group.family}`}
-              onPress={() => update($, picker, now => foldFamily(now, group.family))}
+              onPress={() => fold($, line.ring, room, now => foldFamily(now, group.family))}
             />
             <Text dimColor wrap="truncate-end">
               {onCount(group.parts_on, group.parts_total)}
@@ -605,7 +679,7 @@ export function registerPicker(on: On) {
             dimColor
             key={line.ring}
             label={line.open ? `▾ ${LESS_LABEL}` : `▸ ${moreLabel(item.children.length)}`}
-            onPress={() => update($, picker, now => ({ ...now, parts: toggle(now.parts, item.id) }))}
+            onPress={() => fold($, line.ring, room, now => ({ ...now, parts: toggle(now.parts, item.id) }))}
           />
         )
       }
@@ -617,7 +691,7 @@ export function registerPicker(on: On) {
             dimColor
             key={line.ring}
             label={`${line.open ? '▾' : '▸'} ${instructionsLabel(line.on, line.total)}`}
-            onPress={() => update($, picker, now => ({ ...now, instructions: toggle(now.instructions, item.id) }))}
+            onPress={() => fold($, line.ring, room, now => ({ ...now, instructions: toggle(now.instructions, item.id) }))}
           />
         )
       }

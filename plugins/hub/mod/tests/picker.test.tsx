@@ -6,7 +6,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On, PromptOrigin } from 'claude-code'
 
 import type { HubPicker, HubPickerRow, HubPickerScreen, HubStripLine } from '../types'
-import { KEYS, LEGEND, savedUnreadLine } from '../picker-texts'
+import { KEYS, LEGEND, LESS_LABEL, savedUnreadLine } from '../picker-texts'
 import { DAY9, DAY9_NOW } from './day9'
 import { PICKER_DAY9 } from './picker-day9'
 import { landingTop, markStep, placeFor, ringKeys, ringMoves, undoLanding, windowOf } from '../picker'
@@ -577,8 +577,8 @@ function height(element: Drawn, width: number): number {
   return inside.reduce((sum, child) => sum + height(child, width), 0)
 }
 
-async function tallness(ui: Mounted) {
-  return height((await ui.drawn()) as unknown as Drawn, NARROW.columns)
+async function tallness(ui: Mounted, size = NARROW) {
+  return height((await ui.drawn()) as unknown as Drawn, size.columns)
 }
 
 // The keys of the drawn controls, in the order the ring walks them.
@@ -591,7 +591,7 @@ async function ringOrder(ui: Mounted) {
 // fits, the ring goes to the next or the previous control, round from the last to the first, and
 // the mod's focus hook keeps that move, denies it or sends it to another control. When the mod
 // draws again, the ring keeps its place among the controls, not its key.
-function personRing($: Engine, ui: Mounted, landed: string[]) {
+function personRing($: Engine, ui: Mounted, landed: string[], size = NARROW) {
   let place = 0
   const key = async () => (await ringOrder(ui))[place]
   const move = async (order: string[], to: number) => {
@@ -606,7 +606,7 @@ function personRing($: Engine, ui: Mounted, landed: string[]) {
     key,
     enter: async () => move(await ringOrder(ui), 0),
     arrow: async (way: 'up' | 'down') => {
-      if ((await tallness(ui)) > NARROW.rows) {
+      if ((await tallness(ui, size)) > size.rows) {
         return key()
       }
       const order = await ringOrder(ui)
@@ -735,6 +735,103 @@ test('at 40 columns Up and Down walk the ring one control at a time through the 
   expect(await marks(ui)).toEqual({ above: false, below: true })
   await ui.unmount()
 })
+
+// The pane in the report of the bug: a side pane about 90 columns wide with room for 40 rows.
+const WIDE = { columns: 90, rows: 40 }
+
+// Opens every family the first time the picker stores its state, as a person who opened them all.
+function withEveryFamilyOpen(on: On) {
+  let seeded = false
+  on('state.set', { plugin: 'hub', key: 'picker' }, (_, e, next) => {
+    if (seeded) {
+      return next(e)
+    }
+    seeded = true
+    const families = PICKER_DAY9.families.map(group => group.family)
+    return next({ ...e, value: { ...(e.value as HubPicker), families } })
+  })
+}
+
+// The person's wheel over the pane body, one tick up or down. The tree always fits the body.
+async function wheel($: Engine, by: number, size: typeof NARROW) {
+  await $.ui.scroll({
+    component: 'Pane',
+    requestId: PICKER,
+    offset: 0,
+    by,
+    bodyRows: size.rows,
+    contentRows: size.rows,
+    origin: { kind: 'person' },
+  })
+}
+
+// Turns the wheel one way until the list window stops showing a hidden side, at most 200 ticks.
+async function wheelToEnd($: Engine, ui: Mounted, way: 'up' | 'down', size: typeof NARROW) {
+  for (let tick = 0; tick < 200; tick += 1) {
+    const shown = await marks(ui)
+    if (!(way === 'up' ? shown.above : shown.below)) {
+      return true
+    }
+    await wheel($, way === 'up' ? -1 : 1, size)
+    expect(await tallness(ui, size)).toBeLessThanOrEqual(size.rows)
+  }
+  return false
+}
+
+async function drawnKeys(ui: Mounted) {
+  return (await ui.findAll({})).map(node => node.key ?? '')
+}
+
+async function lastListRow(ui: Mounted) {
+  return (await ringOrder(ui)).filter(key => LIST_KEY.test(key) && !/^(above|below):/.test(key)).at(-1)
+}
+
+for (const size of [NARROW, WIDE]) {
+  test(`at ${size.columns}x${size.rows} opening N more on the bottom row scrolls its rows into view, and the wheel reaches both ends of the list`, { timeoutMs: 60000 }, async ($, on) => {
+    const lastFamily = PICKER_DAY9.families.at(-1)!
+    const lastPart = lastFamily.parts.at(-1)!
+    const more = `more:${lastPart.id}`
+    const opened = lastPart.children.map(child => child.id)
+    const isDrawn = (keys: string[], id: string) => keys.includes(`row:${id}`) || keys.includes(`line:${id}`)
+
+    withEveryFamilyOpen(on)
+    const { ui, landed, stored } = await open($, on, fakeStep(), size.columns, size.rows)
+    const ring = personRing($, ui, landed, size)
+    await ring.enter()
+
+    // Given the ring walked down to the last N more, which sits on the last drawn list row.
+    expect(await walkTo(ring, more)).toBe(true)
+    expect(await lastListRow(ui)).toBe(more)
+    const folded = await drawnKeys(ui)
+    expect(opened.filter(id => isDrawn(folded, id))).toEqual([])
+    const before = await ringOrder(ui)
+
+    // When the person opens it.
+    landed.length = 0
+    await ui.press({ key: more })
+
+    // Then it reads less, every row it opened is drawn, the footer still fits and the ring stays on it.
+    expect((await ui.find({ key: more }))?.props.label).toBe(`▾ ${LESS_LABEL}`)
+    const keys = await drawnKeys(ui)
+    expect(opened.filter(id => !isDrawn(keys, id))).toEqual([])
+    expect(await tallness(ui, size)).toBeLessThanOrEqual(size.rows)
+    const after = await ringOrder(ui)
+    const place = before.indexOf(landed.at(-1) ?? more)
+    expect(after[place]).toBe(more)
+    expect(stored()?.focused).toBe(more)
+
+    // When the person turns the wheel up, the list goes back to its first family.
+    expect(await wheelToEnd($, ui, 'up', size)).toBe(true)
+    expect((await ringOrder(ui))[0]).toBe(`family:${PICKER_DAY9.families[0].family}`)
+
+    // And when they turn it down, the list ends on the last row the fold opened.
+    expect(await wheelToEnd($, ui, 'down', size)).toBe(true)
+    const end = await drawnKeys(ui)
+    expect(isDrawn(end, opened.at(-1)!)).toBe(true)
+    expect(end).toContain(more)
+    await ui.unmount()
+  })
+}
 
 test('the list window keeps its last row for ▼, and a row for ▲ while lines are hidden above', async () => {
   expect(windowOf(10, 5, 0)).toEqual({ start: 0, end: 4, above: false, below: true })
