@@ -106,6 +106,10 @@
       "type": "string",
       "description": "The id of a text option that holds the path of a file of the user's own, used as the start text instead of a text file."
     },
+    "to_agents": {
+      "type": "boolean",
+      "description": "True sends the node's start text to every agent too, when it starts."
+    },
     "privacy": {
       "enum": [
         "guard",
@@ -393,6 +397,10 @@
         "text_from_option": {
           "type": "string",
           "description": "The id of a text option that holds the path of a file of the user's own, used as the start text instead of a text file."
+        },
+        "to_agents": {
+          "type": "boolean",
+          "description": "True sends the node's start text to every agent too, when it starts."
         },
         "privacy": {
           "enum": [

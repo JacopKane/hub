@@ -34,6 +34,17 @@ Units fill the slots in order, whole, each slot under 10,000 characters. Once
 the eight slots are full, every later unit stays out, so what is left out is
 always the end of the tree order. A unit too long for any slot stays out on
 its own.
+
+The agent text is what every agent gets when it starts, through the
+SubagentStart hook (agent_hook.py). It is the agent_rules part's intro, then
+each start-text node marked "to_agents": true that runs, in tree order, from
+the same text files, so one switch takes a rule out of both texts. It fills
+one slot the same way, and names a rule that does not fit in
+agent_left_out.json. An agent gets nothing when agent_rules is off or no
+marked rule is placed.
+
+    ~/.local/state/claude-hub/slots/<tool>/agent.md
+    ~/.local/state/claude-hub/slots/<tool>/agent_left_out.json
 """
 import json
 import os
@@ -57,6 +68,10 @@ NAMED_LEFT_OUT = 20  # more names could make the line itself too long for a slot
 HEADING = "## "
 FENCES = ("```", "~~~")
 HEAD = "start"  # the name of the lines before a user file's first heading
+AGENT_PART = "agent_rules"
+TO_AGENTS = "to_agents"  # a node field: true sends the node's text to every agent too
+INTRO_TEXT = os.path.join("text", "intro.md")  # in the agent_rules folder
+AGENT_FILE, AGENT_LEFT_OUT = "agent.md", "agent_left_out.json"
 
 
 def size(text):
@@ -229,6 +244,22 @@ def units(tree, flags):
     return found
 
 
+def agent_units(tree, flags):
+    """[(node id, part id, text)] of the agent text: the intro, then each marked node that runs, in tree order."""
+    if AGENT_PART not in tree.nodes or not flags.get(AGENT_PART, {}).get("runs"):
+        return []
+
+    def marked(node):
+        own = [node] if node.data.get(TO_AGENTS) is True and is_start_text(node) and flags[node.id]["runs"] else []
+        return own + [found for child in node.children for found in marked(child)]
+
+    rules = [(node.id, node.part.id, render(node, flags)) for part in tree.parts for node in marked(part)]
+    if not rules:
+        return []
+    with open(os.path.join(files.PARTS_DIR, AGENT_PART, INTRO_TEXT), encoding="utf-8") as handle:
+        return [(f"{AGENT_PART} (intro)", AGENT_PART, handle.read().strip()), *rules]
+
+
 def user_files(tree, flags):
     """[(node, path as the user set it, [(unit id, part id, text, section name)])] of each user file that runs."""
     found = []
@@ -310,6 +341,20 @@ def write(tool, tree, flags):
     return texts, placed, left_out
 
 
+def agent_path(tool):
+    return os.path.join(folder(tool), AGENT_FILE)
+
+
+def write_agent_text(tool, tree, flags):
+    """Write one tool's agent text. Returns (text, left out ids). A text with no rule placed is empty."""
+    texts, placed, left_out = pack(agent_units(tree, flags), number=1)
+    text = texts[0] if any(unit[1] != AGENT_PART for unit in placed) else ""
+    if files.read_text(agent_path(tool)) != text:
+        files.write_text(agent_path(tool), text)
+    files.write_json(os.path.join(folder(tool), AGENT_LEFT_OUT), {"left_out": left_out})
+    return text, left_out
+
+
 def clear(tool):
     """Remove one tool's slot files, such as the Cursor slots an earlier hub wrote."""
     path = folder(tool)
@@ -332,6 +377,6 @@ def left_out(tool):
     return files.read_json(os.path.join(folder(tool), "left_out.json"), {"left_out": []})["left_out"]
 
 
-def as_json(text):
-    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
+def as_json(text, event="SessionStart"):
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}},
                       ensure_ascii=False)

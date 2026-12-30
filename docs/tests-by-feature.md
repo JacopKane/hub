@@ -794,6 +794,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - risky steps get their own small call and the coordinator relays only the users words
 - tier rows follow the agents that run
 
+## agent_rules
+
+3 scenarios.
+
+`tests/test_agent_rules.py`
+
+- every agent gets hubs rules once at its start and main chats keep their start text even with bad input
+- each switch takes its rule out of both texts and a bad mark is named when the tree loads
+- the agent text stays within its budget and a rule too long is left out without blocking
+
 ## context_budget
 
 25 scenarios.

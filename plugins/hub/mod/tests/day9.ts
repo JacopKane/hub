@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 39,
-    "parts_total": 41,
+    "parts_on": 40,
+    "parts_total": 42,
     "start_text": 16193
   },
   "strip": [
@@ -139,9 +139,26 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tiers",
-      "parts_on": 8,
-      "parts_total": 9,
+      "parts_on": 9,
+      "parts_total": 10,
       "parts": [
+        {
+          "id": "agent_rules",
+          "name": "agent_rules",
+          "depth": 0,
+          "does": "Gives every agent hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. The rules come from the same texts as the main chat's start text, so turning one rule off takes it out of both.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
+          "stage": null,
+          "children": []
+        },
         {
           "id": "builder",
           "name": "builder",

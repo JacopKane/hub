@@ -86,7 +86,7 @@ A simple search does not need the most expensive model. hub has seven agents.
 | Sonnet | researcher reads, and worker carries out an exact plan | On |
 | Opus | builder, reviewer, planner and critic do the work that needs judgement | On |
 
-More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job.
+More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job. Every agent, hub's own and any other, gets hub's rules for risky steps, public steps, browser tabs and the ledger when it starts.
 
 ### A script gets its key, and the chat sees only the name
 

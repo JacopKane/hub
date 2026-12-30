@@ -168,7 +168,9 @@ def run(tree=None, ordered=None, answered=False, turned_off=None):
         for part_id, size in listing.items():
             if data["tools"][tool]["flags"][part_id]["runs"]:
                 parts.setdefault(part_id, {"listing": 0, "start_text": 0})["listing"] = size
-        cost[tool] = {"parts": parts, "total": {"start_text": len(slots.start_text(texts))}}
+        agent_text, _agent_left_out = slots.write_agent_text(tool, tree, flags)
+        cost[tool] = {"parts": parts,
+                      "total": {"start_text": len(slots.start_text(texts)), "agent_text": len(agent_text)}}
     files.write_json(files.state_path(COST), cost)
     remove(files.state_path(MARKERS_DONE))
     running = switched.running_parts(data)

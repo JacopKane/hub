@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "agent_rules",
+  "family": "tiers",
+  "kind": "rule",
+  "default": "on",
+  "runs_in": ["claude_code"],
+  "does": "Gives every agent hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. The rules come from the same texts as the main chat's start text, so turning one rule off takes it out of both."
+}

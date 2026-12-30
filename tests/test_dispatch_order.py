@@ -15,6 +15,8 @@ from steps import and_, given, then, when
 from test_other_tiers import agent_transcript, agent_transcript_path, main_transcript, named_matcher, takes
 
 EVERY_TOOL_PARTS = "every_tool_parts"
+# The one event whose hook is not the dispatcher. It prints hub's rules for agents (agent_hook.py).
+AGENT_START = "SubagentStart"
 POST_TOOL_PARTS = "post_tool_parts"
 EVENT_MARKERS = {"PostToolUse": os.path.join(POST_TOOL_PARTS, "Read"), "Stop": "stop_parts"}
 USER_PROMPT_PARTS = "user_prompt_parts"
@@ -55,8 +57,11 @@ def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():
 
     claude_tools = tools_by_event("claude_code")
     claude_every = every_tool_events("claude_code")
-    with then("the hooks file has an entry only for the events the parts handle"):
-        assert set(claude) == set(claude_tools)
+    with then("the hooks file has an entry only for the events the parts handle, and SubagentStart"):
+        assert set(claude) == set(claude_tools) | {AGENT_START}
+    with and_("SubagentStart starts only the agent hook, for every agent type, and no dispatcher"):
+        assert [(entry["matcher"], [hook["command"] for hook in entry["hooks"]]) for entry in claude[AGENT_START]] \
+            == [("", ['python3 -I "${CLAUDE_PLUGIN_ROOT}/lib/hub/agent_hook.py"'])]
     for event, tools in sorted(claude_tools.items()):
         if event == "PreToolUse":
             named = [name for name in tools if name != "Bash"]

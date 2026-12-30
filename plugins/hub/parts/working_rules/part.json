@@ -421,6 +421,7 @@
           "default": "on",
           "text": "text/judgement_check_before_blocked.md",
           "cost": "start text",
+          "to_agents": true,
           "does": "Checks that a step really blocks before calling it blocked, without pressing a button that sends, pays or deletes something to test it."
         },
         {

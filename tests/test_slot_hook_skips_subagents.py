@@ -23,10 +23,10 @@ SETUP_FIRST = "hub setup"
 TUNE = "tuner decide"
 
 
-def start_commands(home):
-    """Each SessionStart command of the installed hooks.json, as an argument list run with this Python."""
+def start_commands(home, event="SessionStart"):
+    """Each command of the installed hooks.json for one event, as an argument list run with this Python."""
     with open(os.path.join(home.plugin, "hooks", "hooks.json")) as handle:
-        entries = json.load(handle)["hooks"]["SessionStart"]
+        entries = json.load(handle)["hooks"].get(event, [])
     commands = [hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", home.plugin)
                 for entry in entries for hook in entry["hooks"]]
     return [[sys.executable, *shlex.split(command)[1:]] for command in commands]
