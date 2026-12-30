@@ -580,12 +580,12 @@ def test_a_body_over_a_minute_of_reading_fails_in_hubs_shape_and_gets_a_notice_u
 
 
 def test_code_charts_images_folds_and_comments_do_not_count_toward_the_length(home):
-    with given("hub is installed and a body with a story, then long code, a long chart, two images with a long text "
-               "and their captions, a long fold and a long comment"):
+    with given("hub is installed and a body with a story, then long code, a long chart, two images with a long text, "
+               "a caption under the chart and under each image, a long fold and a long comment"):
         home.install()
         many = LONG_WORDS
-        body = (STORY + f"```sh\n{many}\n```\n\n```mermaid\nflowchart LR\n{many}\n```\n\n"
-                f"![{many}](https://example.com/upload.gif)\n\n" + CAPTION
+        body = (STORY + f"```sh\n{many}\n```\n\n```mermaid\nflowchart LR\n{many}\n```\n\n" + CAPTION
+                + f"![{many}](https://example.com/upload.gif)\n\n" + CAPTION
                 + f'<img alt="{many}" src="https://github.com/user-attachments/assets/00000000" />\n\n' + CAPTION
                 + fold("Logs", many) + f"<!-- {many} -->\n")
     with when("the check runs on it"):
