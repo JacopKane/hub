@@ -95,6 +95,7 @@
 "tests/test_live_source.py": ["coordinator", "chat_board", "sweep"],
 "tests/test_live_source_texts.py": ["coordinator", "chat_board", "sweep"],
 "tests/test_live_state_before_asking_texts.py": ["coordinator"],
+"tests/test_living_pages.py": ["coordinator", "chat_board"],
 "tests/test_living_pages_texts.py": ["coordinator", "chat_board"],
 "tests/test_lost_orders.py": ["coordinator"],
 "tests/test_mail.py": ["mail"],

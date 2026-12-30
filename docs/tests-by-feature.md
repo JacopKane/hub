@@ -879,7 +879,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-414 scenarios.
+418 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1101,6 +1101,13 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_live_state_before_asking_texts.py`
 
 - an item for the user is checked at its source first even when relayed from a ledger or mail
+
+`tests/test_living_pages.py`
+
+- the users questions reach the page with their answers and what still waits
+- feedback from all time groups by kind counts repeats and shows each lessons fix state
+- where things stand shows rows only by their lines and the features list shows hub and own items
+- the same data gives the same page byte for byte a day later
 
 `tests/test_living_pages_texts.py`
 
@@ -1429,7 +1436,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## chat_board
 
-149 scenarios.
+153 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1549,6 +1556,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_live_source.py`, 13 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_live_source_texts.py`, 6 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_living_pages.py`, 4 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_living_pages_texts.py`, 3 scenarios, listed under [coordinator](#coordinator).
 

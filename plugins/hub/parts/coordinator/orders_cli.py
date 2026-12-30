@@ -4,6 +4,10 @@
     orders list [--json]
     orders result <message id> none|done|cancelled|parked|open [--row <row>] [--chat <chat>] [--by <message id>]
                   [--proof <text>] [--first raised|asked] [--link <key>] [--correction]
+                  [--asks <title>] [--answer <text>] [--waits-on <chat>] [--due <day> --due-text <text>]
+                  [--asks-link '<label> <url>'] ...
+                  [--feedback struggle|wish|goal|leaning|praise --group <words> --quote <words>] [--lesson <name>]
+    orders row '<chat>: <row>' '<line>' ...
     orders words <message id>
 
 read goes through the saved chats, projects/<folder>/<session>.jsonl, from a byte position saved for each file, and
@@ -13,11 +17,15 @@ file shorter than its saved position was replaced, and is read again from its st
 prompts, hub's own prompts, claude -p runs and private chats are left out. The first read sets the cutoff, from
 --from or the time now. Older messages count as judged. Only one read runs at a time, and a second one ends at once.
 A read that started and never ended, as when it crashed, counts as failed at the start of the next one.
+For a message with a question mark, read also notes the chat's last text before the next prompt in that file as its
+reply, through the file's reply_to, since a reply often lands one read later. Any prompt ends it, hub's own too. For
+a question that waits on a chat, it notes the asking chat's newest text that names that chat as its news.
 
 list prints the agent's brief and the slice, the oldest messages with no result, with the question, the option's meaning and the note
 of a pick, and for a short reply what the chat said before it. It also prints the orders to look at again, whose row
 ended, was parked or is missing since their last result, and the open and parked orders by id and row, so a cancel
-typed days later can name the order it cancels.
+typed days later can name the order it cancels. It prints a message's reply, the questions still waiting with their
+news, the feedback groups, so a repeat reuses its group, and the open rows that have no line yet.
 
 result saves one result and moves the row in the same step, through board task, which is safe to repeat. open writes
 the row in the chat, or puts it back to queued. A parked row that waits for something outside the board is left as it
@@ -27,6 +35,12 @@ request, a plan or a proposed job is not a proof. --first asked, for a message a
 and did not, and --correction, for a correction or a lasting preference, add one Learn row to the message's chat, or
 to the coordinator's when that chat is gone, so hub-learn records the lesson. When a Learned line in the ledger of
 the message's project folder already quotes the message, the row counts as done and nothing reaches the board.
+--asks marks a question by its short title, with its answer or the chat it waits on, and --feedback marks what the
+user struggles with, wants, aims for, leans toward or praises, with a group and a short quote. A result given again
+keeps both parts and changes only the fields the call gives.
+
+row saves the line a page shows for an open row, by chat and row name: the row's name as it is, or neutral words for
+a topic the pages leave out. Each call drops the lines of rows that ended.
 
 words prints one message's words, read again from its chat file. list then judges each Learn row once: followed when
 a Learned or "Correction again" line quotes the message, not followed when the row was dropped, is gone, ended with
@@ -34,7 +48,8 @@ no such line, or is open LEARN_ROW_DAYS after it was added or after its last wai
 outside the board or for an open row is judged later.
 
 The store, coordinator_orders.json in hub's state folder, holds message ids, byte positions, results and row names,
-and none of the user's words. list reads the words again from the chat files. Every change of the store holds a short
+and none of the user's words. A question's title and answer, a feedback quote and a row's line are the agent's short
+words. list reads the user's words again from the chat files. Every change of the store holds a short
 lock. Exit 0 when done, 1 when refused, 2 for a wrong call, with the reason on stderr.
 """
 import argparse
@@ -76,6 +91,10 @@ LEDGER_NAME_FLAG = "context_budget.store_size.ledger"  # the flag ledger_cli nam
 # An open Learn row counts as not followed this many days after it was added, or after its last wait ended.
 LEARN_ROW_DAYS = 7
 FIRSTS = ("raised", "asked")
+FEEDBACK_KINDS = ("struggle", "wish", "goal", "leaning", "praise")
+ASKS_FIELDS = ("title", "answer", "waits_on", "due", "due_text")
+FEEDBACK_FIELDS = ("kind", "group", "quote", "lesson")
+FIELD_CHARS = 200  # a question's title or answer, a quote or a row's line is cut to this many characters
 
 SWITCHED_OFF = f'The lost-orders check is off, so nothing was read. The user can turn it on by saying "turn on {SWITCH}".'
 UNKNOWN_ID = "No message has the id {id}, so nothing was saved. orders list prints the ids."
@@ -87,6 +106,7 @@ NEEDS_ROW = "An open result needs --row, the row's name, and --chat, the chat it
 NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing was saved. /hub board lists the chats."
 NOT_SAVED = "The row did not change, so the result was not saved. Run orders result again."
 BUSY = "Another step was saving a result, so nothing was saved. Run orders result again."
+ROW_USAGE = "usage: orders row '<chat>: <row>' '<line>' ..., one line for each row, so nothing was saved."
 CUTOFF_KEPT = "The cutoff is set already, so --from was left out."
 
 
@@ -106,7 +126,7 @@ def loaded():
         data = files.read_object(store_path())
     except (OSError, ValueError):
         data = {}
-    for key in ("files", "asked", "last_said", "messages", "results", "read"):
+    for key in ("files", "asked", "last_said", "reply_to", "messages", "results", "read", "row_lines"):
         if not isinstance(data.get(key), dict):
             data[key] = {}
     return data
@@ -169,6 +189,32 @@ def has_text(record):
                                              and str(item.get("text") or "").strip() for item in content)
 
 
+def is_prompt(record):
+    """Whether the record is a prompt from any source: a user record with text that is not a tool result, or a
+    queued prompt. hub's own prompts and relays count, though by_the_user leaves them out."""
+    if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
+        return False
+    queued = record.get("attachment")
+    if isinstance(queued, dict):
+        return queued.get("type") == user_words.QUEUED and bool(str(queued.get("prompt") or "").strip())
+    content = (record.get("message") or {}).get("content")
+    return record.get("type") == "user" and (bool(content.strip()) if isinstance(content, str) else has_text(record))
+
+
+def text_in(record):
+    content = (record.get("message") or {}).get("content")
+    return "".join(item.get("text") or "" for item in content if isinstance(item, dict)
+                   and item.get("type") == "text") if isinstance(content, list) else ""
+
+
+def waiting_asks(store, path):
+    """{message id: (offset, chat)} for each question in this file that waits on a chat and has no answer yet."""
+    return {message_id: (result.get("offset") or 0, result["asks"]["waits_on"])
+            for message_id, result in store["results"].items()
+            if result.get("file") == path and (result.get("asks") or {}).get("waits_on")
+            and not result["asks"].get("answer") and result.get("result") != "cancelled"}
+
+
 def answered_tools(record):
     content = (record.get("message") or {}).get("content")
     return [item.get("tool_use_id") for item in content if isinstance(item, dict) and item.get("type") == "tool_result"] \
@@ -189,19 +235,21 @@ def record_at(path, offset):
 
 def read_file(path, session, store, cutoff, skip_old=False):
     """Read one chat file from its saved position. Returns its new position, its open dialogs, the offset of the
-    chat's last text, the new messages, and whether the file was read again from its start. Raises OSError when the
-    file can not be read. skip_old starts a file with no saved position at its end, for the read that sets the cutoff
-    to now, since all it holds is older."""
+    chat's last text, the new messages, whether the file was read again from its start, and the notes for questions:
+    {reply_to, replies, news}. Raises OSError when the file can not be read. skip_old starts a file with no saved
+    position at its end, for the read that sets the cutoff to now, since all it holds is older."""
     status = os.stat(path)
     position = store["files"].get(path)
     asked = dict(store["asked"].get(path) or {})
     last_said = store["last_said"].get(path)
+    reply_to = store["reply_to"].get(path)
+    waits = waiting_asks(store, path)
     if position is None and skip_old:
-        return status.st_size, {}, None, {}, False
+        return status.st_size, {}, None, {}, False, {"reply_to": None, "replies": {}, "news": {}}
     restarted = position is not None and position > status.st_size
     if position is None or restarted:
-        position, asked, last_said = 0, {}, None
-    dialogs, found = {}, {}
+        position, asked, last_said, reply_to = 0, {}, None, None
+    dialogs, found, replies, news = {}, {}, {}, {}
     scheduled = scheduled_prompts.noted_for(session)
     with open(path, "rb") as handle:
         handle.seek(position)
@@ -224,11 +272,18 @@ def read_file(path, session, store, cutoff, skip_old=False):
                 asked.update(dict.fromkeys(opened, here))
                 if has_text(record):
                     last_said = here
+                    if reply_to:
+                        replies[reply_to] = here
+                    said_text = text_in(record)
+                    news.update({message_id: here for message_id, (asked_at, chat) in waits.items()
+                                 if asked_at < here and chat in said_text})
                 continue
             tools = [tool for tool in answered_tools(record) if tool in asked]
             for tool in tools:
                 if tool not in dialogs:
                     dialogs.update(user_words.dialogs_in(record_at(path, asked[tool]) or {}))
+            if is_prompt(record):
+                reply_to = None
             if not by_the_user(record):
                 continue
             message = user_words.own_message(record, dialogs, scheduled)
@@ -239,9 +294,11 @@ def read_file(path, session, store, cutoff, skip_old=False):
                 continue
             found[message["id"]] = {"file": path, "offset": here, "time": moment, "session": session,
                                     "asked": asked[tools[0]] if tools else None, "before": last_said}
+            if "?" in "".join(message["texts"]):
+                reply_to = message["id"]
             for tool in tools:
                 asked.pop(tool, None)
-    return offset, asked, last_said, found, restarted
+    return offset, asked, last_said, found, restarted, {"reply_to": reply_to, "replies": replies, "news": news}
 
 
 def started_read(before, started):
@@ -287,14 +344,20 @@ def read_all(arguments):
     ended = board.now()
     with store_locked():
         data = loaded()
-        for path, (position, asked, last_said, found, restarted) in done.items():
+        for path, (position, asked, last_said, found, restarted, noted) in done.items():
             if restarted:  # the file was replaced, so its old places are gone
                 data["messages"] = {key: value for key, value in data["messages"].items() if value.get("file") != path}
             data["files"][path] = position
             data["asked"][path] = asked
+            data["reply_to"][path] = noted["reply_to"]
             if last_said is not None:
                 data["last_said"][path] = last_said
             data["messages"].update({key: value for key, value in found.items() if key not in data["results"]})
+            for noted_key, field in (("replies", "reply"), ("news", "news")):
+                for message_id, offset in noted[noted_key].items():
+                    kept = data["results"].get(message_id) or data["messages"].get(message_id)
+                    if kept is not None and kept.get("file") == path:
+                        kept[field] = offset
         before = data["read"]
         fails = (before.get("fails") or 0) + 1 if failed else 0
         data["read"] = {"started": started, "ended": ended, "ok": not failed, "fails": fails,
@@ -313,8 +376,9 @@ def words_of(entry):
     record = record_at(entry.get("file"), entry.get("offset")) or {}
     dialog = record_at(entry.get("file"), entry.get("asked")) or {}
     message = user_words.own_message(record, user_words.dialogs_in(dialog)) if record else None
+    reply = text_in(record_at(entry.get("file"), entry.get("reply")) or {})[:SAID_CHARS]
     if message is None:
-        return {"words": "", "question": "", "option": "", "note": "", "said": "", "readable": False}
+        return {"words": "", "question": "", "option": "", "note": "", "said": "", "reply": reply, "readable": False}
     words = "\n".join(text for text in message["texts"] if text)
     said = ""
     if len(words) <= SHORT_REPLY and not message.get("question"):
@@ -324,7 +388,7 @@ def words_of(entry):
                        and item.get("type") == "text") if isinstance(content, list) else ""
         said = said[-SAID_CHARS:]
     return {"words": words, "question": message.get("question") or "", "option": message.get("option") or "",
-            "note": message.get("note") or "", "said": said, "readable": True}
+            "note": message.get("note") or "", "said": said, "reply": reply, "readable": True}
 
 
 def shown(message_id, entry):
@@ -370,21 +434,66 @@ def oldest_first(data):
     return sorted(data["messages"].items(), key=lambda item: item[1].get("time") or 0)
 
 
+def questions_waiting(data):
+    """The questions with no answer that wait on a chat, oldest first, each with the asking chat's news."""
+    return [{"id": message_id, "title": result["asks"].get("title") or "", "waits_on": result["asks"]["waits_on"],
+             "news": text_in(record_at(result.get("file"), result.get("news")) or {})[:SAID_CHARS]}
+            for message_id, result in sorted(data["results"].items(), key=lambda item: item[1].get("time") or 0)
+            if (result.get("asks") or {}).get("waits_on") and not result["asks"].get("answer")
+            and result.get("result") != "cancelled"]
+
+
+def feedback_count(feedback):
+    count = feedback.get("count")
+    return count if isinstance(count, int) and count > 0 else 1
+
+
+def feedback_groups(results):
+    """[{kind, group, count, last}] for the feedback in the results, with the day of each group's newest one."""
+    groups = {}
+    for result in results.values():
+        feedback = result.get("feedback") or {}
+        if feedback.get("kind") and feedback.get("group"):
+            key = (feedback["kind"], feedback["group"])
+            count, last = groups.get(key, (0, 0))
+            groups[key] = (count + feedback_count(feedback), max(last, result.get("time") or 0))
+    return [{"kind": kind, "group": group, "count": count,
+             "last": datetime.date.fromtimestamp(last).isoformat()}
+            for (kind, group), (count, last) in sorted(groups.items(), key=lambda item: (-item[1][0], item[0]))]
+
+
+def line_key(session, row):
+    return board.safe(session) + "\t" + row
+
+
+def open_rows(ledgers):
+    """(session, row) for every open row on the board."""
+    return [(session, task.get("text") or "") for session, (_, tasks) in sorted(ledgers.items())
+            for task in tasks if board.is_open(task) and task.get("text")]
+
+
+def rows_not_read(data, ledgers):
+    return [{"chat": board.chat_name(session), "session": session, "row": row} for session, row in open_rows(ledgers)
+            if line_key(session, row) not in data["row_lines"]]
+
+
 def listing(data):
     waiting = oldest_first(data)
+    ledgers = board.task_ledgers()
     kept = [(message_id, result) for message_id, result in data["results"].items() if result.get("result") in KEPT]
     return {"waiting": len(waiting), "slice": [shown(message_id, entry) for message_id, entry in waiting[:SLICE]],
-            "look_again": look_again(data, board.task_ledgers()),
+            "look_again": look_again(data, ledgers),
             "open": [{"id": message_id, "result": result["result"], "row": result.get("row") or "",
                       "chat": board.chat_name(result.get("session") or ""), "session": result.get("session") or ""}
                      for message_id, result in sorted(kept, key=lambda item: item[1].get("time") or 0)],
-            "read": data["read"]}
+            "questions_waiting": questions_waiting(data), "feedback_groups": feedback_groups(data["results"]),
+            "rows_not_read": rows_not_read(data, ledgers), "read": data["read"]}
 
 
 def plain_message(message):
     moment = datetime.datetime.fromtimestamp(message["time"] or 0).strftime("%Y-%m-%d %H:%M")
     lines = [f'{message["id"]}  {message["chat"]}  {moment}']
-    for label in ("said", "question", "option", "words", "note"):
+    for label in ("said", "question", "option", "words", "note", "reply"):
         if message.get(label):
             lines.append(f"  {label}: " + message[label].replace("\n", "\n    "))
     if message.get("row"):
@@ -421,6 +530,16 @@ def print_list(listed):
     if listed["open"]:
         parts += ["Open and parked orders:"] + [f'{order["id"]}  {order["result"]}  "{order["row"]}" ({order["chat"]})'
                                                  for order in listed["open"]]
+    if listed["questions_waiting"]:
+        parts += ["Questions still waiting:"] + [
+            f'{found["id"]}  "{found["title"]}" waits on {found["waits_on"]}' + (f'\n  news: {found["news"]}'
+                                                                                 if found["news"] else "")
+            for found in listed["questions_waiting"]]
+    if listed["feedback_groups"]:
+        parts += ["Feedback groups:"] + [f'{found["kind"]}  "{found["group"]}"  {found["count"]}, last {found["last"]}'
+                                         for found in listed["feedback_groups"]]
+    if listed["rows_not_read"]:
+        parts += ["Rows not read yet:"] + [f'"{found["chat"]}: {found["row"]}"' for found in listed["rows_not_read"]]
     print("\n\n".join(parts))
 
 
@@ -638,6 +757,56 @@ def session_of(arguments, entry):
     return found[0]
 
 
+def changed_part(stored, given):
+    """The stored part with the fields the call gives, or None when neither has any."""
+    part = dict(stored or {}, **{key: value for key, value in given.items() if value is not None})
+    return part or None
+
+
+def short(text):
+    return board.clean(text, FIELD_CHARS) if text is not None else None
+
+
+def marked_parts(arguments, before):
+    """The question and feedback parts of a result, kept from the stored result and changed only where the call
+    gives a field."""
+    asks = changed_part(before.get("asks"), {
+        "title": short(arguments.asks), "answer": short(arguments.answer), "waits_on": short(arguments.waits_on),
+        "due": short(arguments.due), "due_text": short(arguments.due_text),
+        "links": [short(link) for link in arguments.asks_link] if arguments.asks_link else None})
+    feedback = changed_part(before.get("feedback"), {
+        "kind": arguments.feedback, "group": short(arguments.group), "quote": short(arguments.quote),
+        "lesson": short(arguments.lesson)})
+    return {key: value for key, value in (("asks", asks), ("feedback", feedback)) if value}
+
+
+def row_command(arguments):
+    """Save the line a page shows for each row, and drop the lines of rows that ended."""
+    pairs = arguments.pairs
+    if len(pairs) % 2 or not pairs:
+        print(ROW_USAGE, file=sys.stderr)
+        return 2
+    lines = {}
+    for named, line in zip(pairs[::2], pairs[1::2]):
+        chat, _, row = named.partition(": ")
+        found = board_cli().chat_sessions(chat.strip()) if row.strip() else []
+        if not found:
+            print(NO_SUCH_CHAT.format(name=board.clean(chat, 40)), file=sys.stderr)
+            return 1
+        lines[line_key(found[0], board.clean(row))] = short(line)
+    try:
+        with store_locked():
+            data = loaded()
+            still_open = {line_key(session, row) for session, row in open_rows(board.task_ledgers())}
+            data["row_lines"] = {key: value for key, value in {**data["row_lines"], **lines}.items()
+                                 if key in still_open}
+            saved(data)
+    except TimeoutError:
+        print(BUSY, file=sys.stderr)
+        return 1
+    return 0
+
+
 def result_command(arguments):
     if arguments.result in ("parked", "cancelled") and not arguments.by:
         print(NEEDS_BY.format(result=arguments.result), file=sys.stderr)
@@ -657,10 +826,12 @@ def result_command(arguments):
             # The Learn row comes first, so a refused add leaves the result's own row as it was.
             learn = learn_fields(arguments, entry, data["results"].get(arguments.id) or {}, current_flags())
             row = moved_row(arguments, entry, session)
-            location = {key: entry.get(key) for key in ("file", "offset", "time", "asked", "before")}
+            location = {key: entry.get(key) for key in ("file", "offset", "time", "asked", "before", "reply", "news")}
+            before = data["results"].get(arguments.id) or {}
             data["results"][arguments.id] = dict(location, result=arguments.result, at=board.now(), by=arguments.by,
                                                  proof=board.clean(arguments.proof) if arguments.proof else None,
-                                                 row=row, session=session or entry.get("session") or "", **learn)
+                                                 row=row, session=session or entry.get("session") or "", **learn,
+                                                 **marked_parts(arguments, before))
             data["messages"].pop(arguments.id, None)
             saved(data)
     except Refused as refusal:
@@ -689,6 +860,18 @@ def parser():
     result.add_argument("--first", choices=FIRSTS)
     result.add_argument("--link")
     result.add_argument("--correction", action="store_true")
+    result.add_argument("--asks")
+    result.add_argument("--answer")
+    result.add_argument("--waits-on")
+    result.add_argument("--due")
+    result.add_argument("--due-text")
+    result.add_argument("--asks-link", action="append")
+    result.add_argument("--feedback", choices=FEEDBACK_KINDS)
+    result.add_argument("--group")
+    result.add_argument("--quote")
+    result.add_argument("--lesson")
+    row = steps.add_parser("row", help="save the line a page shows for each row")
+    row.add_argument("pairs", nargs="*")
     words = steps.add_parser("words", help="print one message's words, read again from its chat file")
     words.add_argument("id")
     return top
@@ -696,7 +879,7 @@ def parser():
 
 def main(argv):
     arguments = parser().parse_args(argv)
-    return {"read": read_command, "list": list_command, "result": result_command,
+    return {"read": read_command, "list": list_command, "result": result_command, "row": row_command,
             "words": words_command}[arguments.step](arguments)
 
 
