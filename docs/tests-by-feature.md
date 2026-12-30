@@ -1597,7 +1597,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## sweep
 
-106 scenarios.
+107 scenarios.
 
 `tests/test_date_watch.py`
 
@@ -1660,7 +1660,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_phone_link.py`
 
-- after a login a paired phone is linked again on macos and linux and only once
+- after a login a paired phone is linked again once per login on macos and linux
+- kde connect that ran at the first chat and was quit stays quit
 - hub leaves kde connect alone when switched off unpaired missing or in an agent
 - the phone switch starts on and needs the reply watch
 
