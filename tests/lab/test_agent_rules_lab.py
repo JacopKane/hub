@@ -7,8 +7,13 @@ own settings saves the input of each agent start.
 
 The scenario fails when the plain agent's first request to the mock lacks hub's agent text, which is the intro
 and the five rules. For the fork and the workflow agent it only records whether SubagentStart fired, with which
-agent_type, and whether the text arrived. Those answers decide what the PR body says, so they are no pass or
-fail. capture.json holds them, with the hook inputs it saved.
+agent_type, whether the text arrived, and how often each rule is in the first request. A fork starts from the
+main chat's context, so the main chat's start text counts there too. Those answers decide what the PR body says,
+so they are no pass or fail. capture.json holds them, with the hook inputs it saved.
+
+Each turn waits until the agents it started have ended and Claude Code's turn for each agent's notice is over
+(wait_for_tasks). Otherwise the next turn arrives while the main chat still works, Claude Code hands it over
+inside a tool result, which the mock does not answer, and a saved input lands under the wrong agent.
 
 hub's hooks act on the machine they run on, so this test runs only inside a container, such as
 `docker run --rm`. Run it with `python3 -m pytest -m lab tests/lab/test_agent_rules_lab.py`. Set
@@ -60,7 +65,8 @@ def agent_call(kind, subagent_type):
                                        "prompt": f"{MARKERS[kind]} Say hi, then stop."}}
 
 
-# Each agent's own prompt holds its marker, so its rule wins over the main chat's turn rules.
+# A plain or workflow agent's own prompt holds its marker, so its rule wins over the main chat's turn rules. A
+# fork gets its prompt inside a tool result, which the mock skips, so the fork answers "done" by the turn rule.
 RULES = [*({"match": marker, "reply": {"text": f"{kind} agent finished"}} for kind, marker in MARKERS.items()),
          {"match": "[turn 0]", "reply": agent_call("plain", "general-purpose")},
          {"match": "[turn 1]", "reply": agent_call("fork", "fork")},
@@ -121,7 +127,8 @@ def report(request, pieces):
     return {"first_request": request["number"],
             "main_loop": request["main_loop"],
             "has_intro": bool(pieces) and pieces[0] in text,
-            "missing_pieces": [piece[:80] for piece in pieces if piece not in text]}
+            "missing_pieces": [piece[:80] for piece in pieces if piece not in text],
+            "rule_copies": [text.count(piece.removeprefix("- ")) for piece in pieces[1:]]}
 
 
 def test_a_real_agent_gets_the_intro_and_the_five_rules_in_its_first_request_and_forks_and_workflows_are_recorded(lab_root):
@@ -141,7 +148,7 @@ def test_a_real_agent_gets_the_intro_and_the_five_rules_in_its_first_request_and
 
     with when("the main chat starts a plain agent, then a fork, then a workflow that calls agent(), and waits"):
         run = lab.session(TURNS, rules=RULES, extra_args=("--plugin-dir", plugin),
-                          between={1: mark("fork"), 2: mark("workflow")})
+                          between={1: mark("fork"), 2: mark("workflow")}, wait_for_tasks=True)
     with then("hub wrote its agent text, and the capture is saved"):
         agent_path = os.path.join(lab.home, ".local", "state", STATE_NAME, "slots", "claude_code", "agent.md")
         agent_text = open(agent_path).read() if os.path.exists(agent_path) else ""
@@ -160,6 +167,7 @@ def test_a_real_agent_gets_the_intro_and_the_five_rules_in_its_first_request_and
                               for kind, marker in MARKERS.items()},
                    "missing_tools": [request["missing_tool"] for request in run.requests if request["missing_tool"]],
                    "asked": [decision.get("tool_name") for decision in run.decisions],
+                   "unsettled": [message for message in run.messages if message.get("type") == "lab_unsettled"],
                    "tool_results": run.tool_results()}
         out = os.environ.get("LAB_CAPTURE_DIR") or lab.root
         os.makedirs(out, exist_ok=True)

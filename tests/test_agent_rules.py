@@ -49,6 +49,11 @@ def agent_input(home, agent_type="general-purpose"):
     return dict(load_fixture("claude_code", "tasks", "SubagentStart.json"), cwd=home.work, agent_type=agent_type)
 
 
+def fork_input(home):
+    """A fork, as Claude Code starts one: SubagentStart with agent_type fork, recorded in the lab."""
+    return dict(load_fixture("claude_code", "tasks", "SubagentStart.fork.json"), cwd=home.work)
+
+
 def agent_start(home, hook_input):
     """Run every SubagentStart command of the installed hooks.json, as Claude Code does. Returns the answers."""
     stdin = hook_input if isinstance(hook_input, str) else json.dumps(hook_input)
@@ -74,7 +79,7 @@ def agent_file(home):
         return handle.read()
 
 
-def test_every_agent_gets_hubs_rules_once_at_its_start_and_main_chats_keep_their_start_text_even_with_bad_input(home):
+def test_every_agent_but_a_fork_gets_hubs_rules_once_at_its_start_and_main_chats_keep_their_start_text_even_with_bad_input(home):
     with given("hub is installed with its defaults"):
         home.install()
         rules = rule_texts(home)
@@ -98,6 +103,10 @@ def test_every_agent_gets_hubs_rules_once_at_its_start_and_main_chats_keep_their
         assert text == "\n\n".join([intro(home), *(bullet(rule) for rule in rules.values())])
     with and_("it holds no board command and no tier table"):
         assert f"{step_words(home)} board" not in text and TIER_TABLE not in text
+    with when("a fork starts, with the input Claude Code sent for one"):
+        fork = agent_start(home, fork_input(home))
+    with then("it gets nothing, because it starts from its main chat's context, which holds the five rules already"):
+        assert fork == []
     with when("the agent_rules part is turned off, then on again"):
         home.step("off", "agent_rules")
         without, _ = session_start(home)

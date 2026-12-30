@@ -13,9 +13,11 @@ nothing from the real setup leaks in.
 import glob
 import json
 import os
+import queue
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +26,20 @@ FAKE_SCRIPT = """#!/bin/zsh
 # A fake of the real job script: it only notes that it ran, and with what.
 print -r -- "{name} $*" >> {log}
 """
+
+
+def stdout_lines(proc):
+    """A queue of claude's output lines, filled by a thread, so a wait for the next line can time out. None marks
+    the end of the output."""
+    lines = queue.Queue()
+
+    def read_all():
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=read_all, daemon=True).start()
+    return lines
 
 
 def free_port():
@@ -151,7 +167,7 @@ class Lab:
         return env
 
     def session(self, turns, mode="default", cwd=None, resume=None, ask_host=True, side_reply="ok",
-                between=None, extra_args=(), rules=()):
+                between=None, extra_args=(), rules=(), wait_for_tasks=False):
         """Run one claude -p session. Each turn is (user text, Bash command or None).
 
         A text that starts with "/" is sent as it is, as a slash command.
@@ -161,6 +177,13 @@ class Lab:
         ask_host: claude sends permission prompts to this host (stdio), which
         records each one and answers deny, so a prompt is visible and never
         runs anything. between: {turn index: function} run before that turn.
+
+        wait_for_tasks: a turn also waits until each background task it
+        started, such as an agent, has ended, and until the turn Claude Code
+        starts for each task's notice has its result. Without it, the next
+        turn can arrive while the main chat still works, and Claude Code then
+        hands it over inside a tool result. A wait that times out after the
+        turn's own result adds a message of type "lab_unsettled".
         """
         self.runs += 1
         run_dir = os.path.join(self.root, f"run-{self.runs:02d}")
@@ -189,12 +212,13 @@ class Lab:
             proc = subprocess.Popen(command, cwd=cwd or self.home, env=self.env(port), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=stderr,
                                     text=True, bufsize=1)
+            lines = stdout_lines(proc)
             for index, (text, _) in enumerate(turns):
                 if between and index in between:
                     between[index]()
                 content = text if text.startswith("/") else f"[turn {index}] {text}"
                 self.send(proc, {"type": "user", "message": {"role": "user", "content": content}})
-                for message in self.read_until_result(proc, decisions):
+                for message in self.read_until_result(proc, lines, decisions, wait_for_tasks=wait_for_tasks):
                     messages.append(message)
                     session_id = message.get("session_id") or session_id
             proc.stdin.close()
@@ -226,14 +250,19 @@ class Lab:
         proc.stdin.write(json.dumps(message) + "\n")
         proc.stdin.flush()
 
-    def read_until_result(self, proc, decisions, timeout=90):
+    def read_until_result(self, proc, lines, decisions, timeout=90, wait_for_tasks=False):
         end = time.time() + timeout
-        while time.time() < end:
-            line = proc.stdout.readline()
-            if not line:
-                if proc.poll() is not None:
-                    raise RuntimeError("claude exited before the turn ended")
-                continue
+        running, notices, results = set(), 0, 0
+        while True:
+            try:
+                line = lines.get(timeout=max(0.0, end - time.time()))
+            except queue.Empty:
+                if not results:
+                    raise RuntimeError("the turn did not end in time") from None
+                yield {"type": "lab_unsettled", "running": sorted(running), "notices": notices, "results": results}
+                return
+            if line is None:
+                raise RuntimeError("claude exited before the turn ended")
             try:
                 message = json.loads(line)
             except ValueError:
@@ -249,6 +278,12 @@ class Lab:
                     "subtype": "success", "request_id": message.get("request_id"), "response": answer}})
                 continue
             yield message
-            if message.get("type") == "result":
-                return
-        raise RuntimeError("the turn did not end in time")
+            if message.get("type") == "system" and message.get("subtype") == "task_started":
+                running.add(message.get("task_id"))
+            elif message.get("type") == "system" and message.get("subtype") == "task_notification":
+                running.discard(message.get("task_id"))
+                notices += 1
+            elif message.get("type") == "result":
+                results += 1
+                if not wait_for_tasks or (not running and results > notices):
+                    return

@@ -804,7 +804,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_agent_rules.py`
 
-- every agent gets hubs rules once at its start and main chats keep their start text even with bad input
+- every agent but a fork gets hubs rules once at its start and main chats keep their start text even with bad input
 - each switch takes its rule out of both texts and a bad mark is named when the tree loads
 - the agent text stays within its budget and a rule too long or a missing intro is left out without blocking
 
