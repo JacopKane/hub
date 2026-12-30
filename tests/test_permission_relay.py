@@ -1091,6 +1091,51 @@ def test_open_the_tab_focuses_the_chats_own_tab_and_never_types(home, relay):
         assert relay.pick(dialog["id"], OPEN).returncode != 0
 
 
+def test_open_the_tab_from_a_full_screen_app_brings_iterm_and_the_chats_window_to_the_front(home, relay):
+    tools = home.env["HUB_FAKE_TOOLS"]
+
+    def iterm(windows, frontmost):
+        """iTerm's windows, front to back, and the app the user sees."""
+        home.write_json(os.path.join(tools, "front.json"), windows)
+        with open(os.path.join(tools, "frontmost.txt"), "w") as handle:
+            handle.write(frontmost)
+
+    def user_sees():
+        with open(os.path.join(tools, "frontmost.txt")) as handle:
+            app = handle.read()
+        with open(os.path.join(tools, "front.json")) as handle:
+            return app, json.load(handle)[0]["current"]
+
+    with given("the relay is on, HUB and WEB run in two iTerm windows, and Star Pilot fills the screen in full screen"):
+        relay.on()
+        relay.start("HUB", "WEB", "DOCS")
+        relay.set_tty("WEB", "ttys004")
+        relay.set_tty("DOCS", "ttys005")
+        home.write_json(os.path.join(tools, "iterm.json"),
+                        [["ITERM-HUB", "ttys001"], ["ITERM-WEB", "/dev/ttys004"], ["ITERM-DOCS", "/dev/ttys005"]])
+        iterm([{"sessions": ["ITERM-HUB"], "current": "ITERM-HUB"},
+               {"sessions": ["ITERM-DOCS", "ITERM-WEB"], "current": "ITERM-DOCS"}], "Star Pilot")
+    with when("WEB waits on a prompt, and the user picks Open the tab in HUB's dialog"):
+        relay.ask("WEB", "Bash", {"command": "make"})
+        dialog = relay.next()["dialog"]
+        assert user_sees() == ("Star Pilot", "ITERM-HUB")  # listing a prompt moves nothing
+        opened = relay.pick(dialog["id"], OPEN)
+    with then("iTerm comes in front of the full screen app, with WEB's own window and tab in view"):
+        assert opened.returncode == 0
+        assert user_sees() == ("iTerm2", "ITERM-WEB")
+    with and_("the prompt counts as opened, and nothing was typed in any tab"):
+        assert relay.next()["dialog"] is None
+        scripts = [" ".join(call["args"]) for call in relay.terminal_calls() if call["tool"] == "osascript"]
+        assert not any("write text" in script for script in scripts)
+    with when("DOCS waits too, while the user is back in Star Pilot, and the user picks Later"):
+        iterm([{"sessions": ["ITERM-HUB"], "current": "ITERM-HUB"},
+               {"sessions": ["ITERM-DOCS", "ITERM-WEB"], "current": "ITERM-WEB"}], "Star Pilot")
+        relay.ask("DOCS", "Bash", {"command": "make docs"})
+        later = relay.pick(relay.next()["dialog"]["id"], LATER)
+    with then("only a pick of Open the tab brings iTerm forward, so Later leaves the user where they are"):
+        assert later.returncode == 0 and user_sees() == ("Star Pilot", "ITERM-HUB")
+
+
 def test_hidden_characters_are_removed_and_other_languages_stay(home, relay):
     text = ("echo \"café\"\t&& \\\n  ls\r\n\x1b[2J\x1b]0;owned\x07 ‮gnp.exe‬ "
             "​zero‍ width   next   para \x00\x08 日本語 \U0001f600")
