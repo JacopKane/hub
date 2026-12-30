@@ -1824,7 +1824,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## permission_relay
 
-59 scenarios.
+60 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1879,6 +1879,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a damaged relay file never stops the relay or counts as a yes
 - picks take exact labels and later waits until asked again
 - open the tab focuses the chats own tab and never types
+- open the tab from a full screen app brings iterm and the chats window to the front
 - hidden characters are removed and other languages stay
 - long and folded previews are cut to one line
 - a value claude code could not serialize shows as text once
@@ -2508,7 +2509,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## key_store
 
-34 scenarios.
+35 scenarios.
 
 `tests/test_key_remove.py`
 
@@ -2536,6 +2537,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - bad input stores nothing and says the fix in one line
 - a user replaces a key and the old one stays until the keychain takes the new one
 - a chat opens a window and the key goes to the keychain past the chat
+- the window comes in front of a full screen app so the user can paste the key
 - a window that gives no key stores nothing and says why in one line
 - no window stays behind when store key is stopped and two at once overwrite nothing
 - a linux computer gets the terminal line in place of a window
@@ -2552,7 +2554,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-67 scenarios.
+68 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2630,6 +2632,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - other buttons menus drags and keys in the file window are refused
 - a save window is refused altogether even with an open button in it
 - open is refused until the chat typed a full path in the file window
+- escape cancel or open uses up the typed path so the next open needs a new one
 - open stays refused when the driver rejects the typed path
 - after a part read of a file window its steps are refused until the chat reads it whole
 - a file window step that names no pid or the apps pid is refused
