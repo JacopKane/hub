@@ -424,6 +424,14 @@
           "does": "Checks that a step really blocks before calling it blocked, without pressing a button that sends, pays or deletes something to test it."
         },
         {
+          "id": "keep_own_control",
+          "kind": "instruction",
+          "default": "on",
+          "text": "text/judgement_keep_own_control.md",
+          "cost": "start text",
+          "does": "Checks that a step does not cut the connection the user reaches the chat through, and opens a second one first."
+        },
+        {
           "id": "never_defer_ordered_jobs",
           "kind": "instruction",
           "default": "on",

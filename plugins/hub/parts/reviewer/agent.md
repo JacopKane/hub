@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Read-only agent for code review, checks that a change is ready, and review of specs and text that people read. It reports findings and changes nothing.
+description: Read-only agent for code review, checks that a change is ready, and review of specs and text that people read. It reports findings.
 model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent
