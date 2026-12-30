@@ -282,6 +282,12 @@ def dialog(events):
                             hours=schedule.hours_text(bounds.get("hours")), work=event["work"])
         return {"id": event["id"], "text": text,
                 "buttons": [schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")]}
+    if schedule.is_once(event):
+        values = {"title": event["title"], "target": event["target"], "work": event["work"]}
+        text = schedule.say("schedule_confirm_once_deadline", deadline=event["deadline"], **values) \
+            if event.get("deadline") else schedule.say("schedule_confirm_once", **values)
+        return {"id": event["id"], "text": text,
+                "buttons": [schedule.say("schedule_confirm_add"), schedule.say("schedule_confirm_reject")]}
     try:
         upcoming = schedule.slot_text(schedule.next_slots(schedule.parse_cron(event["cron"]), clock.epoch(), 1,
                                                           ZONE)[0], ZONE)
@@ -377,10 +383,15 @@ def add(args):
     if problem:
         print(f"The job was not added, because {problem}.", file=sys.stderr)
         return 1
-    if bool(args.cron) == bool(args.every):
-        return refused(schedule.table_text("schedule_bounds_refusals", "both"))
-    pace = None
-    if args.every:
+    cron_line, every = args.cron, args.every
+    if cron_line is not None and every is not None:
+        if bool(cron_line) == bool(every):
+            return refused(schedule.table_text("schedule_bounds_refusals", "both"))
+        # as before one-time jobs, an empty flag next to a real one counts as not given
+        cron_line, every = cron_line or None, every or None
+    # with neither, the job runs one time after the Add; an empty one alone is refused below as a bad value
+    pace, once = None, cron_line is None and every is None
+    if every is not None:
         if deadline:
             return refused(schedule.table_text("schedule_bounds_refusals", "every_deadline"))
         pace, problem = pace_of(args)
@@ -388,18 +399,18 @@ def add(args):
             return refused(problem)
     elif args.min or args.max or args.hours:
         return refused(schedule.table_text("schedule_bounds_refusals", "range_with_cron"))
-    else:
+    elif not once:
         try:
-            cron = schedule.parse_cron(args.cron)
+            cron = schedule.parse_cron(cron_line)
             schedule.next_slots(cron, clock.epoch(), 1, ZONE)
         except ValueError as error:
-            return refused(f"The cron line {args.cron!r} does not work, because {error}.")
+            return refused(f"The cron line {cron_line!r} does not work, because {error}.")
     session = target_session(target)
     if session is None:
         print(f"No live or closed chat named {target} was found, so the job was not added.", file=sys.stderr)
         return 1
-    event = schedule.new_event(title, target, session, work, " ".join((args.cron or "").split()),
-                               deadline or None, clock.epoch(), pace)
+    event = schedule.new_event(title, target, session, work, " ".join((cron_line or "").split()),
+                               deadline or None, clock.epoch(), pace, once)
     with files.locked(schedule.LOCK):
         schedule.write_event(event)
     print(schedule.say("schedule_proposed", event=event["id"]))
@@ -434,6 +445,8 @@ def bounds(args):
             return refused(f"hub's schedule has no job {files.one_line(args.event)}.")
         if not caller or caller != event.get("session"):
             return bounds_refusal("other_chat", job=event["id"])
+        if schedule.is_once(event):
+            return bounds_refusal("once", job=event["id"])
         if event.get("deadline"):
             return bounds_refusal("deadline", job=event["id"])
         if event.get("proposed"):
@@ -583,6 +596,8 @@ def ended(fire, event, result, line, gap, why, caller, now):
             return (*next_refusal("done", fire=fire_id), None, None)
         if not own_chat:
             return (*next_refusal("other_chat"), None, None)
+        if event and schedule.is_once(event):
+            return (*next_refusal("once"), None, None)
         if (event or {}).get("deadline"):
             return (*next_refusal("deadline"), None, None)
         if not paced:
@@ -691,6 +706,15 @@ def pace_columns(event):
             "changed": schedule.slot_text(changed, ZONE) if changed else "-"}
 
 
+def once_columns(event, fires):
+    """A one-time job's mark, and whether it is over as done or as skipped. Both stay false while its run is open or
+    a pause holds it."""
+    if not schedule.is_once(event):
+        return {}
+    skipped = schedule.once_skipped(event, fires)
+    return {"once": True, "done": schedule.once_over(event, fires) and not skipped, "skipped": skipped}
+
+
 def listed():
     events, fires, now = schedule.read_events(), schedule.read_fires(), clock.epoch()
     rows = []
@@ -698,7 +722,8 @@ def listed():
         open_runs = [fire for fire in schedule.open_fires(fires) if fire["event"] == event["id"]]
         rows.append({"id": event["id"], "title": event["title"], "target": event["target"], "cron": event["cron"],
                      "proposed": event.get("proposed"), "paused": bool(event.get("paused")),
-                     "next": next_text(event, now), **pace_columns(event), "open": [fire["id"] for fire in open_runs],
+                     "next": next_text(event, now), **pace_columns(event), **once_columns(event, fires),
+                     "open": [fire["id"] for fire in open_runs],
                      "refused": {fire["id"]: fire["refused"] for fire in open_runs if fire.get("refused")}})
     print(json.dumps(rows, indent=2, ensure_ascii=False))
     return 0
@@ -717,7 +742,37 @@ def paused(event, pause_it, now):
     if schedule.is_paced(event):
         return dict(event, paused=False, last_slot=now,
                     next_at=schedule.next_time(now, event["period"], event["bounds"].get("hours"), ZONE))
+    if schedule.is_once(event):
+        # Its one run keeps the time of the Add, so a late check still counts from the Add.
+        return dict(event, paused=False)
     return dict(event, paused=False, last_slot=now)
+
+
+def unpaused_runs(event, runs, now):
+    """The job's runs once it runs again. A one-time job's one run that the pause held is claimed again, or waits for
+    the owner when it is late and the job has a deadline, since the job has no later time to run. Any other run stays
+    skipped. The held run is freed even when the saved job no longer says paused, such as a hand-edited or cut-off
+    job."""
+    held = schedule.once_run(event, runs)
+    if not schedule.held_by_pause(held):
+        return runs
+    return dict(runs, **{held["id"]: schedule.released_from_pause(held, event, now)})
+
+
+def pause_text(event, pause_it, runs):
+    """What the chat reads after a pause or a run again. A one-time job has no next time, so the pause does not skip
+    its one run, unless that run is over."""
+    job = event["id"]
+    if pause_it:
+        return f"The job {job} is paused and sends nothing until `schedule pause {job} --off`."
+    if not schedule.is_once(event):
+        return f"The job {job} runs again from its next time. The times it missed while paused do not run."
+    if schedule.once_over(event, runs):
+        return f"The job {job} runs again, but its one run is over, so it sends nothing more."
+    late_rule = " Since the job has a deadline, a late run waits for the owner's answer first." \
+        if event.get("deadline") else ""
+    return (f"The job {job} runs again. It runs only one time, so the pause does not skip its run. If the pause held "
+            f"that run, it goes out as its next attempt.{late_rule}")
 
 
 def pause(event_id, pause_it):
@@ -726,16 +781,20 @@ def pause(event_id, pause_it):
         now = clock.epoch()
         event = schedule.read_event(event_id)
         if event is not None:
-            schedule.write_event(paused(event, pause_it, now))
             before = {fire_id: fire for fire_id, fire in schedule.read_fires().items() if fire["event"] == event_id}
+            after = {fire_id: schedule.held_for_pause(fire, now) for fire_id, fire in before.items()} if pause_it \
+                else unpaused_runs(event, before, now)
+            # A pause saves the job before it holds the runs. A run again frees the runs before it saves the job. When
+            # the step stops halfway, the job still reads as paused, so the list tells a chat to run it again.
             if pause_it:
-                write_changed(before, {fire_id: schedule.held_for_pause(fire, now) for fire_id, fire in before.items()},
-                              now)
+                schedule.write_event(paused(event, pause_it, now))
+            write_changed(before, after, now)
+            if not pause_it:
+                schedule.write_event(paused(event, pause_it, now))
     if event is None:
         print(f"hub's schedule has no job {event_id}.", file=sys.stderr)
         return 1
-    print(f"The job {event_id} is paused and sends nothing until `schedule pause {event_id} --off`." if pause_it
-          else f"The job {event_id} runs again from its next time. The times it missed while paused do not run.")
+    print(pause_text(event, pause_it, after))
     return 0
 
 

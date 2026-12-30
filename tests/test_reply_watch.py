@@ -115,7 +115,8 @@ def a_watch(home, lobby):
     printed = sweep(home, lobby, "job", TOPICS)
     assert printed.returncode == 0, printed.stderr
     how, work = printed.stdout.strip().split("\n\n", 1)
-    assert "schedule add`" in how and "never CronCreate, a script or a loop" in how and "picks Add" in how
+    assert "schedule add --every 2h --min 30m --max 24h`" in how and "never CronCreate, a script or a loop" in how
+    assert "picks Add" in how
     assert work.startswith(f"Look for new replies about {TOPICS}.")
     assert "sweep format`" in work and "sweep record`" in work and "{" not in printed.stdout
     event, _ = paced(home, lobby, "Reply watch", "PORCH", work, "--every", "2h", "--min", "2h", "--max", "24h")

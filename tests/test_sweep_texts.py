@@ -160,8 +160,9 @@ REPLY_LINES = {
         "before the done step. Name each folder you could not prove you read."),
     "job_propose.md": (
         [],
-        f"Propose this watch as one self-paced job with `{STEP} schedule add`, for a small chat of its own, never "
-        "CronCreate, a script or a loop. Its work is the text below. It runs only after the owner picks Add."),
+        f"Propose this watch as one self-paced job with `{STEP} schedule add --every 2h --min 30m --max 24h`, for a "
+        "small chat of its own, never CronCreate, a script or a loop. Its work is the text below. It runs only after "
+        "the owner picks Add."),
     "state_busy.md": (
         [],
         "Nothing was stored. Another step held the reply watch's state, so try again."),
@@ -1551,8 +1552,8 @@ def test_sweep_job_says_how_to_propose_a_watch_and_the_date_watch_propose_line_i
         propose_browser = read(os.path.join(TEXT, "job_propose_browser.md")).rstrip("\n").replace("{{step}}", STEP)
         watch_line = read(os.path.join(TEXT, "watch_propose.md")).rstrip("\n").replace("{{step}}", STEP)
         coordinator = json.loads(read(COORDINATOR_PART))
-    with then("both proposal lines name the schedule step and rule out CronCreate, a script and a loop"):
-        assert f"`{STEP} schedule add`" in propose
+    with then("both proposal lines name the schedule step with its gaps and rule out CronCreate, a script and a loop"):
+        assert f"`{STEP} schedule add --every 2h --min 30m --max 24h`" in propose
         assert f"`{STEP} schedule add --every 30m --min 30m --max 24h`" in propose_browser
         assert all("never CronCreate, a script or a loop" in line for line in (propose, propose_browser))
     with and_("the date watch's proposal starts the chat in auto mode, as any topic chat, before the schedule step"):

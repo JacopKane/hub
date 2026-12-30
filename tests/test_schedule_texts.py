@@ -219,7 +219,8 @@ def test_the_owner_reads_that_a_one_time_job_runs_once_right_after_the_add():
         assert dated.startswith("A chat asks hub to run the job Frost check in the chat GARDEN one time, right after "
                                 "you pick Add, with the deadline before sunrise. A run that is late waits for your "
                                 "answer.")
-    with and_("a one-time job gets no gap or range"):
+    with and_("the refusal for both flags names the one-time choice, and a one-time job gets no gap or range"):
+        assert "or neither to run one time" in row("schedule_bounds_refusals.md", "both")
         assert row("schedule_next_refusals.md", "once").startswith("This job runs only one time, so it has no next run")
         assert row("schedule_bounds_refusals.md", "once", job="frost-check").endswith("so it can not get a range.")
 
