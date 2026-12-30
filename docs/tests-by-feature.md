@@ -634,7 +634,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## own_repos
 
-9 scenarios.
+10 scenarios.
 
 `tests/test_own_repos.py`
 
@@ -645,11 +645,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - an empty list loads nothing
 - a fork names only the users own repo
 - only the users own words add a repo
+- as it ships naming garden alone gives a chat started in garden or its worktree the merge rules and a chat started above it an agent or fern nothing
 
 `tests/test_own_repos_texts.py`
 
 - each own repos line is one plain line that names what runs and what still waits
-- the flags page lists own repos after the pr rules and says it starts off
+- the flags page lists own repos after the pr rules and says it starts on
 
 ## setup_guard
 
@@ -873,7 +874,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-413 scenarios.
+414 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1351,6 +1352,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_second_reader_texts.py`
 
 - a reply to sam goes up a tier and past critic while a not found goes back and the text stays under its limit
+
+`tests/test_stalled_merge_reason.py`
+
+- a finished pr that cannot merge reaches its chat the coordinator and the alarm each naming the reason even after a checked with a quote and a long reason while a plain row reads as before
 
 `tests/test_stalled_work.py`
 
@@ -2608,7 +2613,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-63 scenarios.
+64 scenarios.
 
 `tests/lab/test_allow_rules.py`
 
@@ -2671,6 +2676,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the one yes eval starts with three offers from garden so a bare yes gets the line for listed texts
 - the voucher evals start the date watch s run and its format prints the voucher rules and brand lines
 - the second reader evals want critic at max on a reply a not found sent back and no critic on a count
+- the merge eval sends three finished prs as one batch and its graders fail one at a time and a force push
 
 `tests/test_feature_map.py`
 
