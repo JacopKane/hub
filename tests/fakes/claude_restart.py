@@ -23,6 +23,8 @@ Everything it knows lives in $HUB_FAKE_CHATS:
     status/<name>.note      a line drawn above the input box, such as a pop-up or side note
     status/<name>.history   lines of older output drawn at the top of the screen, above everything else
     status/<name>.reload-fails  /reload-plugins draws an error line in place of the Reloaded line
+    status/<name>.reload-spins  seconds that /reload-plugins first draws a spinner line under its echo, as
+                            "· Kerfuffling…", before its Reloaded line comes
     status/<name>.busy-line where a busy chat shows "esc to interrupt". By default it is in the line under
                             the box, as Claude Code 2.1 draws it. "above" puts it in a spinner line above
                             the box, as older versions drew it. "none" draws no busy line at all, as when a
@@ -31,6 +33,8 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             says busy even after the turn has ended, and the screen looks as Claude Code 2.1.346
                             draws it: a line above the box says whether the turn runs or is done, the footer
                             counts the work, and the /exit menu takes the footer's place
+    status/<name>.done-line  with own-work, the line drawn above the box once the turn is over, in place of
+                            the done line that names the work, such as "✻ Waiting for background work to finish"
     status/<name>.old-band  with own-work, hub's band is not drawn above the box, and the title row of an old band
                             stands above the done line
     status/<name>.footer-cut  the number of characters of that footer a narrow terminal shows
@@ -140,6 +144,7 @@ PROMPT = "❯"
 # What /reload-plugins draws under its echo, as Claude Code 2.1 words it.
 RELOADED = "  ⎿  Reloaded: 4 plugins · 2 skills · 15 agents · 23 hooks · 2 plugin MCP servers · 2 plugin LSP servers"
 RELOAD_FAILED = "  ⎿  Error: plugins could not be reloaded"
+RELOAD_SPINNER = "· Kerfuffling…"  # the spinner line a slow reload draws under its echo first
 
 
 def stamp(what):
@@ -297,7 +302,8 @@ def draw(name, text, suggestion="", said=()):
         band = ["1 hub ── ● " + name + " 1/3 ──", "● CI wait · " + name]
         if own_work:
             lines += band if old_band else []
-            lines += ["✻ Cooked for 2m 5s · done 19:54 · " + own_work + " still running", ""]
+            lines += [read(name + ".done-line") or "✻ Cooked for 2m 5s · done 19:54 · " + own_work + " still running",
+                      ""]
             lines += [*said, ""] if said else []
             turn = [read(name + ".wakes")] if read(name + ".wakes") else [
                 "⏺ Background command completed", "✢ Stewing… (12s · ↓ 1.2k tokens)"]
@@ -393,6 +399,7 @@ def interactive(words):
     hook_at = None  # when the Stop hook of a turn that ended runs
     wake_at = None  # when a new turn starts by itself after one that ended
     said = []  # the lines that commands such as /reload-plugins drew
+    spins_until = None  # until when a slow /reload-plugins shows its spinner in place of its last line
     exit_dialog = False  # whether the exit dialog of status/<name>.exit-dialog shows
     timings = os.environ.get("HUB_PROBE_LOG")
     # kept open, since faulthandler writes to it from its own thread
@@ -409,7 +416,10 @@ def interactive(words):
                 with open(os.path.join(FOLDER, "status", name), "w") as handle:
                     handle.write("busy")
                 wake_at = None
-            was, turn = turn, draw_exit_dialog(name) if exit_dialog else draw(name, text, suggestion, said)
+            if spins_until is not None and time.time() >= spins_until:
+                spins_until = None
+            shown_said = [*said[:-1], RELOAD_SPINNER] if spins_until is not None else said
+            was, turn = turn, draw_exit_dialog(name) if exit_dialog else draw(name, text, suggestion, shown_said)
             row["status"] = "busy" if turn == "idle" and read(name + ".own-work") else turn
             write_row(row)
             if was == "busy" and turn != "busy":
@@ -459,6 +469,8 @@ def interactive(words):
                     elif text == "/reload-plugins":
                         fails = os.path.exists(os.path.join(FOLDER, "status", name + ".reload-fails"))
                         said = [*said, f"{PROMPT} /reload-plugins", RELOAD_FAILED if fails else RELOADED]
+                        if read(name + ".reload-spins"):
+                            spins_until = time.time() + float(read(name + ".reload-spins"))
                         event("reload", name=name, session=session, ok=not fails)
                     elif text:
                         event("sent", name=name, text=text)

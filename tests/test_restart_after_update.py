@@ -28,6 +28,7 @@ from conftest import load_fixture
 from test_restart import (FAKES, World, change_answer, change_record, clock_in, load_restart, prompt_input, read_plan,
                           ready_command, refuse, restart_lines, touched, user_types, wait_for, write_answer)
 from test_when_to_ask import START, clock_at
+from tmux_servers import alive
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
 # chat it shares a name with.
@@ -313,13 +314,21 @@ def scene(home, tmp_path, monkeypatch):
     made.close()
 
 
-@pytest.mark.parametrize("lands_right_after", [False, True], ids=["one version", "a newer version minutes later"])
-def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after):
-    with given("GARDEN is idle with an empty box, while a shell and two agents it started still run"):
+@pytest.mark.parametrize("lands_right_after, own_work, done_line", [
+    (False, "1 shell", ""),
+    (True, "1 shell", ""),
+    (False, "2 background agents", "✻ Waiting for background work to finish"),
+], ids=["one version", "a newer version minutes later", "a turn that ended waiting for its agents"])
+def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after,
+                                                                                         own_work, done_line):
+    with given(f"GARDEN is idle with an empty box, while work it started still runs ({own_work})"
+               + (f", and the line above its box says \"{done_line}\"" if done_line else "")):
         scene.start("GARDEN")
-        scene.set("GARDEN", "1 shell", ".own-work")
-        wait_for(lambda: "← 2 agents" in scene.screen("GARDEN") and scene.row("GARDEN")["status"] == "busy",
-                 "GARDEN's own work to show")
+        if done_line:
+            scene.set("GARDEN", done_line, ".done-line")
+        scene.set("GARDEN", own_work, ".own-work")
+        wait_for(lambda: "← 2 agents" in scene.screen("GARDEN") and scene.row("GARDEN")["status"] == "busy"
+                 and (done_line or "still running") in scene.screen("GARDEN"), "GARDEN's own work to show")
         pid = scene.row("GARDEN")["pid"]
     with when("hub 1.5.0 is installed, with an orphaned 1.9.0 beside it in the cache, and HUB's check runs"):
         installed = scene.install("1.5.0")
@@ -542,6 +551,7 @@ def test_a_reload_whose_look_for_the_iterm_tab_gets_no_answer_holds_the_chat_and
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
     with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails; "
                "an idle chat is asked before a restart"):
+        scene.home.env["HUB_RESTART_RELOAD_LOOK"] = "5"
         scene.home.step("set", "restart.idle_without_answer", "never")
         scene.set("DOCS", "\n".join(OLD_RELOAD), ".history")
         scene.set("DOCS", "", ".reload-fails")
@@ -581,6 +591,44 @@ def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_w
         scene.check(DAY + 30)
     with then("no alarm names DOCS, since the reload ended its open restart item"):
         assert alarm_rows(scene, "DOCS") == []
+
+
+def test_a_reload_that_works_ends_once_its_reloaded_line_shows_and_not_when_its_look_runs_out(scene):
+    with given("GARDEN is idle with an empty box, its reload shows a spinner under its echo for 2 s before its "
+               "Reloaded line, and the reload looks for that line for its full 20 s"):
+        assert "HUB_RESTART_RELOAD_LOOK" not in scene.home.env
+        scene.set("GARDEN", "2", ".reload-spins")
+        scene.start("GARDEN")
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        began = time.monotonic()
+        scene.check(5)
+        took = time.monotonic() - began
+    with then("GARDEN RELOADED, and the run ended before the 20 s look ran out"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        assert scene.outcome("GARDEN")[:2] == ("1.5.0", "RELOADED"), scene.outcome("GARDEN")
+        assert took < 20, f"the check and its reload took {took:.1f} s"
+
+
+def test_a_reload_whose_spinner_shows_first_waits_for_its_reloaded_line_and_a_spinner_that_stays_fails(scene):
+    with given("GARDEN and SHED are idle with empty boxes, and the reload looks for 4 s; GARDEN's reload shows a "
+               "spinner under its echo for 1 s before its Reloaded line, and SHED's spinner stays longer"):
+        scene.home.env["HUB_RESTART_RELOAD_LOOK"] = "4"
+        scene.set("GARDEN", "1", ".reload-spins")
+        scene.set("SHED", "60", ".reload-spins")
+        for key in ("GARDEN", "SHED"):
+            scene.start(key)
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        scene.check(5)
+    with then("GARDEN gets /reload-plugins once and RELOADED, since the spinner is not the line the reload drew"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        assert scene.outcome("GARDEN")[:2] == ("1.5.0", "RELOADED"), scene.outcome("GARDEN")
+        assert "Reloaded:" in scene.screen("GARDEN")
+    with and_("SHED FAILED, naming the last line it saw under the echo"):
+        version, outcome, why, _until_prompt = scene.outcome("SHED")
+        assert (version, outcome) == ("1.5.0", "FAILED") and "Kerfuffling" in why, scene.outcome("SHED")
+        assert scene.typed_into("GARDEN") == scene.typed_into("SHED") == []
 
 
 def test_a_reload_that_did_not_take_gets_one_restart_ask_and_only_that_ask_raises_an_alarm(scene):
@@ -862,7 +910,7 @@ def test_a_hub_update_restarts_chats_a_reload_can_not_reach_and_an_old_key_ends_
                "older hub's check left its by-hand line out"):
         scene.home.step("set", "restart.wait_minutes", "0.2")
         scene.home.env.update(HUB_RESTART_RESUME_WAIT="6", HUB_RESTART_RESUME_IDLE_WAIT="3",
-                              HUB_RESTART_CLOSE_SETTLE="0.5")
+                              HUB_RESTART_CLOSE_SETTLE="0.5", HUB_RESTART_RELOAD_LOOK="5")
         scene.set("DOCS", "", ".reload-fails")
         scene.set("WEB", "", ".resume-fails")
         for key in ("DOCS", "WEB"):
@@ -1375,8 +1423,13 @@ def test_a_chat_restarted_by_hand_is_asked_again_at_once_when_a_newer_claude_cod
         scene.check(600)
         assert due_records(scene)[key]["route"] == "next_turn"
     with when("the user restarts GARDEN by hand at 11:00 in its own tab, and the check runs at 11:05"):
+        garden_pid = scene.row("GARDEN")["pid"]
         scene.type("GARDEN", "/exit")
         wait_for(lambda: not scene.row("GARDEN"), "GARDEN to exit")
+        # The chat leaves the listing before its program ends and gives the tab back. A line typed before then
+        # reaches a terminal still in the chat's raw mode, where Linux keeps its Return as a carriage return,
+        # so the shell never runs it. The user types once the shell's prompt is back.
+        wait_for(lambda: not alive(garden_pid), "GARDEN's program to end")
         scene.type("GARDEN", shlex.join(["claude", "--resume", SESSIONS["GARDEN"], "-n", "GARDEN"]))
         wait_for(lambda: scene.row("GARDEN"), "GARDEN to come back")
         scene.prompt("GARDEN")

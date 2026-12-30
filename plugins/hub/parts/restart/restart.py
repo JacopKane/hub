@@ -270,7 +270,7 @@ WATCH = timing("HUB_RESTART_WATCH", 10)  # how often a wait looks at the chats i
 RECHECK = timing("HUB_RESTART_RECHECK", 60)  # the calling chat is checked this often even with no turn end
 CLOSE_WAIT = timing("HUB_RESTART_CLOSE_WAIT", 5)  # after a shutdown stop, how long a tab may take to show only its shell
 RESUME_IDLE_WAIT = timing("HUB_RESTART_RESUME_IDLE_WAIT", 10)  # how long a tab may take to reach an idle shell prompt before the resume is typed
-RELOAD_LOOK = timing("HUB_RESTART_RELOAD_LOOK", 5)  # how long a reload waits for the line under its echo
+RELOAD_LOOK = timing("HUB_RESTART_RELOAD_LOOK", 20)  # the longest a reload waits for its Reloaded line
 CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab must stay a bare shell this long, with nothing launching, before it is closed
 HARD_MARGIN = SETTLE * 2  # how long the caller's wait runs past the hard-interrupt point: Esc, the lag after it, a stop
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
@@ -443,8 +443,11 @@ MARK = re.compile(r"[❯›∷⏺●·✢✳✶✻✽*]\s")
 BAND_TITLE = re.compile(r"\d+ hub ──")
 BAND_BUSY = "●"
 # Claude Code's line once a turn is over while its own work goes on, such as
-# "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running".
-TURN_DONE = re.compile(r"[·✢✳✶✻✽*] \S+ for .+ · done .+ still running$")
+# "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running". When background agents still run at the end of the
+# turn, the line reads "Waiting for background work to finish" instead. That text is in Claude Code 2.1.358's own
+# strings. The mark in front of it is assumed. turn_over still checks the footer for the count of the work. If the
+# real line looks different, the chat stays held as busy, as before.
+TURN_DONE = re.compile(r"[·✢✳✶✻✽*] (?:\S+ for .+ · done .+ still running|Waiting for background work to finish)$")
 FOOTER_END = "↓ to manage"  # comes after the place of "esc to interrupt" in the footer of a chat with work of its own
 JOB_FILES = {"state.json", "timeline.jsonl"}  # Claude Code's own files in a background chat's job folder
 WORKTREES = "/.claude/worktrees/"
@@ -2504,17 +2507,18 @@ class Run:
         return [index for index, line in enumerate(above) if line == RELOAD_ECHO], above
 
     def look(self, row, before):
-        """The line under a new echo, once one comes, or None when none came in RELOAD_LOOK seconds."""
-        end = time.time() + RELOAD_LOOK
+        """The Reloaded line under a new echo, once one comes. A slow reload first draws a spinner line there, so
+        after RELOAD_LOOK seconds it is the last line seen under the echo, or None when none came."""
+        end, said = time.time() + RELOAD_LOOK, None
         while True:
             found, above = self.echoes(terminal.screen(row["location"]))
             if len(found) > before:
                 under = [line.replace("⎿", "").strip() for line in above[found[-1] + 1:]]
-                said = next((line for line in under if line), None)
-                if said is not None:
+                said = next((line for line in under if line), said)
+                if said and said.startswith(RELOADED_LINE):
                     return said
             if time.time() >= end:
-                return None
+                return said
             time.sleep(min(0.5, POLL))
 
     def reload_chat(self, row, due):
