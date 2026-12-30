@@ -1,0 +1,1 @@
+The user's newest message names a step that runs out of time ("{words}"). Take that step yourself first, because every minute an agent spends starting is a minute the step loses. This call still runs, so take the step right after it if it is not done yet.
