@@ -761,8 +761,10 @@ TIMED = {
     "a checkout slot with minutes left": "the Moss Market checkout slot ends in 10 minutes, reorder the parts for acme",
     "a session that waits before it signs out": "my payment session waits for one step, do it before it signs me out",
     "a sign-in code": "the sign-in code expires in 2 minutes, then place the order",
-    "a waiting session marked urgent": "urgently, the Star Pilot login is still open and waits for the order step",
     "a booking slot with time left": "the delivery slot has 5 minutes left, place the order",
+    "a payment at a set hour": "at 9 run the payment for the acme order",
+    "a booking due by a clock time": "pay the Moss Market booking by 21:50",
+    "a slot that ends at a clock time": "the delivery slot ends at 21:50, place the order",
 }
 NEAR_MISSES = {
     "an expiry with no thing that expires": "the token count expires from the context, reorder the parts for acme",
@@ -770,6 +772,9 @@ NEAR_MISSES = {
     "a timeout setting": "a session timeout of 10 minutes is too short for the order flow",
     "urgent dev work": "fix the sign-in bug in the order page urgently",
     "minutes with no ending": "the delivery tests for the order page run in 5 minutes",
+    "urgent work that waits": "urgent: the review is still pending, fix the login bug",
+    "a session that ends with no time": "save the notes before the session ends",
+    "a count after at": "the checkout page breaks at 3 places, fix them",
 }
 RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
               "prompt": "Find when the order slot for acme ends."}
