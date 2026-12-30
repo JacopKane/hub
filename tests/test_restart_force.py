@@ -80,6 +80,12 @@ def sent_only_the_held_line(world, name):
         == [line]
 
 
+def held_line_read(world, name):
+    """Wait until the chat has read the Return after the held line. The run presses Return and goes on to write
+    its result without waiting for the chat, so on a slow machine result.json can come first."""
+    wait_for(lambda: "sent" in touched(world, name), f"{name} to read the held line's Return")
+
+
 def held_why(result):
     assert result.startswith("HELD, not restarted: "), result
     return result.split(": ", 1)[1]
@@ -202,6 +208,7 @@ def test_unreleased_background_work_holds_the_caller_under_force_and_the_hard_in
     with then("it is held with its background work named, never interrupted, and only the held line reached it"):
         assert results["HUB"].startswith("HELD") and "npm test still running" in results["HUB"]
         assert not [line for line in world.events(started) if line["event"] == "interrupted"]
+        held_line_read(world, "HUB")
         assert touched(world, "HUB") == ["sent"] and world.record("HUB")["pid"] == hub_pid
         assert sent_only_the_held_line(world, "HUB")
 
@@ -461,6 +468,7 @@ def test_esc_to_interrupt_in_older_output_far_up_the_screen_never_counts_as_the_
     with then("no Esc was pressed, HUB is held, and only the held line reached its box, which shows no busy line"):
         assert not interrupts(world, started)
         assert results["HUB"].startswith("HELD, not restarted")
+        held_line_read(world, "HUB")
         assert touched(world, "HUB") == ["sent"] and world.record("HUB")["pid"] == hub_pid
         assert sent_only_the_held_line(world, "HUB")
 
