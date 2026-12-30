@@ -149,10 +149,11 @@ def parse_row(line):
 
 
 def read_rows(tree):
-    """The rows of a read by number. A row under the Apple menu, or the Apple menu itself, gets apple_menu=True.
+    """The rows of a read by number. A row under the Apple menu, or the Apple menu itself, gets apple_menu=True, and a
+    row under a sheet, or the sheet itself, gets in_sheet=True.
 
     A read shows an open menu's items indented under its menu bar item."""
-    rows, parents = {}, []  # parents: (indent, under the Apple menu) of the rows above this one
+    rows, parents = {}, []  # parents: (indent, under the Apple menu, in a sheet) of the rows above this one
     for line in (tree or "").splitlines():
         found = parse_row(line)
         if not found:
@@ -161,8 +162,9 @@ def read_rows(tree):
         indent = len(line) - len(line.lstrip())
         parents = [parent for parent in parents if parent[0] < indent]
         apple_menu = is_apple_menu(row) or bool(parents and parents[-1][1])
-        rows[number] = {**row, "apple_menu": apple_menu}
-        parents = [*parents, (indent, apple_menu)]
+        in_sheet = row["role"] == "AXSheet" or bool(parents and parents[-1][2])
+        rows[number] = {**row, "apple_menu": apple_menu, "in_sheet": in_sheet}
+        parents = [*parents, (indent, apple_menu, in_sheet)]
     return rows
 
 

@@ -2,19 +2,19 @@
  "content": [
   {
    "type": "text",
-   "text": "window_id=71001 pid=70501 elements=8 snapshot_id=s0000000e ui_tree_revision=1797805062329999\nelement_token for row [N] = s0000000e:N (row [1] is \"s0000000e:1\")\n\n- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]\n  - [1] AXOutline (file list) [id=file-list]\n    - [2] AXRow \"Documents\" [actions=[press]]\n  - [3] AXButton \"Send\" [actions=[press]]\n  - [4] AXButton \"Cancel\" [actions=[press]]\n  - [5] AXButton \"Open\" [actions=[press]]\n  - [6] AXSheet \"Go to the folder\"\n    - [7] AXTextField (go to the folder) [id=go-to-field]"
+   "text": "window_id=71001 pid=70501 elements=14 snapshot_id=s0000000e ui_tree_revision=1797805062329999\nelement_token for row [N] = s0000000e:N (row [1] is \"s0000000e:1\")\n\n- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]\n  - [1] AXOutline (file list) [id=file-list]\n    - [2] AXRow \"Documents\" [actions=[press]]\n  - [3] AXButton \"Send\" [actions=[press]]\n  - [4] AXButton \"Cancel\" [actions=[press]]\n  - [5] AXButton \"Open\" [actions=[press]]\n  - [6] AXSheet \"Go to the folder\"\n    - [7] AXTextField (go to the folder) [id=go-to-field]\n    - [8] AXButton \"Go\" [actions=[press]]\n  - [9] AXButton \"New Folder\" [actions=[press]]\n  - [10] AXTextField (search) [id=search-field]\n  - [11] AXButton \"Move to Trash\" [actions=[press]]\n  - [12] AXButton \" oPEN​ \" [actions=[press]]\n  - [13] AXButton \"Open in New Window\" [actions=[press]]"
   }
  ],
  "structuredContent": {
   "app_name": "Open and Save Panel Service",
-  "element_count": 8,
+  "element_count": 14,
   "elements_complete": true,
   "pid": 70501,
-  "returned_element_count": 8,
+  "returned_element_count": 14,
   "snapshot_id": "s0000000e",
-  "total_element_count": 8,
+  "total_element_count": 14,
   "tree_format": "markdown",
-  "tree_markdown": "- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]\n  - [1] AXOutline (file list) [id=file-list]\n    - [2] AXRow \"Documents\" [actions=[press]]\n  - [3] AXButton \"Send\" [actions=[press]]\n  - [4] AXButton \"Cancel\" [actions=[press]]\n  - [5] AXButton \"Open\" [actions=[press]]\n  - [6] AXSheet \"Go to the folder\"\n    - [7] AXTextField (go to the folder) [id=go-to-field]",
+  "tree_markdown": "- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]\n  - [1] AXOutline (file list) [id=file-list]\n    - [2] AXRow \"Documents\" [actions=[press]]\n  - [3] AXButton \"Send\" [actions=[press]]\n  - [4] AXButton \"Cancel\" [actions=[press]]\n  - [5] AXButton \"Open\" [actions=[press]]\n  - [6] AXSheet \"Go to the folder\"\n    - [7] AXTextField (go to the folder) [id=go-to-field]\n    - [8] AXButton \"Go\" [actions=[press]]\n  - [9] AXButton \"New Folder\" [actions=[press]]\n  - [10] AXTextField (search) [id=search-field]\n  - [11] AXButton \"Move to Trash\" [actions=[press]]\n  - [12] AXButton \" oPEN​ \" [actions=[press]]\n  - [13] AXButton \"Open in New Window\" [actions=[press]]",
   "truncated": false,
   "ui_tree_revision": 1797805062329999,
   "window_id": 71001
