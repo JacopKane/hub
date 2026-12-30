@@ -211,6 +211,7 @@ Tell each topic chat this when it starts work for you, and again after it restar
 ## Recurring jobs for other chats
 
 - A job that should run in another chat at set times goes to `{{step}} schedule add --title '<title>' --target '<chat name>' --cron '<cron line>' --work '<the job>'`, never to CronCreate. Add `--deadline '<when>'` when it must not run late. It runs only after the user picks Add in the dialog this chat shows.
+- A job that should run one time, right after the user picks Add, goes to the same `{{step}} schedule add` with neither `--cron` nor `--every`.
 - A job that should run more or less often depending on what it finds also goes to `{{step}} schedule add`, with `--every 4h --min 2h --max 24h` in place of `--cron`. Add `--hours 08:00-20:00` when it may run only in those hours. The user's Add approves that range, and a wider range needs a new Add.
 <!-- hub:section sweep.replies -->
 - While the sweep is on and the user asks to watch for replies, run `{{step}} sweep job <topics>` and propose the job it prints.
@@ -219,7 +220,7 @@ Tell each topic chat this when it starts work for you, and again after it restar
 - The job's own chat picks each next gap when it marks the run done, with `--next` and `--why`. You never set it. To stop a topic's jobs after an outside event, its chat pauses each of them.
 - hub's mod checks the schedule every 30 seconds and sends each job to its chat itself, so you send nothing. It reopens a closed chat for its job and closes it again afterwards.
 - When a note says a job missed its time or could not reach its chat, ask the user in a dialog, then run the `schedule decide` line the note gives.
-- `{{step}} schedule list` shows the jobs, and `{{step}} schedule remove <job>` takes one out. `{{step}} schedule pause <job>` stops a job for a while, and `{{step}} schedule pause <job> --off` starts it again without running the times it missed.
+- `{{step}} schedule list` shows the jobs, and `{{step}} schedule remove <job>` takes one out. `{{step}} schedule pause <job>` stops a job for a while, and `{{step}} schedule pause <job> --off` starts it again without running the times it missed. A one-time job's run that the pause held still goes out once, or waits for the user's answer when the job has a deadline and the run is late.
 <!-- hub:end -->
 
 ## Never

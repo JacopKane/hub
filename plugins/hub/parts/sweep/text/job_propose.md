@@ -1,1 +1,1 @@
-Propose this watch as one self-paced job with `{{step}} schedule add`, for a small chat of its own, never CronCreate, a script or a loop. Its work is the text below. It runs only after the owner picks Add.
+Propose this watch as one self-paced job with `{{step}} schedule add --every 2h --min 30m --max 24h`, for a small chat of its own, never CronCreate, a script or a loop. Its work is the text below. It runs only after the owner picks Add.
