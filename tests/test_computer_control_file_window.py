@@ -208,6 +208,7 @@ def test_the_blocks_still_apply_inside_the_file_window(home):
         launcher = started_launcher(home)
         assert_went_through(launcher.call("launch_app", bundle_id="com.example.starpilot"))
         assert_went_through(launcher.call("get_window_state", **STAR_PILOT_PANEL))
+        assert_went_through(launcher.call("type_text", element_token=PATH_FIELD, text=a_file(home, "cv.pdf")))
     with when("the chat presses Send in the file window, then Open"):
         sent = launcher.call("click", element_token=SEND)
         opened = launcher.call("click", element_token=OPEN)
@@ -427,6 +428,7 @@ def test_several_files_a_second_path_and_paths_that_are_not_one_full_path_are_re
 def test_other_buttons_menus_drags_and_keys_in_the_file_window_are_refused(home):
     with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
         launcher = chat_in_star_pilots_file_window(home)
+        assert_went_through(launcher.call("type_text", element_token=PATH_FIELD, text=a_file(home, "cv.pdf")))
     with when("the chat presses Send, New Folder, Move to Trash and Open in New Window, right-clicks Open, drags, "
               "scrolls, clicks by position, presses Open with another action, presses Delete, Tab, Cmd-Shift-N, "
               "Cmd-Shift-G with one more key and Escape with cmd, uses a menu, brings the window to the front, quits "
@@ -489,9 +491,23 @@ def test_a_save_window_is_refused_altogether_even_with_an_open_button_in_it(home
         assert_nothing_left(home)
 
 
-def test_after_a_part_read_of_a_file_window_its_steps_are_refused_until_the_chat_reads_it_whole(home):
+def test_open_is_refused_until_the_chat_typed_a_full_path_in_the_file_window(home):
     with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
         launcher = chat_in_star_pilots_file_window(home)
+    with when("the chat presses Open without typing a path"):
+        opened = launcher.call("click", element_token=OPEN)
+    with then("Open is refused before it reaches the driver"):
+        assert opened.get("isError") is True and SCOPE in text(opened), text(opened)
+        assert [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])] == ["get_window_state"]
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_after_a_part_read_of_a_file_window_its_steps_are_refused_until_the_chat_reads_it_whole(home):
+    with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window and "
+               "typed a full path in it"):
+        launcher = chat_in_star_pilots_file_window(home)
+        assert_went_through(launcher.call("type_text", element_token=PATH_FIELD, text=a_file(home, "cv.pdf")))
     with when("the chat reads the window whole and then again with a query, a depth limit, an element limit or as a "
               "change since its last read, and presses Open after each part read"):
         part_reads = {"query": {"query": "Open|Replace"}, "max_depth": {"max_depth": 3},
@@ -512,13 +528,15 @@ def test_after_a_part_read_of_a_file_window_its_steps_are_refused_until_the_chat
         cut = launcher.call("get_window_state", **SAVE_PANEL)
         cut_open = launcher.call("click", element_token="s00000010:2")
         cut_cancel = launcher.call("click", element_token="s00000010:3")
-    with then("the read goes through and both steps are refused, so no step reached either window"):
+    with then("the read goes through and both steps are refused, so only the reads and the typed path reached a "
+              "window"):
         assert_went_through(cut)
         assert cut["structuredContent"]["truncated"] is True
         for result in (cut_open, cut_cancel):
             assert result.get("isError") is True and WHOLE_WINDOW in text(result), text(result)
         assert {call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"]) + calls_to(home, SAVE_PANEL["pid"])
-                } == {"get_window_state"}
+                } == {"get_window_state", "type_text"}
+        assert "click" not in [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])]
     with when("the chat reads the open-file window whole and presses Open"):
         assert_went_through(launcher.call("get_window_state", **STAR_PILOT_PANEL))
         opened = launcher.call("click", element_token=OPEN)

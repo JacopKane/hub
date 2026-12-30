@@ -1026,7 +1026,8 @@ def file_window_step(name, arguments, window, typed):
     row = window["rows"].get(int(found.group(2))) if found else None
     if name == "click":
         defaults = all(arguments.get(key, value) == value for key, value in PRESS_DEFAULTS.items())
-        button = row and (titled(row, "open", "cancel") or (titled(row, "go") and row["in_sheet"]))
+        button = row and (titled(row, "cancel") or (titled(row, "open") and typed)
+                          or (titled(row, "go") and row["in_sheet"]))
         return bool(defaults and button), typed
     if name == "type_text":
         text = arguments.get("text")
