@@ -7,8 +7,8 @@ and says when a note about new replies could not be written. It knows the coordi
 reads the chat listing only when it has a note to write. Other chats and agents get no lines. At a notification
 that a prompt waits for the user, a chat that runs a date watch, matched by its job's session and not by its name,
 raises the watch's permission alarm. At the start of any chat that is not an agent, while
-sweep.phone_notifications is on, it first starts KDE Connect if a paired phone is not linked (see phone_link).
-An error is logged and skipped, so the other parts still answer.
+sweep.phone_notifications is on, it first starts KDE Connect, once per login, if a paired phone is not linked
+(see phone_link). An error is logged and skipped, so the other parts still answer.
 
 doctor(flags) says when the state was damaged and started again, for as long as that can still tell a reply twice.
 """
