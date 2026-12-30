@@ -3,7 +3,8 @@
     orders read [--from <seconds since 1970>]
     orders list [--json]
     orders result <message id> none|done|cancelled|parked|open [--row <row>] [--chat <chat>] [--by <message id>]
-                  [--proof <text>]
+                  [--proof <text>] [--first raised|asked] [--link <key>] [--correction]
+    orders words <message id>
 
 read goes through the saved chats, projects/<folder>/<session>.jsonl, from a byte position saved for each file, and
 keeps each new message of the user's own words that has no result yet. It reads line by line, so a chat file of any
@@ -22,7 +23,14 @@ result saves one result and moves the row in the same step, through board task, 
 the row in the chat, or puts it back to queued. A parked row that waits for something outside the board is left as it
 is. parked and cancelled need --by, the message with the user's words. done needs --proof that shows where the user
 got the result, such as the calendar event, the sent message, the file or the job run that delivered it. A pull
-request, a plan or a proposed job is not a proof.
+request, a plan or a proposed job is not a proof. --first asked, for a message about something hub could have raised
+and did not, and --correction, for a correction or a lasting preference, add one Learn row to the message's chat, or
+to the coordinator's when that chat is gone, so hub-learn records the lesson. When a Learned line in the ledger of
+the message's project folder already quotes the message, the row counts as done and nothing reaches the board.
+
+words prints one message's words, read again from its chat file. list then judges each Learn row once: followed when
+a Learned or "Correction again" line quotes the message, not followed when the row was dropped, is gone, ended with
+no such line, or is open LEARN_ROW_DAYS after it was added. A later row that waits is judged later.
 
 The store, coordinator_orders.json in hub's state folder, holds message ids, byte positions, results and row names,
 and none of the user's words. list reads the words again from the chat files. Every change of the store holds a short
@@ -34,6 +42,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -41,7 +50,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import alarms, board, closed_chats, files, needs_you, private_chats, resolve, scheduled_prompts, sessions  # noqa: E402
-from hub import user_words  # noqa: E402
+from hub import lessons, mail, signals, user_words  # noqa: E402
 
 SWITCH = board.ORDERS_FLAG
 STORE = board.ORDERS_STORE
@@ -58,7 +67,13 @@ SAID_CHARS = 600  # what the chat said before a short reply is cut to this many 
 WANTED = (b'"user"', user_words.QUEUED.encode(), user_words.DIALOG.encode(), b'"assistant"')
 LEFT_OUT_SOURCES = ("sdk", "system")
 BOARD_CLI = os.path.join(files.PARTS_DIR, "chat_board", "board_cli.py")
-BRIEF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "due_orders_brief.md")
+TEXT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text")
+BRIEF_PARTS = ("due_orders_brief.md", "due_orders_first.md", "due_orders_correction.md")
+LEARN_ROWS = SWITCH + ".learn_rows"
+LESSONS = "learn.lessons"
+LEDGER_NAME_FLAG = "context_budget.store_size.ledger"  # the flag ledger_cli names the ledger file by
+LEARN_ROW_DAYS = 7  # an open Learn row counts as not followed this many days after it was added
+FIRSTS = ("raised", "asked")
 
 SWITCHED_OFF = f'The lost-orders check is off, so nothing was read. The user can turn it on by saying "turn on {SWITCH}".'
 UNKNOWN_ID = "No message has the id {id}, so nothing was saved. orders list prints the ids."
@@ -103,9 +118,16 @@ def store_locked():
     return files.locked(STORE_LOCK, wait=STORE_LOCK_WAIT)
 
 
+def current_flags():
+    return resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+
+
 def switched_on():
-    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
-    return bool(flags.get(SWITCH, {}).get("runs"))
+    return bool(current_flags().get(SWITCH, {}).get("runs"))
+
+
+def learn_rows_on(flags):
+    return all(flags.get(flag_id, {}).get("runs") for flag_id in (SWITCH, LEARN_ROWS, LESSONS))
 
 
 # reading the chat files
@@ -368,17 +390,28 @@ def plain_message(message):
     return "\n".join(lines)
 
 
+def text_of(name):
+    with open(os.path.join(TEXT_DIR, name), encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
 def brief():
     """The agent's brief, which the plain list prints first."""
-    with open(BRIEF, encoding="utf-8") as handle:
-        return files.fill_step(handle.read().strip())
+    return files.fill_step("\n".join(text_of(name) for name in BRIEF_PARTS))
 
 
 def list_command(arguments):
     listed = listing(loaded())
     if arguments.json:
         print(json.dumps(listed, ensure_ascii=False))
-        return 0
+    else:
+        print_list(listed)
+    sys.stdout.flush()
+    judge_learn_rows()
+    return 0
+
+
+def print_list(listed):
     parts = [brief(), f'{listed["waiting"]} messages with no result.'] + \
         [plain_message(message) for message in listed["slice"]]
     if listed["look_again"]:
@@ -387,7 +420,6 @@ def list_command(arguments):
         parts += ["Open and parked orders:"] + [f'{order["id"]}  {order["result"]}  "{order["row"]}" ({order["chat"]})'
                                                  for order in listed["open"]]
     print("\n\n".join(parts))
-    return 0
 
 
 # saving a result
@@ -423,6 +455,132 @@ def moved_row(arguments, entry, session):
     return row
 
 
+# Learn rows
+
+LAST_QUOTE = re.compile(r'"([^"]*)"\s*$')
+
+
+def quotes_in(line):
+    """(day, [the quoted words]) of a Learned line's proofs or a "Correction again" line's last quote, else None."""
+    learned = lessons.LEARNED.match(line)
+    if learned:
+        return lessons.day(learned.group(1)), re.findall(r'"([^"]*)"', learned.group(6))
+    again = lessons.CORRECTION.match(line)
+    last = LAST_QUOTE.search(line) if again and again.group(1) == "again" else None
+    return (lessons.day(again.group(2)), [last.group(1)]) if last else None
+
+
+def quotes_message(ledger_text, words, since):
+    """Whether a Learned or "Correction again" line dated on or after since quotes part of the message's words."""
+    said = lessons.squeezed(words)
+
+    def quotes(found):
+        on_day, proofs = found
+        cut = [lessons.squeezed(proof.rstrip("…")) for proof in proofs]
+        return on_day is not None and on_day >= since and any(proof and proof in said for proof in cut)
+
+    found = [quotes_in(line.strip()) for line in ledger_text.split("\n")]
+    return bool(said) and any(quotes(item) for item in found if item)
+
+
+def ledger_name(flags):
+    return os.path.basename(str((flags.get(LEDGER_NAME_FLAG) or {}).get("value") or "ledger.md"))
+
+
+def ledger_folders(entry, session):
+    """The project folders of the message's chat file and of the chat the row is in."""
+    pattern = os.path.join(glob.escape(closed_chats.projects_folder()), "*", glob.escape(session or "") + ".jsonl")
+    transcripts = glob.glob(pattern) if session else []
+    return {os.path.dirname(path) for path in [entry.get("file") or "", *transcripts] if path}
+
+
+def lesson_recorded(entry, session, flags):
+    """Whether a ledger line quotes the message, so its lesson is recorded."""
+    words = words_of(entry)["words"]
+    since = datetime.date.fromtimestamp(entry.get("time") or 0)
+    texts = [files.read_text(os.path.join(folder, ledger_name(flags))) for folder in ledger_folders(entry, session)]
+    return any(text and quotes_message(text, words, since) for text in texts)
+
+
+def row_chat(entry, flags):
+    """The message's chat while it is on the board, else the coordinator's chat."""
+    session = entry.get("session") or ""
+    if session in board.card_files() or session in board.task_ledgers():
+        return session
+    found = board_cli().chat_sessions(mail.coordinator_name(flags))
+    return found[0] if found else session
+
+
+def learn_fields(arguments, entry, before, flags):
+    """The Learn row's fields of a result. A row already named keeps its fields, so a second call adds nothing."""
+    first = arguments.first or before.get("first")
+    correction = bool(arguments.correction or before.get("correction"))
+    kept = {key: before[key] for key in ("learn_row", "learn_session", "learn_at", "learn_done", "learn_told")
+            if key in before}
+    fields = {"first": first, "link": board.clean(arguments.link, 80) if arguments.link else before.get("link"),
+              "correction": correction, **kept}
+    if kept.get("learn_row") or not (first == "asked" or correction) or not learn_rows_on(flags):
+        return fields
+    name = board.clean(text_of("learn_row.md").format(id=board.clean(arguments.id, 80)))
+    session = row_chat(entry, flags)
+    if lesson_recorded(entry, session, flags):
+        return dict(fields, learn_row=name, learn_session=session, learn_at=board.now(), learn_done=True)
+    row_step("add", name, session)
+    return dict(fields, learn_row=name, learn_session=session, learn_at=board.now(), learn_done=False)
+
+
+def learn_signal(result, flags, at):
+    """followed, not_followed or None for one Learn row, by its chat's ledger and its row on the board."""
+    if lesson_recorded(result, result.get("learn_session"), flags):
+        return "followed"
+    row = newest_row(board.ledger(result.get("learn_session") or ""), result["learn_row"])
+    if row is None or not board.is_open(row):
+        return "not_followed"
+    if row.get("state") == "later" and row.get("after"):
+        return None
+    return "not_followed" if at - (result.get("learn_at") or at) >= LEARN_ROW_DAYS * 86400 else None
+
+
+def to_judge(data):
+    return [(message_id, result) for message_id, result in sorted(data["results"].items())
+            if result.get("learn_row") and not result.get("learn_done") and not result.get("learn_told")]
+
+
+def judge_learn_rows():
+    """Log each Learn row's signal once, under the store lock. A busy lock or a failed write logs nothing more now,
+    and the rows left are judged at a later list."""
+    try:
+        flags = current_flags()
+        if not learn_rows_on(flags):
+            return
+        with files.locked(STORE_LOCK, wait=0):
+            data, at = loaded(), board.now()
+            told = []
+            try:
+                for message_id, result in to_judge(data):
+                    signal = learn_signal(result, flags, at)
+                    if signal:
+                        signals.log(LEARN_ROWS, "learn_row", signal)
+                        told.append((message_id, signal))
+            finally:
+                if told:
+                    data["results"].update({message_id: dict(data["results"][message_id], learn_told=signal)
+                                            for message_id, signal in told})
+                    saved(data)
+    except (OSError, TimeoutError, ValueError):
+        return
+
+
+def words_command(arguments):
+    data = loaded()
+    entry = {**data["results"], **data["messages"]}.get(arguments.id)
+    if entry is None or private_chats.is_private(entry.get("session") or ""):
+        print(UNKNOWN_ID.format(id=board.clean(arguments.id, 80)), file=sys.stderr)
+        return 1
+    print(plain_message(shown(arguments.id, entry)))
+    return 0
+
+
 def session_of(arguments, entry):
     if arguments.chat is None:
         return entry.get("session") if entry.get("row") or arguments.row else ""
@@ -449,10 +607,11 @@ def result_command(arguments):
                     raise Refused(UNKNOWN_ID.format(id=board.clean(message_id, 80)))
             session = session_of(arguments, entry)
             row = moved_row(arguments, entry, session)
+            learn = learn_fields(arguments, entry, data["results"].get(arguments.id) or {}, current_flags())
             location = {key: entry.get(key) for key in ("file", "offset", "time", "asked", "before")}
             data["results"][arguments.id] = dict(location, result=arguments.result, at=board.now(), by=arguments.by,
                                                  proof=board.clean(arguments.proof) if arguments.proof else None,
-                                                 row=row, session=session or entry.get("session") or "")
+                                                 row=row, session=session or entry.get("session") or "", **learn)
             data["messages"].pop(arguments.id, None)
             saved(data)
     except Refused as refusal:
@@ -478,12 +637,18 @@ def parser():
     result.add_argument("--chat")
     result.add_argument("--by")
     result.add_argument("--proof")
+    result.add_argument("--first", choices=FIRSTS)
+    result.add_argument("--link")
+    result.add_argument("--correction", action="store_true")
+    words = steps.add_parser("words", help="print one message's words, read again from its chat file")
+    words.add_argument("id")
     return top
 
 
 def main(argv):
     arguments = parser().parse_args(argv)
-    return {"read": read_command, "list": list_command, "result": result_command}[arguments.step](arguments)
+    return {"read": read_command, "list": list_command, "result": result_command,
+            "words": words_command}[arguments.step](arguments)
 
 
 if __name__ == "__main__":
