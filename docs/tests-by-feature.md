@@ -1583,7 +1583,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## sweep
 
-105 scenarios.
+107 scenarios.
 
 `tests/test_date_watch.py`
 
@@ -1617,6 +1617,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a reset state and a damaged learned file keep merges and forgets and search terms off drops only searches
 - sweep learned prints each source with its facts under it newest first and json keeps no order or salt
 - a history left half written is read from a private copy rolled back and the copy is gone after
+- sweep forget drops facts by site key or source and learns nothing from their sites for 90 days
+- sweep sources shows each source and kind from the last run and turns one off and on again
 
 `tests/test_learned_texts.py`
 

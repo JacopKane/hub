@@ -334,13 +334,11 @@ def test_a_checkout_merges_across_two_browsers_and_topic_service_and_messages_fa
 
 # scenario 8
 
-def forgets(home, site):
-    """The owner forgets a site. sweep forget --site is the owner's step; until it is there, this calls the same
-    store."""
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from hub import learned; "
-            "learned.save_forgotten(learned.forget_site(learned.load_forgotten(), sys.argv[2], sys.argv[3])); "
-            "learned.save(learned.forget(learned.load(), site=sys.argv[2])[0])")
-    home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib"), site, run_day(home)])
+def forgets(home, chat, *args):
+    """The owner makes hub forget, through the coordinator chat's sweep forget."""
+    printed = sweep(home, chat, "forget", *args)
+    assert printed.returncode == 0, printed.stderr
+    return printed.stdout
 
 
 def test_a_reset_state_and_a_damaged_learned_file_keep_merges_and_forgets_and_search_terms_off_drops_only_searches(
@@ -379,7 +377,7 @@ def test_a_reset_state_and_a_damaged_learned_file_keep_merges_and_forgets_and_se
         assert merged["days"] == 2 and merged["last"] == run_day(home), merged
 
     with when("the owner forgets example-shop.com, learned.json is damaged, and the next run asks sweep learn"):
-        forgets(home, "example-shop.com")
+        forgets(home, lobby, "--site", "example-shop.com")
         with open(learned_path(home), "w") as handle:
             handle.write("not json")
         run = watch_run(home, lobby, porch, watch)
@@ -420,9 +418,9 @@ def learned_view(home, chat, *args):
     return printed.stdout
 
 
-def a_day_later_run(home, lobby, porch):
-    """The watch's run a day after the last step. Like its_run, it takes again when the chat listing was too slow."""
-    at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + DAY))
+def a_day_later_run(home, lobby, porch, days=1):
+    """The watch's run days after the last step. Like its_run, it takes again when the chat listing was too slow."""
+    at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + days * DAY))
     for _ in range(3):
         slow = slow_listings(home)
         sends = take(home, lobby.session)["sends"]
@@ -543,4 +541,150 @@ def test_a_history_left_half_written_is_read_from_a_private_copy_rolled_back_and
         assert [(found["folder"], found["state"]) for found in folders] == [("chrome-default", "read")], folders
         assert os.listdir(copies) == []
         assert os.path.exists(history_path(home, "chrome", "Default") + "-journal")
+        assert home.errors() == ""
+
+
+# scenario 5
+
+FORGET_DONE = "hub dropped {} of its facts about you, and learns nothing from their sites for 90 days."
+FORGET_NONE = "No fact matched, so hub dropped nothing.\n"
+
+
+def test_sweep_forget_drops_facts_by_site_key_or_source_and_learns_nothing_from_their_sites_for_90_days(home, chats):
+    with given("a date watch for PORCH that learned a shop, a topic with a site, a topic with none, a checkout and a "
+               "search"):
+        lobby, porch, _ = started(home, chats)
+        entries_file(home)
+        watch = a_date_watch(home, lobby)
+        now = now_of(home)
+        a_history(home, "chrome", "Default", [
+            ("https://example-shop.com/p/boots", "Boots", now - DAY), ("https://example.com/beds", "Raised beds",
+                                                                       now - DAY),
+            ("https://moss-market.example/checkout", "Moss Market", now - DAY)])
+        a_history(home, "moss_browser", "Default", [("https://example.com/seeds", "Seeds", now - DAY)],
+                  [("seed trays", "https://example.com/s?q=1", now - DAY)])
+        chrome = "chrome-default/browser_history"
+        run = watch_run(home, lobby, porch, watch)
+        _, _, folders = learned(home, porch)
+        sent_ok(home, porch, learn_record(home, run, folders, [
+            a_fact(chrome, "shop", "Looks at boots", sites=["example-shop.com"]),
+            a_fact(chrome, "topic", "Reads about raised beds", sites=["example.com"]),
+            a_fact(chrome, "topic", "Plans a seed swap"),
+            a_fact(chrome, "checkout", "Left a checkout at Moss Market", brand="Moss Market",
+                   sites=["moss-market.example"]),
+            a_fact("moss-browser-default/search_terms", "topic", "Searches for seed trays")]))
+        done(home, porch, run["fire"])
+        [beds] = [fact["key"] for fact in json.loads(learned_view(home, lobby, "--json"))
+                  if fact["text"] == "Reads about raised beds"]
+    with when("the owner forgets example-shop.com, the raised beds fact by its key, the moss browser and a site hub "
+              "never learned from"):
+        by_site = forgets(home, lobby, "--site", "example-shop.com")
+        by_key = forgets(home, lobby, beds)
+        by_source = forgets(home, lobby, "--source", "moss-browser-default")
+        unknown = forgets(home, lobby, "--site", "robin.example")
+        shown = learned_view(home, lobby)
+    with then("each forget says how many facts went, the site hub never learned from drops nothing, and the rest "
+              "stay"):
+        assert by_site.startswith(FORGET_DONE.format(1)), by_site
+        assert by_key.startswith(FORGET_DONE.format(1)) and by_source.startswith(FORGET_DONE.format(1)), by_source
+        assert unknown == FORGET_NONE, unknown
+        assert sorted(line.strip() for line in shown.splitlines()[1:]) == [
+            f"Left a checkout at Moss Market (checkout, seen {run_day(home)})",
+            f"Plans a seed swap (topic, seen {run_day(home)})"], shown
+
+    with when("the next run reads new visits to every forgotten site and to Moss Market"):
+        run = a_day_later_run(home, lobby, porch)
+        visits = [("https://example-shop.com/p/socks", "Socks", now_of(home) - 60),
+                  ("https://shop.example.com/tools", "Tools", now_of(home) - 60),
+                  ("https://robin.example/garden", "Robin's garden", now_of(home) - 60),
+                  ("https://moss-market.example/seeds", "Seed packs", now_of(home) - 60)]
+        a_history(home, "chrome", "Default", visits)
+        _, digest, folders = learned(home, porch)
+        sent_ok(home, porch, learn_record(home, run, folders, []))
+        done(home, porch, run["fire"])
+    with then("the digest leaves out the forgotten sites and the domains under them, and keeps Moss Market"):
+        assert [line.split(" | ")[0] for line in digest] == ["moss-market.example"], digest
+
+    with when("91 days later the run reads new visits to the same sites"):
+        run = a_day_later_run(home, lobby, porch, days=91)
+        a_history(home, "chrome", "Default", [(url, title, now_of(home) - 60) for url, title, _ in visits])
+        _, digest, folders = learned(home, porch)
+        sent_ok(home, porch, learn_record(home, run, folders, []))
+        done(home, porch, run["fire"])
+        shown = learned_view(home, lobby)
+    with then("hub learns from the forgotten sites again, and the facts unseen for 90 days are gone"):
+        assert sorted(line.split(" | ")[0] for line in digest) == [
+            "example-shop.com", "moss-market.example", "robin.example", "shop.example.com"], digest
+        assert shown == "hub has learned no fact about you yet.\n", shown
+        assert home.errors() == ""
+
+
+# scenario 9
+
+def sources_view(home, chat, *args):
+    printed = sweep(home, chat, "sources", *args)
+    assert printed.returncode == 0, printed.stderr
+    return printed.stdout
+
+
+def test_sweep_sources_shows_each_source_and_kind_from_the_last_run_and_turns_one_off_and_on_again(home, chats):
+    with given("a date watch for PORCH, a Chrome profile and a moss_browser profile, before any run"):
+        lobby, porch, _ = started(home, chats)
+        entries_file(home)
+        watch = a_date_watch(home, lobby)
+        now = now_of(home)
+        a_history(home, "chrome", "Default", [("https://example.com/beds", "Raised beds", now - DAY)])
+        a_history(home, "moss_browser", "Default", [("https://moss-market.example/seeds", "Seeds", now - DAY)])
+        before = sources_view(home, lobby)
+    with when("the first run reads Chrome and says the moss_browser history was not where its app keeps it"):
+        run = watch_run(home, lobby, porch, watch)
+        _, _, folders = learned(home, porch)
+        folders = [found if found["folder"] == "chrome-default" else
+                   {"place": "learn", "folder": found["folder"], "label": found["label"], "state": "not_read",
+                    "reason": "not_found"} for found in folders]
+        sent_ok(home, porch, learn_record(home, run, folders, []))
+        done(home, porch, run["fire"])
+        after = sources_view(home, lobby)
+    with then("before the run every source and kind is new, and after it LOBBY sees what the run read"):
+        new = "new, read from the next run"
+        assert before.splitlines() == [
+            f"chrome-default (browser_history), {new}", f"chrome-default (search_terms), {new}",
+            f"moss-browser-default (browser_history), {new}", f"moss-browser-default (search_terms), {new}"], before
+        missing = "not read at the last run, because it was not where its app keeps it"
+        assert after.splitlines() == [
+            "chrome-default (browser_history), read at the last run",
+            "chrome-default (search_terms), read at the last run",
+            f"moss-browser-default (browser_history), {missing}",
+            f"moss-browser-default (search_terms), {missing}"], after
+
+    with when("a second Chrome profile comes into use and the owner turns off the moss browser and search terms"):
+        a_history(home, "chrome", "Profile 2", [("https://example.com/tools", "Tools", now_of(home) - 60)])
+        moss_off = sources_view(home, lobby, "off", "moss-browser-default")
+        search_off = sources_view(home, lobby, "off", "search_terms")
+        shown = sources_view(home, lobby)
+        run = a_day_later_run(home, lobby, porch)
+        printed, digest, folders = learned(home, porch)
+        sent_ok(home, porch, learn_record(home, run, folders, []))
+        done(home, porch, run["fire"])
+    with then("each off says so, the rows show what is off and what is new, and the next run reads only Chrome's "
+              "visits"):
+        assert moss_off.startswith("moss-browser-default is off, so hub learns nothing more from it."), moss_off
+        assert search_off.startswith("search_terms is off"), search_off
+        every = "off, because every search_terms source is off"
+        assert shown.splitlines() == [
+            "chrome-default (browser_history), read at the last run", f"chrome-default (search_terms), {every}",
+            f"chrome-profile-2 (browser_history), {new}", f"chrome-profile-2 (search_terms), {every}",
+            "moss-browser-default (browser_history), off", "moss-browser-default (search_terms), off"], shown
+        assert [found["folder"] for found in folders] == ["chrome-default", "chrome-profile-2"], folders
+
+    with when("the owner turns the moss browser on again and tries a name hub never found"):
+        moss_on = sources_view(home, lobby, "on", "moss-browser-default")
+        shown = sources_view(home, lobby)
+        unknown = sweep(home, lobby, "sources", "off", "moon-rover")
+    with then("the moss browser is new again, search terms stay off, and the unknown name changes nothing"):
+        assert moss_on.startswith("moss-browser-default is on, so hub learns from it from the next run."), moss_on
+        assert shown.splitlines()[-2:] == [f"moss-browser-default (browser_history), {new}",
+                                           f"moss-browser-default (search_terms), {every}"], shown
+        assert unknown.returncode == 2 and "moon-rover" in unknown.stderr, unknown
+        assert sources_view(home, lobby) == shown
         assert home.errors() == ""
