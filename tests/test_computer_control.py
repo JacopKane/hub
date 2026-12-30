@@ -1262,6 +1262,43 @@ def test_a_call_in_any_shape_but_the_tested_schema_is_refused(home):
         assert_nothing_left(home)
 
 
+def test_a_list_by_app_name_or_a_read_by_window_alone_is_answered_with_the_pid_call_that_works(home):
+    with given("hub is installed with cua-driver, whose daemon refuses a list or a read that names no pid"):
+        home.install()
+        fake_driver(home)
+        launcher = started_launcher(home, FAKE_CUA_NEEDS_PID="1")
+    with when("the chat lists the windows by app name alone, and reads TextEdit's window by its window_id alone"):
+        by_name = launcher.call("list_windows", app="TextEdit")
+        by_window = launcher.call("get_window_state", window_id=TEXTEDIT["window_id"])
+    with then("each refusal opens with the call that works, launch_app or a known pid and then list_windows with it, "
+              "keeps the driver's own words, and does not tell the chat to stop and tell the user"):
+        for result in (by_name, by_window):
+            assert result.get("isError") is True, result
+            first = result["content"][0]["text"]
+            assert "names no pid" in first and "launch_app" in first and "list_windows with that pid" in first, first
+            assert "Do not try it another way" in first, first
+            assert "outside the capability manifest" in text(result)
+            assert "Tell the user what was refused and why" not in text(result), text(result)
+    with when("the chat follows it: it launches TextEdit, lists its windows by the pid from the answer and reads its "
+              "window by pid and window_id"):
+        launched = launcher.call("launch_app", bundle_id="com.apple.TextEdit")
+        listed = launcher.call("list_windows", pid=launched["structuredContent"]["pid"])
+        read = launcher.call("get_window_state", **TEXTEDIT)
+    with then("each step goes through"):
+        for result in (launched, listed, read):
+            assert not result.get("isError"), text(result)
+    with when("the chat names a pid outside the list, Finder's"):
+        finder = launcher.call("list_windows", pid=FINDER_PID)
+    with then("that refusal still tells the chat not to go around it and to tell the user"):
+        assert_refused(finder, "Tell the user what was refused and why")
+        assert "names no pid" not in text(finder)
+    with when("the chat ends"):
+        code = launcher.end()
+    with then("nothing is left behind"):
+        assert code == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
 def test_the_doctor_counts_the_computer_server_against_a_cua_driver_added_by_hand(home):
     with given("hub is installed from the shipped plugin, whose .mcp.json starts the computer part's launcher, and "
                "the user added cua-driver by hand in ~/.claude.json"):

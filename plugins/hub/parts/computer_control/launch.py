@@ -142,6 +142,8 @@ def read_text(name):
 
 
 NOT_AROUND = read_text("not_around.md")
+NEEDS_PID = read_text("needs_pid.md")
+PID_READS = {"list_windows", "get_window_state"}  # the calls that find and read an app's window by its pid
 NO_APP = "No app is reachable."
 
 
@@ -880,6 +882,14 @@ def refused(reason):
     return {"content": [{"type": "text", "text": f"hub refused this step. {reason} {NOT_AROUND}"}], "isError": True}
 
 
+def needs_pid(name, arguments, result):
+    """A list or a read that names no pid and failed, with the call that works first, in place of hub's note to stop
+    and tell the user, since only the call's shape was wrong. None for any other call or answer."""
+    if name not in PID_READS or named_pids(arguments) or not result.get("isError"):
+        return None
+    return dict(result, content=[{"type": "text", "text": NEEDS_PID}, *(result.get("content") or [])])
+
+
 def refused_by_driver(result):
     """The daemon's own refusal, such as an app outside the list, with hub's note added."""
     content = result.get("content") or []
@@ -1135,7 +1145,7 @@ class Server:
             self.secret_windows |= step_check.secret_windows(self.windows)
         if name == "kill_app" and self.terminate == "driver_launched":
             result = force_quit_refused(result)
-        return refused_by_driver(result)
+        return needs_pid(name, arguments, result) or refused_by_driver(result)
 
     def file_window_check(self, name, arguments, panel_pids):
         """(allowed, a change to typed_paths or None) for a call that lands in a file window. It must name that window's

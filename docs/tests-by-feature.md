@@ -2557,7 +2557,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-68 scenarios.
+70 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2619,6 +2619,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a window with a password field keeps its mark by target and when the daemon starts again
 - the apple menu and keys to the whole mac are refused
 - a call in any shape but the tested schema is refused
+- a list by app name or a read by window alone is answered with the pid call that works
 - the doctor counts the computer server against a cua driver added by hand
 
 `tests/test_computer_control_file_window.py`
@@ -2640,6 +2641,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - after a part read of a file window its steps are refused until the chat reads it whole
 - a file window step that names no pid or the apps pid is refused
 - a window of the app itself keeps every step it had before
+- a file input on a web page goes through the browser tools upload step and the file window is for mac apps
 
 `tests/test_server_parts.py`
 
