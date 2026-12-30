@@ -23,7 +23,16 @@
       ],
       "text": "text/lessons_start_line.md",
       "cost": "per use",
-      "does": "Keeps each rule the skill writes with its trigger and the user's words in the project ledger, and looks at it again when the same correction comes back, when you object to the rule, or after 60 days. The verdict is hurt, no effect or unclear. hub cannot prove that a rule helped, and it never changes a rule by itself. Off stops the start line and the skill's lesson step."
+      "does": "Keeps each rule the skill writes with its trigger and the user's words in the project ledger, and looks at it again when the same correction comes back, when you object to the rule, or after 60 days. The verdict is hurt, no effect or unclear. hub cannot prove that a rule helped, and it never changes a rule by itself. Off stops the start line and the skill's lesson step.",
+      "children": [
+        {
+          "id": "scenario",
+          "kind": "instruction",
+          "default": "on",
+          "cost": "per use",
+          "does": "After the skill writes a rule, it saves the miss as a test scenario beside it, with made-up names in place of every name, path and private detail, so the rule can later be scored against its old text. A scenario that still holds a real detail is not saved. Scoring runs only when you ask, because each run is a paid model call."
+        }
+      ]
     },
     {
       "id": "picture",
@@ -35,6 +44,14 @@
       "text": "text/picture_start_line.md",
       "cost": "per use",
       "does": "Keeps a short list, in the user's own words, of what they struggle with, want, aim for and lean toward, in the coordinator's section of the project ledger. The coordinator sees it at its start and after each compaction, checks each step and hand-over against it, and passes each line that fits on in the brief, so a wish said once also holds in the next case it fits. Off stops the start line and the skill steps, and keeps the lines."
+    },
+    {
+      "id": "words",
+      "kind": "behavior",
+      "default": "on",
+      "text": "text/words_start_line.md",
+      "cost": "per use",
+      "does": "Keeps the project's own terms in one words.md note in its memory folder, in the user's words, so every chat of the project uses the same words. A main chat sees them at its start and puts the terms a job needs in each agent brief, because agents do not see memory. Off stops the start line and the skill's words step, and keeps the note."
     },
     {
       "id": "instructions",

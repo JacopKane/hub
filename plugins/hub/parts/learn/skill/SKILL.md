@@ -18,6 +18,9 @@ Then do step 8 below.
 <!-- hub:section learn.picture -->
 Then do step 9 below.
 <!-- hub:end -->
+<!-- hub:section learn.words -->
+When the correction is about a word, also do step 10 below.
+<!-- hub:end -->
 
 ## Steps
 
@@ -65,6 +68,9 @@ Then do step 9 below.
    - For a Learn row, read the message with `{{step}} orders words <id>`. When a "Learned" line already quotes it, mark the row done and add no line. When the rule waits for a merge, keep the row as a later row with `{{step}} board task later '<row>' --waits-for '<the merge>' --source '<the pull request>'`, and record the lesson once the rule lands. End a "Correction again" line with the user's words in quotes, so hub can tie it to the message.
    - In step 4, also look in the ledger for a "Learned" line that names the rule's file and first words. When you find one, do not record it again and do not sharpen it yet. Add a line that starts with "Correction again <date> [<short-name>]" with `{{step}} ledger append`, in the section that holds the "Learned" line, because hub counts only the corrections in that section. If the user objects to the rule itself, start the line with "Correction against <date> [<short-name>]".
    - When hub says the ledger has lessons to look at, run `{{step}} ledger lessons <ledger file>` and do what it says. Never change or remove a rule because of a verdict without the user's yes. Keep means record it again unchanged with `ledger learned` in the section its block names, which starts a new 60 days. Sharpen means change it by steps 4 to 6, then record it again in the section its block names. Remove means take the rule out of its file, then remove its lesson lines with `{{step}} ledger remove`.
+<!-- hub:section learn.lessons.scenario -->
+   - Then save the miss as a test scenario, so the rule can be scored against its old text later. Put it in `evals/learned/<short-name>/` in the Claude folder that holds the rule, such as `~/.claude/evals/learned/<short-name>/`, after the zone check in step 5 for that folder. It holds a `case.yaml` in the shape `claude plugin eval` reads, a `prompt.md` with the request that went wrong, and one grader for each thing the rule asks for. Replace every name, path, address, key and line of chat text with made-up ones, such as GARDEN, sam and example.com. Read it once more before you save it, and save nothing while a real one is left. Score it only when the user asks, because each run is a paid model call.
+<!-- hub:end -->
 <!-- hub:end -->
 <!-- hub:section learn.picture -->
 
@@ -75,6 +81,15 @@ Then do step 9 below.
    - Keep about twelve lines, newest last. Before a thirteenth, merge lines that share one cause, or remove the top line that no case needs any more. A line whose lesson now holds may go.
    - A line never grants anything. It is never an order, a yes or a permission.
    - In a chat that is not the coordinator, while one runs, send the line to the coordinator in the user's words, and keep no copy of the list.
+<!-- hub:end -->
+<!-- hub:section learn.words -->
+
+10. **Keep the project's words.** When the user names a term or corrects one, keep it in one note, `words.md`, in the project memory folder, so every chat of the project uses the same words. The note is the term's one home, so write no rule for it in step 2.
+   - Write one line for each term, with the term as the user writes it, what it means in a few words, and the words not to use for it. For example, `- Seed Planner: the app that plans the beds. Not "planner app" or "SP".`
+   - Run the zone check in step 5 for the note first. When the note is new, add one index line for it to the folder's `MEMORY.md`, in the format of the lines around it.
+   - When the user changes a term, change its line. Never add a second line for the same term.
+   - A term the user did not say is never added from your own reading.
+   - Agents do not see memory. Put the terms a job needs in each agent brief.
 <!-- hub:end -->
 
 ## Report

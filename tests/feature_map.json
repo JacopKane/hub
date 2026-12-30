@@ -190,6 +190,7 @@
   "humanize": ["hubs humanize points to the users own skill"],
   "remote_control": ["a damaged record of the users earlier settings is kept and named until the user deletes it", "an entry that lost the value hub wrote is kept and named and the whole entries still work", "a reinstall after an uninstall with one damaged entry keeps remote control on", "an update turns remote control on for every new chat without session links and off puts the file back", "setup turns remote control on for a new user who set it to false and off puts false back", "a new user who picks off in setup keeps their settings as they were", "a false set by hand before setup waits for setup and then setup turns it on", "a false set by hand after turning remote control on stays through a setup rerun", "a silent update keeps a false the user set and turning on by hand puts both keys back", "an older false in claude json makes remote control stand down at update", "a user who opts out of tracking gets no remote control from hub", "setup keeps remote control off with a reason when the settings env block opts out of tracking", "uninstall puts back the values hub wrote"]
 },
+"tests/test_scenario_and_words_texts.py": ["learn", "tuner"],
 "tests/test_schedule.py": ["coordinator"],
 "tests/test_schedule_texts.py": ["coordinator"],
 "tests/test_scheduled_prompts.py": ["coordinator"],

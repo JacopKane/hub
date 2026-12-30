@@ -392,7 +392,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## tuner
 
-52 scenarios.
+54 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -421,6 +421,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a pin that lands while the tuner writes still holds
 
 `tests/test_question_look_back.py`, 6 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_scenario_and_words_texts.py`, 2 scenarios, listed under [learn](#learn).
 
 `tests/test_setup_and_tuner.py`
 
@@ -481,7 +483,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## learn
 
-22 scenarios.
+24 scenarios.
 
 `tests/test_learn.py`
 
@@ -502,6 +504,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_lessons_recorded.py`, 6 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_plan_summary_and_learn_in_hub_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
+
+`tests/test_scenario_and_words_texts.py`
+
+- sam corrects a seed planner term and hub learn saves a made up scenario and keeps the word
+- the words start line and the setup weight texts fill the values their code will pass
 
 `tests/test_skill_pack_texts.py`
 

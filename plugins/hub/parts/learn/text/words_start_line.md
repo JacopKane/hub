@@ -1,0 +1,1 @@
+The project's own words from {path}, one term per line below. Use each term as it is written there, in replies, code and texts. Put the terms a job needs in each agent brief, because agents do not see memory.

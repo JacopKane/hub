@@ -1,0 +1,1 @@
+- {path} fits only {paths} files, so a paths list could load it for those files alone.
