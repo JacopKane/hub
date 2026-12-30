@@ -30,7 +30,8 @@ the message's project folder already quotes the message, the row counts as done 
 
 words prints one message's words, read again from its chat file. list then judges each Learn row once: followed when
 a Learned or "Correction again" line quotes the message, not followed when the row was dropped, is gone, ended with
-no such line, or is open LEARN_ROW_DAYS after it was added. A later row that waits is judged later.
+no such line, or is open LEARN_ROW_DAYS after it was added or after its last wait was cleared. A row that still
+waits is judged later.
 
 The store, coordinator_orders.json in hub's state folder, holds message ids, byte positions, results and row names,
 and none of the user's words. list reads the words again from the chat files. Every change of the store holds a short
@@ -471,13 +472,15 @@ def quotes_in(line):
 
 
 def quotes_message(ledger_text, words, since):
-    """Whether a Learned or "Correction again" line dated on or after since quotes part of the message's words."""
+    """Whether a Learned or "Correction again" line dated on or after since quotes the start of the message's words.
+    A proof holds the user's words from their start, cut at lessons.VALUE_CHARS, so a few words from the middle of a
+    message do not count."""
     said = lessons.squeezed(words)
 
     def quotes(found):
         on_day, proofs = found
         cut = [lessons.squeezed(proof.rstrip("…")) for proof in proofs]
-        return on_day is not None and on_day >= since and any(proof and proof in said for proof in cut)
+        return on_day is not None and on_day >= since and any(proof and said.startswith(proof) for proof in cut)
 
     found = [quotes_in(line.strip()) for line in ledger_text.split("\n")]
     return bool(said) and any(quotes(item) for item in found if item)
@@ -494,11 +497,20 @@ def ledger_folders(entry, session):
     return {os.path.dirname(path) for path in [entry.get("file") or "", *transcripts] if path}
 
 
+def ledger_text(folder, flags):
+    """The ledger's text in that project folder, or None when it is missing or can not be read as text."""
+    try:
+        return files.read_text(os.path.join(folder, ledger_name(flags)))
+    except (OSError, ValueError):
+        return None
+
+
 def lesson_recorded(entry, session, flags):
-    """Whether a ledger line quotes the message, so its lesson is recorded."""
+    """Whether a ledger line quotes the message, so its lesson is recorded. A ledger that can not be read counts as
+    one with no such line, so the other folders and rows are still read."""
     words = words_of(entry)["words"]
     since = datetime.date.fromtimestamp(entry.get("time") or 0)
-    texts = [files.read_text(os.path.join(folder, ledger_name(flags))) for folder in ledger_folders(entry, session)]
+    texts = [ledger_text(folder, flags) for folder in ledger_folders(entry, session)]
     return any(text and quotes_message(text, words, since) for text in texts)
 
 
@@ -530,15 +542,20 @@ def learn_fields(arguments, entry, before, flags):
 
 
 def learn_signal(result, flags, at):
-    """followed, not_followed or None for one Learn row, by its chat's ledger and its row on the board."""
+    """followed, not_followed or None for one Learn row, by its chat's ledger and its row on the board. A row that
+    still waits outside the board or for other rows is judged later, and its LEARN_ROW_DAYS count from its last
+    cleared wait."""
     if lesson_recorded(result, result.get("learn_session"), flags):
         return "followed"
     row = newest_row(board.ledger(result.get("learn_session") or ""), result["learn_row"])
     if row is None or not board.is_open(row):
         return "not_followed"
-    if row.get("state") == "later" and row.get("after"):
+    after = row.get("after") or {}
+    if board.waits_outside(row) or after.get("steps"):
         return None
-    return "not_followed" if at - (result.get("learn_at") or at) >= LEARN_ROW_DAYS * 86400 else None
+    cleared = [moment for moment in (after.get("cleared") or {}).values() if board.is_number(moment)]
+    since = max([result.get("learn_at") or at, *cleared])
+    return "not_followed" if at - since >= LEARN_ROW_DAYS * 86400 else None
 
 
 def to_judge(data):
@@ -606,8 +623,9 @@ def result_command(arguments):
                 if message_id not in known:
                     raise Refused(UNKNOWN_ID.format(id=board.clean(message_id, 80)))
             session = session_of(arguments, entry)
-            row = moved_row(arguments, entry, session)
+            # The Learn row comes first, so a refused add leaves the result's own row as it was.
             learn = learn_fields(arguments, entry, data["results"].get(arguments.id) or {}, current_flags())
+            row = moved_row(arguments, entry, session)
             location = {key: entry.get(key) for key in ("file", "offset", "time", "asked", "before")}
             data["results"][arguments.id] = dict(location, result=arguments.result, at=board.now(), by=arguments.by,
                                                  proof=board.clean(arguments.proof) if arguments.proof else None,

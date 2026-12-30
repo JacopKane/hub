@@ -10,6 +10,7 @@ coordinator, PORCH and SHED work, and each keeps its saved chat in its own proje
 import fcntl
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -81,6 +82,23 @@ def learned(home, chat, name, rule, words, check=True):
     return in_chat(home, chat, "ledger", "learned", ledger_file(home, chat.name), chat.name, name,
                    "--file", "~/.claude/rules/links.md", "--rule", rule, "--when", "facts of two sources meet",
                    "--proof", words, check=check)
+
+
+def found_at_source(home, name, row, said, moment):
+    """The reply watch's own step when it finds an answer at the row's source. The row loses its wait outside the
+    board and stays open. Prints how many answers named no row."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from hub import board; "
+            "print(len(board.settle_at_source([{'chat': sys.argv[2], 'row': sys.argv[3], 'said': sys.argv[4]}], "
+            "float(sys.argv[5]))[0]))")
+    found = home.run([sys.executable, "-I", "-c", code, os.path.join(home.plugin, "lib"), name, row, said,
+                      str(moment)])
+    assert found.stdout.strip() == "0", found.stdout + found.stderr
+
+
+def plugin_text(home, part, name, text):
+    """Replace a text file of the test home's copy of the plugin."""
+    with open(os.path.join(home.plugin, "parts", part, "text", name), "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def learn_row(message_id):
@@ -155,21 +173,25 @@ def test_a_miss_found_by_the_daily_check_adds_one_learn_row_in_its_chat_and_the_
         assert not any("m-secret" in task["text"] for task in rows_in(home, "PORCH"))
 
 
-def test_a_correction_gets_the_same_row_unless_hub_learn_recorded_its_lesson_that_day(home, chats):
+def test_a_correction_gets_the_same_row_unless_hub_learn_recorded_its_lesson_that_day_and_a_short_quote_is_not_it(
+        home, chats):
     with given("PORCH and SHED run, and sam types the same correction in each"):
         _, found = started(home, chats, "PORCH", "SHED")
         say(home, "PORCH", "m-tool", T + HOUR, TOOL)
         say(home, "SHED", "m-tool-shed", T + HOUR + 60, TOOL)
     with and_("SHED ran hub-learn, which wrote the rule and recorded its lesson in SHED's ledger"):
         at(home, T + 2 * HOUR)
-        rules_file(home, "Say which search tool you used")
+        rules_file(home, "Say which search tool you used", "Name each tool in full")
         learned(home, found["SHED"], "search-tool", "Say which search tool you used", TOOL)
         shed_ledger = ledger_text(home, "SHED")
+    with and_("PORCH's ledger has a Learned line for another lesson, whose proof is a few words inside the message"):
+        learned(home, found["PORCH"], "tool-names", "Name each tool in full", "which search tool")
     with when("the daily orders agent saves `none --correction` for both, while PORCH followed the user's own skill"):
         home.step("orders", "read")
         result(home, "m-tool", "--correction")
         result(home, "m-tool-shed", "--correction")
-    with then("PORCH gets one Learn row, and its result keeps the correction and no first judgement"):
+    with then("PORCH gets one Learn row, since a quote from the middle of the message is not its lesson, and its "
+              "result keeps the correction and no first judgement"):
         assert len(rows_named(home, "PORCH", learn_row("m-tool"))) == 1
         stored = saved_store(home)["results"]
         assert stored["m-tool"]["correction"] is True and stored["m-tool"].get("first") is None
@@ -180,7 +202,7 @@ def test_a_correction_gets_the_same_row_unless_hub_learn_recorded_its_lesson_tha
         assert ledger_text(home, "SHED") == shed_ledger and signals(home) == []
 
 
-def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_and_a_dropped_row_counts_as_not_followed(
+def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_a_dropped_row_and_a_wait_cleared_at_its_source(
         home, chats):
     with given("PORCH and SHED run, and the Moss Market miss got its Learn row in PORCH"):
         _, found = started(home, chats, "PORCH", "SHED")
@@ -233,6 +255,27 @@ def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_and_a_dropped
         home.step("orders", "list")
     with then("it logs one not followed"):
         assert signals(home) == ["followed", "followed", "not_followed"]
+    with when("a fourth miss gets a later row in PORCH that waits for a merge, and 9 days on the reply watch finds "
+              "the merge at its source"):
+        say(home, "PORCH", "m-bulb", T + 9 * DAY + 5 * HOUR, "why did you not say the bulb shop is hiring?")
+        at(home, T + 9 * DAY + 6 * HOUR)
+        home.step("orders", "read")
+        result(home, "m-bulb", "--first", "asked")
+        in_chat(home, porch, "board", "task", "later", learn_row("m-bulb"), "--waits-for", "the bulb repo merge",
+                "--source", "https://example.com/shop/pull/13")
+        at(home, T + 18 * DAY)
+        found_at_source(home, "PORCH", learn_row("m-bulb"), "the bulb repo merge landed", T + 18 * DAY)
+        home.step("orders", "list")
+    with then("the row stays a later row with no wait, and the list logs nothing on the day of the clear"):
+        [row] = rows_named(home, "PORCH", learn_row("m-bulb"))
+        assert row["state"] == "later" and "outside" not in row["after"] and row["after"]["cleared"]
+        assert signals(home) == ["followed", "followed", "not_followed"]
+    with when("7 days pass after the clear with no lesson, and the daily lists run"):
+        at(home, T + 25 * DAY + HOUR)
+        home.step("orders", "list")
+        home.step("orders", "list")
+    with then("it logs one not followed"):
+        assert signals(home) == ["followed", "followed", "not_followed", "not_followed"]
 
 
 def test_a_raised_first_message_gets_no_row_and_every_call_the_brief_asks_for_passes_the_parser(home, chats):
@@ -300,15 +343,25 @@ def test_a_month_of_learn_rows_gives_the_tuner_an_offer_in_their_own_words_and_n
         assert reasons[f"hub could turn off {FLAG}"] == "only 8 of 30 Learn rows led to a recorded lesson"
         assert reasons["hub could turn off context_budget.agent_tokens"] == \
             "only 10 of 30 agents handed back within 10 replies"
+    with when("the context budget's part has no offer words, and the Learn rows' words name a field the tuner does "
+              "not fill"):
+        os.remove(os.path.join(home.plugin, "parts", "context_budget", "text", "followed_offer.md"))
+        plugin_text(home, "coordinator", "followed_offer.md", "learn_rows=Learn rows led to a lesson in {place}\n")
+    with then("the reminder keeps the agent words, and the Learn rows get their words as written"):
+        reasons = {line["text"]: line["reason"] for line in turn_off_offers(home)}
+        assert reasons["hub could turn off context_budget.agent_tokens"] == \
+            "only 10 of 30 agents handed back within 10 replies"
+        assert reasons[f"hub could turn off {FLAG}"] == "Learn rows led to a lesson in {place}"
     with and_("no candidate is picked, with turn_off on and off, since nothing sends went_ahead"):
         assert tuner_ask(home)["candidates"] == []
         home.step("off", "tuner.tune.turn_off")
         assert tuner_ask(home)["candidates"] == []
 
 
-def test_a_busy_lock_an_unwritable_log_or_a_part_turned_off_never_changes_the_list(home, chats):
-    with given("PORCH runs, and a miss got its Learn row 8 days ago"):
-        lobby, _ = started(home, chats, "PORCH")
+def test_a_busy_lock_an_unwritable_log_a_part_turned_off_or_a_ledger_hub_can_not_decode_never_changes_the_list(
+        home, chats):
+    with given("PORCH and SHED run, and a miss got its Learn row in PORCH 8 days ago"):
+        lobby, _ = started(home, chats, "PORCH", "SHED")
         say(home, "PORCH", "m-moss", T + HOUR, MOSS)
         at(home, T + 2 * HOUR)
         home.step("orders", "read")
@@ -358,3 +411,26 @@ def test_a_busy_lock_an_unwritable_log_or_a_part_turned_off_never_changes_the_li
         assert stored["m-off"]["first"] == "asked" and stored["m-off-2"]["correction"] is True
         assert not any("m-off" in task["text"] for task in rows_in(home, "PORCH"))
         assert signals(home) == ["not_followed", "not_followed"]
+    with when("the Learn rows are on again, PORCH's ledger holds bytes hub can not decode, and a miss in PORCH is "
+              "saved as open with a row for SHED while a miss in SHED gets its Learn row"):
+        home.step("on", FLAG)
+        with open(ledger_file(home, "PORCH"), "wb") as handle:
+            handle.write(b"## PORCH\n\xff\xfe\n")
+        say(home, "PORCH", "m-fence", T + 30 * DAY, "why did you not say the fence shop is hiring?")
+        say(home, "SHED", "m-gate", T + 30 * DAY + 60, "why did you not say the gate shop is hiring?")
+        at(home, T + 30 * DAY + HOUR)
+        home.step("orders", "read")
+        fence = home.step("orders", "result", "m-fence", "open", "--row", "fix the fence", "--chat", "SHED",
+                          "--first", "asked", check=False)
+        result(home, "m-gate", "--first", "asked")
+    with then("the result is saved, and SHED's row and PORCH's Learn row both land"):
+        assert fence.returncode == 0, fence.stderr
+        assert saved_store(home)["results"]["m-fence"]["row"] == "fix the fence"
+        assert len(rows_named(home, "SHED", "fix the fence")) == 1
+        assert len(rows_named(home, "PORCH", learn_row("m-fence"))) == 1
+    with when("both Learn rows stay open 7 days, and the daily lists run"):
+        at(home, T + 38 * DAY)
+        home.step("orders", "list")
+        home.step("orders", "list")
+    with then("each logs one not followed, so the ledger hub can not decode stops neither"):
+        assert signals(home) == ["not_followed"] * 4

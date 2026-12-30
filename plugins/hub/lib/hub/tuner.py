@@ -48,6 +48,7 @@ RARELY_FOLLOWED_MIN = 30
 RARELY_FOLLOWED_SHARE = 1 / 3
 OFFER_AGAIN_DAYS = 30
 FOLLOWED_OFFER = "followed_offer.md"  # in the text folder of the flag's part
+AGENT_OFFER = "{count} of {judged} agents handed back within {steps} replies"  # for a part with no row of its own
 TOOLS = ("claude_code",)
 # How soon the user answers questions moves the periodic sweep's every_hours, at most once per tuner run.
 QUESTIONS_FLAG = "coordinator.task_sweep.periodic.every_hours"
@@ -128,14 +129,17 @@ def offer_words(node):
 
 def rarely_followed(node, signal_counts):
     """Why to offer turning the flag off, or None. Only a flag whose own manifest lists not_followed is judged, in
-    the words its part gives it."""
+    the words its part gives it, else in AGENT_OFFER. Words with a field the tuner does not fill are kept as written."""
     followed, ignored = signal_counts.get("followed", 0), signal_counts.get("not_followed", 0)
     judged = followed + ignored
     if "not_followed" not in node.signals or judged < RARELY_FOLLOWED_MIN or followed / judged > RARELY_FOLLOWED_SHARE:
         return None
-    words = offer_words(node)
+    words = offer_words(node) or AGENT_OFFER
     count = f"only {followed}" if followed else "none"
-    return words.format(count=count, judged=judged, steps=signals.HAND_BACK_STEPS) if words else None
+    try:
+        return words.format(count=count, judged=judged, steps=signals.HAND_BACK_STEPS)
+    except (KeyError, IndexError, ValueError):
+        return words
 
 
 def to_offer(flags):
