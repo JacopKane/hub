@@ -197,6 +197,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -248,6 +249,7 @@ def load_due_restart():
 
 ANSWERS = restart_answers.FOLDER
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
+WAITING = os.path.join(FOLDER, "waiting")  # the runs that let their lock go and still wait for their calling chat
 KEPT_OPTIONS = os.path.join(FOLDER, "kept-options")  # the options saved for each chat whose entry a shutdown removed
 
 
@@ -472,6 +474,33 @@ def call(args, timeout=60, **options):
     except subprocess.TimeoutExpired:
         return 124, ""
     return done.returncode, done.stdout + done.stderr
+
+
+def call_watching(args, watch, timeout=60, **options):
+    """call(), but watch() runs about every POLL seconds while the program runs. A failed watch() is only logged,
+    so the program always runs to its end."""
+    with tempfile.TemporaryFile("w+") as output:
+        try:
+            process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, text=True,
+                                       stdin=subprocess.DEVNULL, **options)
+        except FileNotFoundError:
+            return 127, ""
+        end = time.time() + timeout
+        while True:
+            try:
+                code = process.wait(timeout=POLL)
+                break
+            except subprocess.TimeoutExpired:
+                if time.time() >= end:
+                    process.kill()
+                    process.wait()
+                    return 124, ""
+            try:
+                watch()
+            except Exception as error:
+                log(f"error while the program ran: {error!r}")
+        output.seek(0)
+        return code, output.read()
 
 
 # flags and answers
@@ -835,13 +864,6 @@ def mark_pending(session, started):
     remove(pending_path(session, ".turn_end"))
     files.write_json(pending_path(session, ".json"),
                      {"pid": os.getpid(), "session": session, "started": started})
-
-
-def waited_on_by_other_run(session):
-    """Whether another run that still goes on waits to stop this chat at the end of its turn."""
-    data = restart_answers.read_if_good(pending_path(session, ".json"))
-    pid = data.get("pid") if isinstance(data, dict) else None
-    return isinstance(pid, int) and pid != os.getpid() and runs(pid)
 
 
 def clear_pending(session):
@@ -1570,7 +1592,7 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", CALLER_OUT_OF_SWITCH
         elif selected(entry["name"], skip) or (only and not selected(entry["name"], only)):
             entry["action"], entry["why"] = "leave", NOT_SELECTED
-        elif waited_on_by_other_run(session):
+        elif restart_answers.waits_to_stop(session):  # the plan runs before this run leaves its own mark
             entry["action"], entry["why"] = "leave", OTHER_RUN_WAITS
         elif kind == "background" and not entry["pid"]:
             entry["action"], entry["why"] = "leave", "it has already ended"
@@ -2208,8 +2230,8 @@ class Run:
             return
         try:
             running = running_jobs(row["session"]) if isinstance(row.get("answered_jobs"), list) else None
-        except Exception:  # noqa: BLE001 - a task list that can not be read names no newer job, and no prompt counts
-            return
+        except Exception:  # noqa: BLE001 - a task list that can not be read may hide a new job, so a prompt counts
+            running = None
         if running is not None:
             newer = [job for job in running if job not in row["answered_jobs"]]
             if newer:
@@ -2518,7 +2540,7 @@ class Run:
     def stop_chat(self, row, seconds=None):
         """None when the chat exited, else why it was held. It waits up to seconds, or the full wait, and sets
         row["timed_out"] when the time ran out on a reason that waiting could still end."""
-        end = time.time() + min(seconds or float("inf"), self.options.wait * 60)
+        end = time.time() + min(float("inf") if seconds is None else seconds, self.options.wait * 60)
         while True:
             why = self.wait_safe(row, end)
             if why == "gone":
@@ -3276,7 +3298,10 @@ class Run:
                    "formula": ["brew", "upgrade", install.get("name")]}.get(install.get("shape"), ["claude", "update"])
         before = self.version()
         log(f"upgrade: {' '.join(command)} (now {before or 'unreadable'})")
-        code, output = call(command, timeout=900, env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1"))
+        # The stopped chats stay down until the upgrade ends. Looking at them meanwhile shows a closed tab or a
+        # chat back by hand.
+        code, output = call_watching(command, self.watch_stopped, timeout=900,
+                                     env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1"))
         files.write_text(self.path("upgrade.log"), output)
         after = self.version()
         log(f"upgrade exit {code}, {before} -> {after}")
@@ -3411,7 +3436,7 @@ class Run:
         if any(row["caller"] for row in todo):
             # The calling chat can take a while to end its turn. A second run may start meanwhile, and its plan
             # leaves this chat, whose pending mark names this run.
-            self.let_lock_go()
+            self.let_lock_go(waits=True)
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.finish(rows)
@@ -3422,20 +3447,28 @@ class Run:
             if self.not_ordered() and not (self.due() and isinstance(row["why"], ByHand)):
                 self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
 
-    def let_lock_go(self):
-        if self.lock is not None:
-            release_lock(self.lock)
-            self.lock = None
+    def let_lock_go(self, waits=False):
+        """Free the lock. With waits the run goes on, so it first leaves its mark in WAITING, which running_now reads."""
+        if self.lock is None:
+            return
+        if waits:
+            files.write_json(waiting_path(os.getpid()), {"pid": os.getpid(), "start": own_start()})
+        release_lock(self.lock)
+        self.lock = None
+        if waits:
             log("the lock is free, so another restart may start while this one waits for the calling chat")
 
     def stop_each(self, rows, note, first_try=False):
         """Stop each chat in turn. A chat that stops comes back at once, unless an upgrade comes first. With
-        first_try, a chat not ready within FIRST_TRY is left for later, and the chats left are returned."""
-        slow = []
+        first_try, a chat not ready within FIRST_TRY is left for later, and the chats left are returned. Once a
+        chat is down until the upgrade, the next chats get one look and no wait, so the stopped chats come back
+        first."""
+        slow, down = [], False
         for row in rows:
             self.progress("running", f"stopping {row['name']}")
-            why = self.stop_chat(row, FIRST_TRY if first_try else None)
-            if row.pop("timed_out", False) and first_try and FIRST_TRY < self.options.wait * 60:
+            limit = (0 if down else FIRST_TRY) if first_try else None
+            why = self.stop_chat(row, limit)
+            if row.pop("timed_out", False) and first_try and limit < self.options.wait * 60:
                 row["first_why"] = why
                 log(f"{row['name']}: not ready yet, so it is tried again after the others")
                 slow.append(row)
@@ -3450,6 +3483,8 @@ class Run:
                 self.results[self.key(row)] = "stopped, not resumed" + self.close_down(row)
             elif not self.options.upgrade or not first_try:
                 self.results[self.key(row)] = self.resume(row, note)
+            else:
+                down = True
         return slow
 
     def held(self, row, why):
@@ -3839,7 +3874,14 @@ def detach(log_file):
 
 
 def running_now():
-    """The pid of the restart or shutdown that runs now, or None.
+    """The pid of the restart or shutdown that runs now, or None. A run that waits for its calling chat has let its
+    lock go, so that a second run may start, but it still runs, and a resume or a close must not start a second
+    copy of a chat it will bring back."""
+    return lock_holder() or waiting_run()
+
+
+def lock_holder():
+    """The pid of the run that holds the lock, or None.
 
     A run that was killed leaves its lock behind, and another program can get its pid later. So the run writes its
     start time to lock-start, and a process with another start time is not the run. A lock without one, from an
@@ -3847,14 +3889,42 @@ def running_now():
     """
     lock = files.state_path(os.path.join(FOLDER, "lock"))
     pid = (files.read_text(lock) or "").strip()
-    if not pid.isdigit() or not runs(int(pid)):
+    if not pid.isdigit():
         return None
     wrote = files.read_json(lock + "-start")
-    if isinstance(wrote, dict) and wrote.get("pid") == int(pid) and wrote.get("start"):
-        info = sessions.process_info(int(pid))
-        if info and info["start"] != wrote["start"]:
-            return None
-    return int(pid)
+    started = wrote.get("start") if isinstance(wrote, dict) and wrote.get("pid") == int(pid) else None
+    return int(pid) if same_run(int(pid), started) else None
+
+
+def waiting_run():
+    """The pid of a run that waits for its calling chat after it let its lock go, or None. A mark whose run has
+    ended is removed."""
+    folder = files.state_path(WAITING)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    for name in (name for name in names if name.endswith(".json")):  # not a mark that is still being written
+        mark = restart_answers.read_if_good(os.path.join(folder, name))
+        pid = mark.get("pid") if isinstance(mark, dict) else None
+        if isinstance(pid, int) and not isinstance(pid, bool) and same_run(pid, mark.get("start")):
+            return pid
+        remove(os.path.join(folder, name))
+    return None
+
+
+def same_run(pid, started):
+    """Whether the run with this pid still runs. With the start time it wrote, a process that got its pid later
+    is not the run."""
+    if not runs(pid):
+        return False
+    info = sessions.process_info(pid) if started else None
+    return not (info and info["start"] != started)
+
+
+def own_start():
+    return (sessions.process_info(os.getpid()) or {}).get("start")
+
+
+def waiting_path(pid):
+    return files.state_path(os.path.join(WAITING, f"{pid}.json"))
 
 
 def take_lock(folder):
@@ -3866,7 +3936,7 @@ def take_lock(folder):
     descriptor = os.open(os.path.join(folder, "lock"), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        other = running_now()
+        other = lock_holder()  # not waiting_run(), since a run that waits for its calling chat lets a second one in
         held = bool(other and other != os.getpid())
     except BlockingIOError:
         other, held = running_now(), True
@@ -3880,8 +3950,7 @@ def take_lock(folder):
 def hold_lock(descriptor, verb):
     """Write the pid of the detached run into the lock it holds, and its start time to lock-start."""
     lock = files.state_path(os.path.join(FOLDER, "lock"))
-    files.write_json(lock + "-start", {"pid": os.getpid(), "verb": verb,
-                                       "start": (sessions.process_info(os.getpid()) or {}).get("start")})
+    files.write_json(lock + "-start", {"pid": os.getpid(), "verb": verb, "start": own_start()})
     os.ftruncate(descriptor, 0)
     os.pwrite(descriptor, str(os.getpid()).encode(), 0)
 
@@ -3962,6 +4031,7 @@ def run(options, values, rows):
         clear_answers(picked, restart.started)  # an answer given while the run went on is kept for the next one
         use_up_readies_taken_in([row for row in rows if not restart.results.get(restart.key(row), "").startswith("HELD")])
         restart.let_lock_go()
+        remove(waiting_path(os.getpid()))
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})

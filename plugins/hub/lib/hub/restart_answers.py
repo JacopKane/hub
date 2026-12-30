@@ -22,11 +22,21 @@ import time
 from hub import files, sessions
 
 FOLDER = os.path.join("restart", "answers")
+PENDING = os.path.join("restart", "pending")  # the calling chat a run waits to stop, and when its turn last ended
 
 
 def path_for(session):
     session = sessions.SAFE_ID.sub("", str(session or ""))
     return files.state_path(os.path.join(FOLDER, session + ".json")) if session else None
+
+
+def waits_to_stop(session):
+    """Whether a restart that still runs waits to stop this chat, as the chat that called it. The run leaves the
+    mark when it starts and takes it away once the chat is down."""
+    session = sessions.SAFE_ID.sub("", str(session or ""))
+    mark = read_if_good(files.state_path(os.path.join(PENDING, session + ".json"))) if session else None
+    pid = mark.get("pid") if isinstance(mark, dict) else None
+    return isinstance(pid, int) and not isinstance(pid, bool) and sessions.pid_runs(pid) and not sessions.is_zombie(pid)
 
 
 def stored(read=files.read_json):

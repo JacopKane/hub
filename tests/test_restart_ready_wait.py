@@ -7,16 +7,21 @@
 - Timers and watches are not on the task list, but Claude Code's footer counts them. They never hold a chat that
   said its jobs may stop.
 - A chat that is not ready at its first try waits at the end. The chats that stopped come back first, after the
-  upgrade, so no chat stays down while another one is slow.
+  upgrade, so no chat stays down while another one is slow. Once a chat is down, the next one gets no first try.
 - The run lets its lock go before it waits for the calling chat, so a second run can start meanwhile. That run
-  leaves the calling chat, which the first run still waits to stop.
-- With the task list off a ready names no jobs, so a prompt after it still takes the release back. The scenario
-  for that is in test_restart.py.
+  leaves the calling chat, which the first run still waits to stop. A resume, a close or a closed chat's timer
+  still sees the first run going on, so none of them starts a second copy of the calling chat.
+- With the task list off, or when it can not be read, a prompt after a ready still takes the release back. The
+  scenario for the list being off is in test_restart.py.
+- A pending mark of a run that has ended, even one not yet reaped, keeps no chat out of the next run.
+- The run uses up a ready it took in while it waited, and a ready the chat gives after that stays.
 
 These drive the real restart against the terminal fakes from test_restart.py.
 """
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -46,6 +51,17 @@ def stored_answer(world, name):
         return None
     with open(path) as handle:
         return json.load(handle)
+
+
+# What a resume, a close and a closed chat's timer ask before they start a chat (chats_cli.restart_runs and
+# schedule_cli.restart_busy): the pid of the restart that runs now, or None.
+RUN_GOES_ON = "import sys; sys.path.insert(0, sys.argv[1]); import restart; print(restart.running_now())"
+
+
+def run_goes_on(world):
+    printed = world.home.run([sys.executable, "-I", "-c", RUN_GOES_ON,
+                              os.path.join(world.home.plugin, "parts", "restart")]).stdout.strip()
+    return None if printed == "None" else int(printed)
 
 
 def prompt(world, name, text):
@@ -145,13 +161,122 @@ def test_a_second_run_can_start_while_the_first_waits_for_its_calling_chat_and_l
     with when("HUB restarts only itself, and the run waits for its turn to end"):
         first = world.begin("--caller", SESSIONS["HUB"], "--only", "HUB", "--no-upgrade", "--wait", "1")
         wait_for(lambda: "HUB: not now" in run_log(first), "the run to wait for HUB", seconds=60)
-    with and_("a second restart runs meanwhile"):
+    with then("a resume, a close or a closed chat's timer still sees a restart going on, though its lock is free"):
+        first_run = run_goes_on(world)
+        assert first_run is not None
+    with when("a second restart runs meanwhile"):
         second = world.run_to_end("--no-upgrade", "--wait", "0.05")
     with then("the second run was not refused, it restarted SHED and left HUB to the first run"):
         assert second[2]["SHED"] == "back", second[2]
         assert second[2]["HUB"] == "another restart waits to stop it at the end of its turn", second[2]
+    with and_("after the second run ended, the first one still shows as going on"):
+        assert run_goes_on(world) == first_run
     with when("HUB's turn ends"):
         world.status("HUB", "idle")
         started, report, results = world.finish(first)
-    with then("the first run restarts HUB"):
+    with then("the first run restarts HUB, and no restart shows as going on any more"):
         assert results["HUB"] == "restarted last (the calling chat): back", results
+        assert run_goes_on(world) is None
+
+
+def test_once_a_chat_is_down_for_the_upgrade_a_slow_chat_gets_no_first_try_before_it_comes_back(world):
+    world.home.env["HUB_RESTART_FIRST_TRY"] = "50"
+    with given("GARDEN is idle and SHED is in the middle of a long turn, and both answered ready"):
+        for name in ("GARDEN", "SHED"):
+            world.start(name, "tmux")
+        set_busy(world, "SHED")
+        for name in ("GARDEN", "SHED"):
+            world.answer(name, "ready")
+    with when("a restart with an upgrade runs, with a wait of a minute and a first try of 50 seconds"):
+        begun = world.begin("--upgrade", "--wait", "1")
+    with then("GARDEN is stopped, upgraded and back well before SHED's first try could have ended"):
+        wait_for(lambda: touched(world, "GARDEN") == ["stop", "resume"], "GARDEN to come back", seconds=30)
+        assert touched(world, "SHED") == []
+        assert "SHED: not ready yet, so it is tried again after the others" in run_log(begun)
+    with when("SHED's turn ends"):
+        world.status("SHED", "idle")
+        started, report, results = world.finish(begun)
+    with then("SHED is stopped and comes back on the new version, and both are back"):
+        assert steps_of(world.events(begun[0]), {"GARDEN", "SHED"}) == [
+            ("stop", "GARDEN"), ("upgrade", None), ("resume", "GARDEN"), ("stop", "SHED"), ("resume", "SHED")]
+        assert results == {"GARDEN": "back", "SHED": "back"}, results
+
+
+def test_a_prompt_after_a_ready_takes_its_release_back_when_the_task_list_can_not_be_read(world):
+    with given("the task list is on, and WEB and DOCS each have a shell running and answered that it may stop"):
+        world.home.step("on", "task_list")
+        for name in ("WEB", "DOCS"):
+            world.status(name, "1 shell", ".footer")
+            world.start(name, "tmux")
+            open_task(world, name, f"shell-{name.lower()}")
+            world.answer(name, "ready", "--jobs-may-stop")
+    with and_("WEB then gets a new prompt, which may have started another shell"):
+        prompt(world, "WEB", "Start the export now.")
+        web_pid = world.record("WEB")["pid"]
+    with and_("a file on the task list is broken, so hub can not tell which jobs run now"):
+        with open(os.path.join(world.home.state, "task_list", "tasks", "broken.json"), "w") as handle:
+            handle.write("{not json")
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("WEB is held because of its shell, as the prompt may have started it, and it still runs"):
+        assert results["WEB"].startswith("HELD") and "background work is running" in results["WEB"], results
+        assert world.record("WEB")["pid"] == web_pid and touched(world, "WEB") == []
+    with and_("DOCS, which got no new prompt, is restarted"):
+        assert results["DOCS"] == "back", results
+
+
+def zombie(pid):
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.startswith("Z")
+
+
+def test_a_pending_mark_left_by_a_run_that_ended_unreaped_keeps_no_chat_out(world):
+    with given("SHED is idle and answered ready"):
+        world.start("SHED", "tmux")
+        world.answer("SHED", "ready")
+    with and_("a pending mark names a run that has ended, but whose process was not reaped yet"):
+        ended = subprocess.Popen(["true"])
+        try:
+            wait_for(lambda: zombie(ended.pid), "the run's process to end unreaped")
+            mark = os.path.join(world.home.state, "restart", "pending", SESSIONS["SHED"] + ".json")
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "w") as handle:
+                json.dump({"pid": ended.pid, "session": SESSIONS["SHED"], "started": 1}, handle)
+            with when("the restart makes its plan"):
+                planned = {row["name"]: row for row in json.loads(world.restart("plan", "--json").stdout)}
+        finally:
+            ended.wait()
+    with then("SHED is planned for a restart and not left to the run that ended"):
+        assert planned["SHED"]["why"] != "another restart waits to stop it at the end of its turn", planned["SHED"]
+        assert planned["SHED"]["action"] != "leave", planned["SHED"]
+
+
+def test_a_ready_given_after_the_run_took_in_an_earlier_one_stays_for_the_next_round(world):
+    with given("the task list is on, HUB is in the middle of a turn, and SHED runs a shell"):
+        world.home.step("on", "task_list")
+        world.status("SHED", "1 shell", ".footer")
+        for name in ("HUB", "SHED"):
+            world.start(name, "tmux")
+        set_busy(world, "HUB")
+        open_task(world, "SHED", "shell-shed")
+    with and_("both answered ready, and SHED did not let its shell stop"):
+        for name in ("HUB", "SHED"):
+            world.answer(name, "ready")
+    with when("HUB restarts every chat, and while the run waits on SHED it says its shell may stop"):
+        begun = world.begin("--caller", SESSIONS["HUB"], "--no-upgrade", "--wait", "1")
+        wait_for(lambda: "SHED: waiting" in run_log(begun), "SHED to be waited on", seconds=60)
+        world.answer("SHED", "ready", "--jobs-may-stop")
+        taken_in = stored_answer(world, "SHED")["time"]
+    with and_("SHED comes back, and while the run waits for HUB it answers ready for the next round"):
+        wait_for(lambda: touched(world, "SHED") == ["stop", "resume"], "SHED to come back", seconds=60)
+        wait_for(lambda: "HUB: not now" in run_log(begun), "the run to wait for HUB", seconds=60)
+        world.answer("SHED", "ready")
+        later = stored_answer(world, "SHED")["time"]
+    with when("HUB's turn ends"):
+        world.status("HUB", "idle")
+        started, report, results = world.finish(begun)
+    with then("both are restarted"):
+        assert results["SHED"] == "back", results
+        assert results["HUB"] == "restarted last (the calling chat): back", results
+    with and_("the run used up the ready it took in, and SHED's later ready stays"):
+        assert later > taken_in
+        assert stored_answer(world, "SHED")["time"] == later
