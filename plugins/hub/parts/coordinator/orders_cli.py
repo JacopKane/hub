@@ -51,7 +51,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import alarms, board, closed_chats, files, needs_you, private_chats, resolve, scheduled_prompts, sessions  # noqa: E402
-from hub import lessons, mail, signals, user_words  # noqa: E402
+from hub import lessons, mail, prompts, signals, user_words  # noqa: E402
 
 SWITCH = board.ORDERS_FLAG
 STORE = board.ORDERS_STORE
@@ -73,7 +73,8 @@ BRIEF_PARTS = ("due_orders_brief.md", "due_orders_first.md", "due_orders_correct
 LEARN_ROWS = SWITCH + ".learn_rows"
 LESSONS = "learn.lessons"
 LEDGER_NAME_FLAG = "context_budget.store_size.ledger"  # the flag ledger_cli names the ledger file by
-LEARN_ROW_DAYS = 7  # an open Learn row counts as not followed this many days after it was added
+# An open Learn row counts as not followed this many days after it was added, or after its last wait ended.
+LEARN_ROW_DAYS = 7
 FIRSTS = ("raised", "asked")
 
 SWITCHED_OFF = f'The lost-orders check is off, so nothing was read. The user can turn it on by saying "turn on {SWITCH}".'
@@ -458,7 +459,14 @@ def moved_row(arguments, entry, session):
 
 # Learn rows
 
-LAST_QUOTE = re.compile(r'"([^"]*)"\s*$')
+def last_quotes(line):
+    """Each way to read the quote that ends the line, from each " before its last one, since the user's own words may
+    hold double quotes too. Empty when the line does not end in a quote."""
+    end = line.rstrip()
+    if not end.endswith('"'):
+        return []
+    last = len(end) - 1
+    return [end[start + 1:last] for start, char in enumerate(end[:last]) if char == '"']
 
 
 def quotes_in(line):
@@ -467,23 +475,30 @@ def quotes_in(line):
     if learned:
         return lessons.day(learned.group(1)), re.findall(r'"([^"]*)"', learned.group(6))
     again = lessons.CORRECTION.match(line)
-    last = LAST_QUOTE.search(line) if again and again.group(1) == "again" else None
-    return (lessons.day(again.group(2)), [last.group(1)]) if last else None
+    last = last_quotes(line) if again and again.group(1) == "again" else []
+    return (lessons.day(again.group(2)), last) if last else None
 
 
 def quotes_message(ledger_text, words, since):
     """Whether a Learned or "Correction again" line dated on or after since quotes the start of the message's words.
     A proof holds the user's words from their start, cut at lessons.VALUE_CHARS, so a few words from the middle of a
-    message do not count."""
-    said = lessons.squeezed(words)
+    message do not count. A message that started a skill is also compared by the words after the skill's tags."""
+    said = [lessons.squeezed(text) for text in (words, skill_words(words)) if text]
 
     def quotes(found):
         on_day, proofs = found
         cut = [lessons.squeezed(proof.rstrip("…")) for proof in proofs]
-        return on_day is not None and on_day >= since and any(proof and said.startswith(proof) for proof in cut)
+        return on_day is not None and on_day >= since and any(
+            proof and text.startswith(proof) for proof in cut for text in said)
 
     found = [quotes_in(line.strip()) for line in ledger_text.split("\n")]
-    return bool(said) and any(quotes(item) for item in found if item)
+    return any(said) and any(quotes(item) for item in found if item)
+
+
+def skill_words(words):
+    """The words behind a skill the message started, as the chat reads them, else ""."""
+    behind = prompts.COMMAND_WORDS.search(words) if words.lstrip().startswith(prompts.SKILL_START) else None
+    return behind[1].strip() if behind else ""
 
 
 def ledger_name(flags):

@@ -200,6 +200,33 @@ def test_a_correction_gets_the_same_row_unless_hub_learn_recorded_its_lesson_tha
         assert rows_named(home, "SHED", learn_row("m-tool-shed")) == []
         home.step("orders", "list")
         assert ledger_text(home, "SHED") == shed_ledger and signals(home) == []
+    with when("sam starts hub-learn in SHED with a correction behind it, and SHED records the lesson in the words "
+              "after the skill's tags"):
+        skill_words = "remember this, link each source you used"
+        say(home, "SHED", "m-skill", T + 2 * HOUR + 60,
+            f"<command-message>hub-learn</command-message>\n<command-name>/hub-learn</command-name>\n"
+            f"<command-args>{skill_words}</command-args>")
+        at(home, T + 3 * HOUR)
+        rules_file(home, "Say which search tool you used", "Name each tool in full", "Link each source you used")
+        learned(home, found["SHED"], "source-links", "Link each source you used", skill_words)
+        home.step("orders", "read")
+        result(home, "m-skill", "--correction")
+    with then("its lesson counts as recorded, so SHED gets no row"):
+        assert saved_store(home)["results"]["m-skill"]["learn_done"] is True
+        assert rows_named(home, "SHED", learn_row("m-skill")) == []
+    with when('sam quotes words in a correction in PORCH, and PORCH writes a "Correction again" line that quotes '
+              "the whole message"):
+        quoting = 'never say "great question" to me'
+        say(home, "PORCH", "m-quote", T + 3 * HOUR + 60, quoting)
+        at(home, T + 4 * HOUR)
+        day = time.strftime("%Y-%m-%d", time.localtime(T + 4 * HOUR))
+        in_chat(home, found["PORCH"], "ledger", "append", ledger_file(home, "PORCH"), "PORCH",
+                f'- Correction again {day} [tool-names] praise words "{quoting}"')
+        home.step("orders", "read")
+        result(home, "m-quote", "--correction")
+    with then("the line counts as its lesson, so PORCH gets no row"):
+        assert saved_store(home)["results"]["m-quote"]["learn_done"] is True
+        assert rows_named(home, "PORCH", learn_row("m-quote")) == []
 
 
 def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_a_dropped_row_a_cleared_wait_and_an_ended_step(

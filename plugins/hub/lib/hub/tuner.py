@@ -138,7 +138,7 @@ def rarely_followed(node, signal_counts):
     count = f"only {followed}" if followed else "none"
     try:
         return words.format(count=count, judged=judged, steps=signals.HAND_BACK_STEPS)
-    except (KeyError, IndexError, ValueError):
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
         return words
 
 
