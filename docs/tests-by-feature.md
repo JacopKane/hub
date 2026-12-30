@@ -2357,7 +2357,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## status_band
 
-73 scenarios.
+74 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -2408,6 +2408,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - where a hook withholds Link, the row is "+5" at 20 columns, and wide it still shows the titles as text
 - with no room under the status line the pages row stays away, and hub notes it at most once in 10 minutes
 - with the pages row off, no pages, or sizes that are not numbers, the status line is only the engine's
+
+`tests/test_alarm_open_texts.py`
+
+- open texts name the chat say what each level means and fill only the values open passes
 
 `tests/test_alarm_widget.py`
 

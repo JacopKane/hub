@@ -558,6 +558,20 @@ def coordinator_check(flags):
     return text if changed and had is None else None
 
 
+# Open: the words it prints. Open brings the alarm's chat to the front, or shows the alarm in full.
+
+MEANINGS = {
+    "blocked": "Blocked means a job waits for you and does not go on until you choose.",
+    "error": "Error means something hub runs failed. It stays until the cause is gone or you dismiss it.",
+    "warning": "Warning means something may need a look. Nothing has stopped.",
+}
+OPEN_MOVED_TEXT = "hub brought the chat {name} to the front."
+OPEN_IN_FRONT_TEXT = "The chat {name} is in front already, so here is the alarm in full."
+OPEN_NO_TAB_TEXT = "The chat {name} has no tab hub can bring to the front, so here is the alarm in full."
+OPEN_UNNAMED_CHAT = "the alarm names"
+OPEN_DISMISS_TEXT = "/{command} alarm dismiss {code} dismisses it in every chat."
+
+
 # the band's view: the screen block every chat draws
 
 MARKS = {"blocked": "⊘", "error": "✗", "warning": "⚠"}

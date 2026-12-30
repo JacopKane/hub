@@ -997,6 +997,10 @@ async function press($: EngineInterface, button: ShownButton) {
   }
 }
 
+// The words an alarm's Open dialog shows: its last option, and the toast when the alarm in full went to the transcript.
+export const CLOSE_LABEL = 'Close'
+export const IN_TRANSCRIPT_TEXT = 'The alarm in full is in the transcript, under your last message.'
+
 function origin(from: PromptOrigin | undefined) {
   if (from === undefined) {
     return 'a place Claude Code did not name'
