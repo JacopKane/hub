@@ -193,6 +193,13 @@
             },
             "description": "Flags that must run for the handler to load. A text or list flag runs only when it is not empty."
           },
+          "needs_any": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Flags of which at least one must run for the handler to load."
+          },
           "coordinator_chat": {
             "type": "boolean",
             "description": "true when the handler does nothing outside the coordinator chat. While the coordinator's own handler takes the same event, apply leaves this part out of the event's marker, so pre_check.sh starts Python for it only when it starts it for the coordinator."

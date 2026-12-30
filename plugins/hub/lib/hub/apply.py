@@ -150,6 +150,9 @@ def run(tree=None, ordered=None, answered=False, turned_off=None):
     updates_ordered = ordered == self_update.PART
     own_updates = self_update.stand_down(lines, updates_ordered)
     tree = tree or tree_module.load(files.PARTS_DIR)
+    from . import user_words  # the own_repos part keeps its own update step
+    with contextlib.suppress(OSError, settings.SettingsError):
+        user_words.part_module("own_repos").turn_on_for_named(lines)
     data = resolve.apply(tree, write=False)
     listing = links.reconcile(tree, data, lines, held_links)
     set_style(data, lines, held)

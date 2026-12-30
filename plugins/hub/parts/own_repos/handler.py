@@ -17,6 +17,11 @@ says to turn the part on instead of sending the chat to the question dialog. A c
 an undo, an agent's call or a call from a chat that does not speak for the user, is told to tell the user, because
 the dialog there could never give a pass.
 
+With own_account on, every GitHub repo owned by the account gh is signed in to counts as listed. hub reads the
+account from gh's own hosts.yml and makes no network call. Setup turns the switch on when the user picks Ship it.
+A user whose own file already named a repo chose self-merge before, so the first apply after the update turns it
+on for them and adds one line. Naming a repo later does not turn it on, and a turn off or an undo stays.
+
 doctor(flags) notes a list with no repo, and names the listed ones in their clean form.
 """
 import os
@@ -28,10 +33,14 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import files, resolve, settings, user_words, zone  # noqa: E402
+from hub import files, history, resolve, settings, user_words, zone  # noqa: E402
 
 PART = "own_repos"
 LIST = "own_repos.repos"
+OWN_ACCOUNT = "own_repos.own_account"
+OWN_PLACES = "every GitHub repo your own account owns"
+UPDATE_MARK = "own-account-update.json"  # in hub's state, once the update step for own_account ran
+TURNED_ON_TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "text", "own_account_on.md")
 TEXTS = ("own_repos.delivers", "own_repos.still_asks")
 SETS_LIST = re.compile(r"\bset\b.*\bown_repos\.repos\b")
 WORDS_PASS = "own-repos-words"  # the folder of the pass in hub's state, which refusal() takes
@@ -41,6 +50,7 @@ REQUEST = re.compile(r"(?:(?:please|now) )*add (?:the )?(?:repo )?([\w.:/@-]+?)"
 SCHEMES = {"http", "https", "ssh", "git", "git+ssh"}
 SCP_FORM = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.+)")  # [user@]host:path, with no / before the first :
 GITHUB = "github.com"
+GH_USER = re.compile(r" {4}user: *([\w-]+) *")  # the active login under github.com: in gh's hosts.yml
 
 
 def handle(event, hook_input, flags, answer):
@@ -52,7 +62,8 @@ def handle(event, hook_input, flags, answer):
     if event != "SessionStart" or hook_input.get("agent_id"):
         return
     try:
-        repo = listed_repo(hook_input.get("cwd"), flags.value(LIST) or [])
+        account = github_login() if flags.value(OWN_ACCOUNT) == "on" else None
+        repo = listed_repo(hook_input.get("cwd"), flags.value(LIST) or [], account)
         if repo is not None:
             answer.add_context("\n\n".join(text.replace("{repos}", repo) for text in map(flags.text, TEXTS) if text))
     except Exception as error:  # noqa: BLE001  one part never costs the others their answer
@@ -66,16 +77,63 @@ def leave_words_pass(hook_input, flags):
         user_words.leave_pass(WORDS_PASS, session, transcript)
 
 
-def listed_repo(cwd, repos):
-    """The clean form of the origin of the repo holding cwd when the list names it, or None."""
-    repo = settings.find_repo(cwd) if repos else None
+def listed_repo(cwd, repos, account=None):
+    """The clean form of the origin of the repo holding cwd when the list names it or account owns it, or None."""
+    repo = settings.find_repo(cwd) if repos or account else None
     if repo is None:
         return None
     done = zone.git(repo, "config", "--get", "remote.origin.url")
     if done is None or done.returncode != 0:
         return None
     origin = remote_key(done.stdout.strip())
-    return shown(origin) if origin is not None and any(item_key(item) == origin for item in repos) else None
+    if origin is None:
+        return None
+    owned = account is not None and origin.startswith(f"{GITHUB}/{account.lower()}/")
+    return shown(origin) if owned or any(item_key(item) == origin for item in repos) else None
+
+
+def github_login():
+    """The login gh is signed in to on GitHub, from its own hosts.yml, or None."""
+    folder = os.environ.get("GH_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "gh")
+    try:
+        with open(os.path.join(folder, "hosts.yml"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    in_github = False
+    for line in lines:
+        if line and not line[0].isspace():
+            in_github = line.rstrip() == f"{GITHUB}:"
+        found = GH_USER.fullmatch(line) if in_github else None
+        if found:
+            return found.group(1)
+    return None
+
+
+def turn_on_for_named(lines):
+    """At the first apply of this version, turn own_account on for a user whose own file names a repo and who
+    never set the switch. A mark in hub's state keeps it to that one apply. Returns the line, or None."""
+    mark = files.state_path(UPDATE_MARK)
+    if os.path.exists(mark):
+        return None
+    files.write_json(mark, {"since": resolve.now()})
+    path = files.user_settings_path()
+    data = settings.read(path) or settings.empty()
+    named = (settings.entry(data, LIST) or {}).get("value")
+    if not named or settings.entry(data, OWN_ACCOUNT) is not None \
+            or any(line.get("flag") == OWN_ACCOUNT for line in history.lines()):
+        return None
+    with open(TURNED_ON_TEXT, encoding="utf-8") as handle:
+        told = handle.read().strip()
+    settings.put(data, OWN_ACCOUNT, "on", "setup")
+    settings.write(path, data)
+    history.add(OWN_ACCOUNT, "user", "off", "on", "setup", "update", "you already named your own repos")
+    summary = files.read_state("update-summary.json", {"changes": []})
+    summary.setdefault("changes", []).append({"id": OWN_ACCOUNT, "value": "on", "since": resolve.now(), "text": told})
+    files.write_json(files.state_path("update-summary.json"), summary)
+    lines.append(told)
+    return told
 
 
 def remote_key(address):
@@ -163,6 +221,9 @@ def log_error(error):
 
 def doctor(flags):
     repos = list(dict.fromkeys(shown(key) for key in map(item_key, flags.value(LIST) or []) if key))
-    if not repos:
+    places = ", ".join(repos)
+    if flags.value(OWN_ACCOUNT) == "on":
+        places = f"{places} and {OWN_PLACES}" if places else OWN_PLACES
+    if not places:
         return [("note", f"it is on, but {LIST} names no repo, so no chat gets its texts.")]
-    return [("note", f"chats in {', '.join(repos)} may push, open and merge their own PRs there.")]
+    return [("note", f"chats in {places} may push, open and merge their own PRs there.")]
