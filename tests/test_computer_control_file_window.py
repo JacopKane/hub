@@ -661,7 +661,7 @@ def test_a_file_input_on_a_web_page_goes_through_the_browser_tools_upload_step_a
             skill = handle.read()
     with then("a file input on a web page goes through the browser tool's own upload step with the file's full path, "
               "not a click and the file window"):
-        assert "Claude in Chrome's `file_upload` with the file's full path" in skill
+        assert "Claude in Chrome's `file_upload` with the file's full path, one file per call." in skill
         assert "Do not click the input or its upload button from a browser tool." in skill
         assert "The browser tool's file upload takes only paths shared with the session." in skill
         assert "For a web form, that is the browser." not in skill
