@@ -485,7 +485,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## learn
 
-16 scenarios.
+22 scenarios.
 
 `tests/test_learn.py`
 
@@ -502,6 +502,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - keep with the printed section finds a heading that prints differently and two such headings are refused
 - recording again replaces the lesson bad calls write nothing and two at once keep both
 - a live lesson and its corrections do not count as old ledger entries
+
+`tests/test_lessons_recorded.py`, 6 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_plan_summary_and_learn_in_hub_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -871,7 +873,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-402 scenarios.
+413 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1056,6 +1058,15 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the coordinator keeps its notes in its ledger section and each project gets its own ledger
 - hub agents read their chats ledger section and only writers add to it
 
+`tests/test_lessons_recorded.py`
+
+- a miss found by the daily check adds one learn row in its chat and the store keeps none of the words
+- a correction gets the same row unless hub learn recorded its lesson that day and a short quote is not it
+- a row that waits for a merge counts once its lesson lands a dropped row a cleared wait and an ended step
+- a raised first message gets no row and every call the brief asks for passes the parser
+- a month of learn rows gives the tuner an offer in their own words and no candidate
+- a busy lock an unwritable log a part turned off or a ledger hub can not decode never changes the list
+
 `tests/test_live_source.py`
 
 - garden asks about sams meetup with a source a dialog asks it and the repeat wants a fresh read
@@ -1098,7 +1109,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a broken day repeats work and never drops it and a read that fails for a day raises one alarm
 - a day with more messages than one slice ends each slice once judged and raises no late alarm
 - the eval built from real lost orders hands out all eleven and its answer key saves as the step allows
-- the words for raised first and the learn row are ready and the live brief asks for no flag before its code
+- the words for raised first and the learn row are ready and the live brief asks for them
 
 `tests/test_no_idle.py`
 
@@ -1274,6 +1285,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a daily job runs once on the night the clocks go back
 - a take killed halfway loses no run and runs no slot twice
 - a job due while a restart runs waits for it to end
+- a run that reached its chat is never sent again after a restart and unsent runs merge into one
 - a chat hub reopened closes by its present name and never over its own hold
 - hub closes only the copy it launched and one chat per take
 - a chat that ran in the background comes back once for its job
@@ -1292,6 +1304,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the reason a send was refused is kept as one short line and told in the alarm
 - a refused send names its reason before a long job title so a cut line still shows why
 - the schedules own send passes the idle send check and a copied job text does not
+- a job with no cron line or gap runs one time right after the add and never again
+- a one time job runs after a night asleep counts as waiting until its run ends and an owners skip shows
+- a one time run a pause held goes out after a cut off run again with no old refused reason
+- a one time job whose run again stops halfway still reads as paused until a run again ends
 - a self paced job picks its own gap inside its range and a refused pick changes nothing
 - a chat that never picks a gap keeps it then drifts to the longest and a pause holds its runs
 - a range for jobs that already run waits for the owners one add and the hook refuses the models pick

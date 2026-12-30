@@ -90,6 +90,7 @@
 "tests/test_leave_time.py": ["sweep"],
 "tests/test_ledger_append.py": ["coordinator"],
 "tests/test_ledger_notes_texts.py": ["coordinator"],
+"tests/test_lessons_recorded.py": ["coordinator", "learn"],
 "tests/test_link_record_crash.py": ["core"],
 "tests/test_live_source.py": ["coordinator", "chat_board", "sweep"],
 "tests/test_live_source_texts.py": ["coordinator", "chat_board", "sweep"],
