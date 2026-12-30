@@ -220,9 +220,10 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
         scripts = read(part_path(home, "check_body.py")) + read(part_path(home, "night.py"))
         folder = part_path(home, "text")
     with then("each text is quoted in the skill or read by a script"):
-        check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_not_tested.md",
-                       "check_missing_heading.md", "check_missing_story.md", "check_empty_part.md",
-                       "check_private_word.md"}
+        check_kinds = {"check_mention.md", "check_bare_reference.md", "check_em_dash.md", "check_missing_heading.md",
+                       "check_missing_story.md", "check_empty_part.md", "check_private_word.md", "check_heading.md",
+                       "check_banned_part.md", "check_extra_text.md", "check_out_of_order.md",
+                       "check_too_many_stories.md", "check_too_long.md"}
         for name in sorted(os.listdir(folder)):
             body = read(os.path.join(folder, name)).strip()
             used = body in skill or f'"{name}"' in scripts or name in check_kinds
@@ -231,15 +232,15 @@ def test_every_text_the_skill_or_its_scripts_use_is_a_pr_text_and_each_text_is_u
     with and_("the body shape in the skill is text/body.md word for word"):
         shape = read(os.path.join(folder, "body.md")).strip()
         assert "````markdown\n" + shape + "\n````" in skill
-    with and_("the shape opens with the summary, the story, the picture and the chart, and names no decision or empty part"):
-        opening, *headings = re.split(r"(?m)^## ", shape)
-        assert out_of_order(opening, ["{What changed", "- As a {role}, when I {action}, I expect to see {result}.",
-                                      "{A GIF or screenshot", "```mermaid"]) == []
-        assert [part.split("\n")[0] for part in headings] \
-            == ["To check it", "How it was tested", "Env changes", "Open questions"]
+    with and_("the shape is a story, then media with its caption, then a fold, and has no heading"):
+        assert out_of_order(shape, ["As a {user", "{A GIF, screenshot or video", "*{What it shows",
+                                    "<details><summary>"]) == []
+        assert not re.search(r"(?m)^#", shape)
+        assert "How it was tested" not in shape and "To check it" not in shape
     with and_("the title rules and the body rules are one method, and the skill's description names the title"):
         method = section_text(skill, "pr.instructions.body")
-        assert "Start with a verb" in method and "never write \"None\" or \"Nothing\" under a heading" in method
+        assert "Start with a verb" in method and "The body has three parts, in this order, and nothing else" in method
+        assert "Everything outside the folds reads in under one minute" in method
         assert "a PR title or body" in skill.split("---\n")[1]
 
 

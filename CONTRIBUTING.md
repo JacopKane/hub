@@ -33,11 +33,11 @@ The `privacy` job takes both check scripts from `main`, not from your branch, an
 
 ## Score a rule change
 
-When your PR changes what a rule asks for, run the matching scenarios on the old and the new text, and put the result in the PR body. A rule is text that tells a chat what to do, such as a skill, an agent file or a part's start text. A typo, a notice to the user or a code change needs no score.
+When your PR changes what a rule asks for, run the matching scenarios on the old and the new text, and keep the result in your run's log, not in the PR body. A rule is text that tells a chat what to do, such as a skill, an agent file or a part's start text. A typo, a notice to the user or a code change needs no score.
 
-You run this by hand. CI never does, because each run is a paid model call on your own account. If you skip it, write "Score not run" and the reason in the PR body. Nothing blocks the merge.
+You run this by hand. CI never does, because each run is a paid model call on your own account. Nothing blocks the merge.
 
-Find your rule's scenarios with `grep -r tags: evals`. If none covers your rule, add one first, or write "No scenario covers this rule" in the PR body.
+Find your rule's scenarios with `grep -r tags: evals`. If none covers your rule, add one first, or note in the log that no scenario covers it.
 
 Commit first, because the copies hold only committed text. Then make one folder with the old text and one with the new text. Both get your branch's scenarios, so only hub differs.
 
@@ -63,7 +63,7 @@ claude plugin eval . --tag tier-rule --runs 5 --ablation none --scaffold --trust
 
 Only one run has been measured so far. `search_goes_to_scout` took 35,015 tokens and cost 0.05 US dollars at API prices. From that one run, we estimate about 350,000 tokens and 0.50 dollars for 5 runs on each side of one scenario. A scenario that starts an agent costs more.
 
-To read the result, multiply PASS% by the number of runs. That is how many runs passed every check. A score counts only when `error` is `null` for every run in `evals/results/<time>/aggregate-result.json`. Write one row for each scenario, like this one with made-up numbers:
+To read the result, multiply PASS% by the number of runs. That is how many runs passed every check. A score counts only when `error` is `null` for every run in `evals/results/<time>/aggregate-result.json`. Write one row for each scenario in the log, like this one with made-up numbers:
 
 | Scenario | Old text | New text | Result |
 |---|---|---|---|
@@ -106,7 +106,7 @@ Three parts start on although they change something outside hub. `remote_control
 
 hub's start text loads into every chat, and so do the name and description of each of its skills and agents. Every user pays for that text in every chat. `tests/test_text_limit.py` counts it with every switch on, and fails when it passes `ALWAYS_LOADED_LIMIT`. It leaves out the `hub_style` output style, which starts off, and the lines hub adds only when it has something to say, such as unread mail.
 
-When it fails, make room in the same PR. Move text that only some chats need into a skill, because only the skill's name and description load into every chat. Or shorten older text, and list each cut in the PR body with the place where its meaning still is. Raise the limit only when making room is not enough and the new text is worth more than the room it takes. A raise waits for a maintainer's yes, because every user pays for it in every chat. Ask for it in the PR body, with the old limit, the new limit and what the new text adds. A PR that makes the text shorter lowers the limit by the same amount.
+When it fails, make room in the same PR. Move text that only some chats need into a skill, because only the skill's name and description load into every chat. Or shorten older text, and list each cut in a fold of the PR body, with the place where its meaning still is. Raise the limit only when making room is not enough and the new text is worth more than the room it takes. A raise waits for a maintainer's yes, because every user pays for it in every chat. Ask for it in a fold of the PR body, with the old limit, the new limit and what the new text adds. A PR that makes the text shorter lowers the limit by the same amount.
 
 ## Every control works from the coordinator chat
 

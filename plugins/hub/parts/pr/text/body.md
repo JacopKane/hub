@@ -1,31 +1,11 @@
-{What changed and why it matters to the person who uses it, in one or two sentences.}
+As a {user, or a developer when only developers notice it}, when I {do this}, I expect {this to happen}, and then I expect to see {this outcome}.
 
-- As a {role}, when I {action}, I expect to see {result}.
+{A GIF, screenshot or video of the real product, or a chart for a flow or a before and after}
 
-{A GIF or screenshot of the product in use}
+*{What it shows, in words a stranger understands.}*
 
-*{What it shows, in one line.}*
+<details><summary>{How it works, known limits or a long list}</summary>
 
-```mermaid
-{A chart with plain-word labels}
-```
+{The details.}
 
-*{What the chart shows, in one line.}*
-
-## To check it
-
-1. {A step, and what you should see after it.}
-
-## How it was tested
-
-{What ran.}
-
-{What was not tested, and why.}
-
-## Env changes
-
-- `{KEY}` is {added, renamed or removed} in `{file}`, line {line}. {Which environments need a value, and whether a default keeps it safe without one.}
-
-## Open questions
-
-- {A question that is still open.}
+</details>

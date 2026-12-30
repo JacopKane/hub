@@ -1,1 +1,1 @@
-The body has {words} words outside code blocks, diagrams and details blocks, so it takes longer to read than the 30 to 60 seconds a reader should need. This is a notice, not a failure. Ask the user before you trim it.
+The body has {words} words outside code blocks, charts and folds, so it takes more than a minute to read. Move the details into a fold or cut them. This is a notice, not a failure, because the repo's own template sets this body's shape.
