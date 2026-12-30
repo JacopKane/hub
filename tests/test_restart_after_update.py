@@ -316,7 +316,7 @@ def scene(home, tmp_path, monkeypatch):
 @pytest.mark.parametrize("lands_right_after, own_work, done_line", [
     (False, "1 shell", ""),
     (True, "1 shell", ""),
-    (False, "2 background agents", "✻ Waiting for 2 background agents to finish"),
+    (False, "2 background agents", "✻ Waiting for background work to finish"),
 ], ids=["one version", "a newer version minutes later", "a turn that ended waiting for its agents"])
 def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after,
                                                                                          own_work, done_line):
@@ -550,6 +550,7 @@ def test_a_reload_whose_look_for_the_iterm_tab_gets_no_answer_holds_the_chat_and
 def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_with_no_alarm(scene):
     with given("DOCS is idle, its screen shows an older reload's echo and Reloaded line, and its next reload fails; "
                "an idle chat is asked before a restart"):
+        scene.home.env["HUB_RESTART_RELOAD_LOOK"] = "5"
         scene.home.step("set", "restart.idle_without_answer", "never")
         scene.set("DOCS", "\n".join(OLD_RELOAD), ".history")
         scene.set("DOCS", "", ".reload-fails")
@@ -591,9 +592,27 @@ def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_w
         assert alarm_rows(scene, "DOCS") == []
 
 
+def test_a_reload_that_works_ends_once_its_reloaded_line_shows_and_not_when_its_look_runs_out(scene):
+    with given("GARDEN is idle with an empty box, its reload shows a spinner under its echo for 2 s before its "
+               "Reloaded line, and the reload looks for that line for its full 20 s"):
+        assert "HUB_RESTART_RELOAD_LOOK" not in scene.home.env
+        scene.set("GARDEN", "2", ".reload-spins")
+        scene.start("GARDEN")
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        began = time.monotonic()
+        scene.check(5)
+        took = time.monotonic() - began
+    with then("GARDEN RELOADED, and the run ended well before the 20 s look ran out"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        assert scene.outcome("GARDEN")[:2] == ("1.5.0", "RELOADED"), scene.outcome("GARDEN")
+        assert took < 15, f"the check and its reload took {took:.1f} s"
+
+
 def test_a_reload_whose_spinner_shows_first_waits_for_its_reloaded_line_and_a_spinner_that_stays_fails(scene):
-    with given("GARDEN and SHED are idle with empty boxes; GARDEN's reload shows a spinner under its echo for 1 s "
-               "before its Reloaded line, and SHED's spinner stays longer than the reload looks"):
+    with given("GARDEN and SHED are idle with empty boxes, and the reload looks for 4 s; GARDEN's reload shows a "
+               "spinner under its echo for 1 s before its Reloaded line, and SHED's spinner stays longer"):
+        scene.home.env["HUB_RESTART_RELOAD_LOOK"] = "4"
         scene.set("GARDEN", "1", ".reload-spins")
         scene.set("SHED", "60", ".reload-spins")
         for key in ("GARDEN", "SHED"):
@@ -890,7 +909,7 @@ def test_a_hub_update_restarts_chats_a_reload_can_not_reach_and_an_old_key_ends_
                "older hub's check left its by-hand line out"):
         scene.home.step("set", "restart.wait_minutes", "0.2")
         scene.home.env.update(HUB_RESTART_RESUME_WAIT="6", HUB_RESTART_RESUME_IDLE_WAIT="3",
-                              HUB_RESTART_CLOSE_SETTLE="0.5")
+                              HUB_RESTART_CLOSE_SETTLE="0.5", HUB_RESTART_RELOAD_LOOK="5")
         scene.set("DOCS", "", ".reload-fails")
         scene.set("WEB", "", ".resume-fails")
         for key in ("DOCS", "WEB"):

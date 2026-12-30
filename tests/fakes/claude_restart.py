@@ -34,7 +34,7 @@ Everything it knows lives in $HUB_FAKE_CHATS:
                             draws it: a line above the box says whether the turn runs or is done, the footer
                             counts the work, and the /exit menu takes the footer's place
     status/<name>.done-line  with own-work, the line drawn above the box once the turn is over, in place of
-                            the done line that names the work, such as "✻ Waiting for 1 background agent to finish"
+                            the done line that names the work, such as "✻ Waiting for background work to finish"
     status/<name>.old-band  with own-work, hub's band is not drawn above the box, and the title row of an old band
                             stands above the done line
     status/<name>.footer-cut  the number of characters of that footer a narrow terminal shows

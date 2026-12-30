@@ -1991,7 +1991,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-258 scenarios.
+259 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2140,6 +2140,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - chats hub can not type into each get one by hand line with their own reason
 - a reload whose look for the iterm tab gets no answer holds the chat and reloads it next round
 - a reload with no reloaded line fails once and a newer version reloads with no alarm
+- a reload that works ends once its reloaded line shows and not when its look runs out
 - a reload whose spinner shows first waits for its reloaded line and a spinner that stays fails
 - a reload that did not take gets one restart ask and only that ask raises an alarm
 - a chat whose ready or call auto mode refused is not typed into until a prompt comes after it

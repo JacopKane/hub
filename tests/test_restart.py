@@ -1416,10 +1416,10 @@ def test_a_chat_whose_turn_ended_waiting_for_agents_it_released_is_restarted_and
                "each screen shows the line Claude Code draws for that in place of the done line"):
         for name, count in (("WEB", "1 background agent"), ("API", "2 background agents")):
             world.status(name, count, ".own-work")
-            world.status(name, f"✻ Waiting for {count} to finish", ".done-line")
+            world.status(name, "✻ Waiting for background work to finish", ".done-line")
             world.start(name, "tmux")
             wait_for(lambda name=name: (world.row(name) or {}).get("status") == "busy", f"{name} to be listed busy")
-            wait_for(lambda name=name: "to finish" in world.screen(name), f"{name}'s waiting line")
+            wait_for(lambda name=name: "background work to finish" in world.screen(name), f"{name}'s waiting line")
         before = {name: world.record(name)["pid"] for name in ("WEB", "API")}
     with when("WEB answers ready with --jobs-may-stop, API answers ready without it, and the restart runs"):
         world.answer("WEB", "ready", "--jobs-may-stop")
