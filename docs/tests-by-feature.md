@@ -1991,7 +1991,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-256 scenarios.
+258 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2077,6 +2077,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a chat that is down shows its command at once and one back by hand is left alone
 - typed text does not hide background work from the calling chat
 - a chat listed busy for work it released is stopped only once its turn is over
+- a chat whose turn ended waiting for agents it released is restarted and one that kept them is held
 - one failed tab lookup does not stop a chat from being resumed
 - the plan finds iterm tabs from what iterm prints and leaves them to a restart by hand when iterm is missing
 - the calling chat is not typed into when something else runs in its tab
@@ -2139,6 +2140,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - chats hub can not type into each get one by hand line with their own reason
 - a reload whose look for the iterm tab gets no answer holds the chat and reloads it next round
 - a reload with no reloaded line fails once and a newer version reloads with no alarm
+- a reload whose spinner shows first waits for its reloaded line and a spinner that stays fails
 - a reload that did not take gets one restart ask and only that ask raises an alarm
 - a chat whose ready or call auto mode refused is not typed into until a prompt comes after it
 - a reload never runs beside another run and a restart right after one is not refused
