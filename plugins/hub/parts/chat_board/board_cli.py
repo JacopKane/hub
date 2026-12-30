@@ -23,6 +23,9 @@ chats write their rows with `board task`. None of it is a terminal command.
     board page add <claude.ai page address> [--slug <slug>] [<title>]
     board page drop <claude.ai page address> | --slug <slug>
     board page no-room
+    board page render
+    board page open questions|feedback|orders|features
+    board page import questions|feedback <file>
 
 A row is work (now, add), later (never on the band) or needs you (ask), a
 question the user answers by the row's short name. done and drop end a row,
@@ -62,14 +65,25 @@ its chat, and its slug when --slug gives one. With no title or slug it keeps
 the ones it had, and a page with no title shows its id. drop removes it, by
 its address or by its slug, and no-room notes that the row under the prompt
 had no room.
+
+render writes each of the user's four private pages (lib/hub/pages.py) that is switched on into the board's pages
+folder, as <kind>.html and <kind>.local.html, which only the user can read. Only the local copy loads itself again
+every minute. A page whose render fails is left out, and the others are still written. open renders, then opens the
+local copy of one page. import reads a hand-made page once, as JSON {"questions": [...]} or {"groups": [...]}, and
+saves each question or feedback group as a result with no order, imported-<n>. A second run adds nothing, and an
+unknown field or kind stops it before anything is saved.
 """
 import argparse
 import contextlib
 import copy
+import datetime
 import json
 import os
 import re
+import glob
+import importlib.util
 import shlex
+import subprocess
 import sys
 import time
 
@@ -99,7 +113,18 @@ PAGES_OFF = "The board keeps no pages, so nothing changed. The user can turn it 
 NOT_A_PAGE = "board page did not change, because this is not a claude.ai page address."
 NOT_A_SLUG = "board page did not change, because this is not a page slug."
 PAGE_USAGE = ("usage: board page add <claude.ai page address> [--slug <slug>] [<title>], "
-              "board page drop <address>, board page drop --slug <slug> or board page no-room")
+              "board page drop <address>, board page drop --slug <slug>, board page no-room, board page render, "
+              "board page open questions|feedback|orders|features or board page import questions|feedback <file>")
+PAGE_FAILED = 'The page "{kind}" was not written, because its render failed with {error}. The other pages were written.'
+PAGE_KIND_OFF = ('The page "{kind}" is off, so nothing was opened. The user can turn it on by saying '
+                 '"turn on chat_board.pages.{kind}".')
+OPEN_FAILED = "The page is at {path}, but {opener} could not open it."
+IMPORT_FORM = 'board page import saved nothing, because the file is not JSON with a "{key}" list of objects.'
+IMPORT_FIELD = 'board page import saved nothing, because "{name}" is not a field it knows. It knows {known}.'
+IMPORT_KIND = 'board page import saved nothing, because "{name}" is not a feedback kind. The kinds are {known}.'
+IMPORT_MISSING = "board page import saved nothing, because an entry has no {field}."
+IMPORT_VALUE = 'board page import saved nothing, because the {field} "{value}" is not {wanted}.'
+IMPORT_BUSY = "board page import saved nothing, because another step was saving the orders store. Run it again."
 # A page slug, as the claude-artifacts tools name a page.
 PAGE_SLUG = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing changed. /hub board lists the chats."
@@ -687,6 +712,222 @@ def prune_pages(at):
                 os.unlink(files.state_path(os.path.join(board.PAGES, page + ".json")))
 
 
+# the user's four private pages: the stores are read here and passed to lib/hub/pages.py
+
+QUESTION_FIELDS = ("title", "answer", "waits_on", "links", "due", "due_text", "day")
+GROUP_FIELDS = ("kind", "group", "quote", "count", "day", "lesson")
+DAY_FORMAT = "%Y-%m-%d"
+
+
+def orders_module():
+    """The coordinator's orders step, for its store, its lock and its row keys."""
+    spec = importlib.util.spec_from_file_location(
+        "hub_orders_cli", os.path.join(files.PARTS_DIR, "coordinator", "orders_cli.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def page_word(key, **values):
+    from hub import schedule
+    return schedule.table_text("page_words", key, **values)
+
+
+def page_path(kind, local=False):
+    return files.state_path(os.path.join(board.PAGES, kind + (".local.html" if local else ".html")))
+
+
+def ledger_texts(orders, flags):
+    from hub import closed_chats
+    pattern = os.path.join(glob.escape(closed_chats.projects_folder()), "*", orders.ledger_name(flags))
+    return [found for found in (files.read_text(path) for path in sorted(glob.glob(pattern))) if found]
+
+
+def own_skills(claude, hub_skills):
+    """(name, description) of each skill in the Claude folder that hub did not link, read from its front matter."""
+    from hub import pages
+    folder = os.path.join(claude, "skills")
+    names = sorted(name for name in (os.listdir(folder) if os.path.isdir(folder) else [])
+                   if name not in hub_skills and os.path.isfile(os.path.join(folder, name, "SKILL.md")))
+    matters = [(name, pages.front_matter(files.read_text(os.path.join(folder, name, "SKILL.md")) or ""))
+               for name in names]
+    return [(matter.get("name") or name, matter.get("description") or "") for name, matter in matters]
+
+
+def own_plugins(claude, settings):
+    """(name, description) of each enabled plugin other than hub, from its manifest where it is installed."""
+    installed = files.read_json(os.path.join(claude, "plugins", "installed_plugins.json"), {}) or {}
+    places = installed.get("plugins") if isinstance(installed.get("plugins"), dict) else {}
+
+    def described(key):
+        entries = places.get(key) if isinstance(places.get(key), list) else []
+        where = next((entry.get("installPath") for entry in entries if isinstance(entry, dict)), None)
+        manifest = files.read_json(os.path.join(where, ".claude-plugin", "plugin.json"), {}) if where else {}
+        return str((manifest or {}).get("description") or "")
+
+    enabled = settings.get("enabledPlugins") if isinstance(settings.get("enabledPlugins"), dict) else {}
+    return [(key.partition("@")[0], described(key)) for key, on in sorted(enabled.items())
+            if on and key.partition("@")[0] != "hub"]
+
+
+def page_items(kind, flags):
+    """The plain items of one page, from the stores it reads."""
+    from hub import clock, lessons, links, pages, tree
+    orders = orders_module()
+    data = orders.loaded()
+    if kind == "questions":
+        return pages.question_items(data["results"], page_word)
+    if kind == "feedback":
+        home = os.path.realpath(files.home())
+        states = pages.lesson_states(
+            ledger_texts(orders, flags), lambda shown, rule: lessons.holds_rule(lessons.full_path(shown, home), rule, home),
+            datetime.date.fromtimestamp(clock.epoch()))
+        return pages.feedback_items(data["results"], states, page_word)
+    if kind == "orders":
+        return pages.order_items(board.task_ledgers(), data["row_lines"], orders.line_key, board.chat_name,
+                                 len(data["messages"]), page_word)
+    top = sorted((node for node in tree.load(files.PARTS_DIR).nodes.values() if node.parent is None),
+                 key=lambda node: node.id)
+    claude = links.claude_dir()
+    settings = files.read_json(os.path.join(claude, "settings.json"), {}) or {}
+    hub_skills = {os.path.basename(links.skill_path(node.id)) for node in top}
+    return pages.feature_items([(node.id, bool(flags.get(node.id, {}).get("runs")), node.does) for node in top],
+                               own_skills(claude, hub_skills), settings.get("hooks"), own_plugins(claude, settings),
+                               page_word)
+
+
+def write_page(path, markup):
+    files.write_text(path, markup)
+    os.chmod(path, 0o600)
+
+
+def render_pages():
+    """Write every switched-on page and its local copy. 0, or 1 when a page failed and was left out."""
+    from hub import pages
+    flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
+    left_out = text(os.path.join(TEXT, "pages_left_out.md"))
+    failed = False
+    for kind in pages.KINDS:
+        if not flags.get(f"{PART}.pages.{kind}", {}).get("runs"):
+            continue
+        try:
+            items = page_items(kind, flags)
+            for local in (False, True):
+                write_page(page_path(kind, local), pages.render(kind, items, page_word, left_out, refresh=local))
+        except Exception as error:  # noqa: BLE001  one page that fails never costs the others
+            print(PAGE_FAILED.format(kind=kind, error=type(error).__name__), file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def open_page(kind):
+    rendered = render_pages()
+    path = page_path(kind, local=True)
+    if not os.path.exists(page_path(kind)):
+        print(PAGE_KIND_OFF.format(kind=kind), file=sys.stderr)
+        return 1
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.run([opener, path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        print(OPEN_FAILED.format(path=path, opener=opener), file=sys.stderr)
+        return 1
+    return rendered
+
+
+class ImportRefused(Exception):
+    """An import that saves nothing, with the line that says why."""
+
+
+def import_day(value):
+    """The local midnight of a day such as 2026-12-01, as seconds since 1970."""
+    try:
+        return time.mktime(datetime.datetime.strptime(str(value), DAY_FORMAT).timetuple())
+    except ValueError:
+        raise ImportRefused(IMPORT_VALUE.format(field="day", value=board.clean(str(value), 40),
+                                                wanted="a day such as 2026-12-01")) from None
+
+
+def checked_entries(made, key, known):
+    entries = made.get(key) if isinstance(made, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ImportRefused(IMPORT_FORM.format(key=key))
+    unknown = sorted({name for entry in entries for name in entry if name not in known})
+    if unknown:
+        raise ImportRefused(IMPORT_FIELD.format(name=board.clean(unknown[0], 40), known=", ".join(known)))
+    return entries
+
+
+def question_result(entry, orders):
+    if not board.clean(entry.get("title") or ""):
+        raise ImportRefused(IMPORT_MISSING.format(field="title"))
+    links = [f'{board.clean(link.get("label") or "")} {board.clean(link.get("url") or "")}'.strip()
+             for link in entry.get("links") or [] if isinstance(link, dict) and link.get("url")]
+    asks = {name: orders.short(entry[name]) for name in ("title", "answer", "waits_on", "due", "due_text")
+            if entry.get(name)}
+    return {"asks": dict(asks, **({"links": links} if links else {}))}
+
+
+def group_result(entry, orders):
+    if entry.get("kind") not in orders.FEEDBACK_KINDS:
+        raise ImportRefused(IMPORT_KIND.format(name=board.clean(str(entry.get("kind")), 40),
+                                               known=", ".join(orders.FEEDBACK_KINDS)))
+    if not board.clean(entry.get("group") or ""):
+        raise ImportRefused(IMPORT_MISSING.format(field="group"))
+    count = entry.get("count", 1)
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise ImportRefused(IMPORT_VALUE.format(field="count", value=board.clean(str(count), 40),
+                                                wanted="a whole number from 1"))
+    feedback = {name: orders.short(entry[name]) for name in ("kind", "group", "quote", "lesson") if entry.get(name)}
+    return {"feedback": dict(feedback, count=count)}
+
+
+def import_key(result):
+    """What makes two imported results the same: a question's title, or a group's kind and group."""
+    asks, feedback = result.get("asks") or {}, result.get("feedback") or {}
+    return ("questions", asks["title"]) if asks.get("title") else ("feedback", feedback.get("kind"), feedback.get("group"))
+
+
+def imported_results(what, made, orders, at):
+    """The new results of one import, in the file's order."""
+    known, make = (QUESTION_FIELDS, question_result) if what == "questions" else (GROUP_FIELDS, group_result)
+    entries = checked_entries(made, "questions" if what == "questions" else "groups", known)
+    return [dict(make(entry, orders), result="none", at=at, by=None, proof=None, row=None, session="",
+                 time=import_day(entry["day"]) if entry.get("day") else at) for entry in entries]
+
+
+def import_page(what, path):
+    orders = orders_module()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            made = json.load(handle)
+    except (OSError, ValueError):
+        print(IMPORT_FORM.format(key="questions" if what == "questions" else "groups"), file=sys.stderr)
+        return 1
+    try:
+        fresh = imported_results(what, made, orders, board.now())
+        with orders.store_locked():
+            data = orders.loaded()
+            imported = {key: result for key, result in data["results"].items() if key.startswith("imported-")}
+            seen = {import_key(result) for result in imported.values()}
+            numbers = [int(key[len("imported-"):]) for key in imported if key[len("imported-"):].isdigit()]
+            added = {}
+            for result in fresh:
+                if import_key(result) not in seen:
+                    seen.add(import_key(result))
+                    added[f"imported-{max(numbers, default=0) + len(added) + 1}"] = result
+            if added:
+                data["results"] = {**data["results"], **added}
+                orders.saved(data)
+    except ImportRefused as refusal:
+        print(str(refusal), file=sys.stderr)
+        return 1
+    except TimeoutError:
+        print(IMPORT_BUSY, file=sys.stderr)
+        return 1
+    return 0
+
+
 def drop_by_slug(slug):
     """Remove every page whose record holds this slug."""
     for page, record in board.read_folder(board.PAGES):
@@ -697,6 +938,12 @@ def drop_by_slug(slug):
 
 def page_command(args):
     verb = args[0] if args else None
+    if verb == "render" and len(args) == 1:
+        return render_pages()
+    if verb == "open" and len(args) == 2 and args[1] in ("questions", "feedback", "orders", "features"):
+        return open_page(args[1])
+    if verb == "import" and len(args) == 3 and args[1] in ("questions", "feedback"):
+        return import_page(args[1], args[2])
     by_slug = verb == "drop" and args[1:2] == ["--slug"]
     slug_given = verb == "add" and args[2:3] == ["--slug"]
     if verb not in ("add", "drop", "no-room") or (verb == "no-room" and len(args) != 1) or \
