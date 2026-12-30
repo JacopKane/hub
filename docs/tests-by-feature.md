@@ -557,7 +557,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a fresh install reads the whole story before any draft the user sends and the rule switches off alone
 - the rule to state the reason not who asked loads by default and turning it off drops only that rule
 - a fresh install asks for a plan summary and plain charts and each rule switches off alone
-- the researcher brings a seed planner side income idea only with paid cases a buyer numbers and the law
+- the researcher brings a seed planner product idea only with paid cases a buyer numbers and the law
 - the shared link eval is laid out the way the eval runner reads it
 - questions fit the user from the first chat and the profile adds one safe line
 - a fresh install offers a reply it could send takes only the users own yes and never hands it over

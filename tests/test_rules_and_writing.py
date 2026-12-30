@@ -659,7 +659,7 @@ IDEAS = ("When the research looks for ideas for the user, such as a way to earn 
          "law that applies. When no idea passes, report \"nothing proven\". That is a valid result.")
 
 
-def test_the_researcher_brings_a_seed_planner_side_income_idea_only_with_paid_cases_a_buyer_numbers_and_the_law(home):
+def test_the_researcher_brings_a_seed_planner_product_idea_only_with_paid_cases_a_buyer_numbers_and_the_law(home):
     with given("hub is installed, and the user switched nothing"):
         home.install()
     with when("Claude Code reads the researcher agent's file"):
