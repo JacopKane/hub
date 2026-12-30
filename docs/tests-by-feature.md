@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-426 scenarios.
+430 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
