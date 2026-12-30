@@ -2543,7 +2543,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-51 scenarios.
+58 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2606,6 +2606,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the apple menu and keys to the whole mac are refused
 - a call in any shape but the tested schema is refused
 - the doctor counts the computer server against a cua driver added by hand
+
+`tests/test_computer_control_file_window.py`
+
+- a chat attaches a file through the file window of the app it works in
+- the file window of another app is refused and left out of lists
+- the blocks still apply inside the file window
+- a pid written with a plus sign or spaces still names another apps file window
+- a session call that names a pid does not count as working in that app
+- the file window program stays out of the manifest when hub cannot tell which app owns it
+- a call that names two apps counts as working in neither
 
 `tests/test_server_parts.py`
 
