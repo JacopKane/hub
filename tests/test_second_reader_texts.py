@@ -13,7 +13,7 @@ from test_start_text_and_links import GARDEN, front_matter, read, session_start,
 from test_text_limit import ALWAYS_LOADED_LIMIT, always_loaded, turn_everything_on
 
 # Measured at this branch with every switch on. It changes with every text that loads into every chat.
-ALWAYS_LOADED_COUNT = 20_578
+ALWAYS_LOADED_COUNT = 20_590
 TABLE_LINE = ("Each agent below sets its own model and effort, so a call that starts one passes neither, "
               "except critic's max effort below.")
 HIGHER_TIER = ("Give a job between two tiers to the higher tier. One with a message or form sent in the user's name, "

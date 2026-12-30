@@ -1,6 +1,6 @@
 ---
 name: hub-pr
-description: How to open and update pull requests in any repo the way the repo's own guide asks. Use it when the user asks to open, prepare, split or update a PR, to write or check a PR title or body, or to push a branch for review.
+description: How to open and update pull requests in any repo the way its own guide asks. Use it when the user asks to open, prepare, split or update a PR, to write or check a PR title or body, or to push a branch for review.
 ---
 
 # Pull requests
