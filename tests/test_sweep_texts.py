@@ -1737,7 +1737,7 @@ def test_the_flags_page_lists_the_sweep_after_mail_and_the_sweeper_after_critic(
         assert "The sweep's first part, the reply watch, is on." in features
         assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in features
         assert "sweeper is planned, and with it the sweep on demand." in readme
-        assert "Core, 39 parts and one planned part" in readme
+        assert "Core, 39 parts and two planned parts" in readme
 
 
 # The rules each date watch text must still carry after any rewording, so a lost rule fails here by name.

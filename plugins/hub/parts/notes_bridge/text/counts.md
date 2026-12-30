@@ -1,0 +1,10 @@
+file=1 file
+file_many={count} files
+line=1 line
+line_many={count} lines
+copy=1 phone copy
+copy_many={count} phone copies
+name=1 file or section
+name_many={count} files or sections
+space=1 space
+space_many={count} spaces

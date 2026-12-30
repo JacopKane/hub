@@ -2543,7 +2543,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-67 scenarios.
+68 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2621,6 +2621,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - other buttons menus drags and keys in the file window are refused
 - a save window is refused altogether even with an open button in it
 - open is refused until the chat typed a full path in the file window
+- escape cancel or open uses up the typed path so the next open needs a new one
 - open stays refused when the driver rejects the typed path
 - after a part read of a file window its steps are refused until the chat reads it whole
 - a file window step that names no pid or the apps pid is refused
@@ -2629,6 +2630,18 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_server_parts.py`
 
 - a cua driver server added by hand is a note and a failed check only while a hub part runs cua driver
+
+## notes_bridge
+
+5 scenarios.
+
+`tests/test_notes_bridge_texts.py`
+
+- every text is one clean line that takes names and counts but never the users words
+- the first connect lists what would go and how many lines stay behind
+- a phone copy keeps both texts and the coordinator hears counts only
+- the status lines say what to do from the coordinator chat
+- the docs say the bridge is planned and what goes across
 
 ## Checks on the repo itself, not a part
 

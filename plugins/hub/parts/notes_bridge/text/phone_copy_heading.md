@@ -1,0 +1,1 @@
+The phone changed a heading of {file}, or a line above its first section, and the ledger command can not make that change. The file stays as it was, and the phone's whole version is saved as the page "{page}".
