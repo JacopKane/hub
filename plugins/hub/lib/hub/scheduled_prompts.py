@@ -189,6 +189,20 @@ def live_timers(session):
     return []
 
 
+def prompts_of(session, prompts):
+    """{note id: prompt} for each timer live_timers names whose fingerprint fits one of the prompts, such as the
+    prompts the chat's own calls set. The note keeps no text, so the text comes from them. When two fit, the last
+    one counts, as a newer call set it. A file that can not be read gives {}."""
+    path = path_for(session)
+    with contextlib.suppress(OSError):
+        live = {key: entry for key, entry in (read(path) if path else {}).items()
+                if entry["left"] is None and not entry.get("came")}
+        return {key: prompt for key, entry in live.items()
+                for prompt in [next((each for each in reversed(prompts) if is_prompt(entry, each)), None)]
+                if prompt is not None}
+    return {}
+
+
 def timers(session):
     """(once, schedule) for each timer live_timers names."""
     return [(once, schedule) for _key, once, schedule in live_timers(session)]

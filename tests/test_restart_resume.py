@@ -25,6 +25,7 @@ terminal and scripted screen states and process rows, so the timing is exact.
 """
 import argparse
 import importlib.util
+import itertools
 import json
 import os
 import shlex
@@ -38,7 +39,7 @@ from chats import SESSIONS
 from conftest import PLUGIN
 from dialogs import _send
 from steps import and_, given, then, when
-from test_restart import REAL_TMUX, World, run_log, set_busy, wait_for  # noqa: F401
+from test_restart import REAL_TMUX, World, record_path, run_log, set_busy, wait_for  # noqa: F401
 from tmux_servers import server_name
 
 RESTART_FILE = os.path.join(PLUGIN, "parts", "restart", "restart.py")
@@ -139,26 +140,56 @@ def test_each_chat_comes_back_with_the_flags_it_was_started_with_and_the_prompt_
         assert again == {name: rows[name]["flags"] for name in flags}
 
 
-def test_a_chat_with_timers_hears_each_with_its_schedule_when_it_comes_back(world):
+CALL_IDS = itertools.count(1)
+
+
+def tool_call(name, tool_input):
+    """One line of a chat's log with a tool call, as Claude Code writes it."""
+    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": f"toolu_{next(CALL_IDS):04d}", "name": name,
+         "input": tool_input}]}}) + "\n"
+
+
+def test_a_chat_with_timers_and_watches_hears_each_word_for_word_when_it_comes_back(world):
     # the note keeps its entries by id, so the timers are named in the order of their ids
+    frost = "Run the frost check.\nThen water the shed, and \"say so\" in GARDEN."
     timers = [{"id": "0b127d7d", "schedule": "30 14 25 12 *", "recurring": False, "prompt": "Look at the seed order"},
-              {"id": "a5b221a9", "schedule": "*/10 * * * *", "recurring": True, "prompt": "Run the frost check"}]
+              {"id": "a5b221a9", "schedule": "*/10 * * * *", "recurring": True, "prompt": frost}]
     with given("WEB's last reply ended with a loop that sets itself once and a repeating frost check, and DOCS "
                "runs beside it with no timer"):
         for name in ("WEB", "DOCS"):
             world.start(name)
         _send(world.home, "Stop", "Stop.json", SESSIONS["WEB"], session_crons=timers)
-    with and_("both answer ready"):
+    with and_("WEB's log holds the calls that set both timers, an older timer it deleted, a watch it undid and "
+              "one it still has"):
+        with open(world.record("WEB")["transcript_path"], "a") as handle:
+            handle.write(tool_call("CronCreate", {"cron": "*/5 * * * *", "recurring": True,
+                                                  "prompt": "Run the old frost check"}))
+            for entry in timers:
+                handle.write(tool_call("CronCreate", {"cron": entry["schedule"], "recurring": entry["recurring"],
+                                                      "prompt": entry["prompt"]}))
+            handle.write(tool_call("mcp__moon-rover__watch", {"slug": "5eed-old"}))
+            handle.write(tool_call("mcp__moon-rover__watch", {"slug": "5eed-kept"}))
+            handle.write(tool_call("mcp__moon-rover__unwatch", {"slug": "5eed-old"}))
+    with and_("both answer ready, and WEB's record goes when it exits, as Claude Code's end hook drops it"):
         for name in ("WEB", "DOCS"):
             world.answer(name, "ready")
+        emptied = os.path.join(world.folder, "record-after-exit.json")
+        with open(emptied, "w") as handle:
+            json.dump({}, handle)
+        world.status("WEB", f"{emptied}\n{record_path(world, 'WEB')}", ".exit-move")
     with when("the restart runs"):
         started, _, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
-    with then("both are back, and WEB's resume prompt names each timer with its schedule right after the screen"):
+    with then("both are back, and WEB's resume prompt names each timer with its schedule and its whole prompt, "
+              "then the watch it still had, right after the screen"):
         assert {name: results[name] for name in ("WEB", "DOCS")} == {"WEB": "back", "DOCS": "back"}
         prompts = {line["name"]: line["prompt"] for line in world.events(started) if line["event"] == "resume"}
         assert (". These timers did not come back, so set each one again: a one-time timer on the schedule "
-                "`30 14 25 12 *` and a repeating timer on the schedule `*/10 * * * *`. Read that file"
-                in prompts["WEB"])
+                "`30 14 25 12 *` with the prompt \"Look at the seed order\" and a repeating timer on the schedule "
+                f"`*/10 * * * *` with the prompt \"{frost}\". These watches did not come back, so start each one "
+                "again: `mcp__moon-rover__watch` with the input `{\"slug\": \"5eed-kept\"}`. Read that file"
+                in prompts["WEB"]), prompts["WEB"]
+        assert "old frost check" not in prompts["WEB"] and "5eed-old" not in prompts["WEB"]
     with and_("DOCS's resume prompt names no timer"):
         assert "These timers" not in prompts["DOCS"] and ".txt. Read that file" in prompts["DOCS"]
 

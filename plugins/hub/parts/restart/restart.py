@@ -186,6 +186,7 @@ HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
 """
 import argparse
 import fcntl
+import functools
 import glob
 import importlib.util
 import json
@@ -1243,20 +1244,84 @@ def has_timer(session):
     return any(entry["left"] is None and not entry.get("came") for entry in scheduled_prompts.noted_for(session))
 
 
-def timer_words(once, schedule):
+def timer_words(once, schedule, prompt=None):
     kind = "a one-time timer" if once else "a repeating timer"
-    return f"{kind} on the schedule `{schedule}`" if schedule else f"{kind} whose schedule hub did not keep"
+    words = f"{kind} on the schedule `{schedule}`" if schedule else f"{kind} whose schedule hub did not keep"
+    return words + (f' with the prompt "{prompt}"' if prompt is not None else "")
 
 
-def timers_line(session):
-    """The sentence of the resume prompt that names the chat's timers, since a restart does not bring them back. It
-    starts with a space, and is "" when the chat has none. It never raises, so a resume never fails on it."""
+SAVED_CALL = re.compile(rb'"name":\s*"(?:CronCreate|mcp__[^"]*__(?:un)?watch)"')
+WATCH_CALL = re.compile(r"(mcp__.+__)(un)?watch")
+
+
+def own_calls(log_path):
+    """The tool calls the chat made itself, from its log, oldest first, as (name, input). Only CronCreate and an
+    MCP server's watch and unwatch count. None when hub knows no log for the chat. An OSError goes to the caller."""
+    if not isinstance(log_path, str) or not log_path:
+        return None
+    with open(log_path, "rb") as handle:
+        lines = [read_line(line) for line in handle if SAVED_CALL.search(line)]
+    return [(part["name"], part["input"]) for line in lines if isinstance(line, dict)
+            for part in ((line.get("message") or {}).get("content") or [])
+            if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("input"), dict)]
+
+
+def read_line(line):
+    """One line of a log, or None for a line that is no JSON, such as the last one while Claude Code writes it."""
     try:
-        words = [timer_words(once, schedule) for once, schedule in scheduled_prompts.timers(session)]
-        if not words:
-            return ""
-        joined = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
-        return " " + text("resume_timers.md", timers=joined)
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def timer_prompts(calls):
+    """The prompts the chat's CronCreate calls set, oldest first."""
+    return [tool_input["prompt"] for name, tool_input in calls
+            if name == "CronCreate" and isinstance(tool_input.get("prompt"), str)]
+
+
+def live_watches(calls):
+    """(tool name, input) of each watch call that no later unwatch call of the same server with the same input
+    undid, in the order the chat set them."""
+    def step(watches, call):
+        found = WATCH_CALL.fullmatch(call[0])
+        if not found:
+            return watches
+        key = (found[1], json.dumps(call[1], sort_keys=True))
+        rest = {each: value for each, value in watches.items() if each != key}
+        return rest if found[2] else {**rest, key: call}
+    return list(functools.reduce(step, calls, {}).values())
+
+
+def watches_line(calls):
+    """The sentence of the resume prompt that names the chat's watches, or "" when it has none."""
+    watches = [f"`{name}` with the input `{json.dumps(tool_input, ensure_ascii=False)}`"
+               for name, tool_input in live_watches(calls)]
+    return text("resume_watches.md", watches=listed(watches)) if watches else ""
+
+
+def calls_of(session, log_path):
+    """own_calls, or [] when they can not be read, which the run's log names. A resume then names each timer without
+    its prompt, and no watch. The path comes from the plan, since a chat's record goes when it exits."""
+    try:
+        return own_calls(log_path) or []
+    except OSError as error:
+        log(f"the log of {session} could not be read for its timers and watches: {error}")
+        return []
+
+
+def timers_line(session, log_path=None):
+    """The sentences of the resume prompt that name the chat's timers, each with its whole prompt when its log holds
+    the call that set it, and its watches, since a restart does not bring them back. It starts with a space, and is
+    "" when the chat has none. It never raises, so a resume never fails on it."""
+    try:
+        calls = calls_of(session, log_path)
+        prompts = scheduled_prompts.prompts_of(session, timer_prompts(calls))
+        words = [timer_words(once, schedule, prompts.get(key))
+                 for key, once, schedule in scheduled_prompts.live_timers(session)]
+        sentences = ([text("resume_timers.md", timers=listed(words))] if words else []) + \
+            [line for line in [watches_line(calls)] if line]
+        return " " + " ".join(sentences) if sentences else ""
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentence
         log(f"the timers of {session} could not be read: {error}")
         return ""
@@ -1284,25 +1349,29 @@ def due_time(once, schedule, when, after):
     return after + int(found[1]) * UNIT_SECONDS[found[2]] if found else TIME_NOT_READ
 
 
-def caller_timer_words(note_id, once, schedule, shown, due):
+def caller_timer_words(note_id, once, schedule, shown, due, prompt=None):
     """One timer as the calling chat's resume names it, such as: a one-time timer on the schedule `10 20 25 12 *`,
-    id 5eed0001, whose words start "frost check". The id lets the chat find the whole prompt it set."""
-    words = f"{timer_words(once, schedule)}, id {note_id}"
-    words += f', whose words start "{shown["words"]}"' if shown else ""
+    id 5eed0001, whose words start "frost check". With the whole prompt from the chat's log, that prompt takes the
+    place of the words the dialog showed. Else the id lets the chat find the whole prompt it set."""
+    words = f"{timer_words(once, schedule, prompt)}, id {note_id}"
+    words += f', whose words start "{shown["words"]}"' if shown and prompt is None else ""
     return words + (f", {TIME_NOT_READ}" if due == TIME_NOT_READ else "")
 
 
-def resume_timers(session, stopped, dialog_time, now):
+def resume_timers(session, stopped, dialog_time, now, log_path=None):
     """The calling chat's resume sentences about its timers. Each live timer of its note is named, with its note id,
     and with the words the exit dialog showed when a row matched it. A one-time timer that came due while the chat was
     down gets a resume_timer_passed.md sentence of its own, and the rest go in resume_timers.md, followed by the rows
     the dialog showed that are no timer of the note. When the dialog could not be read, a last sentence says so and
-    asks the chat to check its timers. It starts with a space, is "" when there is nothing to name, and never raises,
-    so a resume never fails on it."""
+    asks the chat to check its timers. Its watches come last. A timer whose call is in the chat's log is named with
+    its whole prompt. It starts with a space, is "" when there is nothing to name, and never raises, so a resume never
+    fails on it."""
     try:
         rows = stopped if isinstance(stopped, list) else []  # a dialog that could not be read matched no timer
         shown = {row["id"]: row for row in rows if "id" in row}
-        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due), due)
+        calls = calls_of(session, log_path)
+        prompts = scheduled_prompts.prompts_of(session, timer_prompts(calls))
+        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due, prompts.get(note_id)), due)
                  for note_id, once, schedule in scheduled_prompts.live_timers(session)
                  for due in [due_time(once, schedule, (shown.get(note_id) or {}).get("when"), dialog_time)]]
         came_due = lambda due: isinstance(due, (int, float)) and due <= now  # noqa: E731
@@ -1312,7 +1381,8 @@ def resume_timers(session, stopped, dialog_time, now):
         listing = waiting + ([named_rows(unknown)] if unknown else [])
         sentences = ([text("resume_timers.md", timers=listed(listing))] if listing else []) + \
             [text("resume_timer_passed.md", words=words) for words in passed] + \
-            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else [])
+            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else []) + \
+            [line for line in [watches_line(calls)] if line]
         return " " + " ".join(sentences) if sentences else ""
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentences
         log(f"the timers of {session} could not be named: {error}")
@@ -1460,7 +1530,7 @@ def plan(options, values, rows):
                  # The folder the chat started in, not the one its shell last moved to. Then its record's and
                  # its listing row's folder. Never one inside the projects folder.
                  "cwd": closed_chats.resume_folder(session, (data or {}).get("cwd"), row.get("cwd")),
-                 "flags": [],
+                 "log": (data or {}).get("transcript_path"), "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
         terminal_answered = True  # whether every terminal answered the look for the chat's tab or pane
         if kind == "interactive":
@@ -2912,9 +2982,9 @@ class Run:
         # timers is "" or starts with a space, since text() drops a file's leading space.
         if row["caller"]:
             timers = resume_timers(row.get("session"), row.get("stopped_timers") or [], self.dialog_time(row),
-                                   time.time())
+                                   time.time(), row.get("log"))
             return text("resume_caller.md", note=note, report=self.path("report.md"), timers=timers)
-        timers = timers_line(row.get("session"))
+        timers = timers_line(row.get("session"), row.get("log"))
         return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""),
                     timers=timers)
 
