@@ -551,8 +551,8 @@ FORGET_NONE = "No fact matched, so hub dropped nothing.\n"
 
 
 def test_sweep_forget_drops_facts_by_site_key_or_source_and_learns_nothing_from_their_sites_for_90_days(home, chats):
-    with given("a date watch for PORCH that learned a shop, a topic with a site, a topic with none, a checkout and a "
-               "search"):
+    with given("a date watch for PORCH that learned a shop, a topic with a site, a topic on a domain under that "
+               "site, a topic with none, a checkout and a search"):
         lobby, porch, _ = started(home, chats)
         entries_file(home)
         watch = a_date_watch(home, lobby)
@@ -569,6 +569,7 @@ def test_sweep_forget_drops_facts_by_site_key_or_source_and_learns_nothing_from_
         sent_ok(home, porch, learn_record(home, run, folders, [
             a_fact(chrome, "shop", "Looks at boots", sites=["example-shop.com"]),
             a_fact(chrome, "topic", "Reads about raised beds", sites=["example.com"]),
+            a_fact(chrome, "topic", "Looks at garden tools", sites=["shop.example.com"]),
             a_fact(chrome, "topic", "Plans a seed swap"),
             a_fact(chrome, "checkout", "Left a checkout at Moss Market", brand="Moss Market",
                    sites=["moss-market.example"]),
@@ -576,15 +577,17 @@ def test_sweep_forget_drops_facts_by_site_key_or_source_and_learns_nothing_from_
         done(home, porch, run["fire"])
         [beds] = [fact["key"] for fact in json.loads(learned_view(home, lobby, "--json"))
                   if fact["text"] == "Reads about raised beds"]
-    with when("the owner forgets example-shop.com, the raised beds fact by its key, the moss browser and a site hub "
-              "never learned from"):
+    with when("the owner forgets shop.example.com, example-shop.com, the raised beds fact by its key, the moss "
+              "browser and a site hub never learned from"):
+        by_subdomain = forgets(home, lobby, "--site", "shop.example.com")
         by_site = forgets(home, lobby, "--site", "example-shop.com")
         by_key = forgets(home, lobby, beds)
         by_source = forgets(home, lobby, "--source", "moss-browser-default")
         unknown = forgets(home, lobby, "--site", "robin.example")
         shown = learned_view(home, lobby)
-    with then("each forget says how many facts went, the site hub never learned from drops nothing, and the rest "
-              "stay"):
+    with then("each forget says how many facts went, forgetting shop.example.com leaves the example.com fact, the "
+              "site hub never learned from drops nothing, and the rest stay"):
+        assert by_subdomain.startswith(FORGET_DONE.format(1)), by_subdomain
         assert by_site.startswith(FORGET_DONE.format(1)), by_site
         assert by_key.startswith(FORGET_DONE.format(1)) and by_source.startswith(FORGET_DONE.format(1)), by_source
         assert unknown == FORGET_NONE, unknown
