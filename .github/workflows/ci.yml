@@ -46,9 +46,12 @@ jobs:
       - name: Install a keyring
         if: matrix.part == 1
         timeout-minutes: 5
+        # A download that stalls on the runner's mirror is dropped after 30 seconds with no data and tried again, up
+        # to three times, so the step does not wait until it runs out of time.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            libsecret-tools gnome-keyring dbus
       - name: Store, use and delete a key in the real keyring
         if: matrix.part == 1
         env:
