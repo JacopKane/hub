@@ -567,12 +567,15 @@ def fresh(answered_at):
 
 def clear_answers(picked=None, started=None):
     """Use up the answers: every one, or with picked only the answers of those sessions. With started, the time the
-    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited."""
+    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited.
+    The answer of a calling chat that another run still waits to stop stays too."""
     folder = files.state_path(ANSWERS)
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         if picked is not None and name.removesuffix(".json") not in picked:
             continue
+        if restart_answers.waits_to_stop(name.removesuffix(".json")):
+            continue  # another run still waits to stop this calling chat, and goes by its answer
         if started is not None and given_after(os.path.join(folder, name), started):
             continue
         try:

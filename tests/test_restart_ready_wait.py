@@ -10,7 +10,8 @@
   upgrade, so no chat stays down while another one is slow. Once a chat is down, the next one gets no first try.
 - The run lets its lock go before it waits for the calling chat, so a second run can start meanwhile. That run
   leaves the calling chat, which the first run still waits to stop. A resume, a close or a closed chat's timer
-  still sees the first run going on, so none of them starts a second copy of the calling chat.
+  still sees the first run going on, so none of them starts a second copy of the calling chat. A hold the
+  calling chat gives while the first run waits stays for that run, even when the second run uses up the rest.
 - With the task list off, or when it can not be read, a prompt after a ready still takes the release back. The
   scenario for the list being off is in test_restart.py.
 - A pending mark of a run that has ended, even one not yet reaped, keeps no chat out of the next run.
@@ -22,12 +23,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
 from chats import SESSIONS
 from steps import and_, given, then, when
-from test_restart import World, open_task, prompt_input, run_log, set_busy, steps_of, touched, wait_for
+from test_restart import (World, end_turn_and_wake, open_task, prompt_input, run_log, set_busy, steps_of, touched,
+                          wait_for)
 
 
 # GARDEN, SHED and PORCH need session ids here, but other tests start them by name. So each test adds the ids to
@@ -177,6 +180,34 @@ def test_a_second_run_can_start_while_the_first_waits_for_its_calling_chat_and_l
     with then("the first run restarts HUB, and no restart shows as going on any more"):
         assert results["HUB"] == "restarted last (the calling chat): back", results
         assert run_goes_on(world) is None
+
+
+def test_a_hold_the_calling_chat_gives_while_its_run_waits_outlasts_a_second_run_of_every_chat(world):
+    with given("HUB is in the middle of a turn and SHED is idle, and both answered ready"):
+        for name in ("HUB", "SHED"):
+            world.start(name, "tmux")
+        set_busy(world, "HUB")
+        for name in ("HUB", "SHED"):
+            world.answer(name, "ready")
+        hub_pid = world.record("HUB")["pid"]
+    with when("HUB restarts only itself, and its turn ends but a hook wakes it at once"):
+        first = world.begin("--caller", SESSIONS["HUB"], "--only", "HUB", "--no-upgrade", "--wait", "1")
+        wait_for(lambda: "HUB: not now" in run_log(first), "the run to wait for HUB", seconds=60)
+        end_turn_and_wake(world, "HUB")
+        time.sleep(5)  # past the settle hold, so the run looks again only at HUB's next turn end
+    with and_("while the run waits for that turn end, HUB answers hold"):
+        world.answer("HUB", "hold", "the release notes are half written")
+    with and_("a second restart of every chat runs to its end meanwhile"):
+        second = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("the second run left HUB, and HUB's hold is still there for the first run"):
+        assert second[2]["SHED"] == "back" and touched(world, "HUB") == [], second[2]
+        assert stored_answer(world, "HUB")["answer"] == "hold"
+    with when("HUB's turn ends"):
+        world.status("HUB", "idle")
+        started, report, results = world.finish(first)
+    with then("the first run holds HUB by its hold"):
+        assert results["HUB"] == "HELD, not restarted: it answered hold: the release notes are half written", results
+        assert world.record("HUB")["pid"] == hub_pid and "stop" not in touched(world, "HUB")
 
 
 def test_once_a_chat_is_down_for_the_upgrade_a_slow_chat_gets_no_first_try_before_it_comes_back(world):
