@@ -1,9 +1,10 @@
 """Reads one History file of a Chromium browser profile, without changing it. This is the only code in hub that
 opens one.
 
-The file is opened read-only and immutable, so a lock the browser holds does not stop the read. When that open
-fails, a copy of the file and its journal goes into a private temporary folder and is read there, and the copy is
-deleted when the read ends. Chrome counts time in microseconds since 1601-01-01 UTC.
+The file is opened read-only and immutable, so a lock the browser holds does not stop the read. When a journal
+file sits beside it, or that open fails, hub reads a copy instead. The file and its journal are copied into a private
+temporary folder, SQLite rolls back any write the browser left half done, and the copy is deleted when the read ends.
+Chrome counts time in microseconds since 1601-01-01 UTC.
 """
 import os
 import shutil
@@ -105,6 +106,8 @@ def read(path, since_micro, now, kinds=replies.READ_KINDS):
         return not_read("no_permission")
     except OSError:
         return not_read("busy")
+    if os.path.exists(path + "-journal"):  # the browser left a write half done, and only a copy can roll it back
+        return read_copy(path, since_micro, now, kinds)
     try:
         db = sqlite3.connect(f"file:{quote(os.path.abspath(path))}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error:

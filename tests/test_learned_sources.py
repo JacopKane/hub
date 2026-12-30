@@ -11,11 +11,11 @@ import sqlite3
 import sys
 import time
 
-from steps import given, then, when
+from steps import and_, given, then, when
 from test_date_watch import a_dated_record, a_date_watch, format_for, state_text, texts_read
-from test_leave_time import its_run
+from test_leave_time import its_run, slow_listings
 from test_reply_watch import done, record, started, sweep, sweep_folder
-from test_schedule import chats, utc
+from test_schedule import as_chat, at, chats, stamp, take, utc
 from test_vouchers import learned_facts, learned_path, run_day, sent_ok
 
 assert chats  # the fixture, used by name
@@ -409,4 +409,138 @@ def test_a_reset_state_and_a_damaged_learned_file_keep_merges_and_forgets_and_se
         sources = [fact["source"] for fact in learned_facts(home)]
         assert source in sources and "chrome-default/search_terms" not in sources, sources
         sound_learned(home)
+        assert home.errors() == ""
+
+
+# scenario 4
+
+def learned_view(home, chat, *args):
+    printed = sweep(home, chat, "learned", *args)
+    assert printed.returncode == 0, printed.stderr
+    return printed.stdout
+
+
+def a_day_later_run(home, lobby, porch):
+    """The watch's run a day after the last step. Like its_run, it takes again when the chat listing was too slow."""
+    at(home, stamp(utc(home.env["HUB_TEST_NOW"]) + DAY))
+    for _ in range(3):
+        slow = slow_listings(home)
+        sends = take(home, lobby.session)["sends"]
+        if sends or slow_listings(home) == slow:
+            break
+    [send] = sends
+    home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+    assert as_chat(home, porch, "schedule", "start", send["fire"]).returncode == 0
+    return send
+
+
+def test_sweep_learned_prints_each_source_with_its_facts_under_it_newest_first_and_json_keeps_no_order_or_salt(
+        home, chats):
+    with given("a date watch for PORCH, a Chrome profile and a moss_browser profile, and nothing learned yet"):
+        lobby, porch, _ = started(home, chats)
+        entries_file(home)
+        watch = a_date_watch(home, lobby)
+        now = now_of(home)
+        a_history(home, "chrome", "Default", [("https://example-shop.com/p/trail-runner", "Trail Runner 2", now - DAY)])
+        empty = learned_view(home, lobby)
+    with when("the first run learns a shop fact and a messages purchase, and a run a day later learns a topic from "
+              "each browser"):
+        run = watch_run(home, lobby, porch, watch)
+        _, _, folders = learned(home, porch)
+        first_day = run_day(home)
+        chrome = "chrome-default/browser_history"
+        sent_ok(home, porch, learn_record(home, run, folders, [
+            a_fact(chrome, "shop", "Looks at trail runners at Example Shop", sites=["example-shop.com"], days=2,
+                   devices=["this computer"]),
+            {"source": "messages", "kind": "purchase", "brand": "Seed Run", "text": "Orders at Seed Run",
+             "sites": ["seedrun.example.com"], "orders": [{"day": run_day(home, -3)}]}]))
+        done(home, porch, run["fire"])
+        run = a_day_later_run(home, lobby, porch)
+        a_history(home, "chrome", "Default", [("https://example.com/beds", "Raised beds", now_of(home) - 60)])
+        a_history(home, "moss_browser", "Default", [("https://moss-market.example/seeds", "Seeds", now_of(home) - 60)],
+                  [("seed trays", "https://example.com/s?q=1", now_of(home) - 60)])
+        _, _, folders = learned(home, porch)
+        later_day = run_day(home)
+        sent_ok(home, porch, learn_record(home, run, folders, [
+            a_fact(chrome, "topic", "Reads about raised beds", sites=["example.com"], days=3),
+            a_fact("moss-browser-default/search_terms", "topic", "Searches for seed trays")]))
+        done(home, porch, run["fire"])
+        shown = learned_view(home, lobby)
+        as_json = json.loads(learned_view(home, lobby, "--json"))
+    with then("before any fact is learned the view says so, then each source's name sits over its facts, newest first"):
+        assert empty == "hub has learned no fact about you yet.\n", empty
+        assert first_day != later_day
+        assert shown.splitlines() == [
+            chrome,
+            f"  Reads about raised beds (topic, seen {later_day})",
+            f"  Looks at trail runners at Example Shop (shop, seen {first_day})",
+            "moss-browser-default/search_terms",
+            f"  Searches for seed trays (topic, seen {later_day})",
+            "messages",
+            f"  Orders at Seed Run (purchase, seen {first_day})"], shown
+    with and_("the JSON view lists the facts newest first with their own fields, and never an order or the "
+              "salt"):
+        assert [fact["text"] for fact in as_json] == [
+            "Reads about raised beds", "Searches for seed trays", "Looks at trail runners at Example Shop",
+            "Orders at Seed Run"], as_json
+        keys = {fact["key"] for fact in learned_facts(home)}
+        assert {fact["key"] for fact in as_json} == keys
+        trail = as_json[2]
+        assert (trail["source"], trail["kind"], trail["brand"], trail["sites"], trail["seen"], trail["days"],
+                trail["devices"]) == (chrome, "shop", "", ["example-shop.com"], first_day, 2, ["this computer"]), trail
+        assert all("orders" not in fact and "salt" not in fact for fact in as_json), as_json
+        assert json.loads(sound_learned(home))["salt"] not in json.dumps(as_json)
+        assert home.errors() == ""
+
+
+# scenario 6
+
+HALF_WRITTEN = ("import os, sqlite3, sys\n"
+                "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                "db.execute('PRAGMA cache_size=1')\n"
+                "db.execute('BEGIN')\n"
+                "db.execute(\"UPDATE urls SET title = 'Half written ' || title\")\n"
+                "os._exit(0)\n")
+
+
+def a_half_written_history(home, entry, profile):
+    """The browser stops in the middle of a write that renames every page. With a small cache, SQLite has already
+    written the new titles into the History file, and the old pages wait in the History-journal beside it to be rolled
+    back. 200 old pages with no visits make the write cover many pages."""
+    path = history_path(home, entry, profile)
+    with sqlite3.connect(path) as db:
+        db.executemany("INSERT INTO urls(url, title, last_visit_time) VALUES (?, ?, ?)",
+                       [(f"https://example.com/old/{number}", "Old page " + "x" * 100, micro(now_of(home) - 200 * DAY))
+                        for number in range(200)])
+    home.run([sys.executable, "-I", "-c", HALF_WRITTEN, path])
+    assert os.path.exists(path + "-journal")
+    seconds = now_of(home)
+    os.utime(path, (seconds, seconds))
+    return path
+
+
+def test_a_history_left_half_written_is_read_from_a_private_copy_rolled_back_and_the_copy_is_gone_after(
+        home, chats):
+    with given("a date watch for PORCH and a Chrome profile whose browser stopped in the middle of a write"):
+        lobby, porch, _ = started(home, chats)
+        entries_file(home)
+        watch = a_date_watch(home, lobby)
+        now = now_of(home)
+        a_history(home, "chrome", "Default", [("https://example.com/seeds", "Seed trays", now - DAY),
+                                              ("https://example.com/beds", "Raised beds", now - DAY)])
+        a_half_written_history(home, "chrome", "Default")
+        copies = os.path.join(home.root, "copies")
+        os.makedirs(copies)
+        home.env["TMPDIR"] = copies
+    with when("PORCH's run asks sweep learn"):
+        watch_run(home, lobby, porch, watch)
+        printed, digest, folders = learned(home, porch)
+    with then("the digest holds the visits from before the write and none of the half-written ones, and the private "
+              "copy is gone"):
+        assert sorted(line.split(" | ")[:2] for line in digest) == [
+            ["example.com", '"Raised beds"'], ["example.com", '"Seed trays"']], printed
+        assert "Half written" not in printed and "Old page" not in printed, printed
+        assert [(found["folder"], found["state"]) for found in folders] == [("chrome-default", "read")], folders
+        assert os.listdir(copies) == []
+        assert os.path.exists(history_path(home, "chrome", "Default") + "-journal")
         assert home.errors() == ""
