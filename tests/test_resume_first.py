@@ -755,14 +755,15 @@ class flags_for:
             return handle.read().strip()
 
 
-# timed steps: a step in the newest typed message that runs out of time goes first, and no routing check holds it
+# timed steps: a step in the newest typed message that runs out of time goes first, and the check for closed
+# chats that may own the work holds none of its calls back
 
 TIMED = {
     "a checkout slot with minutes left": "the Moss Market checkout slot ends in 10 minutes, reorder the parts for acme",
     "a session that waits before it signs out": "my payment session waits for one step, do it before it signs me out",
     "a sign-in code": "the sign-in code expires in 2 minutes, then place the order",
     "a booking slot with time left": "the delivery slot has 5 minutes left, place the order",
-    "a payment at a set hour": "at 9 run the payment for the acme order",
+    "a payment at a set hour": "at 9 pm run the payment for the acme order",
     "a booking due by a clock time": "pay the Moss Market booking by 21:50",
     "a slot that ends at a clock time": "the delivery slot ends at 21:50, place the order",
 }
@@ -775,6 +776,12 @@ NEAR_MISSES = {
     "urgent work that waits": "urgent: the review is still pending, fix the login bug",
     "a session that ends with no time": "save the notes before the session ends",
     "a count after at": "the checkout page breaks at 3 places, fix them",
+    "a start index": "the session index should start at 0",
+    "a version step": "bump the version by 1 for the session change",
+    "a date that is off": "the booking page date is off by 1 day",
+    "a place in a queue": "the ticket is at 1 of 4 in the queue",
+    "a plan to close a ticket": "I am going to close the ticket",
+    "a plan to end the session": "going to end the session now, save the ledger",
 }
 RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
               "prompt": "Find when the order slot for acme ends."}
@@ -791,7 +798,7 @@ def test_a_timed_step_in_the_newest_message_lets_the_coordinators_calls_through_
             own = chats.tool("LOBBY", "Bash", {"command": "open https://example.com/checkout"})
             launch = chats.tool("LOBBY", "Bash", {"command": 'claude -n ORDERS "Place the order"'})
             agent_launch = chats.tool("LOBBY", "Bash", {"command": "claude -n ORDERS"}, agent_id="agent-1")
-        with then("each runs at once, with no routing check in the way"):
+        with then("each runs at once, and the check for closed chats that may own the work holds none back"):
             assert own.ran and launch.ran, launch.reason
             assert agent_launch.ran, agent_launch.reason
             assert REMINDER not in own.context

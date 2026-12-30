@@ -529,8 +529,9 @@ def check_resume_first(hook_input, flags, answer):
 
 
 def timed_step_first(hook_input, answer):
-    """True while the user's newest typed message names a step that runs out of time, so no routing check holds the
-    call back. A start of the coordinator's own, an Agent call or a `claude -n` launch, carries the reminder."""
+    """True while the user's newest typed message names a step that runs out of time, so the check for closed chats
+    that may own the work holds none of its calls back. A start of the coordinator's own, an Agent call or a
+    `claude -n` launch, carries the reminder."""
     data = sessions.record(hook_input.get("session_id"))
     phrase = data.get("timed_step") if data and data.get("coordinator") else None
     if not isinstance(phrase, str) or not phrase:
