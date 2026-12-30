@@ -2676,13 +2676,15 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## notes_folder
 
-3 scenarios.
+5 scenarios.
 
 `tests/test_notes_folder.py`
 
 - hubs texts reach the default notes folder as marked copies and company rules settings and scripts stay out
 - hubs edit reaches the copy after the tool call an edit in a copy stays and a deleted copy comes back
 - the folder is a setting named files go too and with the part off nothing moves
+- with no notes folder nothing is made and hub writes only its own texts folder in one that exists
+- each kind of text has its own switch and turning one off moves its copies out
 
 ## Checks on the repo itself, not a part
 

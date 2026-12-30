@@ -1,12 +1,13 @@
 """The notes folder holds read-only copies of hub's text files, so a notes app and its sync can show them on a phone.
 
 `notes run` copies CLAUDE.md, the rules, the skills, the output styles, each project's ledger and memory notes, and
-any file or folder named in notes_folder.files into the folder that notes_folder.folder names. Each copy opens with
-one line that names its real file, and the folder gets a README. A copy is rewritten only while it still holds what
+any file or folder named in notes_folder.files into hub/texts inside the notes folder that notes_folder.folder names.
+hub writes only inside a notes folder that already exists, and never makes one. Each kind has its own switch. Each
+copy opens with one line that names its real file, and the folder gets a README. A copy is rewritten only while it still holds what
 hub last wrote, so an edit made in the copy is never lost. After a tool call that changed a listed file, the part
 starts a run in its own process.
 
-Every scenario writes into a made-up HOME, so the default folder ~/Notes/hub/texts is inside the test's own folder.
+Every scenario writes into a made-up HOME, so the default notes folder ~/Notes is inside the test's own folder.
 No scenario runs a sync app or a notes app.
 """
 import os
@@ -59,6 +60,16 @@ def setup_texts(home):
     write(claude(home, "projects", home_project(home), "ledger.md"), LEDGER)
 
 
+def snapshot(folder):
+    """{path: (bytes, change time in ns)} for every file in folder."""
+    found = {}
+    for name in every_file(folder):
+        path = os.path.join(folder, name)
+        with open(path, "rb") as handle:
+            found[name] = (handle.read(), os.stat(path).st_mtime_ns)
+    return found
+
+
 def notes(home, *words):
     return home.step("notes", *words, check=False)
 
@@ -88,13 +99,14 @@ def waits_for(check, seconds=20):
 
 def test_hubs_texts_reach_the_default_notes_folder_as_marked_copies_and_company_rules_settings_and_scripts_stay_out(
         home):
-    with given("hub's text files, a company rule, settings, a script and a transcript in a made-up HOME"):
+    with given("hub's text files, a company rule, settings, a script and a transcript, and an empty ~/Notes"):
         setup_texts(home)
+        os.makedirs(os.path.join(home.root, "Notes"))
         folder = os.path.join(home.root, "Notes", "hub", "texts")
     with when("notes run copies them for the first time"):
         first = notes(home, "run")
     then_files = every_file(folder)
-    with then("the default folder ~/Notes/hub/texts holds one copy of each text file, in the short layout"):
+    with then("hub/texts inside the default notes folder holds one copy of each text file, in the short layout"):
         assert first.returncode == 0, first.stderr
         assert then_files == sorted([
             "README.md", "setup/CLAUDE.md", "setup/rules/ui.md", "setup/skills/garden/SKILL.md",
@@ -122,6 +134,7 @@ def test_hubs_texts_reach_the_default_notes_folder_as_marked_copies_and_company_
 def test_hubs_edit_reaches_the_copy_after_the_tool_call_an_edit_in_a_copy_stays_and_a_deleted_copy_comes_back(home):
     with given("the copies of a first run"):
         setup_texts(home)
+        os.makedirs(os.path.join(home.root, "Notes"))
         folder = os.path.join(home.root, "Notes", "hub", "texts")
         notes(home, "run")
         rule_copy = os.path.join(folder, "setup", "rules", "ui.md")
@@ -161,12 +174,14 @@ def test_the_folder_is_a_setting_named_files_go_too_and_with_the_part_off_nothin
         plans = os.path.join(home.root, "plans")
         write(os.path.join(plans, "garden", "plan.md"), "# Garden plan\n")
         write(os.path.join(plans, "garden", "jobs", "brief.md"), "# A brief\n")
-        vault = os.path.join(home.root, "vault", "hub-copies")
-        home.step("set", "notes_folder.folder", vault)
+        notes_app = os.path.join(home.root, "vault")
+        os.makedirs(notes_app)
+        vault = os.path.join(notes_app, "hub", "texts")
+        home.step("set", "notes_folder.folder", notes_app)
         home.step("set", "notes_folder.files", plans)
     with when("notes run copies them"):
         notes(home, "run")
-    with then("the copies go to the folder the setting names, and the named folder goes one level deep"):
+    with then("the copies go to hub/texts in the folder the setting names, and the named folder goes one level deep"):
         assert os.path.isfile(os.path.join(vault, "setup", "rules", "ui.md"))
         assert read(os.path.join(vault, "plans", "garden", "plan.md")).endswith("# Garden plan\n")
         assert not os.path.exists(os.path.join(vault, "plans", "garden", "jobs"))
@@ -186,3 +201,67 @@ def test_the_folder_is_a_setting_named_files_go_too_and_with_the_part_off_nothin
     with then("the run writes nothing and says the folder is not set"):
         assert empty.returncode == 0 and "notes_folder.folder" in empty.stdout, empty.stdout
         assert not read(os.path.join(vault, "setup", "rules", "ui.md")).endswith("Translate every word.\n")
+
+
+def test_with_no_notes_folder_nothing_is_made_and_hub_writes_only_its_own_texts_folder_in_one_that_exists(home):
+    with given("hub's text files on a computer that has no notes folder"):
+        setup_texts(home)
+        notes_app = os.path.join(home.root, "Notes")
+    with when("a chat writes a rule, the tool call ends, and notes run and notes status run"):
+        after_a_tool_call(home, write(claude(home, "rules", "ui.md"), RULE + "Label every control.\n"))
+        time.sleep(2)
+        run = notes(home, "run")
+        status = notes(home, "status")
+    with then("no notes folder is made, and both say it does not exist"):
+        assert not os.path.exists(notes_app)
+        assert run.returncode == 0 and notes_app in run.stdout and "does not exist" in run.stdout, run.stdout
+        assert status.returncode == 0 and "does not exist" in status.stdout, status.stdout
+    with given("a notes folder the user's notes app opens, with notes of its own and a hub folder of older notes"):
+        notes_app = os.path.join(home.root, "Sync", "vault")
+        write(os.path.join(notes_app, "README.md"), "# My vault\n")
+        write(os.path.join(notes_app, ".obsidian", "app.json"), "{}\n")
+        write(os.path.join(notes_app, "hub", "study sheet.md"), "# Study sheet\n")
+        write(os.path.join(notes_app, "hub", "trips", "lisbon.md"), "# Lisbon\n")
+        time.sleep(0.05)
+        before = snapshot(notes_app)
+        home.step("set", "notes_folder.folder", notes_app)
+    with when("notes run copies hub's texts"):
+        run = notes(home, "run")
+    with then("only hub/texts is new, and every file that was there keeps its bytes and its change time"):
+        assert run.returncode == 0, run.stderr
+        after = snapshot(notes_app)
+        assert {name: after[name] for name in before} == before
+        assert sorted(set(after) - set(before)) == sorted(
+            os.path.join("hub", "texts", name) for name in every_file(os.path.join(notes_app, "hub", "texts")))
+        assert os.path.isfile(os.path.join(notes_app, "hub", "texts", "setup", "rules", "ui.md"))
+
+
+def test_each_kind_of_text_has_its_own_switch_and_turning_one_off_moves_its_copies_out(home):
+    with given("the copies of a first run in ~/Notes/hub/texts"):
+        setup_texts(home)
+        os.makedirs(os.path.join(home.root, "Notes"))
+        folder = os.path.join(home.root, "Notes", "hub", "texts")
+        notes(home, "run")
+        assert os.path.isfile(os.path.join(folder, "projects", "work-shop", "memory", "seeds.md"))
+    with when("the user turns off the memory notes and the ledgers, and a run follows"):
+        home.step("off", "notes_folder.memory")
+        home.step("off", "notes_folder.ledgers")
+        notes(home, "run")
+    with then("no memory note or ledger is left in the notes folder, and the rules, skills and CLAUDE.md stay"):
+        assert sorted(every_file(folder)) == sorted([
+            "README.md", "setup/CLAUDE.md", "setup/rules/ui.md", "setup/skills/garden/SKILL.md",
+            "setup/output-styles/plain.md"]), every_file(folder)
+        assert os.path.isfile(os.path.join(home.state, "notes_folder", "removed", "projects", "work-shop", "memory",
+                                           "seeds.md"))
+    with when("the user turns off the rules and the skills too"):
+        home.step("off", "notes_folder.rules")
+        home.step("off", "notes_folder.skills")
+        run = notes(home, "run")
+    with then("CLAUDE.md, the rules, the output styles and the skills leave too, and only the README stays"):
+        assert run.returncode == 0, run.stderr
+        assert every_file(folder) == ["README.md"], every_file(folder)
+    with when("the user turns the memory notes on again"):
+        home.step("on", "notes_folder.memory")
+        notes(home, "run")
+    with then("the memory notes come back, and nothing else does"):
+        assert every_file(folder) == sorted(["README.md", "projects/work-shop/memory/seeds.md"]), every_file(folder)
