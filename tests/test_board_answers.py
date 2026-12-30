@@ -555,6 +555,8 @@ def test_a_message_that_quotes_a_waiting_row_and_asks_about_it_answers_nothing(h
               "> pick the seed list\nis this still open?",
               "| | \u21b3 Which way for pick the seed list? |\nis this waiting on SHED?",
               '**pick the seed list**\n\u21b3 "fast mix" the work goes on with fast mix\nwhy is it still open?',
+              '**pick the seed list**\n\u21b3 "fast mix" the work goes on with fast mix, then "sow the beds" runs\n'
+              'why is it still open?',
               "is this waiting on SHED?\n**pick the seed list**",
               "pick the seed list: is this waiting on SHED?",
               "is pick the seed list waiting on SHED?",
@@ -633,5 +635,21 @@ def test_a_short_question_that_sits_inside_an_answer_line_never_hides_that_answe
         context = typed(chats, "seed planner budget: approve now\nwhy did it wait so long?")
     with then("approve now answers the row, since the line holds more than the question"):
         assert row(home, "WEB", BUDGET)["state"] == "answered"
+        assert f'The waiting row "{BUDGET}" of GARDEN is answered' in context
+    assert home.errors() == ""
+
+
+def test_a_block_pasted_after_a_row_name_stays_in_its_answer(home, chats):
+    with given("GARDEN asks which seed planner budget to use"):
+        _, web = start(home, chats, web_name="GARDEN")
+        ask(home, web, BUDGET, "small budget", "big budget")
+        typed(chats, "status")
+    with when("the user types the row's name and pastes the answer as a block after it"):
+        context = typed(chats, f'{BUDGET}: <pasted_content id="3" lines="2">\nforty for seeds\nten for soil\n'
+                               "</pasted_content>")
+    with then("the row is answered, and its answer holds the pasted text"):
+        answered = row(home, "WEB", BUDGET)
+        assert answered["state"] == "answered"
+        assert "forty for seeds" in answered["answer"] and "ten for soil" in answered["answer"]
         assert f'The waiting row "{BUDGET}" of GARDEN is answered' in context
     assert home.errors() == ""
