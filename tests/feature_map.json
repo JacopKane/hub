@@ -135,6 +135,7 @@
 "tests/test_periodic_sweep_texts.py": ["coordinator"],
 "tests/test_permission_relay.py": ["permission_relay"],
 "tests/test_phone_names.py": ["remote_control"],
+"tests/test_phone_link.py": ["sweep"],
 "tests/test_picker_model.py": ["core"],
 "tests/test_pin_guard_bypasses.py": {
   "core": "rest",
