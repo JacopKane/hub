@@ -879,7 +879,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-418 scenarios.
+422 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1241,6 +1241,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - two resumes of one chat start it once from its newest transcript
 - a slow new tab brings a chat back once and a refused tab still falls back
 - a resume stopped while its new tab has not answered still holds the next one back
+- a new tab whose shell is slow to start still gets the line
+- a second resume after a slow new tab opens no other tab
+- a new tab that refuses the line is closed and the chat comes back in the background
+- a new tab that never answers brings the chat back in the background with no tab left
 - a resume that can not write its hold note starts nothing and says why
 - a chat closed inside the transcripts folder comes back in home
 - looking first means no stop

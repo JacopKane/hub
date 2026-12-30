@@ -20,10 +20,12 @@ last permission mode and model. A folder inside Claude Code's projects folder
 is never used, and the chat comes back in home instead. In tmux it opens a new
 window next to the caller's pane, and in iTerm a new tab next to the caller's
 tab, both behind the tab the user has in front, so the view stays where it
-was. Anywhere else, or when no tab opens, it resumes in the background. When
-the terminal does not answer in time, the new tab may already hold the chat.
-Resume then starts nothing else, waits for the chat, and says to look at that
-tab if it does not show. For UNSURE_SECONDS after that, another resume of the
+was. Anywhere else, or when no tab opens, it resumes in the background. A new
+iTerm tab gets a longer wait, since its shell can be slow to start, and one
+that refuses the line is closed again. When the terminal does not answer the
+typing in time, the new tab may already hold the chat. Resume then starts
+nothing else, waits for the chat, and says to look at that tab if it does not
+show. For UNSURE_SECONDS after that, another resume of the
 chat opens no tab, unless the listing shows it, and says when the hold ends.
 The note behind that hold is written before the terminal is asked, so a
 resume stopped while it waits holds back the next one too. It waits until the

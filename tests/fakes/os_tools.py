@@ -41,10 +41,17 @@ current window, so `set kept_window to current window` and `select
 kept_window` each stop the script unless a try holds them. With
 $HUB_FAKE_TOOLS/stray-keys.txt there, its text is typed into the new tab
 right after `create tab`, as keys the user types while that tab is in front.
-With $HUB_FAKE_TOOLS/slow-tab there, a script that makes a tab does all its
-steps and then gives no answer for 60 s, as a slow iTerm does, so the caller's
-time limit ends it. With create-tab-error.txt there, such a script makes no
-tab and fails at once with that text.
+A script that makes a tab and returns the id and tty of its current session
+prints them joined with "|". A number of seconds in $HUB_FAKE_TOOLS/slow-create
+makes such a script wait that long after the tab is made, before any write
+and before it answers, as iTerm may do while the new shell starts. With
+create-tab-silent there, it makes no tab and gives no answer for 60 s. With
+$HUB_FAKE_TOOLS/slow-tab there, a script that types into a new tab, in the
+script that made it or in a later one aimed at its id, types and then gives
+no answer for 60 s, as a slow iTerm does, so the caller's time limit ends it.
+With write-error.txt there, such a script types nothing and fails with that
+text, and the tab stays. With create-tab-error.txt there, a script that makes
+a tab makes none and fails at once with that text.
 
 A script with `display dialog` opens hub's window for a key. What the user does
 there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
@@ -205,7 +212,7 @@ if TOOL == "osascript":
             sys.exit(1)
         print(front[0]["current"])
         sys.exit(0)
-    if "tty of" in script and "close each_session" not in script:
+    if "tty of" in script and "close each_session" not in script and "create tab" not in script:
         # Answer the way iTerm does. `log` writes to stderr, and each line holds whatever the script puts between
         # the id and the tty. Inside a tell to iTerm2, a bare `tab` is iTerm's tab class, so it prints as the word.
         failure = os.path.join(FOLDER, "osascript-error.txt")
@@ -280,6 +287,10 @@ if TOOL == "osascript":
             save_front()
         print("OK")
         sys.exit(0)
+    if "create tab" in script and os.path.exists(os.path.join(FOLDER, "create-tab-silent")):
+        time.sleep(60)  # iTerm is stuck, so no tab is made and no answer comes back in time
+        sys.exit(0)
+    types_into_new_tab = "write text" in script and ("create tab" in script or wanted.group(1).startswith("ITERM-NEW"))
     if "create tab" in script and os.path.exists(os.path.join(FOLDER, "create-tab-error.txt")):
         print(open(os.path.join(FOLDER, "create-tab-error.txt")).read(), file=sys.stderr)
         sys.exit(1)
@@ -318,6 +329,13 @@ if TOOL == "osascript":
         stray = os.path.join(FOLDER, "stray-keys.txt")
         if pane and os.path.exists(stray):  # keys the user types while the new tab is in front
             tmux("send-keys", "-t", pane["pane"], "-l", open(stray).read())
+        slow_create = os.path.join(FOLDER, "slow-create")
+        if os.path.exists(slow_create):  # the new shell is slow to start, and iTerm may answer only once it has
+            time.sleep(float(open(slow_create).read().strip() or 0))
+        if re.search(r"return \(id of current session of new_tab\) & \"\|\" & \(tty of current session of new_tab\)",
+                     script):
+            print(f"{rows_now[-1][0]}|{rows_now[-1][1]}")
+            sys.exit(0)
     else:
         window = window_of(wanted.group(1))
         if window:
@@ -336,6 +354,9 @@ if TOOL == "osascript":
                     print("execution error: Can't get tab of window. Invalid index. (-1719)", file=sys.stderr)
                     sys.exit(1)
             save_front()
+    if types_into_new_tab and os.path.exists(os.path.join(FOLDER, "write-error.txt")):
+        print(open(os.path.join(FOLDER, "write-error.txt")).read(), file=sys.stderr)
+        sys.exit(1)
     # A write is a quoted text, one key by its character id, or a key joined to a text with &.
     text = re.search(r'write text (?:\(\(character id (\d+)\) & )?"((?:[^"\\]|\\.)*)"\)?( newline NO)?', script)
     key = re.search(r"write text \(character id (\d+)\) newline NO", script)
@@ -356,7 +377,7 @@ if TOOL == "osascript":
         print("OK")
     else:
         print("OK")
-    if "create tab" in script and os.path.exists(os.path.join(FOLDER, "slow-tab")):
+    if types_into_new_tab and os.path.exists(os.path.join(FOLDER, "slow-tab")):
         sys.stdout.flush()
         time.sleep(60)  # the tab is made and its line typed, but no answer comes back in time
     sys.exit(0)
