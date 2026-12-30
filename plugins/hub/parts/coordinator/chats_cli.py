@@ -102,6 +102,9 @@ No other start word of the coordinator passes, since one can hold a secret.
 Its first line says to load hub-subhub and names its chats. The step then
 marks the chat's record with the domain and records it as the coordinator's
 chat, so `chats dispose` can close it. Only this step writes that mark. When
+the listing does not show the chat within the wait, the step writes the name
+mark a `claude -n` launch gets, so the coordinator's next prompt after it shows
+takes it as its own chat and `chats dispose` can close it. When
 the sub-hub it started runs, it starts no second one and prints its address.
 When any other live chat has the name, it says the name is taken and starts,
 marks and records nothing. An ended background chat with no pid does not
@@ -892,6 +895,15 @@ def launched_subhub(name, chats, folder, flags):
     return None, found.group(1)
 
 
+def name_marked(name, launch_time):
+    """Write the name mark a `claude -n` launch gets, so the coordinator's next prompt takes the chat as its own
+    once the listing shows it, and chats dispose can close it."""
+    path = files.state_path(idle_chats.STATE)
+    with files.locked(idle_chats.LOCK):
+        state = idle_chats.read_state(path)
+        files.write_json(path, idle_chats.launch_ran(idle_chats.launch_allowed(state, name, launch_time), name))
+
+
 def shown_row(short):
     """The sub-hub's row once the listing shows it and its own record exists, else None when the wait ran out."""
     end = time.monotonic() + wait_seconds()  # stands still while the machine sleeps
@@ -936,13 +948,16 @@ def started_subhub(name):
     if not found:
         return refused("Claude Code trusts none of the folders hub tried, so no sub-hub was started. Its trust "
                        "window would wait for a click.")
+    launch_time = clock.epoch()
     problem, short = launched_subhub(name, chats, found, subhub_flags(coordinator_session()))
     if problem:
         return refused(problem)
     row = shown_row(short)
     if row is None:
+        name_marked(name, launch_time)
         return refused(f"{name} was started but did not show in the chat listing within {wait_seconds():.0f} s, "
-                       "so it is not marked as a sub-hub.")
+                       f"so it is not marked as a sub-hub yet. Run chats dispose {shlex.quote(name)} once it shows "
+                       "to close it and give its chats back.")
     sessions.update(row["sessionId"], subhub=name)
     path = files.state_path(idle_chats.STATE)
     with files.locked(idle_chats.LOCK):

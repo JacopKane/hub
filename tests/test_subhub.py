@@ -417,6 +417,28 @@ def test_chats_subhub_says_a_name_is_taken_by_a_chat_hub_did_not_start_as_a_sub_
     with then("nothing starts, and the line says which step puts chats in it"):
         assert empty.returncode == 1 and "topics open" in empty.stderr
         assert len(started(chats)) == 1
+def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, sleeper):
+    with given("HUB coordinates SHED and PORCH in GARDEN, and the listing will not show the GARDEN it starts"):
+        background_home(home, chats, sleeper)
+        hub_chat(home)
+        rows = [chats.row("HUB", pid=os.getpid()), idle(chats, "SHED"), idle(chats, "PORCH")]
+        chats.set_listing(rows)
+    with when("HUB runs chats subhub GARDEN and the wait runs out"):
+        late = subhub(home, "GARDEN")
+    with then("the step says GARDEN started, is not marked yet and is disposed once it shows"):
+        assert late.returncode == 1
+        assert "run chats dispose GARDEN once it shows" in late.stderr
+        [start] = started(chats)
+    with when("GARDEN shows in the listing, HUB's next prompt comes and the user says stop GARDEN"):
+        chats.set_listing([*rows, idle(chats, "GARDEN", session=start["started"], kind="background")])
+        prompt(chats)
+        stopped = dispose(home, "GARDEN")
+    with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
+        assert "not a chat the coordinator started" not in stopped.stderr
+        assert stopped.returncode == 0, stopped.stderr
+        assert topics(home) == ["🟦 SHED", "🟩 PORCH"]
+
+
 def test_hub_leaves_a_live_subhubs_chats_to_it_and_takes_back_each_one_that_asks_the_user_or_leaves(home, chats):
     with given("HUB gave SHED, PORCH, LOBBY and GARDEN work, SHED and PORCH are in GARDEN, and GARDEN is a live sub-hub"):
         hub_coordinates(home, chats)
