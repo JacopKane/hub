@@ -80,9 +80,14 @@ These settings change its answers, as a broken or changed driver would:
   FAKE_CUA_EXPIRED_BY    "manifest" makes that answer say the capability manifest expired, as a newer
                          driver does, in place of the authorization context
   FAKE_CUA_TEXTEDIT      the TextEdit reads to give, in order, repeating the last one: read (default),
-                         save_sheet, made_up_rows, query, apple_menu_open, secure_field or placeholder_field,
-                         such as "made_up_rows,query"
+                         save_sheet, made_up_rows, query, apple_menu_open, secure_field, placeholder_field or
+                         closed, which answers that the window is gone, such as "made_up_rows,query"
   FAKE_CUA_NO_ELEMENTS   every read leaves out the elements list, whatever tree_format asks for
+  FAKE_CUA_CLICK_UNSTABLE every click still counts as pressed, but answers as failed in the driver's words when
+                         it cannot read back a stable AXSelected change (the cua-driver 0.79.3 program's text).
+                         "1" makes every click answer so, and a list of Calculator keys, such as "Add,Three",
+                         only the clicks on those keys
+  FAKE_CUA_CLOCK         each Calculator read shows a clock row one minute later than the read before
   FAKE_CUA_STATUS_HANG   status hangs for a minute and prints nothing
   FAKE_CUA_STOP_HANG     stop hangs for a minute and stops nothing
   FAKE_CUA_HANDOFF       serve starts the daemon as its child in the same process group and waits for it,
@@ -239,6 +244,46 @@ def tree_shaped(answer, arguments):
     if tree_format == "elements":
         shaped = {key: value for key, value in shaped.items() if key != "tree_markdown"}
     return {**answer, "structuredContent": shaped}
+
+
+# A click the driver sent but could not confirm, in the words of the cua-driver 0.79.3 program. The answer's shape
+# around those words is made up.
+UNSTABLE_CLICK = {"content": [{"type": "text", "text": "coordinate click did not produce a stable AXSelected "
+                                                       "transition; last_readback=false; retry after a fresh snapshot"}],
+                  "isError": True}
+
+
+def unstable_click(key):
+    """Whether the click on this pressed key answers as one the driver could not confirm."""
+    unstable = [name for name in os.environ.get("FAKE_CUA_CLICK_UNSTABLE", "").split(",") if name]
+    return unstable == ["1"] or key in unstable
+
+
+def with_tree(answer, tree):
+    return {**answer, "structuredContent": {**answer["structuredContent"], "tree_markdown": tree}}
+
+
+def calculator_shown(answer, pressed, reads):
+    """The Calculator read with the last digit pressed in its display, and the clock row FAKE_CUA_CLOCK asks for."""
+    tree = answer["structuredContent"]["tree_markdown"]
+    digit = next((DIGITS[key] for key in reversed(pressed) if key in DIGITS), None)
+    if digit and '= "\u200e0"' in tree:
+        tree = tree.replace('= "\u200e0"', f'= "\u200e{digit}"')
+    if os.environ.get("FAKE_CUA_CLOCK"):
+        tree += f'\n    - AXStaticText = "10:{reads:02d}"'
+    return with_tree(answer, tree)
+
+
+def with_typed(answer, typed):
+    """The read with the text typed into each row, as a value on that row."""
+    tree = answer["structuredContent"]["tree_markdown"]
+    for row, words in typed.items():
+        tree = re.sub(rf"^(\s*- \[{row}\] AX\w+)", lambda found: f'{found.group(1)} = "{words}"', tree,
+                      flags=re.MULTILINE)
+    return with_tree(answer, tree)
+
+
+DIGITS = {"Two": "2", "Three": "3"}
 
 
 def fixture(name):
@@ -479,6 +524,8 @@ class Windows:
         self.launched = {}  # session label, or None for the connection's implicit session: the pids it launched
         self.textedit_reads = os.environ.get("FAKE_CUA_TEXTEDIT", "read").split(",")
         self.pictured = frozenset()  # the (pid, window_id) pairs whose last read had a picture
+        self.typed = {}  # TextEdit row number: the text typed into it
+        self.calculator_reads = 0
 
     def launch(self, apps, running, arguments):
         """launch_app as the bounded daemon checks it, recording the pid under the call's session label."""
@@ -542,8 +589,13 @@ class Windows:
         if name == "click":
             row = (arguments.get("element_token") or ":").split(":")[1]
             self.pressed.append({"23": "Two", "25": "Add", "24": "Three", "29": "Equals"}.get(row, row))
-            return fixture("click")
+            return UNSTABLE_CLICK if unstable_click(self.pressed[-1]) else fixture("click")
         if name in ("type_text", "set_value"):
+            found = re.match(r"^s[0-9a-f]{8}:(\d+)$", str(arguments.get("element_token") or ""))
+            if pid in (None, TEXTEDIT_PID) and (found or arguments.get("x") is None):
+                # Typing with no row goes to TextEdit's text area, row 10, which has the focus.
+                row = found.group(1) if found else "10"
+                self.typed = {**self.typed, row: arguments.get("text") or arguments.get("value") or ""}
             return fixture("type_text")
         if name in ("hotkey", "press_key"):
             return fixture("hotkey")
@@ -555,10 +607,14 @@ class Windows:
         if named_read:
             return shaped_read(made_up_read(fixture(named_read), pid, arguments.get("window_id")), arguments)
         if pid == CALCULATOR_PID:
-            return shaped_read(fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
-                                       else "calculator_read"), arguments)
+            self.calculator_reads += 1
+            read = fixture("calculator_after" if self.pressed[-4:] == ["Two", "Add", "Three", "Equals"]
+                           else "calculator_read")
+            return shaped_read(calculator_shown(read, self.pressed, self.calculator_reads), arguments)
         read = self.textedit_reads.pop(0) if len(self.textedit_reads) > 1 else self.textedit_reads[0]
-        answer = shaped_read(fixture("textedit_" + read), arguments)
+        if read == "closed":
+            return fixture("stale_window")
+        answer = shaped_read(with_typed(fixture("textedit_" + read), self.typed), arguments)
         return answer if pid in (None, TEXTEDIT_PID) else made_up_read(answer, pid, arguments.get("window_id"))
 
 

@@ -2557,7 +2557,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-68 scenarios.
+76 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2620,6 +2620,17 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the apple menu and keys to the whole mac are refused
 - a call in any shape but the tested schema is refused
 - the doctor counts the computer server against a cua driver added by hand
+
+`tests/test_computer_control_click_read.py`
+
+- a click the driver could not confirm reads as done when the window changed
+- a click after typing from the same read keeps the driver answer
+- typing or keys with no row count as a step from every read they may reach
+- a click hub cannot check keeps the driver answer
+- a second click from the same read keeps the driver answer
+- a click from a part read keeps the driver answer and a full read is read again in full
+- a click that changed only a clock row probably did nothing
+- a window read reaches the chat in the one tree form it asked for
 
 `tests/test_computer_control_file_window.py`
 

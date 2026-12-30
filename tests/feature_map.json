@@ -46,6 +46,7 @@
 "tests/test_computer_blocks.py": ["computer_control"],
 "tests/test_computer_blocks_texts.py": ["computer_control"],
 "tests/test_computer_control.py": ["computer_control"],
+"tests/test_computer_control_click_read.py": ["computer_control"],
 "tests/test_computer_control_file_window.py": ["computer_control"],
 "tests/test_coordinator.py": ["coordinator"],
 "tests/test_coordinator_broadcast.py": ["coordinator"],

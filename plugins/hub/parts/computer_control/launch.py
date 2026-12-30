@@ -12,8 +12,17 @@ start, and the fingerprint of the manifest hub wrote. The driver builds that
 fingerprint from the file's bytes, so hub can compute the same value. Each
 call passes step_check first. A window read that asks for no picture gets
 include_screenshot false, since Claude Code keeps each returned picture on
-disk with the chat. When the chat ends, it stops the daemon and its
-whole process group and removes the folder, even when the driver hangs.
+disk with the chat. hub asks each read for the tree and the elements both,
+and the chat gets back only the form it asked for. When the driver answers a
+click as failed because it could not read back a stable AXSelected change,
+hub reads the window again and names the rows that changed. It keeps the
+driver's answer when the click named no row, such as a click by position,
+when the click's read was a part read, when the new read fails, or when an
+earlier step could have changed the window too. A step with no row counts
+against every read of the window it names, of its app when it names no
+window, and of every app when it names no pid. When the chat ends, it stops
+the daemon and its whole process group and removes the folder, even when the
+driver hangs.
 
 The chat gets no tools when the part is off, on a machine that is not a Mac,
 without cua-driver, with a version hub has not tested, with a block list or a
@@ -70,6 +79,7 @@ cannot tell which app a process belongs to, the manifest leaves the file window
 program out.
 """
 import atexit
+import collections
 import contextlib
 import hashlib
 import json
@@ -948,7 +958,113 @@ def force_quit_refused(result):
     return dict(result, content=[*(result.get("content") or []), *({"type": "text", "text": line} for line in lines)])
 
 
+# What the driver answers when it sent a press but could not read back a stable AXSelected change.
+UNCONFIRMED_CLICK = "did not produce a stable AXSelected transition"
+
+
+def said_text(result):
+    return " ".join(item.get("text", "") for item in result.get("content") or [] if item.get("type") == "text")
+
+
+def as_asked(asked, result):
+    """A window read with only the tree form the chat asked for. hub asks the driver for the tree and the elements
+    both, since only the elements mark a password field. Once hub has checked them, a read that asked for no form or
+    for markdown keeps the tree, and a read for the elements keeps the elements. A read for both, or in full, keeps
+    both."""
+    content = result.get("structuredContent")
+    wanted = "both" if asked.get("full_output") is True else asked.get("tree_format", "markdown")
+    if not isinstance(content, dict) or wanted not in ("markdown", "elements"):
+        return result
+    dropped = "elements" if wanted == "markdown" else "tree_markdown"
+    if wanted == "elements" and "elements" not in content:
+        return result
+    kept = {key: value for key, value in content.items() if key != dropped}
+    return dict(result, structuredContent={**kept, "tree_format": wanted} if "tree_format" in content else kept)
+
+
+def unconfirmed_click(name, result):
+    """Whether the driver answered a press as failed only because it could not confirm it."""
+    return name in step_check.PRESSES and result.get("isError") is True and UNCONFIRMED_CLICK in said_text(result)
+
+
+def step_snapshot(arguments):
+    """The snapshot_id of the read a step's element_token came from, or None for a step with no row."""
+    found = step_check.TOKEN.match(str(arguments.get("element_token") or ""))
+    return found.group(1) if found else None
+
+
+def reads_reached(windows, arguments):
+    """The snapshot_ids of the remembered reads whose window a step may have changed. A step on a row reaches the read
+    its row came from. A step with no row reaches the read of the window its pid and window_id name, at the top level
+    or in its target. With no window_id it reaches every read of its pid, since the driver sends it to whichever
+    window of the app is in front, and with no pid either it reaches every read."""
+    snapshot = step_snapshot(arguments)
+    if snapshot:
+        return frozenset({snapshot})
+    target = arguments.get("target") if isinstance(arguments.get("target"), dict) else {}
+    pid, window_id = (next((place[field] for place in (arguments, target) if place.get(field) is not None), None)
+                      for field in ("pid", "window_id"))
+    if window_id is not None:
+        named = {"pid": pid, "window_id": window_id}
+        return frozenset(snapshot for snapshot, window in windows.items()
+                         if step_check.names_window(window["key"], named))
+    return frozenset(snapshot for snapshot, window in windows.items() if pid is None or window["key"][0] == pid)
+
+
+def read_again(window, full):
+    """The arguments of a text read of a remembered window, with the elements hub checks, and in full when the
+    earlier read was."""
+    pid, window_id = window["key"]
+    read = {"pid": pid, "window_id": window_id, "include_screenshot": False, "tree_format": "both"}
+    return {**read, "full_output": True} if full else read
+
+
+# A row's number in a read's tree, which a new read can give to another row.
+ROW_NUMBER = re.compile(r"^\s*-\s*(\[\d+\]\s*)?")
+# A row that can change with no step at all, such as a clock time or a progress or busy indicator.
+LIVE_ROW = re.compile(r"\b\d{1,2}:\d{2}\b|^AX(ProgressIndicator|BusyIndicator)\b")
+SHOWN_ROWS = 6
+
+
+def tree_rows(tree):
+    return collections.Counter(ROW_NUMBER.sub("", line).strip() for line in tree.splitlines() if line.strip())
+
+
+def changed_rows(before, after):
+    """The rows of the new tree that the earlier one did not have, then the earlier rows that are gone, each without
+    its row number."""
+    old, new = tree_rows(before), tree_rows(after)
+    return [*(new - old).elements(), *("gone: " + row for row in (old - new).elements())]
+
+
+def may_be_live(row):
+    return LIVE_ROW.search(row.removeprefix("gone: ")) is not None
+
+
+def listed(rows):
+    more = len(rows) - SHOWN_ROWS
+    return "; ".join(rows[:SHOWN_ROWS]) + (f"; and {more} more" if more > 0 else "")
+
+
+def click_after_read(click, read, changed):
+    """The answer to an unconfirmed click once hub read its window again, with the new read's rows and the driver's
+    words. It reads as done when a row changed that does not change on its own, and names those rows. It reads as
+    failed when nothing changed, or only rows such as a clock, which it names."""
+    content = read.get("structuredContent") or {}
+    shown = [row for row in changed if not may_be_live(row)]
+    name = "click_changed.md" if shown else "click_live_rows.md" if changed else "click_unchanged.md"
+    line = read_text(name).format(rows=listed(shown or changed), snapshot=content.get("snapshot_id"),
+                                  said=said_text(click))
+    texts = [item for item in read.get("content") or [] if item.get("type") == "text"]
+    driver_content = {"click": click["structuredContent"]} if click.get("structuredContent") else {}
+    answer = {"content": [{"type": "text", "text": line}, *texts],
+              "structuredContent": {**content, **driver_content, "window_changed": bool(shown)}}
+    return answer if shown else {**answer, "isError": True}
+
+
 FILE_WINDOW_READS = {"get_window_state", "list_windows", "zoom", "verify_state"}
+# The calls that act on no window, so they change no read.
+WINDOWLESS = FILE_WINDOW_READS | {"check_permissions", "get_session", "start_session", "end_session"}
 STEP_FIELDS = {"element_token", "pid", "window_id", "session", "post_action_wait", "ui_tree_revision",
                "delivery_mode"}
 FIELDS_OF = {"click": {"button", "action", "count"}, "press_key": {"key", "modifiers"}, "hotkey": {"keys"},
@@ -1067,6 +1183,8 @@ class Server:
         self.panel_windows = {}  # window_id to pid of each file window a list or a read showed
         self.typed_paths = frozenset()  # the file windows whose Go to the folder field got a path since it opened
         self.part_reads = frozenset()  # the windows hub read only in part, so their rows may miss a Save button
+        self.full_reads = frozenset()  # the windows whose last read with rows was a full_output read
+        self.used_reads = frozenset()  # the snapshot_ids a step has acted on since their read
 
     def instructions(self):
         if self.driver:
@@ -1107,6 +1225,7 @@ class Server:
         barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(blocked_refusal(barred, state_folder()))
+        asked = arguments
         arguments = step_check.with_elements(name, text_first(name, arguments), self.windows)
         why = self.ensure_daemon()
         if why:
@@ -1119,9 +1238,12 @@ class Server:
             allowed, typed_change = self.file_window_check(name, arguments, in_file_window)
             if not allowed:
                 return refused(FILE_WINDOW_SCOPE)
+        acted_on = frozenset() if name in WINDOWLESS else reads_reached(self.windows, arguments)
         result, why = self.relay(name, arguments)
         if why:
             return refused(why)
+        read_used = step_snapshot(arguments) in self.used_reads
+        self.used_reads = self.used_reads | acted_on
         if in_file_window and typed_change and step_worked(result):
             self.typed_paths = typed_change(self.typed_paths)
         self.panel_windows = {**self.panel_windows, **panel_windows_in(result, panel)}
@@ -1129,10 +1251,10 @@ class Server:
         if name == "list_windows":
             result = without_other_panels(result, panel, self.reached)
         if name == "get_window_state":
-            windows = step_check.remember(self.windows, result)
-            self.part_reads = part_reads_after(self.part_reads, arguments, result, windows is not self.windows)
-            self.windows = windows
-            self.secret_windows |= step_check.secret_windows(self.windows)
+            self.remember_read(arguments, result)
+            result = as_asked(asked, result)
+        if unconfirmed_click(name, result):
+            result = self.click_checked(arguments, result, read_used)
         if name == "kill_app" and self.terminate == "driver_launched":
             result = force_quit_refused(result)
         return refused_by_driver(result)
@@ -1195,6 +1317,37 @@ class Server:
             if self.daemon is not None:
                 daemon, self.daemon = self.daemon, None
                 daemon.stop()
+
+    def remember_read(self, arguments, result):
+        windows = step_check.remember(self.windows, result)
+        self.part_reads = part_reads_after(self.part_reads, arguments, result, windows is not self.windows)
+        if windows is not self.windows:
+            content = result["structuredContent"]
+            key = (content.get("pid"), content.get("window_id"))
+            full = arguments.get("full_output") is True
+            self.full_reads = self.full_reads | {key} if full else self.full_reads - {key}
+            self.used_reads = self.used_reads - {content["snapshot_id"]}
+        self.windows = windows
+        self.secret_windows |= step_check.secret_windows(self.windows)
+
+    def click_checked(self, arguments, click, read_used):
+        """An unconfirmed click, checked by reading its window again and comparing the rows. The driver's answer stays
+        when the click named no row, such as a click by position, since a text read would take away the picture the
+        next click by position needs. It stays too when hub never read the window or read only part of it, when an
+        earlier step could have changed the window since that read, or when the new read failed."""
+        window = self.windows.get(step_snapshot(arguments))
+        if (read_used or window is None or not isinstance(window.get("tree"), str)
+                or window["key"] in self.part_reads):
+            return click
+        full = window["key"] in self.full_reads
+        read_arguments = read_again(window, full)
+        read, why = self.relay("get_window_state", read_arguments)
+        tree = ((read or {}).get("structuredContent") or {}).get("tree_markdown")
+        if why or read.get("isError") or not isinstance(tree, str):
+            return click
+        self.remember_read(read_arguments, read)
+        shown = as_asked({"full_output": True} if full else {}, read)
+        return click_after_read(click, shown, changed_rows(window["tree"], tree))
 
 
 def main():
