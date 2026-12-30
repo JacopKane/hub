@@ -28,6 +28,7 @@ from conftest import load_fixture
 from test_restart import (FAKES, World, change_answer, change_record, clock_in, load_restart, prompt_input, read_plan,
                           ready_command, refuse, restart_lines, touched, user_types, wait_for, write_answer)
 from test_when_to_ask import START, clock_at
+from tmux_servers import alive
 
 # The chats of this scenario, added to SESSIONS for each test only. A twin has its own session and the name of the
 # chat it shares a name with.
@@ -1422,8 +1423,13 @@ def test_a_chat_restarted_by_hand_is_asked_again_at_once_when_a_newer_claude_cod
         scene.check(600)
         assert due_records(scene)[key]["route"] == "next_turn"
     with when("the user restarts GARDEN by hand at 11:00 in its own tab, and the check runs at 11:05"):
+        garden_pid = scene.row("GARDEN")["pid"]
         scene.type("GARDEN", "/exit")
         wait_for(lambda: not scene.row("GARDEN"), "GARDEN to exit")
+        # The chat leaves the listing before its program ends and gives the tab back. A line typed before then
+        # reaches a terminal still in the chat's raw mode, where Linux keeps its Return as a carriage return,
+        # so the shell never runs it. The user types once the shell's prompt is back.
+        wait_for(lambda: not alive(garden_pid), "GARDEN's program to end")
         scene.type("GARDEN", shlex.join(["claude", "--resume", SESSIONS["GARDEN"], "-n", "GARDEN"]))
         wait_for(lambda: scene.row("GARDEN"), "GARDEN to come back")
         scene.prompt("GARDEN")
