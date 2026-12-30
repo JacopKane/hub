@@ -509,8 +509,8 @@ def test_the_eval_built_from_real_lost_orders_hands_out_all_eleven_and_its_answe
         assert all(message_id in judged for message_id in NEVER_BUILT + MERGED_NOT_SEEN + list(DELIVERED))
 
 
-# The words for judging whether hub raised a thing first, and the Learn row an `asked` result adds. The links code
-# joins them to the brief in the commit that adds `orders result --first`, so until then nothing prints them.
+# The words for judging whether hub raised a thing first, and the Learn row an `asked` result adds. The brief prints
+# them after its own words, since `orders result` takes `--first`.
 COORDINATOR_TEXT = os.path.join(PLUGIN, "parts", "coordinator", "text")
 FIRST_WORDS = (
     "For each message, also judge whether hub was first. Add `--first raised --link '<key>'` to its result when the "
@@ -518,10 +518,12 @@ FIRST_WORDS = (
     "message asks about something hub could have raised from its facts but did not, or when the user asks why hub "
     "did not. Leave `--first` out when neither fits. An `asked` result adds one Learn row to the chat the message "
     "was typed in, once per message, so never write that row yourself.")
-LATER_ROW = "When the rule waits for a merge, record the lesson once the rule lands."
+LATER_ROW = ("When the rule waits for a merge, keep the row as a later row with `{{step}} board task later '<row>' "
+             "--waits-for '<the merge>' --source '<the pull request>'`, and record the lesson once the rule lands.")
+LEARN_ROW_STEP = "For a Learn row, read the message with `{{step}} orders words <id>`."
 
 
-def test_the_words_for_raised_first_and_the_learn_row_are_ready_and_the_live_brief_asks_for_no_flag_before_its_code(
+def test_the_words_for_raised_first_and_the_learn_row_are_ready_and_the_live_brief_asks_for_them(
         home):
     def text(*parts):
         with open(os.path.join(*parts), encoding="utf-8") as handle:
@@ -535,14 +537,14 @@ def test_the_words_for_raised_first_and_the_learn_row_are_ready_and_the_live_bri
         assert first == FIRST_WORDS + "\n"
         assert row == "Learn the rule behind message {id} with hub-learn\n"
         assert DASH not in first and DASH not in row
-    with and_("hub-learn records the lesson of a rule that waits for a merge once it lands, and names no Learn row"):
-        assert skill.count(LATER_ROW) == 1
-        assert skill.index("record it with `{{step}} ledger learned") < skill.index(LATER_ROW)
-        assert "Learn row" not in skill
+    with and_("hub-learn works a Learn row, and keeps a rule that waits for a merge as a later row until it lands"):
+        assert skill.count(LATER_ROW) == 1 and skill.count(LEARN_ROW_STEP) == 1
+        assert skill.index("record it with `{{step}} ledger learned") < skill.index(LEARN_ROW_STEP) \
+            < skill.index(LATER_ROW)
     with when("the coordinator is on and `orders list` prints the live brief"):
         coordinator_on(home)
         at(home, T)
         printed = home.step("orders", "list").stdout
-    with then("the brief asks for no `--first`, because `orders result` takes it only once the links code lands"):
+    with then("the brief asks for `--first` and names the Learn row, since `orders result` takes the flag"):
         assert "Give each message below one result" in printed
-        assert "--first" not in printed and "Learn row" not in printed
+        assert FIRST_WORDS in printed and "--correction" in printed

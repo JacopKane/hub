@@ -9,6 +9,7 @@ not ignored, when git can not read the folder, and when even the chat's own
 memory folder would be shared. It reads the same git config as the user's own
 git, included files too. A chat's GIT_DIR or locale does not change the answer.
 """
+import json
 import os
 import re
 import shlex
@@ -54,10 +55,24 @@ def hub_learn_text(home):
         return handle.read()
 
 
+def without_learn_rows(child):
+    """A coordinator flag as it was before the learn skill went live, when lost orders had no Learn rows."""
+    if child.get("id") != "lost_orders":
+        return child
+    rows_gone = [grandchild for grandchild in child.get("children", []) if grandchild.get("id") != "learn_rows"]
+    return {key: value for key, value in {**child, "children": rows_gone}.items() if key != "children" or value}
+
+
 def without_learn(part):
     """The manifests of a hub from before the learn skill went live, and its coordinator skill, which then had no
-    section of the learn part."""
+    section of the learn part. Its coordinator then had no Learn rows, which need the learn part."""
     os.remove(os.path.join(part, "learn", "part.json"))
+    manifest = os.path.join(part, "coordinator", "part.json")
+    with open(manifest, encoding="utf-8") as handle:
+        coordinator = json.load(handle)
+    with open(manifest, "w", encoding="utf-8") as handle:
+        json.dump({**coordinator, "children": [without_learn_rows(child) for child in coordinator["children"]]},
+                  handle, indent=2)
     skill = os.path.join(part, "coordinator", "skill", "SKILL.md")
     with open(skill, encoding="utf-8") as handle:
         text = handle.read()
@@ -80,6 +95,8 @@ def test_an_update_brings_hub_learn_to_every_user_and_keeps_their_own_learn_skil
                     os.path.join(updated.plugin, "parts", "learn", "part.json"))
         shutil.copy(os.path.join(PLUGIN, "parts", "coordinator", "skill", "SKILL.md"),
                     os.path.join(updated.plugin, "parts", "coordinator", "skill", "SKILL.md"))
+        shutil.copy(os.path.join(PLUGIN, "parts", "coordinator", "part.json"),
+                    os.path.join(updated.plugin, "parts", "coordinator", "part.json"))
         for home in (fresh, updated):
             chats = Chats(home)
             try:
