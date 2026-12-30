@@ -123,12 +123,6 @@ def is_private(session):
     return owning_record(session) is not None
 
 
-def private_id_of_process(pid, start):
-    """The id of the private chat whose process this is, or None. The cli uses it when a command in a chat's own
-    shell has no session id and hub finds the chat by walking up its parent processes."""
-    return id_naming_process(read_all(), pid, start)
-
-
 def running_ids():
     """The ids of every chat that is private now, with the background chats of each, read once for a whole list of
     chats."""

@@ -337,13 +337,6 @@ def reasons_text(task, words_for_user):
                                       for reason, value in task["waits"].get("why", [])))
 
 
-def early_line(task):
-    """Who gave a yes before its turn, and the words."""
-    other, said = task["waits"].get("other"), task.get("answer") or ""
-    return reason_line(*(("said_early", said) if other is None else ("answered_early", [other, said]) if other
-                         else ("unsure_who", "")))
-
-
 def ended_chats(ledgers):
     """The sessions with open rows whose chats ended."""
     return board.chats_ended({session for session, task in rows_of(ledgers) if board.is_open(task)})

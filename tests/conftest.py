@@ -47,11 +47,6 @@ with open(os.path.join(PLUGIN, "lib", "hub", "config_name")) as _name_file:
     CONFIG_NAME = _name_file.read().strip()  # the settings and state folders' name, under ~/.config and ~/.local/state
 OLD_NAME = "hubctl"  # the name both folders had before they moved
 DASH = chr(0x2014)  # the em dash, never typed as itself in this repo
-# git's own options that take the next word as their value, before its action, each with a value it could take.
-# They are the ones git.c reads this way today, and --super-prefix, which git read this way up to 2.39.
-GIT_OPTION_VALUES = {"-C": ".", "-c": "color.ui=always", "--config-env": "color.ui=TERM", "--git-dir": ".git",
-                     "--work-tree": ".", "--namespace": "main", "--attr-source": "HEAD", "--super-prefix": "sub/",
-                     "--shallow-file": "shallow"}
 
 TOOL_CALL_MARKERS = ("AI_AGENT",)
 XDG_FOLDERS = {"XDG_CONFIG_HOME": ".config", "XDG_STATE_HOME": os.path.join(".local", "state"),

@@ -14,7 +14,6 @@ last_return.json, the time the user last came back. A
 broken file means not away, so a broken file never holds a question.
 """
 import datetime
-import json
 import os
 import sys
 
