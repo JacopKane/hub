@@ -1,5 +1,10 @@
 """Read-only copies of hub's text files in a notes folder, so a notes app and its sync can show them on a phone.
 
+notes_folder.folder names the notes folder, the one a notes app opens, and the copies go in its hub/texts folder.
+hub writes only inside a notes folder that already exists and never makes one, so a computer with no notes folder
+gets nothing. Each kind of text has its own switch: rules (CLAUDE.md, the rules and the output styles), skills,
+ledgers and memory.
+
 The copies keep one layout. setup/ holds CLAUDE.md, the rules, the skills and the output styles, projects/<name>/
 holds each project's ledger and memory notes, and each folder named in notes_folder.files goes under its own name,
 one level deep. Rules whose name ends in .work.md never go. Each copy opens with a mark line, after the front matter
@@ -24,10 +29,12 @@ PART = "notes_folder"
 FOLDER_FLAG = "notes_folder.folder"
 FILES_FLAG = "notes_folder.files"
 LEAVE_OUT_FLAG = "notes_folder.leave_out"
+KIND_FLAGS = {kind: PART + "." + kind for kind in ("rules", "skills", "ledgers", "memory")}
 LEDGER_FLAG = "context_budget.store_size.ledger"  # the ledger file's name, as ledger_cli.LEDGER_NAME_FLAG
 STATE = os.path.join("notes_folder", "state.json")
 REMOVED = os.path.join("notes_folder", "removed")
 LOCK = "notes_folder.lock"
+TEXTS = os.path.join("hub", "texts")
 README = "README.md"
 COMPANY_RULES = ".work.md"
 NOTES_CLI = os.path.join(files.PARTS_DIR, "notes_folder", "notes_cli.py")
@@ -62,24 +69,27 @@ def project_name(folder_name):
     return rest.strip("-") or "home"
 
 
-def setup_sources(claude):
+def setup_sources(claude, kinds):
     top = os.path.join(claude, "CLAUDE.md")
-    return {**({os.path.join("setup", "CLAUDE.md"): top} if os.path.isfile(top) else {}),
-            **under(os.path.join(claude, "rules"), os.path.join("setup", "rules"),
-                    keep=lambda name: not name.endswith(COMPANY_RULES)),
-            **under(os.path.join(claude, "skills"), os.path.join("setup", "skills")),
-            **under(os.path.join(claude, "output-styles"), os.path.join("setup", "output-styles"), depth=0)}
+    rules = {**({os.path.join("setup", "CLAUDE.md"): top} if os.path.isfile(top) else {}),
+             **under(os.path.join(claude, "rules"), os.path.join("setup", "rules"),
+                     keep=lambda name: not name.endswith(COMPANY_RULES)),
+             **under(os.path.join(claude, "output-styles"), os.path.join("setup", "output-styles"), depth=0)}
+    return {**(rules if "rules" in kinds else {}),
+            **(under(os.path.join(claude, "skills"), os.path.join("setup", "skills")) if "skills" in kinds else {})}
 
 
-def project_sources(claude, ledger_name):
+def project_sources(claude, ledger_name, kinds):
     folders = sorted(path for path in glob.glob(os.path.join(glob.escape(claude), "projects", "*"))
                      if os.path.isdir(path))
     found = {}
     for folder in folders:
         name = os.path.join("projects", project_name(os.path.basename(folder)))
         ledger = os.path.join(folder, ledger_name)
-        found.update({os.path.join(name, ledger_name): ledger} if os.path.isfile(ledger) else {})
-        found.update(under(os.path.join(folder, "memory"), os.path.join(name, "memory"), depth=0))
+        if "ledgers" in kinds and os.path.isfile(ledger):
+            found[os.path.join(name, ledger_name)] = ledger
+        if "memory" in kinds:
+            found.update(under(os.path.join(folder, "memory"), os.path.join(name, "memory"), depth=0))
     return found
 
 
@@ -100,22 +110,30 @@ def left_out(path, leave_out):
     return any(real == left or real.startswith(left + os.sep) for left in lefts)
 
 
-def sources(claude, ledger_name, named, leave_out):
-    """{copy path inside the notes folder: real file} for every file that goes. Setup wins a clash of names."""
-    every = {**named_sources(named), **project_sources(claude, ledger_name), **setup_sources(claude)}
+def sources(claude, ledger_name, named, leave_out, kinds=frozenset(KIND_FLAGS)):
+    """{copy path inside the texts folder: real file} for every file that goes, of the kinds in kinds. Setup wins a
+    clash of names."""
+    every = {**named_sources(named), **project_sources(claude, ledger_name, kinds), **setup_sources(claude, kinds)}
     return {copy: path for copy, path in sorted(every.items()) if copy != README and not left_out(path, leave_out)}
 
 
-def listed(value):
-    """sources() for the settings that value(flag_id) gives."""
+def listed(value, runs):
+    """sources() for the settings that value(flag_id) and runs(flag_id) give."""
     ledger_name = os.path.basename(str(value(LEDGER_FLAG) or "ledger.md"))
-    return sources(links.claude_dir(), ledger_name, list(value(FILES_FLAG) or []), list(value(LEAVE_OUT_FLAG) or []))
+    kinds = {kind for kind, flag_id in KIND_FLAGS.items() if runs(flag_id)}
+    return sources(links.claude_dir(), ledger_name, list(value(FILES_FLAG) or []), list(value(LEAVE_OUT_FLAG) or []),
+                   kinds)
 
 
 def folder_from(value):
     """The notes folder that notes_folder.folder names, or None when it is empty."""
     named = str(value(FOLDER_FLAG) or "").strip()
     return os.path.abspath(os.path.expanduser(named)) if named else None
+
+
+def texts_folder(notes):
+    """The folder of the copies inside the notes folder notes, or None while that notes folder does not exist."""
+    return os.path.join(notes, TEXTS) if notes is not None and os.path.isdir(notes) else None
 
 
 # one copy

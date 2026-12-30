@@ -844,7 +844,7 @@ export const DAY9: HubScreen = /* json */ {
           "id": "notes_folder",
           "name": "notes_folder",
           "depth": 0,
-          "does": "Keeps read-only copies of CLAUDE.md, the rules, the skills, the output styles and each project's ledger and memory notes in a notes folder, so a notes app and its sync can show them on the phone. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy.",
+          "does": "Keeps read-only copies of CLAUDE.md, the rules, the skills, the output styles and each project's ledger and memory notes in hub/texts inside the notes folder, so a notes app and its sync can show them on the phone. With no notes folder it does nothing, and it never makes one. Memory notes and ledgers can hold private facts, and a sync tool copies them to every paired device, so each kind has its own switch. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy.",
           "value": "on",
           "effective": "on",
           "runs": true,
