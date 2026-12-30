@@ -1013,6 +1013,11 @@ def plain_key(name, arguments):
     return step_check.driver_key_name(found[0]), names
 
 
+def step_worked(result):
+    """Whether the driver did the step. It reports a failed one with isError, or with the effect "refused"."""
+    return not result.get("isError") and (result.get("structuredContent") or {}).get("effect") != "refused"
+
+
 def file_window_step(name, arguments, window, typed):
     """Whether a step that is no read stays in the approved scope of an open-file window: (allowed, typed after it).
     window is hub's memory of the window the step lands in, and typed says whether a path went into its Go to the
@@ -1116,7 +1121,7 @@ class Server:
         result, why = self.relay(name, arguments)
         if why:
             return refused(why)
-        if in_file_window and typed_change:
+        if in_file_window and typed_change and step_worked(result):
             self.typed_paths = typed_change(self.typed_paths)
         self.panel_windows = {**self.panel_windows, **panel_windows_in(result, panel)}
         self.reached = self.reached | reached_pids(name, arguments, result, panel)

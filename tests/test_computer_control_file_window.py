@@ -503,6 +503,39 @@ def test_open_is_refused_until_the_chat_typed_a_full_path_in_the_file_window(hom
         assert_nothing_left(home)
 
 
+def typing_answers(home, how):
+    """Make each type_text into Star Pilot's file window fail in the given way, or work again with None."""
+    rows = table(home)
+    rows[str(STAR_PILOT_PANEL["pid"])]["typing"] = how
+    home.write_json(home.env["FAKE_CUA_APPS"], rows)
+
+
+def test_open_stays_refused_when_the_driver_rejects_the_typed_path(home):
+    with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
+        launcher = chat_in_star_pilots_file_window(home)
+        cv = a_file(home, "cv.pdf")
+    with when("the driver answers the typed path with an error, or with effect refused, and the chat presses Open "
+              "after each"):
+        results = {}
+        for how in ("error", "effect_refused"):
+            typing_answers(home, how)
+            results[how] = (launcher.call("type_text", element_token=PATH_FIELD, text=cv),
+                            launcher.call("click", element_token=OPEN))
+    with then("each Open is refused before it reaches the driver"):
+        for how, (_, opened) in results.items():
+            assert opened.get("isError") is True and SCOPE in text(opened), (how, text(opened))
+        assert "click" not in [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])]
+    with when("the driver takes the path at the next try"):
+        typing_answers(home, None)
+        typed = launcher.call("type_text", element_token=PATH_FIELD, text=cv)
+        opened = launcher.call("click", element_token=OPEN)
+    with then("the path goes into the same field and Open goes through"):
+        assert_went_through(typed)
+        assert_went_through(opened)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
 def test_after_a_part_read_of_a_file_window_its_steps_are_refused_until_the_chat_reads_it_whole(home):
     with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window and "
                "typed a full path in it"):

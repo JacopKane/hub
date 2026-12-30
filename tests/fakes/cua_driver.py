@@ -67,6 +67,9 @@ whose last read in this connection had no picture is refused with
 screenshot_context_missing, as the driver's zoom and click texts say
 (tested-driver.json).
 
+A process with "typing" in $FAKE_CUA_APPS answers each type_text as failed, with
+"error" or "effect_refused".
+
 These settings change its answers, as a broken or changed driver would:
   FAKE_CUA_VERSION       the version it prints (0.79.3 by default)
   FAKE_CUA_STATUS_MODE   the permission mode status prints (the real one by default)
@@ -241,6 +244,15 @@ def tree_shaped(answer, arguments):
 def fixture(name):
     with open(os.path.join(FIXTURES, name + ".json")) as handle:
         return json.load(handle)
+
+
+def failed_typing(how):
+    """A type_text that typed nothing: the recorded refusal, an error, or, for "effect_refused", the recorded answer
+    with effect "refused" and no isError. The last one is made up from the effect the type_text text names."""
+    if how != "effect_refused":
+        return fixture("outside_manifest")
+    answer = fixture("type_text")
+    return dict(answer, structuredContent=dict(answer["structuredContent"], effect="refused"))
 
 
 def desktop_input_refused():
@@ -520,6 +532,9 @@ class Windows:
             window = (pid, arguments.get("window_id"))
             self.pictured = self.pictured | {window} if asks_picture(arguments) else self.pictured - {window}
             return self.window_read(pid, arguments)
+        typing = (running.get(pid) or {}).get("typing")
+        if name == "type_text" and typing:
+            return failed_typing(typing)
         if by_position(name, arguments) and not pictured_window(self.pictured, arguments):
             return screenshot_context_missing()
         if name == "list_windows":
