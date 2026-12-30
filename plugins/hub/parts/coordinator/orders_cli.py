@@ -107,7 +107,7 @@ NO_SUCH_CHAT = "No chat named {name} is on the board, so nothing was saved. /hub
 NOT_SAVED = "The row did not change, so the result was not saved. Run orders result again."
 BUSY = "Another step was saving a result, so nothing was saved. Run orders result again."
 ROW_USAGE = "usage: orders row '<chat>: <row>' '<line>' ..., one line for each row, so nothing was saved."
-CUTOFF_KEPT ="The cutoff is set already, so --from was left out."
+CUTOFF_KEPT = "The cutoff is set already, so --from was left out."
 
 
 class Refused(Exception):
@@ -872,7 +872,7 @@ def parser():
     result.add_argument("--lesson")
     row = steps.add_parser("row", help="save the line a page shows for each row")
     row.add_argument("pairs", nargs="*")
-    words =steps.add_parser("words", help="print one message's words, read again from its chat file")
+    words = steps.add_parser("words", help="print one message's words, read again from its chat file")
     words.add_argument("id")
     return top
 

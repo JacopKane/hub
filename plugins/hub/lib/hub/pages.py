@@ -124,7 +124,7 @@ def feedback_items(results, states, word):
 def order_items(ledgers, row_lines, line_key, chat_name, unsorted, word):
     """One card per open row, shown by its line and its owner chat, and the count of messages with no result."""
     rows = [item(ROW_SECTION[task["state"]], row_lines.get(line_key(session, task["text"])) or word("row_not_read"),
-                 [chat_name(session)])
+                 [chat_name(session)], time=task.get("time"))
             for session, (_, tasks) in sorted(ledgers.items()) for task in tasks
             if task.get("state") in ROW_SECTION and task.get("text")]
     counted = [] if not unsorted else [item("summary", word("not_sorted_one") if unsorted == 1

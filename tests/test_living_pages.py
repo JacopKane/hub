@@ -13,10 +13,12 @@ import json
 import os
 import re
 import stat
+import sys
 
 import pytest
 
 from chats import SESSIONS, Chats
+from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_board_kinds import ask, at, coordinator_on, in_chat
 from test_lost_orders import said, typed, write_records
@@ -382,6 +384,13 @@ def test_where_things_stand_shows_rows_only_by_their_lines_and_the_features_list
     with and_("it counts the messages not sorted yet and the open orders"):
         assert "2 messages not sorted yet" in plain(orders)
         assert listed(home)["rows_not_read"] == []
+    with and_("an item from an order carries that order's time"):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from hub import pages
+        ledgers = {"session-garden": (T, [{"text": "water the beans", "state": "queued", "time": T + 60}])}
+        made = pages.order_items(ledgers, {}, lambda session, row: row, lambda session: "GARDEN", 0,
+                                 lambda key, **values: key)
+        assert [found["time"] for found in made] == [T + 60]
     with when("GARDEN adds a row no agent has read yet"):
         in_chat(home, garden, "board", "task", "add", "rake the leaves")
         rendered(home)
