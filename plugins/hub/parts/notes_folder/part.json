@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "notes_folder",
+  "family": "tools",
+  "kind": "hook",
+  "default": "on",
+  "privacy": "none",
+  "runs_in": ["claude_code"],
+  "handlers": {"PostToolUse": {"tools": ["Bash", "Edit", "Write"]}},
+  "commands": {
+    "notes": {"script": "notes_cli.py", "off_text": "text/off.md", "does": "notes run brings the copies of hub's text files in the notes folder up to date, and notes status names the folder and counts the copies"}
+  },
+  "does": "Keeps read-only copies of CLAUDE.md, the rules, the skills, the output styles and each project's ledger and memory notes in a notes folder, so a notes app and its sync can show them on the phone. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy.",
+  "children": [
+    {"id": "folder", "kind": "option", "type": "text", "default": "~/Notes/hub/texts",
+     "does": "The folder that holds the copies. Empty means no copies."},
+    {"id": "files", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
+     "does": "More md files or folders whose copies go too. A folder goes one level deep."},
+    {"id": "leave_out", "kind": "option", "type": "list", "default": [], "privacy": "guard",
+     "does": "Files or folders that never go, given by their full path."}
+  ]
+}

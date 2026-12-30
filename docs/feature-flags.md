@@ -4,7 +4,7 @@
 
 ## What starts on
 
-Thirty-nine parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
+Forty parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -19,7 +19,7 @@ Two parts keep a chat's context small. This helps because each step of a chat re
 
 ## Feature flags
 
-Core, 39 parts and one planned part are listed below, with how each one starts.
+Core, 40 parts and one planned part are listed below, with how each one starts.
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -65,6 +65,7 @@ Core, 39 parts and one planned part are listed below, with how each one starts.
 | self_update | Updates hub by itself through Claude Code. It sets autoUpdate to true for hub's marketplace in your Claude Code settings. Setup does not ask about it. If you set autoUpdate to false yourself, your value stays and the part is off. DISABLE_AUTOUPDATER, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC keeps it off too, unless FORCE_AUTOUPDATE_PLUGINS is set or you turned the part on yourself. If the marketplace you installed hub from offers other plugins too, hub leaves it alone until you say "turn on self_update". Those plugins then update by themselves too. A hub that runs from a local folder is left alone. See [Install, update and remove](install.md) | on | "turn off self_update" |
 | key_store | Keeps your keys in the keychain on macOS or the keyring on Linux, and gives one to a command, so a chat sees only its name. You store a key in your own Terminal with `~/.local/state/claude-hub/store-key WEATHER_API_KEY`, and the prompt shows nothing. On a Mac, a chat can run that line with `--window` and `--for "what the key is for"`, which opens a window on the Mac's screen for the key. The chat then sees the name and the length. When no window can open, hub prints the line for your own Terminal. Nobody has tried this in a chat over SSH yet. The same line with `--replace` at the end puts a new key in its place, and a chat removes one when you say so, such as "remove the weather key". A command runs with it as `~/.local/state/claude-hub/with-key WEATHER_API_KEY -- ./weather.sh`, and hub hides the key in what the command prints. It is not a lock. Any program that runs as you can read the keys, as with a `.env` file. A command that cuts the key up, breaks it over lines, changes or encodes it in another way, writes it to a file or sends it away can still show it. A deny rule of your own, such as one for `git push`, may miss that command behind with-key. On Linux it needs the `secret-tool` command, which is in the package libsecret-tools on Debian and Ubuntu and in libsecret on Fedora and Arch. It also needs a running keyring, and hub is tested with GNOME Keyring. Another one, such as KeePassXC, can look empty while it is locked, so unlock it before you store or remove a key. A server or a container often has none, and then hub stores nothing and says so. While you store no key, it only adds one skill to each chat's list. When you turn it off or uninstall hub, your keys stay in the keychain or keyring | on | "turn off the key store" |
 | computer_control | Lets a chat use your Mac apps through the computer tools, without Claude Desktop. The tools reach every app in the Mac's app folders except the ones you block. No app is blocked at the start, Terminal included, so a chat can type in the terminal where Claude Code runs, past Claude Code's own permission checks. Say "block TextEdit in the computer tools" to block an app, and "unblock TextEdit" to lift the block. A block covers only hub's computer tools. The block list's log and hub's history keep which chat changed it and when, so undo takes it back. It needs [cua-driver](https://github.com/trycua/cua) 0.79.3 in /Applications. On a chat's first computer call, hub starts its own cua-driver, bounded away from the blocked apps, on a private socket, with telemetry off. It stops the driver when the chat ends. hub blocks no step until you turn a block on, such as "block send buttons in Mac apps". There are blocks for permission and trust buttons, payment buttons, send buttons, ways into System Settings, restarting or locking the Mac, password fields, shortcuts, web links, force-quitting an app the tools did not open, cua-driver from Bash and unblocking apps without your words. You can also block words of your own, such as Delete. While the Bash block is off, a chat can run cua-driver itself, past the block list. A block being off is not a permission, and chats are told to leave payments, passwords and codes to you. To keep an app out for good, add it to `~/.local/state/claude-hub/computer-never.json`, such as `{"apps": [{"name": "Mail", "bundle_id": "com.apple.mail"}]}`. Only an edit of that file takes it off. A refused step is not tried another way. Without cua-driver, with another version, or on Linux, it adds no tools | on | "turn off computer control" |
+| notes_folder | Keeps read-only copies of your CLAUDE.md, rules, skills and output styles, and of each project's ledger and memory notes, in `~/Notes/hub/texts`. A notes app such as Obsidian and a sync tool such as Syncthing can then show them on your phone. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy. Rules whose name ends in `.work.md`, settings, hooks and scripts never go. Say "set notes_folder.folder to" and another folder to move the copies | on | "turn off the notes folder" |
 
 sweeper is planned, and with it the sweep on demand. Its row shows what it will do, but you cannot turn it on yet.
 
@@ -139,6 +140,7 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 | [self_update](tests-by-feature.md#self_update) | no |
 | [key_store](tests-by-feature.md#key_store) | no |
 | [computer_control](tests-by-feature.md#computer_control) | no |
+| [notes_folder](tests-by-feature.md#notes_folder) | no |
 
 <!-- End of the table written by tests/make_test_map.py. -->
 

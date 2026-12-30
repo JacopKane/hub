@@ -21,8 +21,8 @@ USER_PROMPT_PARTS = "user_prompt_parts"
 TOOL_PARTS, MARKERS_DONE = "tool_parts", "markers_done"
 # Parts whose hooks start Python on ordinary calls, prompts and reply ends. Without them only parts that
 # sleep stay, such as the coordinator, so a test can see which one part starts the dispatcher.
-AWAKE_PARTS = ("away_guard", "chat_board", "chat_names", "context_budget", "knowledge_only", "path_rules",
-               "permission_relay", "restart", "task_list")
+AWAKE_PARTS = ("away_guard", "chat_board", "chat_names", "context_budget", "knowledge_only", "notes_folder",
+               "path_rules", "permission_relay", "restart", "task_list")
 
 
 def test_the_hooks_file_starts_the_dispatcher_only_for_the_tools_parts_handle():

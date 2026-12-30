@@ -2674,6 +2674,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - a cua driver server added by hand is a note and a failed check only while a hub part runs cua driver
 
+## notes_folder
+
+3 scenarios.
+
+`tests/test_notes_folder.py`
+
+- hubs texts reach the default notes folder as marked copies and company rules settings and scripts stay out
+- hubs edit reaches the copy after the tool call an edit in a copy stays and a deleted copy comes back
+- the folder is a setting named files go too and with the part off nothing moves
+
 ## Checks on the repo itself, not a part
 
 54 scenarios.

@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 39,
-    "parts_total": 41,
+    "parts_on": 40,
+    "parts_total": 42,
     "start_text": 16202
   },
   "strip": [
@@ -783,8 +783,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 5,
-      "parts_total": 5,
+      "parts_on": 6,
+      "parts_total": 6,
       "parts": [
         {
           "id": "brew_update",
@@ -837,6 +837,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "notes_folder",
+          "name": "notes_folder",
+          "depth": 0,
+          "does": "Keeps read-only copies of CLAUDE.md, the rules, the skills, the output styles and each project's ledger and memory notes in a notes folder, so a notes app and its sync can show them on the phone. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
           "stage": null,
           "children": []
         },
