@@ -47,6 +47,7 @@ WENT_PAST_SHARE = 0.8
 RARELY_FOLLOWED_MIN = 30
 RARELY_FOLLOWED_SHARE = 1 / 3
 OFFER_AGAIN_DAYS = 30
+FOLLOWED_OFFER = "followed_offer.md"  # in the text folder of the flag's part
 TOOLS = ("claude_code",)
 # How soon the user answers questions moves the periodic sweep's every_hours, at most once per tuner run.
 QUESTIONS_FLAG = "coordinator.task_sweep.periodic.every_hours"
@@ -115,14 +116,26 @@ def went_past(flag_id, signal_counts):
     return None
 
 
+def offer_words(node):
+    """The flag's row of its part's text/followed_offer.md, a key=text table keyed by the flag's last id part."""
+    try:
+        with open(os.path.join(files.PARTS_DIR, node.part.name, "text", FOLLOWED_OFFER), encoding="utf-8") as handle:
+            rows = dict(line.split("=", 1) for line in handle.read().splitlines() if "=" in line)
+    except OSError:
+        return None
+    return rows.get(node.name)
+
+
 def rarely_followed(node, signal_counts):
-    """Why to offer turning the flag off, or None. Only a flag whose own manifest lists not_followed is judged."""
+    """Why to offer turning the flag off, or None. Only a flag whose own manifest lists not_followed is judged, in
+    the words its part gives it."""
     followed, ignored = signal_counts.get("followed", 0), signal_counts.get("not_followed", 0)
     judged = followed + ignored
     if "not_followed" not in node.signals or judged < RARELY_FOLLOWED_MIN or followed / judged > RARELY_FOLLOWED_SHARE:
         return None
+    words = offer_words(node)
     count = f"only {followed}" if followed else "none"
-    return f"{count} of {judged} agents handed back within {signals.HAND_BACK_STEPS} replies"
+    return words.format(count=count, judged=judged, steps=signals.HAND_BACK_STEPS) if words else None
 
 
 def to_offer(flags):
