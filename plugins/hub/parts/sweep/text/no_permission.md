@@ -1,0 +1,1 @@
+To let hub read it, open System Settings, then Privacy & Security. Under Files & Folders, turn on that folder for the app you run Claude Code in, or give that app Full Disk Access. hub reads it again at the next run.
