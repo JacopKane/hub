@@ -1,0 +1,1 @@
+The window did not change, so the click may have done nothing. The driver could not confirm it either. hub read the window again, and the new read follows as snapshot {snapshot}. Use its rows, since the earlier read's rows no longer work. The driver said: {said}

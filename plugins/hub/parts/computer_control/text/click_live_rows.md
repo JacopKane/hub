@@ -1,0 +1,1 @@
+Only rows that can change on their own changed, such as a clock or a spinner, so the click probably did nothing. The driver could not confirm it either. The changed rows are {rows}. hub read the window again, and the new read follows as snapshot {snapshot}. Use its rows, since the earlier read's rows no longer work. The driver said: {said}
