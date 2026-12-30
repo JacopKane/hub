@@ -40,6 +40,11 @@ def intro(home):
     return text_of(home, "agent_rules", "intro.md")
 
 
+def bullet(rule):
+    """A rule as the agent text lists it, one bullet whether or not its file starts with one."""
+    return "- " + rule.removeprefix("- ")
+
+
 def agent_input(home, agent_type="general-purpose"):
     return dict(load_fixture("claude_code", "tasks", "SubagentStart.json"), cwd=home.work, agent_type=agent_type)
 
@@ -89,6 +94,8 @@ def test_every_agent_gets_hubs_rules_once_at_its_start_and_main_chats_keep_their
     with and_("it starts with the intro and holds each rule once, the same words as in the main chat's start text"):
         assert text.startswith(intro(home))
         assert {flag_id: text.count(rule) for flag_id, rule in rules.items()} == dict.fromkeys(rules, 1)
+    with and_("each rule is one bullet after the intro, in tree order, so none arrives as a lone dash"):
+        assert text == "\n\n".join([intro(home), *(bullet(rule) for rule in rules.values())])
     with and_("it holds no board command and no tier table"):
         assert f"{step_words(home)} board" not in text and TIER_TABLE not in text
     with when("the agent_rules part is turned off, then on again"):
@@ -143,7 +150,7 @@ def test_each_switch_takes_its_rule_out_of_both_texts_and_a_bad_mark_is_named_wh
     with when("the user turns one rule back on by hand in the settings file, with no apply"):
         home.switch_on("tier_rule.risky_steps")
     with then("the next agent start applies first and gets the intro and that rule"):
-        assert agent_text(home) == intro(home) + "\n\n" + rules["tier_rule.risky_steps"]
+        assert agent_text(home) == intro(home) + "\n\n" + bullet(rules["tier_rule.risky_steps"])
     sys.path.insert(0, os.path.join(PLUGIN, "lib"))
     from hub import tree
 
@@ -167,7 +174,7 @@ def test_each_switch_takes_its_rule_out_of_both_texts_and_a_bad_mark_is_named_wh
         assert "close_tabs: to_agents" not in str(failure.value)
 
 
-def test_the_agent_text_stays_within_its_budget_and_a_rule_too_long_is_left_out_without_blocking(home):
+def test_the_agent_text_stays_within_its_budget_and_a_rule_too_long_or_a_missing_intro_is_left_out_without_blocking(home):
     with given("a hub with every switch on"):
         turn_everything_on(home)
         text = agent_text(home)
@@ -191,4 +198,12 @@ def test_the_agent_text_stays_within_its_budget_and_a_rule_too_long_is_left_out_
         assert with_long == text
         assert home.state_file(os.path.join("slots", "claude_code", "agent_left_out.json")) == \
             {"left_out": ["garden_rules.water_early"]}
+        assert not home.errors()
+    test_log = text_of(home, "tier_rule", "test_log.md")
+    with when("the intro file is missing from the installed hub, and the user turns a main chat rule off"):
+        os.remove(os.path.join(home.plugin, "parts", "agent_rules", "text", "intro.md"))
+        home.step("off", "tier_rule.test_log")
+    with then("the main chat's start text still refreshes, an agent gets nothing, and nothing fails"):
+        assert test_log not in session_start(home)[0]
+        assert agent_start(home, agent_input(home)) == []
         assert not home.errors()

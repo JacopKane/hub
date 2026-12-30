@@ -796,13 +796,17 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## agent_rules
 
-3 scenarios.
+4 scenarios.
+
+`tests/lab/test_agent_rules_lab.py`
+
+- a real agent gets the intro and the five rules in its first request and forks and workflows are recorded
 
 `tests/test_agent_rules.py`
 
 - every agent gets hubs rules once at its start and main chats keep their start text even with bad input
 - each switch takes its rule out of both texts and a bad mark is named when the tree loads
-- the agent text stays within its budget and a rule too long is left out without blocking
+- the agent text stays within its budget and a rule too long or a missing intro is left out without blocking
 
 ## context_budget
 

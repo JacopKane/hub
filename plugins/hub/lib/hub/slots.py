@@ -38,10 +38,10 @@ its own.
 The agent text is what every agent gets when it starts, through the
 SubagentStart hook (agent_hook.py). It is the agent_rules part's intro, then
 each start-text node marked "to_agents": true that runs, in tree order, from
-the same text files, so one switch takes a rule out of both texts. It fills
-one slot the same way, and names a rule that does not fit in
-agent_left_out.json. An agent gets nothing when agent_rules is off or no
-marked rule is placed.
+the same text files, so one switch takes a rule out of both texts. Each rule
+is one bullet. It fills one slot the same way, and names a rule that does not
+fit in agent_left_out.json. An agent gets nothing when agent_rules is off, its
+intro file is missing or no marked rule is placed.
 
     ~/.local/state/claude-hub/slots/<tool>/agent.md
     ~/.local/state/claude-hub/slots/<tool>/agent_left_out.json
@@ -72,6 +72,7 @@ AGENT_PART = "agent_rules"
 TO_AGENTS = "to_agents"  # a node field: true sends the node's text to every agent too
 INTRO_TEXT = os.path.join("text", "intro.md")  # in the agent_rules folder
 AGENT_FILE, AGENT_LEFT_OUT = "agent.md", "agent_left_out.json"
+BULLET = "- "  # each rule is one bullet in the agent text, even when its file already starts with one
 
 
 def size(text):
@@ -253,11 +254,12 @@ def agent_units(tree, flags):
         own = [node] if node.data.get(TO_AGENTS) is True and is_start_text(node) and flags[node.id]["runs"] else []
         return own + [found for child in node.children for found in marked(child)]
 
-    rules = [(node.id, node.part.id, render(node, flags)) for part in tree.parts for node in marked(part)]
-    if not rules:
+    rules = [(node.id, node.part.id, BULLET + render(node, flags).removeprefix(BULLET))
+             for part in tree.parts for node in marked(part)]
+    intro = files.read_text(os.path.join(files.PARTS_DIR, AGENT_PART, INTRO_TEXT))
+    if not rules or intro is None:  # a missing intro must not stop the apply, which also refreshes the start text
         return []
-    with open(os.path.join(files.PARTS_DIR, AGENT_PART, INTRO_TEXT), encoding="utf-8") as handle:
-        return [(f"{AGENT_PART} (intro)", AGENT_PART, handle.read().strip()), *rules]
+    return [(f"{AGENT_PART} (intro)", AGENT_PART, intro.strip()), *rules]
 
 
 def user_files(tree, flags):

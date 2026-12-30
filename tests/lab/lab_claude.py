@@ -151,10 +151,12 @@ class Lab:
         return env
 
     def session(self, turns, mode="default", cwd=None, resume=None, ask_host=True, side_reply="ok",
-                between=None, extra_args=()):
+                between=None, extra_args=(), rules=()):
         """Run one claude -p session. Each turn is (user text, Bash command or None).
 
         A text that starts with "/" is sent as it is, as a slash command.
+        rules: more mock rules (see mock_api.py), tried before the Bash
+        command of each turn, such as a turn that starts an agent.
 
         ask_host: claude sends permission prompts to this host (stdio), which
         records each one and answers deny, so a prompt is visible and never
@@ -164,8 +166,8 @@ class Lab:
         run_dir = os.path.join(self.root, f"run-{self.runs:02d}")
         log_dir = os.path.join(run_dir, "log")
         os.makedirs(log_dir)
-        rules = [{"match": f"[turn {index}]", "reply": {"tool": "Bash", "input": {"command": command, "description": "lab"}}}
-                 for index, (_, command) in enumerate(turns) if command]
+        rules = [*rules] + [{"match": f"[turn {index}]", "reply": {"tool": "Bash", "input": {"command": command, "description": "lab"}}}
+                            for index, (_, command) in enumerate(turns) if command]
         script = os.path.join(run_dir, "script.json")
         with open(script, "w") as handle:
             json.dump({"rules": rules, "side_reply": side_reply}, handle)
