@@ -115,7 +115,8 @@ def parser(extra):
     command.add_argument("--since", metavar="TIME", help="give-back: the time of the list the mod tried")
     command = commands.add_parser("alarm", help="press an alarm's button, put a blocked alarm off for "
                                   f"{alarms.LATER_HOURS} hours, dismiss or clear one")
-    command.add_argument("step", choices=["act", "later", "dismiss", "clear", "notified", "coordinator-check"])
+    command.add_argument("step", choices=["act", "open", "later", "dismiss", "clear", "notified",
+                                          "coordinator-check"])
     command.add_argument("id", nargs="?")
     command.add_argument("action", nargs="?", help="act: the action, one of the alarm's buttons")
     commands.add_parser("alarms", help="list every open alarm, worst first")
@@ -232,6 +233,8 @@ def alarm_command(args):
         if not args.id:
             raise alarms.Refused(f"alarm {args.step} needs the alarm's id")
         alarm_id = alarms.resolve_id(args.id)
+        if args.step == "open":
+            return alarms.opened(alarm_id)
         if args.step == "act":
             if not args.action:
                 raise alarms.Refused("alarm act needs the action, such as alarm act <id> retry")

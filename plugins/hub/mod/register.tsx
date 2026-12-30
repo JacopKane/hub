@@ -67,7 +67,8 @@ const USER_ORIGINS = new Set<PromptOrigin['kind']>(['composer', 'bridge'])
 
 // A button either makes a change and redraws the band, or prints the step's answer in the
 // transcript, which the model does not read.
-type ShownButton = { key: string; label: string; hotkey?: string; args: string[]; prints?: boolean }
+// An alarm's Open button also holds the row's other buttons, which its dialog offers.
+type ShownButton = { key: string; label: string; hotkey?: string; args: string[]; prints?: boolean; rowButtons?: ShownButton[] }
 
 // A part of a row with the cells it takes.
 type Zone = { text: string; width: number }
@@ -805,12 +806,14 @@ function alarmButtons(row: HubAlarmRow, columns: number, letters: string[] | nul
   if (row.buttons.length > 0 && columns - alarmButtonsCells(labels, letters !== null) - GAP.length < LEAST_ALARM_TEXT) {
     return []
   }
+  const asDrawn = (button: HubAlarmRow['buttons'][number]) => ({ key: `${row.id}:${button.action}`, label: button.label, args: button.args })
   return row.buttons.map((button, place) => ({
     key: `${row.id}:${button.action}`,
     label: button.label.toLowerCase(),
     hotkey: letters?.[place],
     args: button.args,
     prints: button.prints,
+    ...(button.prints ? { rowButtons: row.buttons.filter(other => !other.prints).map(asDrawn) } : {}),
   }))
 }
 
@@ -989,6 +992,8 @@ async function press($: EngineInterface, button: ShownButton) {
   const done = await runStep($, button.args)
   if (done.exitCode !== 0) {
     $.ui.toast(firstLine(done.stderr || done.stdout))
+  } else if (button.prints && button.rowButtons !== undefined) {
+    await showOpened($, button.rowButtons, done.stdout.trimEnd())
   } else if (button.prints) {
     $.ui.log(done.stdout.trimEnd())
   }
@@ -1000,6 +1005,38 @@ async function press($: EngineInterface, button: ShownButton) {
 // The words an alarm's Open dialog shows: its last option, and the toast when the alarm in full went to the transcript.
 export const CLOSE_LABEL = 'Close'
 export const IN_TRANSCRIPT_TEXT = 'The alarm in full is in the transcript, under your last message.'
+
+// What an alarm's Open button printed, shown where the user sees it. One line, such as "hub brought the chat SHED
+// to the front.", is a toast. The alarm in full opens a dialog with the row's other buttons and Close, and a pick
+// there presses that button. While another dialog is open, the text goes to the transcript and a toast says so.
+async function showOpened($: EngineInterface, rowButtons: ShownButton[], printed: string) {
+  if (!printed.includes('\n')) {
+    $.ui.toast(printed)
+    return
+  }
+  if (dialogOpen) {
+    $.ui.log(printed)
+    $.ui.toast(IN_TRANSCRIPT_TEXT)
+    return
+  }
+  dialogOpen = true
+  void noteDialogs($)
+  let label: string | null = null
+  try {
+    label = await $.ui.ask(printed, [...rowButtons.map(button => button.label), CLOSE_LABEL])
+  } catch {
+    // Closed with no pick.
+  } finally {
+    // The dialog closes with the pick. So the band shows all its rows again while the picked step and the
+    // reread run, and another Open gets its own dialog.
+    dialogOpen = false
+    void noteDialogs($)
+  }
+  const picked = rowButtons.find(button => button.label === label)
+  if (picked !== undefined) {
+    await press($, picked)
+  }
+}
 
 function origin(from: PromptOrigin | undefined) {
   if (from === undefined) {
