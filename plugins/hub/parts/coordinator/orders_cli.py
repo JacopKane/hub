@@ -30,8 +30,8 @@ the message's project folder already quotes the message, the row counts as done 
 
 words prints one message's words, read again from its chat file. list then judges each Learn row once: followed when
 a Learned or "Correction again" line quotes the message, not followed when the row was dropped, is gone, ended with
-no such line, or is open LEARN_ROW_DAYS after it was added or after its last wait was cleared. A row that still
-waits is judged later.
+no such line, or is open LEARN_ROW_DAYS after it was added or after its last wait ended. A row that still waits
+outside the board or for an open row is judged later.
 
 The store, coordinator_orders.json in hub's state folder, holds message ids, byte positions, results and row names,
 and none of the user's words. list reads the words again from the chat files. Every change of the store holds a short
@@ -541,20 +541,36 @@ def learn_fields(arguments, entry, before, flags):
     return dict(fields, learn_row=name, learn_session=session, learn_at=board.now(), learn_done=False)
 
 
+def chat_rows(ledgers, session):
+    """The chat's rows in board.task_ledgers(), with their waits marks, or none."""
+    return ledgers.get(board.safe(session), (None, []))[1]
+
+
+def waits_on_open_row(row, ledgers):
+    """Whether a row this row waits for is still open. The links stay in the row's after field once their rows
+    end."""
+    links = (row.get("after") or {}).get("steps") or []
+    steps = [newest_row(ledgers.get(link.get("session"), (None, []))[1], link.get("text") or "") for link in links]
+    return any(step is not None and board.is_open(step) for step in steps)
+
+
 def learn_signal(result, flags, at):
     """followed, not_followed or None for one Learn row, by its chat's ledger and its row on the board. A row that
-    still waits outside the board or for other rows is judged later, and its LEARN_ROW_DAYS count from its last
-    cleared wait."""
+    still waits outside the board or for an open row is judged later. Its LEARN_ROW_DAYS count from the last time a
+    wait ended, such as when a row it waited for was done or its wait was cleared. The board's waits mark holds that
+    time."""
     if lesson_recorded(result, result.get("learn_session"), flags):
         return "followed"
-    row = newest_row(board.ledger(result.get("learn_session") or ""), result["learn_row"])
+    ledgers = board.task_ledgers()
+    row = newest_row(chat_rows(ledgers, result.get("learn_session") or ""), result["learn_row"])
     if row is None or not board.is_open(row):
         return "not_followed"
-    after = row.get("after") or {}
-    if board.waits_outside(row) or after.get("steps"):
+    if board.waits_outside(row) or waits_on_open_row(row, ledgers):
         return None
-    cleared = [moment for moment in (after.get("cleared") or {}).values() if board.is_number(moment)]
-    since = max([result.get("learn_at") or at, *cleared])
+    waits = row.get("waits") or {}
+    ended = [moment for moment in [waits.get("since"), *((row.get("after") or {}).get("cleared") or {}).values()]
+             if board.is_number(moment)]
+    since = max([result.get("learn_at") or at, *ended])
     return "not_followed" if at - since >= LEARN_ROW_DAYS * 86400 else None
 
 

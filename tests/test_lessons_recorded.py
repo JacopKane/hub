@@ -202,7 +202,7 @@ def test_a_correction_gets_the_same_row_unless_hub_learn_recorded_its_lesson_tha
         assert ledger_text(home, "SHED") == shed_ledger and signals(home) == []
 
 
-def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_a_dropped_row_and_a_wait_cleared_at_its_source(
+def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_a_dropped_row_a_cleared_wait_and_an_ended_step(
         home, chats):
     with given("PORCH and SHED run, and the Moss Market miss got its Learn row in PORCH"):
         _, found = started(home, chats, "PORCH", "SHED")
@@ -276,6 +276,28 @@ def test_a_row_that_waits_for_a_merge_counts_once_its_lesson_lands_a_dropped_row
         home.step("orders", "list")
     with then("it logs one not followed"):
         assert signals(home) == ["followed", "followed", "not_followed", "not_followed"]
+    with when("a fifth miss gets a later row in PORCH that waits for a SHED row, and 8 days pass while that row is "
+              "open"):
+        say(home, "PORCH", "m-pots", T + 25 * DAY + 2 * HOUR, "why did you not say the pot shop is hiring?")
+        at(home, T + 25 * DAY + 3 * HOUR)
+        home.step("orders", "read")
+        result(home, "m-pots", "--first", "asked")
+        in_chat(home, found["SHED"], "board", "task", "add", "ship the pot shop fix")
+        in_chat(home, porch, "board", "task", "later", learn_row("m-pots"), "--after", "SHED: ship the pot shop fix")
+        at(home, T + 33 * DAY + 3 * HOUR)
+        home.step("orders", "list")
+    with then("the list logs nothing while the SHED row is open"):
+        assert signals(home) == ["followed", "followed", "not_followed", "not_followed"]
+    with when("SHED finishes its row, and 7 days later the daily lists run with no lesson"):
+        in_chat(home, found["SHED"], "board", "task", "done", "ship the pot shop fix")
+        home.step("orders", "list")
+        at(home, T + 40 * DAY + 4 * HOUR)
+        home.step("orders", "list")
+        home.step("orders", "list")
+    with then("it logs nothing on the day SHED finished, and one not followed 7 days later"):
+        [row] = rows_named(home, "PORCH", learn_row("m-pots"))
+        assert row["state"] == "later" and row["after"]["steps"]
+        assert signals(home) == ["followed", "followed", "not_followed", "not_followed", "not_followed"]
 
 
 def test_a_raised_first_message_gets_no_row_and_every_call_the_brief_asks_for_passes_the_parser(home, chats):
