@@ -14,7 +14,9 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach every app in the Mac'
 3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from. A token holds only for the read it came from, so after the app shows another chat, page or window, read the window again before the next step.
 4. Read it again to check the result.
 
-To attach a file, such as a CV to a web form, first launch or read the app that opens the file window. For a web form, that is the browser. Click its upload button, then call `list_windows` with the app's `pid`. The file window runs in a separate process, so use the `pid` in its row. If a read answers `window_owner_pid_mismatch`, read again with the `owner_pid` it names.
+On a web page, attach a file with the browser tool's own upload step on the page's file input, such as Claude in Chrome's `file_upload` with the file's full path. Do not click the input or its upload button from a browser tool. The browser tool's file upload takes only paths shared with the session. If the upload box is a custom element and `file_upload` answers that it is not a file input, find the real file input behind it with the browser tool's `find` or `read_page`. It is often hidden or in a shadow root. Pass its ref to `file_upload`.
+
+The file window steps below are for a Mac app's own file window. First launch or read the app, click its button that opens the file window, then call `list_windows` with the app's `pid`. The file window runs in a separate process, so use the `pid` in its row. If a read answers `window_owner_pid_mismatch`, read again with the `owner_pid` it names.
 
 In a file window, hub lets through only these steps, and each one names the file window's own `pid`:
 
@@ -32,7 +34,7 @@ When `launch_app` opens a file in Downloads, Documents or Desktop, macOS may fir
 
 ## When a step is refused
 
-The step hit a block the user turned on, the block list, or a check that keeps the tools working. Tell the user what was refused and why, and stop there. Never try it another way, such as through Claude Desktop, Bash, osascript, another app or a click by position.
+The step hit a block the user turned on, the block list, or a check that keeps the tools working. Tell the user what was refused and why, and stop there, unless hub's refusal says to fix the call, as for a list or a read without a `pid`. Then fix it as the refusal says. Never try it another way, such as through Claude Desktop, Bash, osascript, another app or a click by position.
 
 ## Block or unblock an app
 
