@@ -51,7 +51,7 @@
       "default": "on",
       "text": "text/words_start_line.md",
       "cost": "per use",
-      "does": "Keeps the project's own terms in one words.md note in its memory folder, in the user's words, so every chat of the project uses the same words. A main chat sees them at its start and puts the terms a job needs in each agent brief, because agents do not see memory. Off stops the start line and the skill's words step, and keeps the note."
+      "does": "Keeps the project's own terms in one words.md note in its memory folder, in the user's words, so every chat of the project uses the same words. A main chat puts the terms a job needs in each agent brief, because agents do not see memory. Off stops the skill's words step, and keeps the note."
     },
     {
       "id": "instructions",

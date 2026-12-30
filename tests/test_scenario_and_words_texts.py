@@ -61,6 +61,7 @@ def test_sam_corrects_a_seed_planner_term_and_hub_learn_saves_a_made_up_scenario
         assert "made-up names" in does["learn.lessons.scenario"]
         assert "only when you ask" in does["learn.lessons.scenario"]
         assert "words.md" in does["learn.words"] and "agent brief" in does["learn.words"]
+        assert "start" not in does["learn.words"], "the start line waits for its code"
     with when("sam's chat GARDEN loads hub-learn after the correction \"it is the Seed Planner, not the planner app\""):
         skill = installed_learn(home)
     with then("step 8 saves the miss as a scenario with made-up names, beside the rule, scored only on an ask"):
