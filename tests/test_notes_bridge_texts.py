@@ -161,18 +161,18 @@ def test_the_status_lines_say_what_to_do_from_the_coordinator_chat():
         assert lines["done"] == "The notes bridge sent 1 file, took in 2 lines from the phone and saved 0 phone copies."
 
 
-def test_the_docs_say_the_bridge_is_planned_and_what_goes_across():
+def test_the_docs_say_the_bridge_starts_on_with_no_notes_app_yet_and_what_goes_across():
     with when("the feature flags page, the features page and the privacy page are read"):
         flags = read(FLAGS_PAGE)
         features = read(REPO, "docs", "features.md")
         privacy = read(REPO, "docs", "privacy.md")
-    with then("the flags page has a planned row for the notes bridge"):
+    with then("the flags page has a row for the notes bridge that starts on"):
         row = next(line for line in flags.split("\n") if line.startswith("| notes_bridge |"))
-        assert row.endswith("| off | Planned |") and clean(row)
-        assert "Core, 39 parts and two planned parts" in flags
-        assert "The notes bridge is planned too, and its row also shows what it will do." in flags
-    with and_("the features page says it is planned and does not run yet"):
-        assert "- The notes bridge is planned. " in features and "but it does not run yet." in features
+        assert row.endswith('| on | "turn off the notes bridge" |') and clean(row)
+        assert "Core, 40 parts and one planned part" in flags
+        assert "The notes bridge starts on, but it moves nothing until a later version connects it to a notes app." in flags
+    with and_("the features page says it is on but cannot reach Anytype yet"):
+        assert "- The notes bridge shows " in features and "It is on, but it cannot reach Anytype yet." in features
     with and_("the privacy page names the one connection, what goes, the line check and where the key stays"):
         assert "opens no network connection of its own" not in privacy
         assert ("The one network connection it opens of its own is the planned notes bridge, which talks only to "

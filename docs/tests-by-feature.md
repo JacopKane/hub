@@ -2633,7 +2633,18 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## notes_bridge
 
-5 scenarios.
+13 scenarios.
+
+`tests/test_notes_bridge.py`
+
+- hub and the phone change the same line at once and both texts stay through a 409
+- a write whose reply is lost then a rerun adds no second line
+- ledger edits from the phone go through append and remove and the coordinator hears of them
+- a phone line the ledger command refuses stays in a phone copy and a cut run tries it again
+- a phone edit to a memory note is written in place and the coordinator hears counts only
+- a left out file never goes across and held lines stay only in the file
+- a run while the notes app is closed queues nothing and loses nothing
+- without a target the run says it is not connected and turned off it does not run
 
 `tests/test_notes_bridge_texts.py`
 
@@ -2641,7 +2652,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the first connect lists what would go and how many lines stay behind
 - a phone copy keeps both texts and the coordinator hears counts only
 - the status lines say what to do from the coordinator chat
-- the docs say the bridge is planned and what goes across
+- the docs say the bridge starts on with no notes app yet and what goes across
 
 ## Checks on the repo itself, not a part
 

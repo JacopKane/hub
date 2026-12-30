@@ -15,8 +15,8 @@ export const DAY9: HubScreen = /* json */ {
   "header": {
     "machine": "laptop",
     "use": "",
-    "parts_on": 39,
-    "parts_total": 41,
+    "parts_on": 40,
+    "parts_total": 42,
     "start_text": 15970
   },
   "strip": [
@@ -783,8 +783,8 @@ export const DAY9: HubScreen = /* json */ {
     },
     {
       "family": "tools",
-      "parts_on": 5,
-      "parts_total": 5,
+      "parts_on": 6,
+      "parts_total": 6,
       "parts": [
         {
           "id": "brew_update",
@@ -837,6 +837,23 @@ export const DAY9: HubScreen = /* json */ {
           "hidden_because": null,
           "cost": "",
           "next_session": true,
+          "stage": null,
+          "children": []
+        },
+        {
+          "id": "notes_bridge",
+          "name": "notes_bridge",
+          "depth": 0,
+          "does": "Shows each project's ledger and memory notes as pages in a notes app, so the user can read and edit them on the phone. Phone edits to a ledger land through the ledger command. When hub and the phone change the same line at once, the file keeps hub's text and the phone's version is saved as a page of its own.",
+          "value": "on",
+          "effective": "on",
+          "runs": true,
+          "by": "default",
+          "scope": "shipped",
+          "relevant": true,
+          "hidden_because": null,
+          "cost": "",
+          "next_session": false,
           "stage": null,
           "children": []
         },

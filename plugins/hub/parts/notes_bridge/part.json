@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "notes_bridge",
+  "family": "tools",
+  "kind": "hook",
+  "default": "on",
+  "privacy": "none",
+  "runs_in": ["claude_code"],
+  "commands": {
+    "notes": {"script": "notes_cli.py", "off_text": "text/off.md", "does": "notes run moves edits both ways between each project's ledger and memory notes and their pages in the notes app, and notes status names what goes, what the line check holds back and what is left out, with counts only"}
+  },
+  "does": "Shows each project's ledger and memory notes as pages in a notes app, so the user can read and edit them on the phone. Phone edits to a ledger land through the ledger command. When hub and the phone change the same line at once, the file keeps hub's text and the phone's version is saved as a page of its own.",
+  "children": [
+    {"id": "files", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
+     "does": "More md files or folders that go across, beside each project's ledger and memory notes. Instruction files in the Claude folder go only when named here."},
+    {"id": "leave_out", "kind": "option", "type": "list", "default": [], "privacy": "guard",
+     "does": "Files that never go across, given by their full path, and sections that stay off every page, given as \"## \" and the section's name."}
+  ]
+}

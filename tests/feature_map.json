@@ -110,6 +110,7 @@
 "tests/test_no_idle.py": ["coordinator"],
 "tests/test_no_idle_texts.py": ["coordinator"],
 "tests/test_no_rewrite_under_auto.py": ["core", "chat_names"],
+"tests/test_notes_bridge.py": ["notes_bridge"],
 "tests/test_notes_bridge_texts.py": ["notes_bridge"],
 "tests/test_off_because_of_a_bug.py": ["core"],
 "tests/test_offer_text_pointer.py": ["coordinator"],

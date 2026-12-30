@@ -26,7 +26,8 @@ SIGN_IN = words(r"log[-_ ]?in", r"sign[-_ ]?in", r"sign[-_ ]?up", "account", "pa
 MARKS = (("order", words("confirmation", "thank-you", "thankyou", "success", "order-complete")),
          ("checkout", words("checkout", "payment", "pay")),
          ("cart", words("cart", "basket", "bag")))
-SEARCH_UNSAFE = re.compile(r"\d{6}|@")
+SIX_DIGITS = re.compile(r"\d{6}")  # a code, an account or an order number, as the notes bridge holds back too
+SEARCH_UNSAFE = re.compile(SIX_DIGITS.pattern + "|@")
 DEVICE_WORDS = {(True, False): "this computer", (False, True): "synced", (True, True): "this computer and synced"}
 
 

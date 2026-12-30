@@ -95,4 +95,4 @@ def test_the_flags_page_lists_the_setup_guard_as_a_part_after_own_repos_and_not_
         assert DASH not in SETUP_GUARD_ROW
     with and_("neither page lists the setup guard as planned, and the flags page counts it as a part"):
         assert "setup_guard is planned" not in readme + front
-        assert "Core, 39 parts and two planned parts" in readme
+        assert "Core, 40 parts and one planned part" in readme
