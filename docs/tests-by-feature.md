@@ -481,7 +481,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## learn
 
-22 scenarios.
+24 scenarios.
 
 `tests/test_learn.py`
 
@@ -501,7 +501,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_lessons_recorded.py`, 6 scenarios, listed under [coordinator](#coordinator).
 
-`tests/test_plan_summary_and_learn_in_hub_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
+`tests/test_plan_summary_and_learn_in_hub_texts.py`, 2 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_skill_pack_texts.py`
 
@@ -513,6 +513,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a wish said for a garden job is shown to the coordinator at each start and moves last when said again
 - twelve list lines from ninety days ago never count as old and the main chat sees all of them
 - a hostile list line is quoted a wish outside the list is not shown and off or unreadable shows nothing
+- praise for closing idle garden chats becomes a wish and tips and new features reach the user unasked
 
 ## pr_gif
 
@@ -534,7 +535,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## working_rules
 
-23 scenarios.
+24 scenarios.
 
 `tests/test_keep_own_control.py`
 
@@ -556,6 +557,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a fresh install reads the whole story before any draft the user sends and the rule switches off alone
 - the rule to state the reason not who asked loads by default and turning it off drops only that rule
 - a fresh install asks for a plan summary and plain charts and each rule switches off alone
+- the researcher brings a seed planner side income idea only with paid cases a buyer numbers and the law
 - the shared link eval is laid out the way the eval runner reads it
 - questions fit the user from the first chat and the profile adds one safe line
 - a fresh install offers a reply it could send takes only the users own yes and never hands it over
@@ -879,7 +881,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-418 scenarios.
+421 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -911,6 +913,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a busy evening brings gardens questions first one topic per dialog after the users own message
 - a note from shed names only its new row and the words keep old questions out of that reply
 - the coordinator ends each reply to the user with one task board and brings questions at a calm point
+- a garden topic with two questions takes two board rows because a br in a cell shows as text
 
 `tests/test_board_answers.py`
 
@@ -982,6 +985,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the coordinator shows the exact text with every offer and one yes covers only the texts of that message
 - an offer waits as an approval and a bare yes the coordinator records frees the send but never a row outside the message
 - an ask an earlier order covers is closed with the orders words and carried out while a money ask stays asked
+- a seed basket has its discount code filled and a garden order waiting on one code is pushed to delivery
 
 `tests/test_coordinator_broadcast.py`
 
@@ -1208,6 +1212,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_plan_summary_and_learn_in_hub_texts.py`
 
 - a big plan question comes after a one minute summary and a lesson is built into hub
+- a garden plan reaches the user as a private page whose items carry their content and name what is left out
 
 `tests/test_question_guard.py`
 

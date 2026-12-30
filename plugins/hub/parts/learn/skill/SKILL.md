@@ -69,7 +69,7 @@ Then do step 9 below.
 <!-- hub:section learn.picture -->
 
 9. **Keep what the user wants.** The coordinator keeps a list called "What the user wants" in its own section of the project ledger, so that a wish said once holds in every later case it fits.
-   - Add a line when the user says what they struggle with, want, aim for or lean toward, and when a correction comes back. Write it only from the user's own words, never from your own reading.
+   - Add a line when the user says what they struggle with, want, aim for or lean toward, and when a correction comes back. When the user praises something hub did, add it as a Wish to keep doing it, so the praised behaviour becomes a default wherever it fits, such as `- Wish 2026-12-29 "bravo for closing the idle chats" keep closing idle chats unasked`. Write it only from the user's own words, never from your own reading.
    - A line starts with its kind, Struggle, Wish, Goal or Leaning, and the day it was last said. Then come the user's words in quotes, a few words on the cases it covers, and the lesson's short name when it has one. For example, `- Wish 2026-12-28 "keep every Seed Planner date in my time zone" said 3 times, also for mails and reminders; lesson time-zone`.
    - Add it with `{{step}} ledger append <ledger file> '<coordinator section>' '<line>' --list 'What the user wants'`. When the user says it again, first add it again with the new day and count, then take the old line out with `{{step}} ledger remove <ledger file> '<old line>'`. It then moves to the end, and a refused add never loses it.
    - Keep about twelve lines, newest last. Before a thirteenth, merge lines that share one cause, or remove the top line that no case needs any more. A line whose lesson now holds may go.

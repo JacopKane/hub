@@ -653,6 +653,24 @@ def test_the_planner_opens_with_the_summary_and_draws_plain_diagrams_also_when_t
         assert '"Read in 1 minute"' not in read(agent_link(home, "planner"))
 
 
+IDEAS = ("When the research looks for ideas for the user, such as a way to earn or a product to build, start from "
+         "what the user has and may do, as the brief and your sources show. An idea goes into your result only with "
+         "real cases of people paying for it, a buyer the user can reach, the user's own numbers and a check of the "
+         "law that applies. When no idea passes, report \"nothing proven\". That is a valid result.")
+
+
+def test_the_researcher_brings_a_seed_planner_side_income_idea_only_with_paid_cases_a_buyer_numbers_and_the_law(home):
+    with given("hub is installed, and the user switched nothing"):
+        home.install()
+    with when("Claude Code reads the researcher agent's file"):
+        researcher = read(agent_link(home, "researcher"))
+    with then("an idea starts from what the user has and may do, and needs its four proofs before it goes on"):
+        assert researcher.count(IDEAS) == 1 and DASH not in researcher
+    with and_("it sits with the rule on sources, so it goes when the user turns that rule off"):
+        home.step("off", "researcher.instructions.sources")
+        assert IDEAS not in read(agent_link(home, "researcher"))
+
+
 def test_a_path_rules_text_arrives_the_first_time_a_matching_file_is_read(home):
     with given("path_rules is on, in a repo with tests/test_app.py"):
         home.install()
