@@ -879,7 +879,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-418 scenarios.
+420 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -927,6 +927,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the words another claude session in an answer cut nothing and a real message still does
 - an answer whose end hub can not see is given to no row and both rows stay open
 - the undo hub prints works when an older chat of that name has the same row
+- a message that quotes a waiting row and asks about it answers nothing
+- a real answer after a quoted row still answers it
 
 `tests/test_board_roadmap.py`
 
@@ -1436,7 +1438,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## chat_board
 
-153 scenarios.
+155 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1461,7 +1463,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 `tests/test_band_zones.py`, 16 scenarios, listed under [status_band](#status_band).
 
-`tests/test_board_answers.py`, 13 scenarios, listed under [coordinator](#coordinator).
+`tests/test_board_answers.py`, 15 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_board_edges.py`
 

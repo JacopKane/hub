@@ -9,7 +9,10 @@ and the lines after it belong to the same answer. When those words hold the name
 not tell where the answer ends, so the message answers none, unless the words are one option's label. Otherwise a
 message that names exactly one row answers it, and a message that names several answers none. A row put off with
 until is answered only by its name until that time. A bare reply such as yes never picks a row. A short reply that
-is the label of one decision's option answers that decision, but an approval's label never does.
+is the label of one decision's option answers that decision, but an approval's label never does. Words that ask a
+question and name none of the row's options ask about the row, so they answer nothing. A line that only copies the
+row's board text, such as its name, its question or its answer line, is left out of that check, so a label quoted
+from the board never counts as picked.
 
 A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
 only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
@@ -177,6 +180,29 @@ def by_lines(text, rows):
     return answers
 
 
+def copies_board(task, line):
+    """Whether the line only copies the row's board text: its name with marks around it, its question, or the
+    answer line of one option, which shows the label in quotes and what it leads to."""
+    words = plain(line)
+    rest = re.sub(name_pattern(task["text"]), "", words)
+    shown = [plain(task.get("question") or "")] + [plain(f'"{option.get("label", "")}" {option["leads"]}')
+                                                   for option in task.get("options") or [] if option.get("leads")]
+    return bool(re.fullmatch(r"[\W_]*(?:\(\w+\))?[\W_]*", rest) and rest != words) \
+        or any(len(text) > 2 and text in words for text in shown)
+
+
+def asks_back(task, words, text):
+    """Whether the user's own words ask a question and name none of the row's options. Own words are the lines
+    that hold a letter or digit and copy none of the row's board text, from the words after its name, else from the
+    whole message. A message with no such line, such as the name with a question mark, is read as it stands."""
+    def own(said):
+        return " ".join(line for line in said.splitlines() if re.search(r"\w", line) and not copies_board(task, line))
+    said = own(words) or own(text) or text
+    return said.rstrip().endswith("?") and not any(
+        plain(option.get("label", "")) and re.search(name_pattern(option["label"]), plain(said))
+        for option in task.get("options") or [])
+
+
 def answer_of(row, words, text):
     """One answer as (session, row, the user's words, the picked label or None). A name with no words after it
     takes the whole message."""
@@ -208,12 +234,15 @@ def match(text, rows, at):
     if shared:  # a name that two rows share, as an older hub or a hand-written ledger could leave, picks neither
         return ("several", shared)
     if lines:
-        answers = [answer_of(row, "\n".join(said), text) for row, said in lines]
+        answers = [answer for answer in (answer_of(row, "\n".join(said), text) for row, said in lines)
+                   if not asks_back(answer[1], answer[2], text)]
+        if not answers:
+            return ("none", None)
         unsorted = unsorted_rows(answers, rows)
         return ("several", unsorted) if unsorted else ("answers", answers)
     named = [row for row in rows if re.search(name_pattern(row[1]["text"]), plain(text))]
     if len(named) == 1:
-        return ("answers", [answer_of(named[0], text, text)])
+        return ("none", None) if asks_back(named[0][1], text, text) else ("answers", [answer_of(named[0], text, text)])
     if named:
         return ("several", named)
     waiting = counted(rows, at)

@@ -540,3 +540,52 @@ def test_the_undo_hub_prints_works_when_an_older_chat_of_that_name_has_the_same_
     with then("that one row waits again"):
         assert row(home, "API", "deck order")["state"] == "needs_you"
         assert row(home, "WEB", "deck order")["state"] == "answered" and home.errors() == ""
+
+
+SEED = "pick the seed list"
+
+
+def test_a_message_that_quotes_a_waiting_row_and_asks_about_it_answers_nothing(home, chats):
+    with given("GARDEN asks which seed list to use, and the table shows its name, its question and its answer line"):
+        _, web = start(home, chats, web_name="GARDEN")
+        ask(home, web, SEED, "fast mix", "slow mix")
+        typed(chats, "status")
+    quotes = ("**pick the seed list**\nis this waiting on SHED?",
+              "| | **pick the seed list** (Fri) |\nis this waiting on SHED?",
+              "> pick the seed list\nis this still open?",
+              "| | \u21b3 Which way for pick the seed list? |\nis this waiting on SHED?",
+              '**pick the seed list**\n\u21b3 "fast mix" the work goes on with fast mix\nwhy is it still open?',
+              "is this waiting on SHED?\n**pick the seed list**",
+              "pick the seed list: is this waiting on SHED?",
+              "is pick the seed list waiting on SHED?",
+              "pick the seed list?")
+    for words in quotes:
+        with when(f"the user quotes the row and asks a question about it, with {words!r}"):
+            context = typed(chats, words)
+        with then("the row stays open, nothing is recorded, and the coordinator gets the typed time and the open row"):
+            assert row(home, "WEB", SEED)["state"] == "needs_you", words
+            assert "is answered" not in context and "names several waiting rows" not in context
+            assert f"The user typed this message at {local(T)}." in context
+            assert f'"{SEED}" (GARDEN)' in context
+    assert home.errors() == ""
+
+
+def test_a_real_answer_after_a_quoted_row_still_answers_it(home, chats):
+    with given("GARDEN asks which seed list to use"):
+        lobby, web = start(home, chats, web_name="GARDEN")
+        ask(home, web, SEED, "fast mix", "slow mix")
+        typed(chats, "status")
+    answers = ("**pick the seed list**\nfast mix",
+               "> \u21b3 Which way for pick the seed list?\nslow mix please",
+               "**pick the seed list**\nwhy not fast mix?",
+               "pick the seed list: slow mix, it is cheaper",
+               "pick the seed list: use the one from last spring",
+               "slow mix")
+    for words in answers:
+        with when(f"the user answers it with {words!r}"):
+            context = typed(chats, words)
+        with then("the row is answered in the user's words"):
+            assert row(home, "WEB", SEED)["state"] == "answered", words
+            assert f'The waiting row "{SEED}" of GARDEN is answered' in context
+        in_chat(home, lobby, "board", "task", "reopen", SEED, "--chat", "GARDEN")
+    assert home.errors() == ""
