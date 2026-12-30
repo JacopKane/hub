@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-442 scenarios.
+443 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1411,6 +1411,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - chats subhub starts one background sub hub with hubs own flags and marks only that chat
 - a sub hub starts in a mode that never skips permissions and load names both modes
 - chats subhub says a name is taken by a chat hub did not start as a sub hub
+- a sub hub the listing shows late is still hubs to dispose
 - hub leaves a live subhubs chats to it and takes back each one that asks the user or leaves
 - a subhub is told to load its skill until it does and hears at each prompt when its group is empty
 
@@ -2342,9 +2343,9 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## subhub
 
-12 scenarios.
+13 scenarios.
 
-`tests/test_subhub.py`, 9 scenarios, listed under [coordinator](#coordinator).
+`tests/test_subhub.py`, 10 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_subhub_texts.py`
 
