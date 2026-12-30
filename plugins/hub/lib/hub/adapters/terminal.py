@@ -12,7 +12,9 @@
                                 and keeps the tab that was in front there. Returns "typed", "refused", or "unsure"
                                 when the terminal gave no answer in time, so the line may have been typed
     open_tab(next_to, line)     whether open_tab_result typed it
-    focus(location)             brings that pane or tab to the front of its terminal
+    focus(location, bring_terminal_forward=False)
+                                brings that pane or tab to the front of its terminal, and with True also brings
+                                iTerm itself in front of other apps
     in_front(location)          whether that pane or tab is the one the user sees in its terminal
     close(location, tty)        closes that pane or tab, only while it still holds that tty
     notify(title, text)         shows a notification with a sound on macOS; elsewhere it does nothing
@@ -428,9 +430,10 @@ def gone(location):
     return result is not None and result.returncode == 0 and result.stdout.strip() == "NONE"
 
 
-def focus(location):
+def focus(location, bring_terminal_forward=False):
     """Bring the location to the front of its terminal: its tmux window and pane, or its iTerm window, tab and
-    session. It sends iTerm no activate.
+    session. iTerm itself stays behind the app the user is in, unless bring_terminal_forward is True. Then iTerm
+    comes in front with that window. Pass it only when the user asked to see the chat. tmux has no app to bring forward.
 
     The iTerm script selects the session and the tab before the window. The loop holds the window as an index into
     iTerm's windows, which run front to back, so selecting the window first would move it to the front and point
@@ -443,7 +446,8 @@ def focus(location):
         chosen = _tmux(server, "select-pane", "-t", pane)
         return bool(window) and bool(chosen) and window.returncode == 0 and chosen.returncode == 0
     if location["kind"] == "iterm":
-        return _iterm(location["session"], "select each_session\n    select each_tab\n    select each_window")
+        forward = "\n    activate" if bring_terminal_forward else ""
+        return _iterm(location["session"], f"select each_session\n    select each_tab\n    select each_window{forward}")
     return False
 
 

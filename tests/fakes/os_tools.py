@@ -46,12 +46,20 @@ steps and then gives no answer for 60 s, as a slow iTerm does, so the caller's
 time limit ends it. With create-tab-error.txt there, such a script makes no
 tab and fails at once with that text.
 
+$HUB_FAKE_TOOLS/frontmost.txt names the app the user sees, such as a full
+screen app that covers iTerm's windows. A script for one session that sends
+iTerm `activate` writes iTerm2 there, after its selects, as iTerm then comes
+in front with its front window, onto that window's full screen Space too.
+
 A script with `display dialog` opens hub's window for a key. What the user does
 there is in $HUB_FAKE_KEYCHAIN/window.json: {"does", "text", "after"}. does is
 types, cancels, closes (the time limit, with text half typed), refuses (no
 window may open, as over SSH), dies (it ends with no output, as without a screen),
 breaks (its output ends in the middle), fails (exit 1 after a whole answer) or
-hangs. With after, the window answers once that file exists. The fake answers
+hangs. With "covered" true, a full screen app covers the desktop, so a window
+that does not `activate` before `display dialog` opens out of sight, and the
+user never answers it before its time limit. With after, the window answers
+once that file exists. The fake answers
 through the script's own `return` lines, with the one line break that the real
 osascript adds. An error the script does not catch goes to stderr with exit 1.
 window-pid beside window.json holds the fake's process id while it is open.
@@ -159,6 +167,8 @@ if TOOL == "osascript" and "display dialog" in stdin:
         handle.write(str(os.getpid()))
     os.rename(f"{pid_path}.{os.getpid()}", pid_path)
     does, after = window["does"], window.get("after")
+    if window.get("covered") and not re.search(r"^\s*activate\s*$[\s\S]*display dialog", stdin, re.MULTILINE):
+        does, after = "closes", None  # out of sight behind the full screen app, so it gives up
     opened = time.monotonic()
     while (does == "hangs" or (after and not os.path.exists(after))) and time.monotonic() < opened + 60:
         time.sleep(0.01)
@@ -336,6 +346,9 @@ if TOOL == "osascript":
                     print("execution error: Can't get tab of window. Invalid index. (-1719)", file=sys.stderr)
                     sys.exit(1)
             save_front()
+            if re.search(r"^\s*activate\s*$", script, re.MULTILINE):
+                with open(os.path.join(FOLDER, "frontmost.txt"), "w") as handle:
+                    handle.write("iTerm2")
     # A write is a quoted text, one key by its character id, or a key joined to a text with &.
     text = re.search(r'write text (?:\(\(character id (\d+)\) & )?"((?:[^"\\]|\\.)*)"\)?( newline NO)?', script)
     key = re.search(r"write text \(character id (\d+)\) newline NO", script)

@@ -805,10 +805,10 @@ def test_a_user_replaces_a_key_and_the_old_one_stays_until_the_keychain_takes_th
 SEEN = "Chats see only its name and its length."
 
 
-def in_window(home, does, text="", after=None):
-    """What the user does in the next window."""
+def in_window(home, does, text="", after=None, covered=False):
+    """What the user does in the next window. covered: a full screen app fills the screen while it opens."""
     home.write_json(os.path.join(home.env["HUB_FAKE_KEYCHAIN"], "window.json"),
-                    {"does": does, "text": text, "after": after})
+                    {"does": does, "text": text, "after": after, "covered": covered})
 
 
 PURPOSE = "the weather script. It's at https://weather.example/keys?a=1&b={2}"
@@ -901,6 +901,24 @@ def test_a_chat_opens_a_window_and_the_key_goes_to_the_keychain_past_the_chat(ho
         for key in {*keys, new} - {"cancelled"}:  # hub's own code has that word
             assert files_with(home, key.strip()) == []
             assert not holds(json.dumps([*calls(home), *calls(home, "osascript")]), key.strip())
+
+
+@pytest.mark.parametrize("home", ["macOS"], indirect=True)
+def test_the_window_comes_in_front_of_a_full_screen_app_so_the_user_can_paste_the_key(home):
+    with given("hub is installed, and the user works in Star Pilot in full screen"):
+        home.install()
+    for words, done in (([NAME], f"Stored {NAME}"), ([NAME, "--replace"], f"Replaced {NAME}")):
+        pasted = f"a made up key for {' '.join(words)}"
+        with when(f"a chat runs store-key {' '.join(words)} --window, and the user pastes the key there"):
+            in_window(home, "types", pasted, covered=True)
+            code, printed, error = chat_stores(home, *words, "--window")
+        with then("the window opened in view over the full screen app, and the keychain holds the key"):
+            assert (code, error) == (0, "") and printed.startswith(f"{done} ({len(pasted)} characters).")
+            assert held_key(home) == pasted
+    with and_("the window comes forward before it asks, in each script"):
+        for call in calls(home, "osascript"):
+            script = call["stdin"]
+            assert "activate\n" in script and script.index("activate\n") < script.index("display dialog")
 
 
 @pytest.mark.parametrize("home", ["macOS"], indirect=True)

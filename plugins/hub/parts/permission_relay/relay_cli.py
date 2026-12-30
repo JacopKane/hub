@@ -225,7 +225,7 @@ def pick(args, flag_values):
         chat = sessions.record(record["session"])
     # Open the tab: outside the lock, since it waits on the terminal.
     location = terminal.locate(chat, os.environ.get("HUB_TMUX_SERVER"))
-    if not terminal.focus(location):
+    if not terminal.focus(location, bring_terminal_forward=True):
         return refuse("hub could not find that chat's tab or pane, so it stays in the list.")
     with relay_store.store():
         marks = relay_store.marks()
