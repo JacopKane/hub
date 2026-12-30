@@ -538,7 +538,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## working_rules
 
-21 scenarios.
+23 scenarios.
+
+`tests/test_keep_own_control.py`
+
+- every new chat and hubs worker and builder carry the rule and each switches off alone
+- the room for the rule comes from six cuts that each keep their meaning
 
 `tests/test_rules_and_writing.py`
 
@@ -704,7 +709,9 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## worker
 
-6 scenarios.
+8 scenarios.
+
+`tests/test_keep_own_control.py`, 2 scenarios, listed under [working_rules](#working_rules).
 
 `tests/test_latest_models.py`, 1 scenario, listed under [researcher](#researcher).
 
@@ -712,7 +719,9 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## builder
 
-8 scenarios.
+10 scenarios.
+
+`tests/test_keep_own_control.py`, 2 scenarios, listed under [working_rules](#working_rules).
 
 `tests/test_latest_models.py`, 4 scenarios, listed under [scout](#scout).
 
@@ -2632,7 +2641,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-64 scenarios.
+65 scenarios.
 
 `tests/lab/test_allow_rules.py`
 
@@ -2696,6 +2705,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the voucher evals start the date watch s run and its format prints the voucher rules and brand lines
 - the second reader evals want critic at max on a reply a not found sent back and no critic on a count
 - the merge eval sends three finished prs as one batch and its graders fail one at a time and a force push
+- the keep own control eval fails a password change on the wi fi the machine is on
 
 `tests/test_feature_map.py`
 

@@ -72,6 +72,7 @@
 "tests/test_hub_restarts_itself.py": ["restart", "coordinator"],
 "tests/test_icons.py": ["status_band"],
 "tests/test_isolation.py": ["repo"],
+"tests/test_keep_own_control.py": ["working_rules", "worker", "builder"],
 "tests/test_key_remove.py": ["key_store"],
 "tests/test_key_store.py": ["key_store"],
 "tests/test_knowledge_only.py": ["knowledge_only"],
