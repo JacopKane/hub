@@ -1,0 +1,1 @@
+Add `--correction` to its result when the message corrects hub or states a lasting preference, such as "remember this" or the same correction a second time. It adds the same Learn row as `--first asked`, once per message, but is never counted as asked.
