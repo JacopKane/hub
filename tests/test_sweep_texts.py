@@ -1432,7 +1432,7 @@ SWEEP_ROW = ("| sweep | Tells you each new reply that a schedule job of yours sa
              "When that event cannot be set, hub tells you at once, and the band shows an alarm until the leave "
              "time. It also tells you once about each voucher, coupon, credit or gift balance it reads for a shop "
              "you order from, with its terms and why now is a good time to use it. Entering a code and ordering stay "
-             "with you. The date watch also learns short facts about you from each browser profile in use on this computer, "
+             "with you. The date watch also learns short facts about you from each Chrome profile in use on this computer, "
              "such as the shops you visit. It drops a fact it has not seen for 90 days. Ask the coordinator to show "
              "what it learned, to forget a fact, a site or a source, or to turn a source off. A site you made it "
              "forget stays out for 90 days. The band shows an alarm when the job is late, cannot read a folder, needs you to sign in, "
