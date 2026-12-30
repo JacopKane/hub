@@ -1976,10 +1976,13 @@ def test_the_browser_job_fits_in_the_add_dialog_and_only_it_reads_through_a_brow
         assert "Never read a website through a browser, and never use a scraper." in plain
         assert len(plain) <= schedule.WORK_CELLS, len(plain)
     with and_("the plain work also fits under the long install path, filled in at each step it names"):
-        long_plain = read(os.path.join(TEXT, "job_work.md")).strip().replace("{{step}}", long_step).format(
-            topics="garden sensor job")
-        assert long_plain.count(long_step) == 2
+        python_step = "python3 -I /Users/" + "s" * 146
+        topics = "garden sensor job, the shed roof leak and the porch paint"
+        assert len(python_step) == 164 and len(topics) == 57
+        long_plain = read(os.path.join(TEXT, "job_work.md")).strip().replace("{{step}}", python_step).format(
+            topics=topics)
         assert len(long_plain) <= schedule.WORK_CELLS, len(long_plain)
+        assert long_plain.count(python_step) == 2
     with and_("only the date watch learns, and its rules from sweep format, not its job work, say so"):
         assert "sweep learn" not in plain and "sweep learn" not in browser
         assert "sweep learn`, follow its rules for facts about the owner" in read(
