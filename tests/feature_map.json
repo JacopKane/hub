@@ -204,7 +204,6 @@
 "tests/test_setup_guard_texts.py": ["setup_guard"],
 "tests/test_skill_pack_texts.py": {
   "learn": "rest",
-  "tuner": ["the doubles question fills its values and offers keep yours before keep both"],
   "core": ["the zone texts fill the values their logic passes"]
 },
 "tests/test_slot_hook_skips_subagents.py": ["core"],

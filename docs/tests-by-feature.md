@@ -392,7 +392,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## tuner
 
-53 scenarios.
+52 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -456,10 +456,6 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - setup takes the background from the users rules and never changes one the user set
 - setup asks for the background only inside its limit and keeps the users answer
 - setup says which part it turned off and a broken claude json stops nothing
-
-`tests/test_skill_pack_texts.py`
-
-- the doubles question fills its values and offers keep yours before keep both
 
 ## hub_style
 

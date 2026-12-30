@@ -1,11 +1,10 @@
-"""The texts of the zones, ledger, learn and setup questions.
+"""The texts of the zones, the ledger and the learn skill.
 
 Zones tell how far a file's folder reaches (this machine or a git remote) and
 ask before private content goes further. The coordinator keeps a local ledger.
 The learn skill turns a correction into one lasting rule and checks the zone
-first. Setup will ask which of two same-job skills to keep. These scenarios pin
-what the logic fills in and what each text tells the reader, so the texts can
-be reviewed on their own.
+first. These scenarios pin what the logic fills in and what each text tells
+the reader, so the texts can be reviewed on their own.
 """
 import os
 import re
@@ -36,8 +35,6 @@ ZONE_TEXTS = {
 OTHER_CORE_TEXTS = ["kept_as_written_refusal.md", "private_chat_notice.md", "private_chat_refusal.md",
                     "private_chat_cleared.md", "private_chat_kept.md", "private_chat_npm.md",
                     "private_chat_uninstall.md", "private_chat_cleared_left.md"]
-# The values setup passes to the doubles question.
-DOUBLES_VALUES = {"yours", "hub_skill"}
 ONE_LINE = {"zone_ok.md", "reach_local.md", "reach_share.md", "reach_unknown.md", "instead_unknown.md"}
 # The reach texts end the sentence "its folder ...", and the logic adds the full stop.
 REACH = {"reach_local.md", "reach_share.md", "reach_unknown.md"}
@@ -135,21 +132,6 @@ def test_the_zone_texts_fill_the_values_their_logic_passes():
         assert options == ["Show it here (Recommended)", "Skip"]
         assert "share {" not in no_local.casefold()
         assert "Never write to {path} or to {instead}." in no_local
-
-
-def test_the_doubles_question_fills_its_values_and_offers_keep_yours_before_keep_both():
-    with when("the tuner's doubles_question.md is read"):
-        text = read(PARTS, "tuner", "text", "doubles_question.md")
-    with then(f"it uses exactly {sorted(DOUBLES_VALUES)} and leaves no brace once filled"):
-        assert set(VALUE.findall(text)) == DOUBLES_VALUES
-        assert not re.search(r"[{}]", filled(text, DOUBLES_VALUES))
-    with and_("it has no em dash, names no home folder and no hubctl"):
-        plain("doubles_question.md", text)
-    with then("it asks first, then offers keep yours before keep both"):
-        first, *rest = text.splitlines()
-        assert first.endswith("?") and set(VALUE.findall(first)) == DOUBLES_VALUES
-        assert [match[1] for match in map(OPTION_LINE.match, rest) if match] == ["Keep yours (Recommended)",
-                                                                                 "Keep both"]
 
 
 def test_the_learn_skill_checks_the_zone_before_each_write_and_marks_only_its_three_switchable_sections():
