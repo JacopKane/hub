@@ -120,11 +120,11 @@ PANEL_SERVICE = ("/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServ
                  "com.apple.appkit.xpc.openAndSavePanelService")
 OTHER_APPS_PANEL = ("That file window belongs to another app, which this chat has not launched or read since the "
                     "computer tools last started. Use the file window of the app this chat works in.")
-FILE_WINDOW_SCOPE = ("In a file window hub lets through only what the user approved. That is a read of the window, "
-                     "/ or Cmd-Shift-G to open the Go to the folder field, one full path that starts with / typed "
-                     "into that field by its element_token, Return there or its Go button, and Open, Cancel or "
-                     "Escape. Every other step in a file window is refused, and so is every step in a Save window. "
-                     "Name the file window by its own pid.")
+FILE_WINDOW_SCOPE = ("In a file window hub lets through only the steps the user approved: a read of the window, / or "
+                     "Cmd-Shift-G to open the Go to the folder field, one full path that starts with / typed into "
+                     "that field by its element_token, Return in that field or a click on its Go button, and a click "
+                     "on Open or Cancel, or Escape. hub refuses every other step in a file window and every step in "
+                     "a Save window. Name the file window by its own pid.")
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
 BLOCKS = "computer_control.blocks."
