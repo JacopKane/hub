@@ -11,7 +11,9 @@ dropped, then an option with nothing left, then a question with no option,
 and questions past tuner.setup.questions. Setup also drops a flag change
 that would weaken a protected flag (see protect.py) or turn on what the user
 turned off, also in a chat, and an option that had one says so. It drops one
-that turns on a beta flag, since only a direct switch does that. Every question gets
+that turns on a beta flag, since only a direct switch does that. A flag in USER_PICKS,
+such as own_repos.own_account behind Ship it, loosens but stays, because it is the
+user's own pick, and its summary line says how to turn it off. Every question gets
 Skip as its last option and an id of hub's own. The agent's id stays as the
 question's topic.
 
@@ -46,6 +48,10 @@ MACHINE_ANSWERS = {"use": {"work", "home", "both"}}
 MAX_TEXT = 300
 PROTECTED = "Setup does not change {flags}, because it never lowers a protection."
 KEPT_OFF = "Setup leaves {flags} off, as you chose."
+# Loosening flags that setup still sets when the user picks an option that carries them, such as Ship it.
+USER_PICKS = {"own_repos.own_account"}
+# Switches whose summary line says in plain words what is now on and how to turn it off.
+ON_LINES = {"own_repos.own_account": os.path.join(files.PARTS_DIR, "own_repos", "text", "own_account_on.md")}
 REMOTE_TOPIC = "remote_control"
 REMOTE_TEXT = ("Start every new Claude Code chat with Remote Control on? You can then follow and steer a chat "
                "from claude.ai or the Claude app, and hub keeps the claude.ai chat link out of your commits and "
@@ -92,7 +98,9 @@ def valid_flags(tree, wanted, flags):
             continue
         if node.stage == tree_module.BETA and resolve.is_on(node, value):
             continue  # only a direct switch turns a beta flag on, so setup never offers it
-        if weakens_protected(node, value, flags):
+        if flag_id in USER_PICKS:
+            kept[flag_id] = value
+        elif weakens_protected(node, value, flags):
             protected.append(flag_id)
         elif resolve.is_on(node, value) and changes.is_users_off(flags.get(flag_id)):
             kept_off.append(flag_id)
@@ -241,6 +249,15 @@ def take_reply(raw, cwd):
         return apply_replies(pending, replies, cwd)
 
 
+def changed_line(line):
+    """The summary line for one change setup made."""
+    if line["new"] == "on" and line["flag"] in ON_LINES:
+        with open(ON_LINES[line["flag"]], encoding="utf-8") as handle:
+            return f"- {handle.read().strip()}"
+    return (f"- {line['flag']} is {json.dumps(line['new'])} now, because {line['reason']}. "
+            f"Say \"undo {line['id']}\" to take it back.")
+
+
 def apply_replies(pending, replies, cwd):
     """take_reply's work once the reply checks out, as setup's own run."""
     picks = list(chosen(pending, replies))
@@ -259,7 +276,8 @@ def apply_replies(pending, replies, cwd):
     changed, notes = [], []  # notes are what the applies of the single changes say, such as a part that goes off
     for question, option in picks:
         for flag_id, value in option.get("flags", {}).items():
-            line = changes.set_flag(flag_id, value, by="setup", door="setup", cwd=cwd,
+            by = "user" if flag_id in USER_PICKS else "setup"
+            line = changes.set_flag(flag_id, value, by=by, door="setup", cwd=cwd,
                                     reason=f"you picked {option['label']} for {question.get('topic', question['id'])}",
                                     notes=notes)
             if line:
@@ -318,9 +336,7 @@ def summary(cwd, changed, background=None):
         for row in group:
             lines += [f"- {row['id']}: {row['does']}"] + start_line(row)
     if changed:
-        lines += ["", "Setup changed:"] + [f"- {line['flag']} is {json.dumps(line['new'])} now, because "
-                                           f"{line['reason']}. Say \"undo {line['id']}\" to take it back."
-                                           for line in changed]
+        lines += ["", "Setup changed:"] + [changed_line(line) for line in changed]
     if background:
         lines += ["", BACKGROUND_NOTED.format(background=background)]
     # An offer to turn something off has the mark -. It is on, so it does not belong in this list.

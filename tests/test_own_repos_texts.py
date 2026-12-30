@@ -49,9 +49,10 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 OWN_REPOS_ROW = ("| own_repos | Lets Claude push, open, mark ready and merge its own PRs in the repos you name, "
                  "without asking. It merges each finished PR at once, and PRs that finish together go out as one "
-                 "batch. It does nothing until you name a repo. No settings file inside a repo turns it on or names a "
-                 "repo. A push to the default branch, a release and comments on other people's work still wait for "
-                 'your order | on | "add sam/garden to my own repos", or "turn off own repos" |')
+                 "batch. It does nothing until you name a repo or pick Ship it in setup, which counts every GitHub "
+                 "repo your own account owns. No settings file inside a repo turns it on or names a repo. A push "
+                 "to the default branch, a release and comments on other people's work still wait for your order"
+                 ' | on | "add sam/garden to my own repos", or "turn off own repos" |')
 
 
 def read(path):

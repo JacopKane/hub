@@ -32,7 +32,7 @@ from . import conditions, files, history, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
 # Read only from the user's own file. A local file sits inside the repo, where a chat can write it, so it does not count.
-USER_ONLY = {"own_repos", "own_repos.repos"}
+USER_ONLY = {"own_repos", "own_repos.repos", "own_repos.own_account"}
 RESOLVED = "resolved.json"
 LAST_CHANGE = "last_change"  # in resolved.json, the id of the last change that apply saw
 GATES_FAMILY = "gates"  # parts that check a call; they run after every other part
@@ -208,6 +208,8 @@ def resolve(tree, layer_list, profile, offers=()):
                     continue
                 # A handler can need flags its part does not, such as a child option that must be filled in.
                 if not all(runs(need) for need in spec.get("needs", [])):
+                    continue
+                if spec.get("needs_any") and not any(runs(need) for need in spec["needs_any"]):
                     continue
                 entry = {"part": part.id, "tools": spec.get("tools", [])}
                 if spec.get("coordinator_chat") is True:  # apply reads it for the markers

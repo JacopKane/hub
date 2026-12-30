@@ -635,7 +635,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## own_repos
 
-10 scenarios.
+15 scenarios.
 
 `tests/test_own_repos.py`
 
@@ -647,6 +647,14 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a fork names only the users own repo
 - only the users own words add a repo
 - as it ships naming garden alone gives a chat started in garden or its worktree the merge rules and a chat started above it an agent or fern nothing
+
+`tests/test_own_repos_account.py`
+
+- picking ship it gives self merge in the users own github repos and not others
+- show me first or another gh account leaves self merge off
+- an existing user who named a repo gets self merge at the next update with one line
+- a user who never named a repo keeps it off after the update
+- a repo file can not turn the switch on
 
 `tests/test_own_repos_texts.py`
 
