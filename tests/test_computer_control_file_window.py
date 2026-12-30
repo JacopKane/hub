@@ -33,8 +33,19 @@ SAVE_PANEL = {"pid": 70601, "window_id": 71101}
 SAVE_AS, SAVE_NEW_FOLDER, SAVE_CANCEL, SAVE = "s0000000f:1", "s0000000f:2", "s0000000f:3", "s0000000f:4"
 SAVE_GO_TO, REPLACE, SAVE_OPEN = "s0000000f:6", "s0000000f:7", "s0000000f:8"
 SCOPE = "In a file window hub lets through only"
-CV = "/Users/sam/Documents/cv.pdf"
+WHOLE_WINDOW = "Read the whole file window first"
 OTHER_APP = "belongs to another app"
+
+
+def a_file(home, name):
+    """A file the chat may attach, by its full path. hub lets a typed path through only when it names a file on this
+    Mac."""
+    folder = os.path.join(home.root, "Documents")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    with open(path, "w") as handle:
+        handle.write("made up\n")
+    return path
 
 
 def table(home):
@@ -93,6 +104,7 @@ def test_a_chat_attaches_a_file_through_the_file_window_of_the_app_it_works_in(h
         running_app(home, "Star Pilot", "com.example.starpilot", STAR_PILOT)
         open_file_window(home, STAR_PILOT, STAR_PILOT_PANEL)
         launcher = started_launcher(home)
+        cv = a_file(home, "cv.pdf")
     with when("the chat launches Star Pilot and lists its windows by its pid"):
         launched = launcher.call("launch_app", bundle_id="com.example.starpilot")
         listed = launcher.call("list_windows", pid=STAR_PILOT["pid"])
@@ -113,7 +125,7 @@ def test_a_chat_attaches_a_file_through_the_file_window_of_the_app_it_works_in(h
               "the folder field, presses Return and then Open"):
         read = launcher.call("get_window_state", **STAR_PILOT_PANEL)
         slash = launcher.call("press_key", key="/", element_token=FILE_LIST)
-        typed = launcher.call("type_text", element_token=PATH_FIELD, text=CV)
+        typed = launcher.call("type_text", element_token=PATH_FIELD, text=cv)
         returned = launcher.call("press_key", key="return", element_token=PATH_FIELD)
         opened = launcher.call("click", element_token=OPEN)
     with then("every step goes through to the file window's own process"):
@@ -123,7 +135,7 @@ def test_a_chat_attaches_a_file_through_the_file_window_of_the_app_it_works_in(h
         steps = calls_to(home, STAR_PILOT_PANEL["pid"])
         assert [call["name"] for call in steps] == ["get_window_state", "press_key", "type_text", "press_key",
                                                     "click"]
-        assert steps[2]["arguments"]["text"] == CV and steps[4]["arguments"]["element_token"] == OPEN
+        assert steps[2]["arguments"]["text"] == cv and steps[4]["arguments"]["element_token"] == OPEN
     with when("an app is added to an app folder, so the daemon starts again, and the chat goes back to the file "
               "window"):
         made_up_app(home, home.env["HUB_TEST_APP_FOLDERS"], "Moon Rover", "com.example.moonrover")
@@ -150,6 +162,7 @@ def test_the_file_window_of_another_app_is_refused_and_left_out_of_lists(home):
         open_file_window(home, STAR_PILOT, STAR_PILOT_PANEL)
         open_file_window(home, MOON_ROVER, MOON_ROVER_PANEL)
         launcher = started_launcher(home)
+        cv = a_file(home, "cv.pdf")
         assert_went_through(launcher.call("launch_app", bundle_id="com.example.starpilot"))
     with when("the chat reads, lists, clicks and types into Moon Rover's file window, by its pid, by a target, as a "
               "pid written as text, and by a row of a read hub never let through"):
@@ -158,7 +171,7 @@ def test_the_file_window_of_another_app_is_refused_and_left_out_of_lists(home):
             "read": launcher.call("get_window_state", **MOON_ROVER_PANEL),
             "list": launcher.call("list_windows", pid=MOON_ROVER_PANEL["pid"]),
             "click": launcher.call("click", element_token=OPEN, **MOON_ROVER_PANEL),
-            "typed by target": launcher.call("type_text", target=target, text=CV),
+            "typed by target": launcher.call("type_text", target=target, text=cv),
             "pid as text": launcher.call("get_window_state", pid=str(MOON_ROVER_PANEL["pid"]),
                                          window_id=MOON_ROVER_PANEL["window_id"]),
         }
@@ -334,12 +347,13 @@ def test_one_file_by_full_path_then_open_goes_through_and_so_do_go_cancel_escape
     with given("hub is installed with cua-driver and no block on, the chat works in Star Pilot and has read its "
                "file window"):
         launcher = chat_in_star_pilots_file_window(home)
+        cv = a_file(home, "cv.pdf")
     with when("the chat opens the Go to the folder field with Cmd-Shift-G, types one full path, presses Return and "
               "Go, presses Open, then Open written in odd letter case with a zero-width space, Escape and Cancel, "
               "and reads, lists, zooms and checks the window"):
         steps = {
             "cmd shift g": ("hotkey", {"keys": ["cmd", "shift", "g"], "element_token": FILE_LIST}),
-            "path": ("type_text", {"element_token": PATH_FIELD, "text": CV}),
+            "path": ("type_text", {"element_token": PATH_FIELD, "text": cv}),
             "return": ("press_key", {"key": "Return", "element_token": PATH_FIELD}),
             "go": ("click", {"element_token": GO}),
             "open": ("click", {"element_token": OPEN}),
@@ -358,7 +372,7 @@ def test_one_file_by_full_path_then_open_goes_through_and_so_do_go_cancel_escape
         reached = [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])][1:]
         assert reached == [tool for tool, _ in steps.values()]
         assert [call["arguments"]["text"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])
-                if call["name"] == "type_text"] == [CV]
+                if call["name"] == "type_text"] == [cv]
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
 
@@ -366,10 +380,16 @@ def test_one_file_by_full_path_then_open_goes_through_and_so_do_go_cancel_escape
 def test_several_files_a_second_path_and_paths_that_are_not_one_full_path_are_refused(home):
     with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
         launcher = chat_in_star_pilots_file_window(home)
+        cv, notes = a_file(home, "cv.pdf"), a_file(home, "notes.txt")
     with when("the chat selects all, shift-clicks and cmd-clicks, picks a file in the list, and types a relative "
               "path, a home path, two paths, a glob, a path with a line break, an empty text, a path into the search "
-              "field, a value set on the path field, and a path with no row"):
+              "field, a value set on the path field, a path with no row, the path of a folder and the path of a file "
+              "that is not there"):
+        folder = os.path.dirname(cv)
         tries = {
+            "folder": ("type_text", {"element_token": PATH_FIELD, "text": folder}),
+            "folder with a slash": ("type_text", {"element_token": PATH_FIELD, "text": folder + "/"}),
+            "missing file": ("type_text", {"element_token": PATH_FIELD, "text": os.path.join(folder, "gone.pdf")}),
             "cmd a": ("hotkey", {"keys": ["cmd", "a"], "element_token": FILE_LIST}),
             "cmd a by press_key": ("press_key", {"key": "a", "modifiers": ["cmd"], "element_token": FILE_LIST}),
             "shift click": ("click", {"element_token": OPEN, "modifier": ["shift"]}),
@@ -379,27 +399,27 @@ def test_several_files_a_second_path_and_paths_that_are_not_one_full_path_are_re
             "relative": ("type_text", {"element_token": PATH_FIELD, "text": "Documents/cv.pdf"}),
             "home": ("type_text", {"element_token": PATH_FIELD, "text": "~/Documents/cv.pdf"}),
             "glob": ("type_text", {"element_token": PATH_FIELD, "text": "/Users/sam/Documents/*.pdf"}),
-            "two lines": ("type_text", {"element_token": PATH_FIELD, "text": CV + "\n/Users/sam/notes.txt"}),
-            "return in text": ("type_text", {"element_token": PATH_FIELD, "text": CV + "\r"}),
+            "two lines": ("type_text", {"element_token": PATH_FIELD, "text": cv + "\n" + notes}),
+            "return in text": ("type_text", {"element_token": PATH_FIELD, "text": cv + "\r"}),
             "empty": ("type_text", {"element_token": PATH_FIELD, "text": ""}),
-            "search field": ("type_text", {"element_token": SEARCH, "text": CV}),
-            "set value": ("set_value", {"element_token": PATH_FIELD, "value": CV}),
-            "no row": ("type_text", {**STAR_PILOT_PANEL, "text": CV}),
+            "search field": ("type_text", {"element_token": SEARCH, "text": cv}),
+            "set value": ("set_value", {"element_token": PATH_FIELD, "value": cv}),
+            "no row": ("type_text", {**STAR_PILOT_PANEL, "text": cv}),
             "return on the list": ("press_key", {"key": "return", "element_token": FILE_LIST}),
             "return with no row": ("press_key", {"key": "return", **STAR_PILOT_PANEL}),
         }
         assert_each_refused_before_the_driver(home, launcher, tries)
     with and_("the chat types one full path, then a second one into the same field"):
-        first = launcher.call("type_text", element_token=PATH_FIELD, text=CV)
-        second = launcher.call("type_text", element_token=PATH_FIELD, text="/Users/sam/notes.txt")
+        first = launcher.call("type_text", element_token=PATH_FIELD, text=cv)
+        second = launcher.call("type_text", element_token=PATH_FIELD, text=notes)
     with then("the first path goes through and the second is refused until the chat opens the field again"):
         assert_went_through(first)
         assert second.get("isError") is True and SCOPE in text(second), text(second)
         assert_went_through(launcher.call("press_key", key="/", element_token=FILE_LIST))
-        assert_went_through(launcher.call("type_text", element_token=PATH_FIELD, text="/Users/sam/notes.txt"))
+        assert_went_through(launcher.call("type_text", element_token=PATH_FIELD, text=notes))
         typed = [call["arguments"]["text"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])
                  if call["name"] == "type_text"]
-        assert typed == [CV, "/Users/sam/notes.txt"]
+        assert typed == [cv, notes]
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
 
@@ -408,9 +428,9 @@ def test_other_buttons_menus_drags_and_keys_in_the_file_window_are_refused(home)
     with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
         launcher = chat_in_star_pilots_file_window(home)
     with when("the chat presses Send, New Folder, Move to Trash and Open in New Window, right-clicks Open, drags, "
-              "scrolls, clicks by position, presses Open with another action, presses Delete, Tab, Cmd-Shift-N and "
-              "Escape with cmd, uses a menu, brings the window to the front, quits its process, and presses / and "
-              "Return in the foreground"):
+              "scrolls, clicks by position, presses Open with another action, presses Delete, Tab, Cmd-Shift-N, "
+              "Cmd-Shift-G with one more key and Escape with cmd, uses a menu, brings the window to the front, quits "
+              "its process, and presses / and Return in the foreground"):
         tries = {
             "send": ("click", {"element_token": SEND}),
             "new folder": ("click", {"element_token": NEW_FOLDER}),
@@ -426,6 +446,8 @@ def test_other_buttons_menus_drags_and_keys_in_the_file_window_are_refused(home)
             "delete": ("press_key", {"key": "delete", "element_token": FILE_LIST}),
             "tab": ("press_key", {"key": "tab", "element_token": PATH_FIELD}),
             "cmd shift n": ("hotkey", {"keys": ["cmd", "shift", "n"], "element_token": FILE_LIST}),
+            "cmd shift n g": ("hotkey", {"keys": ["cmd", "shift", "n", "g"], "element_token": FILE_LIST}),
+            "cmd shift g g": ("hotkey", {"keys": ["cmd", "shift", "g", "g"], "element_token": FILE_LIST}),
             "cmd escape": ("press_key", {"key": "escape", "modifiers": ["cmd"], "element_token": FILE_LIST}),
             "slash in the field": ("press_key", {"key": "/", "element_token": PATH_FIELD}),
             "menu": ("invoke_menu", {"pid": STAR_PILOT_PANEL["pid"], "path": ["File", "New Folder"]}),
@@ -446,10 +468,11 @@ def test_a_save_window_is_refused_altogether_even_with_an_open_button_in_it(home
     with given("hub is installed with cua-driver and no block on, and Star Pilot shows a Save window with a Replace "
                "sheet that also holds a button titled Open"):
         launcher = chat_in_star_pilots_file_window(home, read="save_panel", panel=SAVE_PANEL, title="Save")
+        cv = a_file(home, "cv.pdf")
     with when("the chat types a name, presses Save, Replace, New Folder, Open, Cancel and Escape, and opens the Go to "
               "the folder field"):
         tries = {
-            "name": ("type_text", {"element_token": SAVE_AS, "text": "/Users/sam/Documents/cv.pdf"}),
+            "name": ("type_text", {"element_token": SAVE_AS, "text": cv}),
             "save": ("click", {"element_token": SAVE}),
             "replace": ("click", {"element_token": REPLACE}),
             "new folder": ("click", {"element_token": SAVE_NEW_FOLDER}),
@@ -457,7 +480,7 @@ def test_a_save_window_is_refused_altogether_even_with_an_open_button_in_it(home
             "cancel": ("click", {"element_token": SAVE_CANCEL}),
             "escape": ("press_key", {"key": "escape", "element_token": SAVE_AS}),
             "slash": ("press_key", {"key": "/", "element_token": SAVE_AS}),
-            "path": ("type_text", {"element_token": SAVE_GO_TO, "text": CV}),
+            "path": ("type_text", {"element_token": SAVE_GO_TO, "text": cv}),
         }
         assert_each_refused_before_the_driver(home, launcher, tries, panel=SAVE_PANEL)
     with then("only the reads reached the Save window"):
@@ -466,16 +489,56 @@ def test_a_save_window_is_refused_altogether_even_with_an_open_button_in_it(home
         assert_nothing_left(home)
 
 
+def test_after_a_part_read_of_a_file_window_its_steps_are_refused_until_the_chat_reads_it_whole(home):
+    with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
+        launcher = chat_in_star_pilots_file_window(home)
+    with when("the chat reads the window whole and then again with a query, a depth limit, an element limit or as a "
+              "change since its last read, and presses Open after each part read"):
+        part_reads = {"query": {"query": "Open|Replace"}, "max_depth": {"max_depth": 3},
+                      "max_elements": {"max_elements": 20}, "since": {"since": "latest"}}
+        results = {name: (launcher.call("get_window_state", **STAR_PILOT_PANEL),
+                          launcher.call("get_window_state", **STAR_PILOT_PANEL, **read),
+                          launcher.call("click", element_token=OPEN)) for name, read in part_reads.items()}
+    with then("each read goes through, and each Open is refused with a word to read the whole window first"):
+        for name, (whole, part, opened) in results.items():
+            assert_went_through(whole)
+            assert_went_through(part)
+            assert opened.get("isError") is True and SCOPE in text(opened), (name, text(opened))
+            assert WHOLE_WINDOW in text(opened), (name, text(opened))
+    with when("Star Pilot shows a Save window, and the chat's read of it is cut off before its Save button, so it "
+              "shows only Open and Cancel"):
+        open_file_window(home, STAR_PILOT, SAVE_PANEL, read="save_panel_cut", title="Save")
+        assert_went_through(launcher.call("list_windows", pid=STAR_PILOT["pid"]))
+        cut = launcher.call("get_window_state", **SAVE_PANEL)
+        cut_open = launcher.call("click", element_token="s00000010:2")
+        cut_cancel = launcher.call("click", element_token="s00000010:3")
+    with then("the read goes through and both steps are refused, so no step reached either window"):
+        assert_went_through(cut)
+        assert cut["structuredContent"]["truncated"] is True
+        for result in (cut_open, cut_cancel):
+            assert result.get("isError") is True and WHOLE_WINDOW in text(result), text(result)
+        assert {call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"]) + calls_to(home, SAVE_PANEL["pid"])
+                } == {"get_window_state"}
+    with when("the chat reads the open-file window whole and presses Open"):
+        assert_went_through(launcher.call("get_window_state", **STAR_PILOT_PANEL))
+        opened = launcher.call("click", element_token=OPEN)
+    with then("Open goes through"):
+        assert_went_through(opened)
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
 def test_a_file_window_step_that_names_no_pid_or_the_apps_pid_is_refused(home):
     with given("hub is installed with cua-driver and no block on, and the chat listed and read Star Pilot's file "
                "window"):
         launcher = chat_in_star_pilots_file_window(home)
+        cv = a_file(home, "cv.pdf")
     with when("the chat names the file window by its window_id alone, by a target with no pid, or with Star Pilot's "
               "own pid"):
         window = STAR_PILOT_PANEL["window_id"]
         tries = {
             "slash by window": ("press_key", {"key": "/", "window_id": window}),
-            "typed by window": ("type_text", {"window_id": window, "text": CV}),
+            "typed by window": ("type_text", {"window_id": window, "text": cv}),
             "read by window": ("get_window_state", {"window_id": window}),
             "target without pid": ("press_key", {"key": "/", "target": {"kind": "window", "window_id": window}}),
             "app's pid": ("press_key", {"key": "/", "pid": STAR_PILOT["pid"], "window_id": window}),

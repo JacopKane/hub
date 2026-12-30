@@ -2543,7 +2543,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## computer_control
 
-64 scenarios.
+65 scenarios.
 
 `tests/test_computer_apps.py`
 
@@ -2620,6 +2620,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - several files a second path and paths that are not one full path are refused
 - other buttons menus drags and keys in the file window are refused
 - a save window is refused altogether even with an open button in it
+- after a part read of a file window its steps are refused until the chat reads it whole
 - a file window step that names no pid or the apps pid is refused
 - a window of the app itself keeps every step it had before
 

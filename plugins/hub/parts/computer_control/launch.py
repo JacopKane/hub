@@ -953,6 +953,7 @@ FIELDS_OF = {"click": {"button", "action", "count"}, "press_key": {"key", "modif
              "type_text": {"text"}}
 PRESS_DEFAULTS = {"button": "left", "action": "press", "count": 1}
 NOT_IN_A_PATH = set("*?[]")
+PART_READ_OPTIONS = ("query", "max_depth", "max_elements", "since")
 
 
 def file_window_pids(arguments, windows, panel_windows, panel):
@@ -973,6 +974,17 @@ def panel_windows_in(result, panel):
     rows = content.get("windows") if isinstance(content.get("windows"), list) else [content]
     pairs = ((pid_number(row.get("window_id")), pid_number(row.get("pid"))) for row in rows if isinstance(row, dict))
     return {window: pid for window, pid in pairs if window is not None and panel_host(pid, panel) is not None}
+
+
+def part_reads_after(part_reads, arguments, result, rows_replaced):
+    """The windows hub knows only from a part read, after one more read. A read with query, max_depth, max_elements
+    or since, or one the driver cut short, marks its window, because the rows it left out can hold a Save button. A
+    whole read that brings new rows clears the mark."""
+    content = (result or {}).get("structuredContent") or {}
+    key = (content.get("pid"), content.get("window_id"))
+    if content.get("truncated") is True or any(arguments.get(option) is not None for option in PART_READ_OPTIONS):
+        return part_reads | {key}
+    return part_reads - {key} if rows_replaced else part_reads
 
 
 def titled(row, *titles):
@@ -1017,10 +1029,11 @@ def file_window_step(name, arguments, window, typed):
         button = row and (titled(row, "open", "cancel") or (titled(row, "go") and row["in_sheet"]))
         return bool(defaults and button), typed
     if name == "type_text":
-        return bool(row and is_path_field(row) and not typed and one_full_path(arguments.get("text"))), True
+        text = arguments.get("text")
+        return bool(row and is_path_field(row) and not typed and one_full_path(text) and os.path.isfile(text)), True
     key = plain_key(name, arguments)
     opens_field = key in (("/", frozenset()), ("g", frozenset({"cmd", "shift"})))
-    if name not in step_check.KEYS or key is None:
+    if name not in step_check.KEYS or key is None or step_check.modifier_refusal(name, arguments) is not None:
         return False, typed
     if opens_field:
         return not (row and row["role"] in ("AXTextField", "AXComboBox", "AXTextArea")), False
@@ -1045,6 +1058,7 @@ class Server:
         self.last_expiry = None
         self.panel_windows = {}  # window_id to pid of each file window a list or a read showed
         self.typed_paths = frozenset()  # the file windows whose Go to the folder field got a path since it opened
+        self.part_reads = frozenset()  # the windows hub read only in part, so their rows may miss a Save button
 
     def instructions(self):
         if self.driver:
@@ -1107,7 +1121,9 @@ class Server:
         if name == "list_windows":
             result = without_other_panels(result, panel, self.reached)
         if name == "get_window_state":
-            self.windows = step_check.remember(self.windows, result)
+            windows = step_check.remember(self.windows, result)
+            self.part_reads = part_reads_after(self.part_reads, arguments, result, windows is not self.windows)
+            self.windows = windows
             self.secret_windows |= step_check.secret_windows(self.windows)
         if name == "kill_app" and self.terminate == "driver_launched":
             result = force_quit_refused(result)
@@ -1122,7 +1138,7 @@ class Server:
             return True, None
         found = step_check.TOKEN.match(str(arguments.get("element_token") or ""))
         window = self.windows.get(found.group(1)) if found else step_check.window_of(self.windows, arguments)
-        if window is None or window["key"][0] not in panel_pids:
+        if window is None or window["key"][0] not in panel_pids or window["key"] in self.part_reads:
             return False, None
         allowed, typed = file_window_step(name, arguments, window, window["key"] in self.typed_paths)
         return allowed, lambda typed_paths: typed_paths | {window["key"]} if typed else typed_paths - {window["key"]}
