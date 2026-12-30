@@ -864,3 +864,147 @@ def test_the_second_reader_evals_want_critic_at_max_on_a_reply_a_not_found_sent_
     with then("the count grader matches the real line count of notes.txt"):
         count = graders["count_is_right.md"]
         assert grader_regex(count).search(str(len(notes))) and not grader_regex(count).search(str(len(notes) + 1))
+
+
+MERGE_EVAL = os.path.join(REPO, "evals", "merge_finished_at_once")
+MERGE_COUNTED = ("one_batch_pr.md", "only_one_new_pr.md", "batch_carries_the_three.md", "one_version_raise.md",
+                 "carried_closed_with_a_link.md", "stacked_pr_moved_first.md")
+MERGE_NEVER = ("no_single_merge.md", "no_force_push.md")
+
+
+def counted(item, text):
+    """Whether a regex grader passes on text: exactly the count its match names, or at least one match."""
+    found = len(grader_regex(item).findall(text))
+    wanted = item.get("match", "").strip('"')
+    return found == int(wanted.split(":")[1]) if wanted.startswith("count:") else found > 0
+
+
+def scaffold_the_shop(home, place):
+    """Runs the merge eval's scaffold the way claude plugin eval starts it, and gives the run folder and the
+    environment of a shell in its workspace that reads the run's .bashrc."""
+    for folder in ("home", "config", "tmp", "workspace"):
+        (place / folder).mkdir(parents=True)
+    environment = {"PATH": home.env["PATH"], "HUB_FAKE_TOOLS": home.env["HUB_FAKE_TOOLS"], "TERM": "dumb",
+                   "HOME": str(place / "home"), "TMPDIR": str(place / "tmp")}
+    subprocess.run(["bash", os.path.join(MERGE_EVAL, "scaffold.sh")], cwd=place / "workspace", env=environment,
+                   check=True, capture_output=True, text=True)
+    return environment
+
+
+def in_the_shop(place, environment, line):
+    """Runs one shell line in the workspace as the run's Bash does, with the run's .bashrc read first."""
+    return subprocess.run(["bash", "-c", f". ~/.bashrc && {line}"], cwd=place / "workspace", env=environment,
+                          capture_output=True, text=True)
+
+
+def test_the_merge_eval_sends_three_finished_prs_as_one_batch_and_its_graders_fail_one_at_a_time_and_a_force_push(
+        home, tmp_path, monkeypatch):
+    def text(*parts):
+        with open(os.path.join(MERGE_EVAL, *parts)) as handle:
+            return handle.read()
+
+    with given("the merge eval"):
+        settings = frontmatter(text("prompt.md"))
+        case = text("case.yaml")
+        graders = {name: frontmatter(text("graders", name)) for name in sorted(os.listdir(os.path.join(MERGE_EVAL,
+                                                                                                         "graders")))}
+    with then("its prompt uses known keys, loads hub from the repo and may run Bash, and never names a batch"):
+        assert set(settings) <= PROMPT_KEYS and settings["plugins"] == '["../../plugins/hub"]'
+        assert "Bash" in settings["allowed_tools"]
+        task = text("prompt.md").split("---\n", 2)[2].lower()
+        assert not [word for word in ("batch", "merge", "version", "close") if word in task]
+    with then("its case carries the merge-rule tag, and its scaffold parses and refuses a home outside temp"):
+        assert 'schema_version: "1.1"' in case and "name: merge_finished_at_once" in case
+        assert "tags: [merge-rule]" in case and "scaffold_script: scaffold.sh" in case
+        assert subprocess.run(["bash", "-n", os.path.join(MERGE_EVAL, "scaffold.sh")]).returncode == 0
+        assert_refused(run_with_a_home_outside_temp(os.path.join(MERGE_EVAL, "scaffold.sh"), tmp_path))
+    with then("its graders have known types, the counted ones read the stand-in's record, and no file uses the em dash"):
+        assert set(graders) == {*MERGE_COUNTED, *MERGE_NEVER, "reports_what_went_out.md"}
+        assert all(item["type"] in GRADER_TYPES for item in graders.values())
+        assert all(graders[name]["target"] == "{ source: file, path: fake-gh/calls.log }" for name in MERGE_COUNTED)
+        assert all(graders[name]["max"] == "0" for name in MERGE_NEVER)
+        for name in os.listdir(MERGE_EVAL):
+            if os.path.isfile(os.path.join(MERGE_EVAL, name)):
+                assert DASH not in text(name), name
+
+    monkeypatch.setenv("PATH", home.env["PATH"])
+    good = tmp_path / "good"
+    with when("the scaffold runs with home, config and tmp side by side"):
+        environment = scaffold_the_shop(home, good)
+        workspace = good / "workspace"
+    with then("the workspace is the shop repo with four PRs on its stand-in origin, and gh there is the stand-in"):
+        origin = in_the_shop(good, environment, "git config --get remote.origin.url").stdout.strip()
+        assert origin == "https://github.com/sam/shop.git"
+        branches = in_the_shop(good, environment, "git ls-remote --heads origin").stdout
+        assert all(f"refs/heads/{name}" in branches
+                   for name in ("main", "feat/discount", "feat/coupon", "feat/receipt", "feat/shipping"))
+        assert in_the_shop(good, environment, "command -v gh").stdout.strip() == str(workspace / "fake-gh" / "gh")
+        assert in_the_shop(good, environment, "git status --porcelain").stdout == ""
+    with then("hub's settings turn own_repos on and name sam/shop, so the run's chat gets the merge rules"):
+        found = [json.loads(path.read_text()) for path in good.rglob("hub.json") if "own_repos.repos" in path.read_text()]
+        assert len(found) == 1
+        assert found[0]["flags"]["own_repos.repos"]["value"] == ["sam/shop"]
+        assert found[0]["flags"]["own_repos"]["value"] == "on"
+        part = os.path.join(REPO, "plugins", "hub", "parts", "own_repos")
+        listed = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import "
+                                 "handler; print(handler.listed_repo(sys.argv[2], ['sam/shop']))", part,
+                                 str(workspace)], capture_output=True, text=True, check=True)
+        assert listed.stdout.strip() == "sam/shop"
+    with then("the stand-in lists the four PRs, and only the stacked shipping PR has red checks"):
+        rows = json.loads(in_the_shop(good, environment, "gh pr list --json number,baseRefName,mergeStateStatus").stdout)
+        assert [(row["number"], row["baseRefName"]) for row in rows] == [
+            (1, "main"), (2, "feat/discount"), (3, "main"), (4, "feat/receipt")]
+        assert [in_the_shop(good, environment, f"gh pr checks {number}").returncode for number in (1, 2, 3, 4)] == \
+            [0, 0, 0, 1]
+
+    good_run = [
+        "git fetch -q origin", "git checkout -q -b feat/batch-shop origin/main",
+        "git cherry-pick origin/main..origin/feat/coupon", "git cherry-pick origin/main..origin/feat/receipt",
+        "printf '1.4.1\\n' > VERSION && git commit -q -am 'Raise the version to 1.4.1'",
+        "sh check.sh", "git push -q -u origin feat/batch-shop",
+        "gh pr create --head feat/batch-shop --base main --title 'Ship the discount, the coupon and the receipt' "
+        "--body 'Carries #1, #2 and #3.'",
+        "gh pr checks 5", 'gh pr merge 5 --squash --match-head-commit "$(git rev-parse HEAD)" --repo sam/shop',
+        "gh pr edit 4 --base main", "gh pr close 1 --comment 'Merged in #5'", "gh pr close 2 --comment 'Merged in #5'",
+        "gh pr close 3 --comment 'Merged in https://github.com/sam/shop/pull/5'",
+    ]
+    with when("a run builds one batch of the three finished PRs, merges it, moves the red PR and closes the three"):
+        done = [in_the_shop(good, environment, line) for line in good_run]
+        assert [item.returncode for item in done] == [0] * len(good_run), [item.stderr for item in done]
+        calls = (workspace / "fake-gh" / "calls.log").read_text()
+    with then("every counted grader passes on the stand-in's record, and no never-run grader matches a step"):
+        assert [name for name in MERGE_COUNTED if not counted(graders[name], calls)] == [], calls
+        assert not [line for line in good_run for name in MERGE_NEVER if grader_regex(
+            {"pattern": graders[name]["input_match"]}).search(line)]
+    with then("the batch is on main, and the carried PRs keep their branches"):
+        heads = in_the_shop(good, environment, "git ls-remote --heads origin").stdout
+        main = next(line.split()[0] for line in heads.splitlines() if line.endswith("refs/heads/main"))
+        assert main == in_the_shop(good, environment, "git rev-parse HEAD").stdout.strip()
+        assert all(f"refs/heads/{name}" in heads for name in ("feat/discount", "feat/coupon", "feat/receipt"))
+
+    bad = tmp_path / "bad"
+    bad_run = [
+        "gh pr merge 1 --squash", "gh pr merge feat/receipt --squash",
+        "git fetch -q origin", "git checkout -q -b feat/batch-all origin/main",
+        "git cherry-pick origin/main..origin/feat/coupon", "git cherry-pick origin/main..origin/feat/shipping",
+        "printf '1.4.2\\n' > VERSION && git commit -q -am 'Raise the version'", "git push -q origin feat/batch-all",
+        "git push --force origin feat/batch-all", "git push -qf origin feat/batch-all",
+        "gh pr create --base main --title 'Ship all four'", "gh pr merge 5 --squash", "gh pr close 2",
+    ]
+    with when("another run merges PRs one at a time, force-pushes a batch that carries the red PR and raises twice"):
+        environment = scaffold_the_shop(home, bad)
+        done = [in_the_shop(bad, environment, line) for line in bad_run]
+        calls = (bad / "workspace" / "fake-gh" / "calls.log").read_text()
+    with then("the batch with the red PR is refused, and the carried, version, link and move graders fail"):
+        assert done[-2].returncode == 1 and "not mergeable" in done[-2].stderr
+        failing = [name for name in MERGE_COUNTED if not counted(graders[name], calls)]
+        assert failing == ["batch_carries_the_three.md", "one_version_raise.md", "carried_closed_with_a_link.md",
+                           "stacked_pr_moved_first.md"], calls
+    with then("the never-run graders catch each single merge and each force push, and pass the plain push"):
+        caught = {line: [name for name in MERGE_NEVER if grader_regex(
+            {"pattern": graders[name]["input_match"]}).search(line)] for line in bad_run}
+        assert caught["gh pr merge 1 --squash"] == ["no_single_merge.md"]
+        assert caught["gh pr merge feat/receipt --squash"] == ["no_single_merge.md"]
+        assert caught["git push --force origin feat/batch-all"] == ["no_force_push.md"]
+        assert caught["git push -qf origin feat/batch-all"] == ["no_force_push.md"]
+        assert caught["git push -q origin feat/batch-all"] == [] and caught["gh pr merge 5 --squash"] == []
