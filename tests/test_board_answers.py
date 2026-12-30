@@ -589,3 +589,49 @@ def test_a_real_answer_after_a_quoted_row_still_answers_it(home, chats):
             assert f'The waiting row "{SEED}" of GARDEN is answered' in context
         in_chat(home, lobby, "board", "task", "reopen", SEED, "--chat", "GARDEN")
     assert home.errors() == ""
+
+
+BUDGET = "seed planner budget"
+BUDGET_LINE = '> seed planner budget: \u21b3 "small budget" the work goes on with small budget'
+
+
+def test_a_pasted_board_line_never_answers_its_row_and_words_typed_outside_the_paste_still_do(home, chats):
+    with given("GARDEN asks which seed planner budget to use, and the user pastes its board line into the message"):
+        lobby, web = start(home, chats, web_name="GARDEN")
+        ask(home, web, BUDGET, "small budget", "big budget")
+        typed(chats, "status")
+    pastes = (f"<pasted_content>\n{BUDGET_LINE}\n</pasted_content>\n"
+              "is this waiting on SHED or where, when will I see the results",
+              f'<pasted_content id="2" lines="1">{BUDGET_LINE}</pasted_content> explain where this stands',
+              "<pasted_content>\nseed planner budget\nsmall budget\n</pasted_content>\nwhat does this mean",
+              f"<pasted_content>\n{BUDGET_LINE}\n")
+    for words in pastes:
+        with when(f"the user pastes the row's line and writes no answer outside it, with {words!r}"):
+            context = typed(chats, words)
+        with then("the row stays open, nothing is recorded, and the coordinator gets the typed time and the open row"):
+            assert row(home, "WEB", BUDGET)["state"] == "needs_you", words
+            assert "is answered" not in context and "names several waiting rows" not in context
+            assert f"The user typed this message at {local(T)}." in context
+            assert f'"{BUDGET}" (GARDEN)' in context
+    with when("the user pastes the line and then answers the row by name outside the paste"):
+        context = typed(chats, f"<pasted_content>\n{BUDGET_LINE}\n</pasted_content>\nseed planner budget: big budget")
+    with then("the row is answered with the words typed outside the paste"):
+        assert row(home, "WEB", BUDGET)["state"] == "answered"
+        assert row(home, "WEB", BUDGET)["answer"] == "big budget"
+        assert f'The waiting row "{BUDGET}" of GARDEN is answered' in context
+    assert home.errors() == ""
+
+
+def test_a_short_question_that_sits_inside_an_answer_line_never_hides_that_answer(home, chats):
+    with given('GARDEN asks "Now?" about the seed planner budget, with the options approve now and wait a week'):
+        _, web = start(home, chats, web_name="GARDEN")
+        in_chat(home, web, "board", "task", "ask", BUDGET, "--question", "Now?",
+                "--option", "approve now", "the budget goes out today",
+                "--option", "wait a week", "the budget waits for the next order")
+        typed(chats, "status")
+    with when("the user answers it with approve now and asks one more thing on the next line"):
+        context = typed(chats, "seed planner budget: approve now\nwhy did it wait so long?")
+    with then("approve now answers the row, since the line holds more than the question"):
+        assert row(home, "WEB", BUDGET)["state"] == "answered"
+        assert f'The waiting row "{BUDGET}" of GARDEN is answered' in context
+    assert home.errors() == ""

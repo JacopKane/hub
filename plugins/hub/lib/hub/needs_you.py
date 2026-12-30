@@ -12,7 +12,8 @@ until is answered only by its name until that time. A bare reply such as yes nev
 is the label of one decision's option answers that decision, but an approval's label never does. Words that ask a
 question and name none of the row's options ask about the row, so they answer nothing. A line that only copies the
 row's board text, such as its name, its question or its answer line, is left out of that check, so a label quoted
-from the board never counts as picked.
+from the board never counts as picked. A block the user pasted is never read, so only the words typed around it
+can answer a row.
 
 A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
 only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
@@ -20,6 +21,8 @@ question a picked option does. A question that asks for a push, a payment or the
 without the flag.
 """
 import re
+
+from . import prompts
 
 MAX_NAME_WORDS = 6
 HEADER_CHARS = 12
@@ -181,14 +184,16 @@ def by_lines(text, rows):
 
 
 def copies_board(task, line):
-    """Whether the line only copies the row's board text: its name with marks around it, its question, or the
-    answer line of one option, which shows the label in quotes and what it leads to."""
+    """Whether the line only copies the row's board text: its name with marks around it, or the whole of its
+    question or of one option's answer line, which shows the label in quotes and what it leads to, after the name or
+    alone. A line that holds more, such as "approve now" after the question "Now?", is the user's own."""
     words = plain(line)
     rest = re.sub(name_pattern(task["text"]), "", words)
     shown = [plain(task.get("question") or "")] + [plain(f'"{option.get("label", "")}" {option["leads"]}')
                                                    for option in task.get("options") or [] if option.get("leads")]
-    return bool(re.fullmatch(r"[\W_]*(?:\(\w+\))?[\W_]*", rest) and rest != words) \
-        or any(len(text) > 2 and text in words for text in shown)
+    return bool(re.fullmatch(r"[\W_]*(?:\(\w+\))?[\W_]*", rest) and rest != words) or any(
+        text and re.fullmatch(rf"[\W_]*(?:{name_pattern(task['text'])}[\W_]*)?{re.escape(text)}[\W_]*", words)
+        for text in shown)
 
 
 def asks_back(task, words, text):
@@ -225,7 +230,7 @@ def unsorted_rows(answers, rows):
 def match(text, rows, at):
     """What one typed message does to the waiting rows: ("answers", [answer_of]), ("several", rows),
     ("unclear", rows, why) with why "bare", "label" or "approval", or ("none", None). It reads, and changes nothing."""
-    text = str(text)
+    text = prompts.PASTE.sub("\n", str(text))
     if not rows or not text.strip():
         return ("none", None)
     lines = by_lines(text, rows)
