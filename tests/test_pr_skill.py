@@ -436,7 +436,8 @@ def test_hubs_shape_fails_a_heading_a_tested_part_a_fourth_story_an_empty_fold_a
     with and_("a fold that lists areas of the repo, one of them named Tests, passes, and a bold or tested item fails"):
         areas = "- Tests: old lab tests, helpers and fixtures.\n- Library: four unused functions."
         assert kinds(findings(home, good_body(areas))) == []
-        for item in ("- **Tests:** the upload scenario ran.", "1. Tested: the upload scenario, not on a phone."):
+        for item in ("- **Tests:** the upload scenario ran.", "1. Tested: the upload scenario, not on a phone.",
+                     "- Decisions: we keep the old move code.", "- Testing: the upload scenario ran."):
             assert kinds(findings(home, good_body(item))) == [("banned_part", first_extra_line())], item
     with when("a body has three stories, and then a fourth one outside a fold"):
         story = "- As a customer, when I upload file {}, I expect to see it in my list.\n"

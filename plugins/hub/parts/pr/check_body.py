@@ -18,9 +18,9 @@ The kinds for that shape:
 - banned_part: a part on what was tested, how to check it, decisions or open
   questions. It counts as a heading, a line in bold alone, a <summary> or a
   short "Label:" at the start of a line, in a fold too. See BANNED_NAMES. A
-  list item that starts with one plain word and a colon names an area of the
-  repo, not a part, so "- Tests: old lab tests" passes. In bold, as in
-  "- **Tests:**", it still names a part.
+  list item that starts with "Tests:", such as "- Tests: old lab tests", names
+  the tests folder, not a part. In bold, as in "- **Tests:**", it still names a
+  part.
 - extra_text: a paragraph outside the folds that is no story, no media and no
   caption, such as a summary above the stories. A caption is one paragraph in
   italics right after a media block.
@@ -277,7 +277,7 @@ def label_of(line):
         return heading.group(1)
     plain = without_code(line).strip()
     area = AREA_ITEM.match(plain)
-    if area and area.group("word").lower() not in ("tested", "untested"):
+    if area and area.group("word").lower() == "tests":
         return None
     for pattern in (BOLD_LINE, SUMMARY, LABEL):
         found = pattern.match(plain)
