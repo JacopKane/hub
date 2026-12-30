@@ -211,7 +211,7 @@ def test_a_closed_owner_comes_back_instead_of_a_fresh_worker(home, chats):
         line = (f"cd {shlex.quote(seeded['shop'])} && claude --resume {ORDERS} -n ORDERS "
                 f"--permission-mode auto --model {MODEL}")
         assert f'if id of each_session is "{ITERM_TAB}" then' in script
-        assert f'write text ((character id 21) & " {line}")' in script
+        assert [f'write text ((character id 21) & " {line}")' in each for each in new_tab_writes(home)] == [True]
     with and_("it waited until the listing showed ORDERS, and prints where to send the work"):
         assert code == 0, err
         assert "ORDERS is back" in out and "SendMessage" in out
@@ -341,13 +341,20 @@ def tab_scripts(home):
             if call["tool"] == "osascript" and "create tab" in " ".join(call["args"])]
 
 
+def new_tab_writes(home):
+    """The scripts that typed into a tab hub made, each aimed at that tab's own session id."""
+    return [" ".join(call["args"]) for call in os_calls(home) if call["tool"] == "osascript"
+            and 'if id of each_session is "ITERM-NEW' in " ".join(call["args"])
+            and "write text" in " ".join(call["args"])]
+
+
 def test_a_slow_new_tab_brings_a_chat_back_once_and_a_refused_tab_still_falls_back(home, chats):
     garden = folder_of(home, "garden")
     tools = home.env["HUB_FAKE_TOOLS"]
     launches = home.env["HUB_FAKE_LISTING"] + ".launches"
     line = f"cd {shlex.quote(garden)} && claude --resume {GARDEN} -n GARDEN --permission-mode auto --model {MODEL}"
     with given("LOBBY coordinates from an iTerm tab, GARDEN closed an hour ago, and iTerm makes a new tab and types "
-               "its line but answers only after hub's time limit"):
+               "its line into it but answers that only after hub's time limit"):
         lobby_coordinates(home, chats)
         seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
         chats.set_listing([])
@@ -359,7 +366,8 @@ def test_a_slow_new_tab_brings_a_chat_back_once_and_a_refused_tab_still_falls_ba
     with when("LOBBY resumes GARDEN, and GARDEN never shows in the chat listing"):
         first = resume_now(home, GARDEN, env)
     with then("the one new tab got GARDEN's line, and no background copy was started"):
-        assert [f'write text ((character id 21) & " {line}")' in script for script in tab_scripts(home)] == [True]
+        assert len(tab_scripts(home)) == 1
+        assert [f'write text ((character id 21) & " {line}")' in script for script in new_tab_writes(home)] == [True]
         assert not os.path.exists(launches), open(launches).read()
     with and_("hub says the tab did not answer and exits 1, and the schedule reads that as its own reason"):
         assert first.returncode == 1, first.stdout + first.stderr
@@ -403,7 +411,7 @@ def test_a_resume_stopped_while_its_new_tab_has_not_answered_still_holds_the_nex
     tools = home.env["HUB_FAKE_TOOLS"]
     launches = home.env["HUB_FAKE_LISTING"] + ".launches"
     with given("LOBBY coordinates from an iTerm tab, GARDEN closed an hour ago, and iTerm makes a new tab and types "
-               "its line but answers only after hub's time limit"):
+               "its line into it but answers that only after hub's time limit"):
         lobby_coordinates(home, chats)
         seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
         chats.set_listing([])
@@ -436,6 +444,119 @@ def test_a_resume_stopped_while_its_new_tab_has_not_answered_still_holds_the_nex
     with then("hub says GARDEN already runs, and the hold is gone"):
         assert found.returncode == 0 and "GARDEN already runs" in found.stdout, found.stdout + found.stderr
         assert not os.path.exists(unsure_marker(home))
+
+
+def garden_closed_beside_lobby_in_iterm(home, chats):
+    """LOBBY coordinates from an iTerm tab and GARDEN closed an hour ago. Returns (GARDEN's folder, the env)."""
+    garden = folder_of(home, "garden")
+    lobby_coordinates(home, chats)
+    seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+    chats.set_listing([])
+    with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json"), "w") as handle:
+        json.dump([[ITERM_TAB, "ttys099"]], handle)
+    return garden, dict(home.env, TERM_PROGRAM="iTerm.app", ITERM_SESSION_ID=f"w0t0p0:{ITERM_TAB}",
+                        HUB_CHATS_RESUME_WAIT="2")
+
+
+def iterm_sessions(home):
+    with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "iterm.json")) as handle:
+        return [row[0] for row in json.load(handle)]
+
+
+def resume_shown_once_typed(home, chats, env):
+    """Run `chats resume GARDEN`, and let the listing show GARDEN only once a new tab got a typed line, as a chat
+    starts only from a line that reached its shell."""
+    process = subprocess.Popen([sys.executable, step_path(home), "chats", "resume", GARDEN], cwd=home.work, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.time() + 30
+    while time.time() < end and not new_tab_writes(home) and process.poll() is None:
+        time.sleep(0.1)
+    if new_tab_writes(home):
+        chats.set_listing([chats.row("SHOP", pid=os.getpid(), session=SHOP),
+                           chats.row("GARDEN", pid=os.getpid(), session=GARDEN)])
+    out, err = process.communicate(timeout=60)
+    return process.returncode, out, err
+
+
+def slow_shell(home):
+    with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "slow-create"), "w") as handle:
+        handle.write("8")
+
+
+def test_a_new_tab_whose_shell_is_slow_to_start_still_gets_the_line(home, chats):
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    with given("LOBBY in iTerm, GARDEN closed, and a new tab whose shell takes 8 seconds to start, longer than "
+               "hub waits for a typed line"):
+        garden, env = garden_closed_beside_lobby_in_iterm(home, chats)
+        line = f"cd {shlex.quote(garden)} && claude --resume {GARDEN} -n GARDEN --permission-mode auto --model {MODEL}"
+        slow_shell(home)
+    with when("LOBBY resumes GARDEN, and GARDEN shows once its line is typed in the new tab"):
+        code, out, err = resume_shown_once_typed(home, chats, env)
+    with then("the one new tab got GARDEN's line after its shell started, and nothing ran in the background"):
+        assert len(tab_scripts(home)) == 1
+        assert [f'write text ((character id 21) & " {line}")' in script for script in new_tab_writes(home)] == [True]
+        assert not os.path.exists(launches)
+    with and_("GARDEN is back, and no hold is left for the next resume"):
+        assert code == 0, err
+        assert "GARDEN is back. Send it the work with SendMessage to GARDEN." in out
+        assert not os.path.exists(unsure_marker(home))
+
+
+def test_a_second_resume_after_a_slow_new_tab_opens_no_other_tab(home, chats):
+    with given("LOBBY in iTerm, GARDEN closed, and a new tab whose shell takes 8 seconds to start"):
+        _garden, env = garden_closed_beside_lobby_in_iterm(home, chats)
+        slow_shell(home)
+    with when("LOBBY resumes GARDEN, which shows only if its line reached the new tab"):
+        resume_shown_once_typed(home, chats, env)
+    with and_("five minutes later, a scheduled job resumes GARDEN again"):
+        later = dict(env, HUB_TEST_NOW=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW_EPOCH + 301)))
+        again = resume_now(home, GARDEN, later)
+    with then("only one tab was ever made, and hub says GARDEN already runs"):
+        assert len(tab_scripts(home)) == 1 and iterm_sessions(home) == [ITERM_TAB, "ITERM-NEW2"]
+        assert again.returncode == 0 and "GARDEN already runs" in again.stdout, again.stdout + again.stderr
+
+
+BACKGROUND = ["--bg", "--resume", GARDEN, "--permission-mode", "auto", "--model", MODEL]
+
+
+def test_a_new_tab_that_refuses_the_line_is_closed_and_the_chat_comes_back_in_the_background(home, chats):
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    with given("LOBBY in iTerm, GARDEN closed, and iTerm makes a new tab but refuses to type into it"):
+        garden, env = garden_closed_beside_lobby_in_iterm(home, chats)
+        with open(os.path.join(home.env["HUB_FAKE_TOOLS"], "write-error.txt"), "w") as handle:
+            handle.write("execution error: iTerm got an error: Can't write to the session. (-10000)")
+    with when("LOBBY resumes GARDEN"):
+        code, out, err = resume_while_it_comes_back(home, chats, GARDEN, "GARDEN",
+                                                     lambda: os.path.exists(launches), env)
+    with then("hub closes the empty tab it just made, aimed at that tab and its tty, and LOBBY's tab stays"):
+        closes = [" ".join(call["args"]) for call in os_calls(home) if call["tool"] == "osascript"
+                  and "close each_session" in " ".join(call["args"])]
+        assert len(closes) == 1 and 'if id of each_session is "ITERM-NEW2"' in closes[0]
+        assert 'if tty of each_session is not "/dev/ttys901"' in closes[0]
+        assert iterm_sessions(home) == [ITERM_TAB]
+    with and_("GARDEN comes back in the background, since nothing was typed anywhere, and no hold is left"):
+        assert code == 0, err
+        with open(launches) as handle:
+            assert [json.loads(each) for each in handle] == [{"args": BACKGROUND, "cwd": garden}]
+        assert "GARDEN is back" in out and not os.path.exists(unsure_marker(home))
+
+
+def test_a_new_tab_that_never_answers_brings_the_chat_back_in_the_background_with_no_tab_left(home, chats):
+    launches = home.env["HUB_FAKE_LISTING"] + ".launches"
+    with given("LOBBY in iTerm, GARDEN closed, and iTerm is stuck, so a new tab is never made and never answers"):
+        garden, env = garden_closed_beside_lobby_in_iterm(home, chats)
+        open(os.path.join(home.env["HUB_FAKE_TOOLS"], "create-tab-silent"), "w").close()
+    with when("LOBBY resumes GARDEN"):
+        code, out, err = resume_while_it_comes_back(home, chats, GARDEN, "GARDEN",
+                                                     lambda: os.path.exists(launches), env)
+    with then("after hub's longer wait for a new tab, GARDEN comes back in the background, and no tab is left"):
+        with open(launches) as handle:
+            assert [json.loads(each) for each in handle] == [{"args": BACKGROUND, "cwd": garden}]
+        assert code == 0, err
+        assert "GARDEN is back" in out
+        assert iterm_sessions(home) == [ITERM_TAB] and len(tab_scripts(home)) == 1
+    with and_("hub typed nothing, and no hold is left"):
+        assert new_tab_writes(home) == [] and not os.path.exists(unsure_marker(home))
 
 
 def test_a_resume_that_can_not_write_its_hold_note_starts_nothing_and_says_why(home, chats):

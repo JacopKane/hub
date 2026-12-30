@@ -10,7 +10,8 @@
     open_tab_result(next_to, line)
                                 opens a new iTerm tab or tmux window next to that location and types line there,
                                 and keeps the tab that was in front there. Returns "typed", "refused", or "unsure"
-                                when the terminal gave no answer in time, so the line may have been typed
+                                when the terminal gave no answer to the typing in time, so the line may have been
+                                typed. A new iTerm tab that refuses the line is closed again
     open_tab(next_to, line)     whether open_tab_result typed it
     focus(location)             brings that pane or tab to the front of its terminal
     in_front(location)          whether that pane or tab is the one the user sees in its terminal
@@ -34,6 +35,9 @@ import shutil
 import subprocess
 
 TIMEOUT = 5
+# Making a new iTerm tab gets a longer limit than TIMEOUT. iTerm may answer `create tab` only once the new tab's
+# shell has started, which can take longer than TIMEOUT on a busy Mac. That was not checked with a real iTerm.
+NEW_TAB_SECONDS = 30
 # Inside a tell to iTerm2, `tab` is iTerm's tab class, and `log` prints it as the word "tab", not a tab
 # character. So the id and the tty are joined with "|", which neither of them holds.
 ITERM_SEPARATOR = "|"
@@ -56,14 +60,15 @@ def detect(env=None):
 NO_ANSWER = "no answer"  # what _run gives, when asked, for a program that did not answer within TIMEOUT
 
 
-def _run(args, stdin=None, late=None):
+def _run(args, stdin=None, late=None, seconds=None):
     """The finished program, or None when it is missing or fails to start. A program that does not answer within
-    TIMEOUT gives late, which is None unless the caller must tell that from a refusal."""
+    seconds, TIMEOUT unless given, gives late, which is None unless the caller must tell that from a refusal."""
     program = shutil.which(args[0])
     if program is None:
         return None
     try:
-        return subprocess.run([program, *args[1:]], capture_output=True, text=True, timeout=TIMEOUT, input=stdin,
+        return subprocess.run([program, *args[1:]], capture_output=True, text=True,
+                              timeout=TIMEOUT if seconds is None else seconds, input=stdin,
                               stdin=None if stdin is not None else subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return late
@@ -360,23 +365,51 @@ def open_tab_result(next_to, line):
         pane = made.stdout.strip() if made is not None and made.returncode == 0 else ""
         return _type_into_tmux(server, pane, typed, True) if pane else "refused"
     if next_to["kind"] == "iterm":
-        # iTerm makes a new tab the current one and brings its window to the front, so the tab and the window that
-        # were in front are selected again before the write. iTerm can have no current window, such as after its
-        # front window closed while it sat behind another app, so both steps on that window sit in a try, and the
-        # write still runs. A key the user types while the new tab is in front lands in its shell, so the write
-        # starts with Ctrl-U (character id 21), which clears the line first.
-        return _iterm_result(next_to["session"], 'try\n'
-                                                 '     set kept_window to current window\n'
-                                                 '    end try\n'
-                                                 '    set kept_tab to current tab of each_window\n'
-                                                 '    tell each_window to set new_tab to (create tab with default profile)\n'
-                                                 '    select kept_tab\n'
-                                                 '    try\n'
-                                                 '     select kept_window\n'
-                                                 '    end try\n'
-                                                 '    tell current session of new_tab to write text '
-                                                 f'((character id 21) & {_applescript_string(typed)})')
+        return _open_iterm_tab(next_to["session"], typed)
     return "refused"
+
+
+def _new_iterm_tab(session):
+    """(id, tty) of the session in a new tab next to that session, or None when iTerm made none or gave no answer.
+
+    iTerm makes a new tab the current one and brings its window to the front, so the tab and the window that were
+    in front are selected again. iTerm can have no current window, such as after its front window closed while it
+    sat behind another app, so both steps on that window sit in a try. The script waits as long as NEW_TAB_SECONDS,
+    in case iTerm answers only once the new tab's shell has started. That was not checked with a real iTerm."""
+    script = _iterm_script(session, 'try\n'
+                                    '     set kept_window to current window\n'
+                                    '    end try\n'
+                                    '    set kept_tab to current tab of each_window\n'
+                                    '    tell each_window to set new_tab to (create tab with default profile)\n'
+                                    '    select kept_tab\n'
+                                    '    try\n'
+                                    '     select kept_window\n'
+                                    '    end try\n'
+                                    '    return (id of current session of new_tab) & '
+                                    f'"{ITERM_SEPARATOR}" & (tty of current session of new_tab)')
+    made = _run(["osascript", "-e", script], seconds=NEW_TAB_SECONDS)
+    if made is None or made.returncode != 0:
+        return None
+    new_session, _, new_tty = made.stdout.strip().partition(ITERM_SEPARATOR)
+    return (new_session, new_tty) if new_session and new_tty else None
+
+
+def _open_iterm_tab(session, typed):
+    """open_tab_result in iTerm. It makes the tab, then types into that tab by its id.
+
+    When iTerm gives no answer to making the tab, nothing was typed. That counts as refused, so the caller may start
+    the chat elsewhere. A key the user types while the new tab is in front lands in its shell, so the write starts with
+    Ctrl-U (character id 21), which clears the line first. When iTerm refuses the write, the tab hub just made holds
+    only its shell, so hub closes it again."""
+    made = _new_iterm_tab(session)
+    if made is None:
+        return "refused"
+    new_session, new_tty = made
+    written = _iterm_result(new_session, 'tell each_session to write text '
+                                         f'((character id 21) & {_applescript_string(typed)})')
+    if written == "refused":
+        close({"kind": "iterm", "session": new_session}, new_tty)
+    return written
 
 
 def notify(title, text):

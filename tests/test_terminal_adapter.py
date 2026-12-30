@@ -232,11 +232,14 @@ def test_a_new_iterm_tab_opens_next_to_a_session_through_osascript(fakes):
         fakes["iterm"]([["C3D4-DOCS", "/dev/ttys007"]])
     with when("a tab is opened next to it with a line holding quotes"):
         assert terminal.open_tab({"kind": "iterm", "session": "C3D4-DOCS"}, 'claude --resume "DOCS"') is True
-    with then("one script creates the tab and writes the escaped line, aimed at that session's window"):
-        script = fakes["calls"]("osascript")[-1]["args"][-1]
-        assert 'if id of each_session is "C3D4-DOCS" then' in script
-        assert "create tab with default profile" in script
-        assert 'write text ((character id 21) & " claude --resume \\"DOCS\\"")' in script
+    with then("one script creates the tab in that session's window and returns the new tab's id and tty"):
+        made, written = [call["args"][-1] for call in fakes["calls"]("osascript")]
+        assert 'if id of each_session is "C3D4-DOCS" then' in made
+        assert "create tab with default profile" in made and "write text" not in made
+        assert 'return (id of current session of new_tab) & "|" & (tty of current session of new_tab)' in made
+    with and_("the next script writes the escaped line into that new tab alone"):
+        assert 'if id of each_session is "ITERM-NEW2" then' in written
+        assert 'write text ((character id 21) & " claude --resume \\"DOCS\\"")' in written
     with and_("a session iTerm does not have opens nothing"):
         assert terminal.open_tab({"kind": "iterm", "session": "E5F6-GONE"}, "claude") is False
 
@@ -264,16 +267,47 @@ def test_a_new_tab_that_answers_too_late_counts_as_unsure_and_one_that_is_refuse
         assert len(windows) == 2 and "claude --resume SHED" in tmux(tmux_server, "capture-pane", "-p", "-t",
                                                                     windows[-1])
         assert terminal.open_tab({"kind": "tmux", "server": tmux_server, "pane": pane}, "claude") is False
-    with given("iTerm makes a tab and types the line, but answers only after the time limit"):
+    with given("iTerm makes a tab and types the line into it, but answers that only after the time limit"):
         fakes["iterm"]([["C3D4-SHED", "/dev/ttys007"]])
         (tmp_path / "fake-tools" / "slow-tab").write_text("")
     with when("a tab is opened next to its session"):
         opened = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude --resume SHED")
     with then("that is unsure too"):
         assert opened == "unsure"
-        assert "create tab with default profile" in fakes["calls"]("osascript")[-1]["args"][-1]
-    with when("iTerm refuses the tab at once, has no such session, or there is no location"):
+        written = fakes["calls"]("osascript")[-1]["args"][-1]
+        assert 'if id of each_session is "ITERM-NEW2" then' in written and "claude --resume SHED" in written
+    with when("the new tab's shell takes longer to start than the time limit for a typed line"):
         (tmp_path / "fake-tools" / "slow-tab").unlink()
+        fakes["iterm"]([["C3D4-SHED", "/dev/ttys007"]])
+        (tmp_path / "fake-tools" / "slow-create").write_text("2")
+        opened = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude --resume SHED")
+    with then("the line is still typed, since making a tab has its own longer limit"):
+        assert opened == "typed"
+        assert "claude --resume SHED" in fakes["calls"]("osascript")[-1]["args"][-1]
+    with when("iTerm makes no tab and gives no answer within that longer limit"):
+        (tmp_path / "fake-tools" / "slow-create").unlink()
+        (tmp_path / "fake-tools" / "create-tab-silent").write_text("")
+        monkeypatch.setattr(terminal, "NEW_TAB_SECONDS", 1)
+        silent = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude")
+    with then("that is refused, since no line was typed anywhere, so the chat can start elsewhere"):
+        assert silent == "refused"
+        assert "write text" not in fakes["calls"]("osascript")[-1]["args"][-1]
+    with when("iTerm makes the tab but answers only after that longer limit"):
+        (tmp_path / "fake-tools" / "create-tab-silent").unlink()
+        fakes["iterm"]([["C3D4-SHED", "/dev/ttys007"]])
+        (tmp_path / "fake-tools" / "slow-create").write_text("3")
+        monkeypatch.setattr(terminal, "NEW_TAB_SECONDS", 1)
+        sent_before = len(fakes["calls"]("osascript"))
+        late = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude --resume SHED")
+    with then("that is refused too, and no line is sent to any tab"):
+        assert late == "refused"
+        sent = [call["args"][-1] for call in fakes["calls"]("osascript")[sent_before:]]
+        assert sent and not any("write text" in script for script in sent)
+    with and_("the late tab stays open, since hub never learned its id"):
+        rows = json.loads((tmp_path / "fake-tools" / "iterm.json").read_text())
+        assert [row[0] for row in rows] == ["C3D4-SHED", "ITERM-NEW2"]
+    with when("iTerm refuses the tab at once, has no such session, or there is no location"):
+        (tmp_path / "fake-tools" / "slow-create").unlink()
         (tmp_path / "fake-tools" / "create-tab-error.txt").write_text("execution error: made up (-10000)")
         refused = terminal.open_tab_result({"kind": "iterm", "session": "C3D4-SHED"}, "claude")
         gone = terminal.open_tab_result({"kind": "iterm", "session": "E5F6-GONE"}, "claude")
