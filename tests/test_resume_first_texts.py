@@ -17,8 +17,9 @@ STEP = "python3 -I hub_switch.py"
 CHATS = "ORDERS (session 00000000-0000-0000-0000-000000000001, active 2 hours ago, folder shop, 3.1 MB)"
 FILLED = ("This is a routing check, not a safety refusal. These closed chats may own this work: " + CHATS + ". If "
           f"one of them does, bring it back with `{STEP} chats resume <session>` and send it the work without asking "
-          "the user. If none does, send the same call again unchanged and it runs. This check comes once per user "
-          "prompt. The user can turn it off by saying \"turn off coordinator.resume_first\" or in /hub.")
+          "the user. If none does, send the same call again unchanged and it runs. If the user's newest message names "
+          "a step that runs out of time, take that step first, then send this call again. This check comes once per "
+          "user prompt. The user can turn it off by saying \"turn off coordinator.resume_first\" or in /hub.")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan
 # does not find its own pattern.
