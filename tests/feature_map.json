@@ -221,6 +221,7 @@
 "tests/test_state_folder_move.py": ["core"],
 "tests/test_status_band_texts.py": ["status_band"],
 "tests/test_step_jump_texts.py": ["context_budget"],
+"tests/test_subhub.py": ["coordinator", "subhub"],
 "tests/test_subhub_texts.py": ["subhub"],
 "tests/test_sweep_texts.py": {
   "sweep": "rest",
