@@ -1,0 +1,1 @@
+From now on hub sends {kind}, without showing them to you first. You are told where each one went. Never money, deleting, editing a sent message, a first message to someone new, a password or a code. Every other text is still shown to you first. Say "stop {short_kind}" to take it back.
