@@ -433,6 +433,11 @@ def test_hubs_shape_fails_a_heading_a_tested_part_a_fourth_story_an_empty_fold_a
                      good_body() + fold("Known limits", "A drop longer than a minute still loses the file."),
                      good_body("Note: the scenario drops the network for two seconds.")):
             assert kinds(findings(home, body)) == [], body
+    with and_("a fold that lists areas of the repo, one of them named Tests, passes, and a bold or tested item fails"):
+        areas = "- Tests: old lab tests, helpers and fixtures.\n- Library: four unused functions."
+        assert kinds(findings(home, good_body(areas))) == []
+        for item in ("- **Tests:** the upload scenario ran.", "1. Tested: the upload scenario, not on a phone."):
+            assert kinds(findings(home, good_body(item))) == [("banned_part", first_extra_line())], item
     with when("a body has three stories, and then a fourth one outside a fold"):
         story = "- As a customer, when I upload file {}, I expect to see it in my list.\n"
         three = "".join(story.format(number) for number in range(3)) + "\n" + CHART + CAPTION
@@ -508,6 +513,23 @@ def test_hubs_shape_needs_a_story_outside_the_folds_and_a_body_without_a_picture
             assert findings(home, STORY + image + "\n\n" + CAPTION)["notice"] is None, image
             for hidden in (f"```\n{image}\n```", f"<!-- {image} -->", f"`{image}`"):
                 assert findings(home, STORY + hidden + "\n")["notice"], hidden
+    with when("the body is empty, or holds only spaces, tabs and empty lines"):
+        for nothing in ("", "  \n\n\t\n   \n"):
+            done = pr_check(home, nothing)
+            with then(f"it fails on the missing story alone, without a crash: {nothing!r}"):
+                assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+                assert found(nothing) == [("missing_story", None)]
+                assert done.stdout.strip().split("\n")[0] == quoted(home, "check_missing_story.md")
+    with when("a chart or an image has no caption below it"):
+        image = "![The bar](https://example.com/bar.gif)\n\n"
+        for body in (STORY + CHART, STORY + image + fold("More", "It waits."), STORY + image + CHART + CAPTION):
+            result = findings(home, body)
+            with then("the body passes with a notice that names the line of the picture"):
+                assert kinds(result) == [], body
+                assert result["notice"] == quoted(home, "check_no_caption.md").replace("{line}", "3"), body
+    with and_("a picture with its caption, or a code block that is no chart, gets no such notice"):
+        assert findings(home, good_body())["notice"] is None and findings(home, full_body())["notice"] is None
+        assert findings(home, good_body() + "```sh\nmake test\n```\n")["notice"] is None
     with and_("a long story without a picture fails on its length and still gets the picture notice"):
         both = findings(home, STORY.replace("my list.", "my list " + " ".join(["word"] * 380) + "."))
         assert kinds(both) == [("too_long", None)] and both["notice"] == quoted(home, "check_no_picture.md")

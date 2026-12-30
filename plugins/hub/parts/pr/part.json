@@ -35,7 +35,7 @@
         {"id": "utc_commits", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "Commits in a public repo use UTC, so their dates do not show your time zone."},
         {"id": "drafts", "kind": "instruction", "default": "on", "cost": "per use",
-         "does": "In the user's own repos a finished PR opens ready and merges on green. In someone else's repo the user sees the title and body first, and it opens the way pr.open_as says."},
+         "does": "In the user's own repos a finished PR opens ready and merges on green, when the user's order or a standing order for that repo covers it. In someone else's repo the user sees the title and body first, and it opens the way pr.open_as says."},
         {"id": "env_changes", "kind": "instruction", "default": "on", "cost": "per use",
          "does": "A change to env keys, secrets or settings is named first, before the merge and again when it lands."},
         {"id": "night_hold", "kind": "instruction", "default": "on", "cost": "per use",

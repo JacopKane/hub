@@ -17,7 +17,10 @@ The kinds for that shape:
 - heading: a heading, anywhere outside code and comments.
 - banned_part: a part on what was tested, how to check it, decisions or open
   questions. It counts as a heading, a line in bold alone, a <summary> or a
-  short "Label:" at the start of a line, in a fold too. See BANNED_NAMES.
+  short "Label:" at the start of a line, in a fold too. See BANNED_NAMES. A
+  list item that starts with one plain word and a colon names an area of the
+  repo, not a part, so "- Tests: old lab tests" passes. In bold, as in
+  "- **Tests:**", it still names a part.
 - extra_text: a paragraph outside the folds that is no story, no media and no
   caption, such as a summary above the stories. A caption is one paragraph in
   italics right after a media block.
@@ -42,7 +45,8 @@ These hold in both shapes:
   core.private_words_files, as a whole word in any case, code and comments too.
 
 Under a template, a body over 240 words gets a notice. A body in hub's own
-shape with no image and no chart gets a notice, and so does a list of
+shape with no image and no chart gets a notice, a picture or chart with no
+caption right below it gets one, and so does a list of
 private words that can not be read. A notice is not a finding. The exit code
 is 0 without findings, 1 with one and 2 on wrong words.
 
@@ -96,6 +100,8 @@ CHART = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*mermaid\b")
 # The ways a line names a part without a heading. A label has six words at most before its colon.
 BOLD_LINE = re.compile(r"^(?:[-*+>][ \t]*)*(\*\*|__)(?P<label>[^*_]+?):?\1[ \t]*:?$")
 SUMMARY = re.compile(r"^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>(?P<label>.*?)</summary\s*>", re.I)
+# A list item that starts with one plain word and a colon, such as "- Tests: old lab tests", which names an area.
+AREA_ITEM = re.compile(r"^(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+(?P<word>[A-Za-z]+):(?:\s|$)")
 LABEL = re.compile(r"^(?:[-*+>][ \t]*)*(?:\*\*|__)?(?P<label>[^\s:*_][^:*_]{0,60}?)(?::(?:\*\*|__)|(?:\*\*|__)?:)(?:\s|$)")
 # A line of a media block: an image, a video or a link to an upload, alone on its line.
 MEDIA_LINE = re.compile(r"^(?:!\[[^\]]*\]\([^)]*\)|<(?:img|video|picture|source)\b.*|</(?:video|picture)>|"
@@ -270,6 +276,9 @@ def label_of(line):
     if heading:
         return heading.group(1)
     plain = without_code(line).strip()
+    area = AREA_ITEM.match(plain)
+    if area and area.group("word").lower() not in ("tested", "untested"):
+        return None
     for pattern in (BOLD_LINE, SUMMARY, LABEL):
         found = pattern.match(plain)
         if found:
@@ -367,6 +376,18 @@ def shape_findings(body, lines):
     return findings
 
 
+def uncaptioned_media(body, lines):
+    """The lines of the pictures and charts outside folds that no caption follows. Other code blocks need none."""
+    blocks, raw_lines = top_blocks(body, lines), body.split("\n")
+    found = []
+    for index, (line, kind, words, raw) in enumerate(blocks):
+        after = blocks[index + 1] if index + 1 < len(blocks) else None
+        picture = words.strip() or CHART.match(raw_lines[line - 1])
+        if kind == "media" and picture and not (after and after[1] == "text" and CAPTION.match(after[2].strip())):
+            found.append(line)
+    return found
+
+
 def has_picture(body, lines):
     return bool(CHART.search(body)) or any(IMAGE.search(without_code(line)) for line in lines)
 
@@ -419,6 +440,7 @@ def check(body, cwd):
             findings.append({"kind": "too_long", "line": None, "words": count})
         if not has_picture(body, lines):
             notices.append(text("check_no_picture.md"))
+        notices += [text("check_no_caption.md", line=line) for line in uncaptioned_media(body, lines)]
     elif count > WORDS_A_MINUTE:
         notices.append(text("check_length.md", words=count))
     words_to_find, all_read = private_words(flags)

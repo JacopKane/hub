@@ -112,7 +112,7 @@ Every push, to a draft PR too, waits until these steps are done.
 2. Check that each new scenario fails when the code is wrong.
 3. Run the scenarios, and the repo's smoke run when it has one. A failing or flaky scenario stops the push. Fix the code, or the scenario when it was wrong, and say which. Never skip, loosen or delete a scenario to make it pass.
 
-Put the results in the chat and a log file, never in the PR body.
+Put the results in the chat and a log file. Leave them out of the PR body unless the repo's template has a part for them.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.writing_pass -->
@@ -130,7 +130,7 @@ In a public repo, commit with `TZ=UTC git commit`, because the offset in a commi
 <!-- hub:section pr.instructions.drafts -->
 ## Who opens it
 
-In a repo the user owns, open the PR as ready as soon as it is finished, without asking. A second agent reviews it, and it merges when its checks are green.
+In a repo the user owns, open the PR as ready once it is finished, when the user's order or a standing order for that repo covers it. A second agent reviews it, and it merges when its checks are green and that order covers the merge.
 
 In someone else's repo, show the user the final title and body first. Nothing goes public there before the user's yes.
 <!-- hub:section pr.open_as=draft -->
