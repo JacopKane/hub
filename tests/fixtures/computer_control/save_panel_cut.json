@@ -1,0 +1,22 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "window_id=71101 pid=70601 elements=4 snapshot_id=s00000010 ui_tree_revision=1797805062329999\nelement_token for row [N] = s00000010:N (row [1] is \"s00000010:1\")\n\n- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]\n  - [1] AXSheet \"Replace the file\"\n    - [2] AXButton \"Open\" [actions=[press]]\n  - [3] AXButton \"Cancel\" [actions=[press]]\n\nTree truncated at max_elements=4"
+  }
+ ],
+ "structuredContent": {
+  "app_name": "Open and Save Panel Service",
+  "element_count": 4,
+  "elements_complete": false,
+  "pid": 70601,
+  "returned_element_count": 4,
+  "snapshot_id": "s00000010",
+  "total_element_count": 9,
+  "tree_format": "markdown",
+  "tree_markdown": "- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]\n  - [1] AXSheet \"Replace the file\"\n    - [2] AXButton \"Open\" [actions=[press]]\n  - [3] AXButton \"Cancel\" [actions=[press]]",
+  "truncated": true,
+  "ui_tree_revision": 1797805062329999,
+  "window_id": 71101
+ }
+}

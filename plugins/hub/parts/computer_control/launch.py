@@ -56,6 +56,18 @@ Both live in computer-blocked.json in hub's state folder, which the computer
 block, unblock and reset commands write with a fingerprint. The user's own
 computer-never.json blocks apps too. A launch_app of a blocked app is refused,
 by bundle id or by name.
+
+macOS runs each app's open-file window in a separate process and holds the
+app responsible for it. The manifest lists that program by its path, so the
+daemon reaches it but never opens or ends it. That one entry reaches the file
+window of every app. So a call that names a file window's pid goes through
+only when the chat reached its app under the current daemon. The chat reached
+an app when it launched it, or when a call of a tool that takes a pid named one
+of its windows and the driver answered. A call that names two different pids
+reaches neither app. Window lists leave out the other file windows. step_check
+checks the rows of a file window like those of any other window. When hub
+cannot tell which app a process belongs to, the manifest leaves the file window
+program out.
 """
 import atexit
 import contextlib
@@ -74,6 +86,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")
@@ -101,6 +114,20 @@ STOP_WAIT = 5  # seconds for the stop command, and for each signal after it
 MANIFEST_VERSION = 3
 CALL_WAIT = 120  # seconds for one call
 EXPIRY_GAP = 60  # a second expiry within this many seconds is refused
+# The program that shows an app's open-file window. HUB_TEST_PANEL_SERVICE stands in for it in the scenarios.
+PANEL_SERVICE = ("/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/"
+                 "com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/"
+                 "com.apple.appkit.xpc.openAndSavePanelService")
+OTHER_APPS_PANEL = ("That file window belongs to another app, which this chat has not launched or read since the "
+                    "computer tools last started. Use the file window of the app this chat works in.")
+FILE_WINDOW_SCOPE = ("In a file window hub lets through only the steps the user approved: a read of the window, / or "
+                     "Cmd-Shift-G to open the Go to the folder field, one full path that starts with / typed into "
+                     "that field by its element_token, Return in that field or a click on its Go button, and a click "
+                     "on Open only after that path was typed, or on Cancel, or Escape. Each of these three uses up the "
+                     "typed path, so the next Open needs a path typed again. hub refuses every other step in "
+                     "a file window, and every step but a read in a Save window. Read the whole file window first, with no "
+                     "query, max_depth, max_elements or since. A window too big for a plain read clears only with a read that sets "
+                     "full_output to true. Name the file window by its own pid.")
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
 BLOCKS = "computer_control.blocks."
@@ -547,15 +574,83 @@ def old_macos_refusal():
             "shortcuts.")
 
 
+def panel_service():
+    """The real path of the program that shows open-file windows, or None when this Mac has none."""
+    path = os.environ.get("HUB_TEST_PANEL_SERVICE") or PANEL_SERVICE
+    return os.path.realpath(path) if os.path.isfile(path) else None
+
+
+def process_facts(pid):
+    """(executable path or None, the pid macOS holds responsible for it, or -1), or None when hub cannot look them
+    up. HUB_TEST_PROCESSES names a JSON table of pid to executable and responsible pid, which stands in for the OS in
+    the scenarios."""
+    table_path = os.environ.get("HUB_TEST_PROCESSES")
+    if table_path:
+        try:
+            with open(table_path) as handle:
+                rows = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        row = (rows.get(str(pid)) if isinstance(rows, dict) else None) or {}
+        return row.get("executable"), row.get("responsible", pid if row else -1)
+    import ctypes
+    try:
+        system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        system.proc_pidpath.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+        system.responsibility_get_pid_responsible_for_pid.argtypes = (ctypes.c_int,)
+        system.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(4096)
+        size = system.proc_pidpath(pid, buffer, len(buffer))
+        responsible = system.responsibility_get_pid_responsible_for_pid(pid)
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return None
+    return (os.fsdecode(buffer.value) if size > 0 else None), responsible
+
+
+def pid_number(value):
+    """A pid as the driver reads it: a number, or a string of ASCII digits with an optional sign, as Rust's integer
+    parse reads it after a trim. None for anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    number = value.strip() if isinstance(value, str) else ""
+    return int(number) if re.fullmatch(r"[+-]?[0-9]+", number) else None
+
+
+def named_pids(arguments):
+    """The pids a call names, at the top level and in its target."""
+    target = arguments.get("target")
+    named = (arguments.get("pid"), target.get("pid") if isinstance(target, dict) else None)
+    return frozenset(pid for pid in map(pid_number, named) if pid is not None)
+
+
+def panel_host(pid, panel):
+    """The pid of the app whose file window runs at pid, or None when pid is no file window."""
+    executable, responsible = (process_facts(pid) if panel else None) or (None, -1)
+    return responsible if panel and executable == panel else None
+
+
+def panel_entry(apps):
+    """The manifest entry of the file window program, which the daemon reaches but never opens or ends. Empty when
+    this Mac has no such program, an app already names it, or hub cannot tell which app a process belongs to, as
+    then no call to a file window could be checked."""
+    panel = panel_service()
+    if panel is None or any(panel in app.get("executables", ()) for app in apps) or process_facts(os.getpid()) is None:
+        return ""
+    return f"    - executable: {json.dumps(panel)}\n      launch: false\n      windows: all\n      terminate: deny\n"
+
+
 def manifest_text(apps, terminate="any"):
     """The manifest for the daemon. terminate is driver_launched while the force-quit block is on, else any. Each app
     has an entry by bundle id, which opens it and reaches its windows, and one entry by executable per path, which
-    kill_app needs. The two kinds never share a pair of bundle id and executable, which the driver refuses."""
+    kill_app needs. The two kinds never share a pair of bundle id and executable, which the driver refuses. The file
+    window program comes last."""
     by_bundle = "".join(f"    - bundle_id: {app['bundle_id']}\n      launch: true\n      windows: all\n"
                         f"      terminate: {terminate}\n" for app in apps)
     by_path = "".join(f"    - executable: {json.dumps(path)}\n      launch: false\n      windows: all\n"
                       f"      terminate: {terminate}\n" for app in apps for path in app.get("executables", ()))
-    entries = by_bundle + by_path
+    entries = by_bundle + by_path + panel_entry(apps)
     tools = "".join(f"    - {tool['name']}\n" for tool in read_json("tested-driver.json")["tools"])
     return (f"version: {MANIFEST_VERSION}\nexpires_after: 1h\nidle_timeout: 20m\n\nallow:\n  tools:\n{tools}\n"
             f"resources:\n  apps:\n{entries}\n  desktop:\n    display: false\n")
@@ -795,6 +890,55 @@ def refused_by_driver(result):
     return result
 
 
+def pid_tools():
+    """The names of the tested tools whose schema lists pid. Other tools, such as start_session, take extra fields, so
+    a pid in them names no app."""
+    return frozenset(tool["name"] for tool in read_json("tested-driver.json")["tools"]
+                     if "pid" in (tool["inputSchema"].get("properties") or {}))
+
+
+def reached_pids(name, arguments, result, panel):
+    """The pids a call that the driver answered shows the chat working in: the app a launch opened, or the pids the
+    call named that are no file window, when its tool takes a pid. A failed call, and a kill_app, which ends its app,
+    show none. Nor does a call that names two different pids, as the driver may have checked only one of them."""
+    if result.get("isError") or name == "kill_app":
+        return frozenset()
+    if name == "launch_app":
+        pid = pid_number((result.get("structuredContent") or {}).get("pid"))
+        return frozenset() if pid is None else frozenset({pid})
+    pids = named_pids(arguments)
+    if name not in pid_tools() or len(pids) > 1:
+        return frozenset()
+    return frozenset(pid for pid in pids if panel_host(pid, panel) is None)
+
+
+def other_apps_panel(pid, panel, reached):
+    """Whether pid is the file window of an app outside reached."""
+    host = panel_host(pid, panel)
+    return host is not None and host not in reached
+
+
+def without_other_panels(result, panel, reached):
+    """A list_windows answer without the rows, and the lines of its text, of other apps' file windows."""
+    content = result.get("structuredContent") or {}
+    rows = content.get("windows")
+    if result.get("isError") or not isinstance(rows, list):
+        return result
+    hidden = [isinstance(row, dict) and other_apps_panel(pid_number(row.get("pid")), panel, reached) for row in rows]
+    if not any(hidden):
+        return result
+    hidden_ids = {str(row.get("window_id")) for row, hide in zip(rows, hidden) if hide}
+
+    def shows_hidden(line):
+        return any(re.search(rf"\b{re.escape(window)}\b", line) for window in hidden_ids)
+
+    texts = [dict(item, text="\n".join(line for line in item["text"].split("\n") if not shows_hidden(line)))
+             if item.get("type") == "text" and isinstance(item.get("text"), str) else item
+             for item in result.get("content") or []]
+    kept = [row for row, hide in zip(rows, hidden) if not hide]
+    return dict(result, content=texts, structuredContent=dict(content, windows=kept))
+
+
 def force_quit_refused(result):
     """The driver's refusal of kill_app on an app it did not launch, with the line that names the force-quit block.
     Any other answer, such as a pid that has already ended, passes on as the driver's own."""
@@ -802,6 +946,108 @@ def force_quit_refused(result):
         return result
     lines = [step_check.blocked("", "force_quit"), read_text("quit_by_menu.md")]
     return dict(result, content=[*(result.get("content") or []), *({"type": "text", "text": line} for line in lines)])
+
+
+FILE_WINDOW_READS = {"get_window_state", "list_windows", "zoom", "verify_state"}
+STEP_FIELDS = {"element_token", "pid", "window_id", "session", "post_action_wait", "ui_tree_revision",
+               "delivery_mode"}
+FIELDS_OF = {"click": {"button", "action", "count"}, "press_key": {"key", "modifiers"}, "hotkey": {"keys"},
+             "type_text": {"text"}}
+PRESS_DEFAULTS = {"button": "left", "action": "press", "count": 1}
+NOT_IN_A_PATH = set("*?[]")
+PART_READ_OPTIONS = ("query", "max_depth", "max_elements", "since")
+
+
+def file_window_pids(arguments, windows, panel_windows, panel):
+    """The pids of the file windows a call lands in: a pid it names, the window of its row, or a window_id that a list
+    or a read showed as a file window."""
+    target = arguments.get("target")
+    window_ids = (arguments.get("window_id"), target.get("window_id") if isinstance(target, dict) else None)
+    found = step_check.TOKEN.match(str(arguments.get("element_token") or ""))
+    token_window = windows.get(found.group(1)) if found else None
+    candidates = {*named_pids(arguments), *([token_window["key"][0]] if token_window else [])}
+    by_id = {panel_windows[number] for number in map(pid_number, window_ids) if number in panel_windows}
+    return frozenset(pid for pid in candidates if panel_host(pid, panel) is not None) | by_id
+
+
+def panel_windows_in(result, panel):
+    """window_id to pid of each file window a list_windows or get_window_state answer shows."""
+    content = (result or {}).get("structuredContent") or {}
+    rows = content.get("windows") if isinstance(content.get("windows"), list) else [content]
+    pairs = ((pid_number(row.get("window_id")), pid_number(row.get("pid"))) for row in rows if isinstance(row, dict))
+    return {window: pid for window, pid in pairs if window is not None and panel_host(pid, panel) is not None}
+
+
+def part_reads_after(part_reads, arguments, result, rows_replaced):
+    """The windows hub knows only from a part read, after one more read. A read with query, max_depth, max_elements
+    or since, or one the driver cut short, marks its window, because the rows it left out can hold a Save button. A
+    whole read that brings new rows clears the mark."""
+    content = (result or {}).get("structuredContent") or {}
+    key = (content.get("pid"), content.get("window_id"))
+    if content.get("truncated") is True or any(arguments.get(option) is not None for option in PART_READ_OPTIONS):
+        return part_reads | {key}
+    return part_reads - {key} if rows_replaced else part_reads
+
+
+def titled(row, *titles):
+    return row["role"] == "AXButton" and step_check.comparable(row["title"]) in titles
+
+
+def is_path_field(row):
+    """The Go to the folder field: a text field in the sheet the file window shows for it."""
+    return row["role"] in ("AXTextField", "AXComboBox") and row.get("in_sheet", False)
+
+
+def one_full_path(text):
+    """Whether text is one full path: it starts with /, and has no line break, control character or glob."""
+    return (isinstance(text, str) and text.startswith("/") and not NOT_IN_A_PATH & set(text)
+            and not any(unicodedata.category(letter) in ("Cc", "Zl", "Zp") for letter in text))
+
+
+def plain_key(name, arguments):
+    """(key, modifiers) of a key step as the driver reads them, or None."""
+    found = step_check.key_and_modifiers(name, arguments)
+    if not found:
+        return None
+    names = frozenset(step_check.SHORTCUT_MODIFIERS.get(step_check.ascii_lower(str(modifier)))
+                      for modifier in found[1])
+    return step_check.driver_key_name(found[0]), names
+
+
+def step_worked(result):
+    """Whether the driver did the step. It reports a failed one with isError, or with the effect "refused"."""
+    return not result.get("isError") and (result.get("structuredContent") or {}).get("effect") != "refused"
+
+
+def file_window_step(name, arguments, window, typed):
+    """Whether a step that is no read stays in the approved scope of an open-file window: (allowed, typed after it).
+    window is hub's memory of the window the step lands in, and typed says whether a path went into its Go to the
+    folder field since that field was last opened."""
+    extra = set(arguments) - STEP_FIELDS - FIELDS_OF.get(name, set())
+    if window is None or extra or step_check.comparable(arguments.get("delivery_mode")) == "foreground":
+        return False, typed
+    rows = window["rows"].values()
+    if not any(titled(row, "open") for row in rows) or any(titled(row, "save") for row in rows):
+        return False, typed
+    found = step_check.TOKEN.match(str(arguments.get("element_token") or ""))
+    row = window["rows"].get(int(found.group(2))) if found else None
+    if name == "click":
+        defaults = all(arguments.get(key, value) == value for key, value in PRESS_DEFAULTS.items())
+        button = row and (titled(row, "cancel") or (titled(row, "open") and typed)
+                          or (titled(row, "go") and row["in_sheet"]))
+        return bool(defaults and button), typed and not (row and titled(row, "open", "cancel"))
+    if name == "type_text":
+        text = arguments.get("text")
+        return bool(row and is_path_field(row) and not typed and one_full_path(text) and os.path.isfile(text)), True
+    key = plain_key(name, arguments)
+    opens_field = key in (("/", frozenset()), ("g", frozenset({"cmd", "shift"})))
+    if name not in step_check.KEYS or key is None or step_check.modifier_refusal(name, arguments) is not None:
+        return False, typed
+    if opens_field:
+        return not (row and row["role"] in ("AXTextField", "AXComboBox", "AXTextArea")), False
+    if key[0] in ("return", "enter") and not key[1]:
+        return bool(row and is_path_field(row)), typed
+    return key[0] in ("escape", "esc") and not key[1], False
 
 
 class Server:
@@ -816,7 +1062,11 @@ class Server:
         self.found = None  # the reachable apps read at the start of the current call
         self.windows = {}
         self.secret_windows = set()  # kept when the daemon starts again and the rows of its reads are gone
+        self.reached = frozenset()  # the pids of the apps this chat works in, under the current daemon
         self.last_expiry = None
+        self.panel_windows = {}  # window_id to pid of each file window a list or a read showed
+        self.typed_paths = frozenset()  # the file windows whose Go to the folder field got a path since it opened
+        self.part_reads = frozenset()  # the windows hub read only in part, so their rows may miss a Save button
 
     def instructions(self):
         if self.driver:
@@ -857,15 +1107,49 @@ class Server:
         barred = never_named(never if never is not None else self.never, arguments) if name == "launch_app" else None
         if barred:
             return refused(blocked_refusal(barred, state_folder()))
-        result, why = self.relay(name, step_check.with_elements(name, text_first(name, arguments), self.windows))
+        arguments = step_check.with_elements(name, text_first(name, arguments), self.windows)
+        why = self.ensure_daemon()
         if why:
             return refused(why)
+        panel = panel_service()
+        if any(other_apps_panel(pid, panel, self.reached) for pid in named_pids(arguments)):
+            return refused(OTHER_APPS_PANEL)
+        in_file_window = file_window_pids(arguments, self.windows, self.panel_windows, panel)
+        if in_file_window:
+            allowed, typed_change = self.file_window_check(name, arguments, in_file_window)
+            if not allowed:
+                return refused(FILE_WINDOW_SCOPE)
+        result, why = self.relay(name, arguments)
+        if why:
+            return refused(why)
+        if in_file_window and typed_change and step_worked(result):
+            self.typed_paths = typed_change(self.typed_paths)
+        self.panel_windows = {**self.panel_windows, **panel_windows_in(result, panel)}
+        self.reached = self.reached | reached_pids(name, arguments, result, panel)
+        if name == "list_windows":
+            result = without_other_panels(result, panel, self.reached)
         if name == "get_window_state":
-            self.windows = step_check.remember(self.windows, result)
+            windows = step_check.remember(self.windows, result)
+            self.part_reads = part_reads_after(self.part_reads, arguments, result, windows is not self.windows)
+            self.windows = windows
             self.secret_windows |= step_check.secret_windows(self.windows)
         if name == "kill_app" and self.terminate == "driver_launched":
             result = force_quit_refused(result)
         return refused_by_driver(result)
+
+    def file_window_check(self, name, arguments, panel_pids):
+        """(allowed, a change to typed_paths or None) for a call that lands in a file window. It must name that window's
+        own pid and no other. A read goes through, and any other step only in an open-file window this server read."""
+        if named_pids(arguments) != panel_pids or len(panel_pids) != 1:
+            return False, None
+        if name in FILE_WINDOW_READS:
+            return True, None
+        found = step_check.TOKEN.match(str(arguments.get("element_token") or ""))
+        window = self.windows.get(found.group(1)) if found else step_check.window_of(self.windows, arguments)
+        if window is None or window["key"][0] not in panel_pids or window["key"] in self.part_reads:
+            return False, None
+        allowed, typed = file_window_step(name, arguments, window, window["key"] in self.typed_paths)
+        return allowed, lambda typed_paths: typed_paths | {window["key"]} if typed else typed_paths - {window["key"]}
 
     def relay(self, name, arguments):
         """(result, why not) of one call through the daemon, starting it again once when its time ran out."""
@@ -901,7 +1185,7 @@ class Server:
         self.daemon = Daemon(self.driver, self.apps, self.terminate)
         why = self.daemon.start()
         if why is None:
-            self.windows = {}
+            self.windows, self.reached = {}, frozenset()
         else:
             self.daemon = None
         return why

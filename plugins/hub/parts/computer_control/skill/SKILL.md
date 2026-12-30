@@ -14,6 +14,18 @@ hub's computer tools (`mcp__plugin_hub_computer__*`) reach every app in the Mac'
 3. Act on its rows by `element_token`. A click by a position on the screen is not checked against the user's blocks. hub adds the `pid` of the window the token came from. A token holds only for the read it came from, so after the app shows another chat, page or window, read the window again before the next step.
 4. Read it again to check the result.
 
+To attach a file, such as a CV to a web form, first launch or read the app that opens the file window. For a web form, that is the browser. Click its upload button, then call `list_windows` with the app's `pid`. The file window runs in a separate process, so use the `pid` in its row. If a read answers `window_owner_pid_mismatch`, read again with the `owner_pid` it names.
+
+In a file window, hub lets through only these steps, and each one names the file window's own `pid`:
+
+- a read of the window;
+- `/` on the file list, or Cmd-Shift-G while the shortcut block is off, to open the Go to the folder field;
+- one full path that starts with `/`, typed into that field by its `element_token`;
+- Return in that field, or a click on its Go button by its `element_token`;
+- a click by `element_token` on Open, only after that path was typed, or on Cancel, or Escape.
+
+hub refuses every other step in a file window, and every step but a read in a Save window. It knows the buttons only by their English titles Open, Cancel and Go, so on a Mac in another language it refuses them. It also refuses the file window of an app this chat has not launched or read.
+
 To close an app, use `invoke_menu` on its Quit item, such as `["TextEdit", "Quit TextEdit"]`, so it can ask to save its work first. `kill_app` force quits.
 
 When `launch_app` opens a file in Downloads, Documents or Desktop, macOS may first ask the user to let the driver read that folder. `launch_app` waits for that answer and fails after 30 seconds, so tell the user to answer the prompt on their screen, then try once more.
