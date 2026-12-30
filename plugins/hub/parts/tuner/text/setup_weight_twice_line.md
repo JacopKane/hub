@@ -1,0 +1,1 @@
+- "{line}" is in both {path} and {other}, and one copy is enough.
