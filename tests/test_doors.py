@@ -576,11 +576,12 @@ def test_the_mod_tests_draw_the_band_from_the_real_day_9_model(home):
     with when("hub screen --json runs, and the mod tests' copy of the model is read"):
         real, copy = screen(home), mod_fixture()
     with then("they are the same, but for the machine name, the times, the length of the step's path and "
-              "the state folder in the alarm paths"):
+              "the state folder in the alarm paths and the restart's stopping folder"):
         step = step_words(home)
         real["header"]["start_text"] -= start_text(home).count(step) * (len(step) - len("{{step}}"))
         for key in ("file", "heartbeat"):
             real["alarms"][key] = real["alarms"][key].replace(home.state, "/state", 1)
+        real["restart_stopping"] = real["restart_stopping"].replace(home.state, "/state", 1)
         for model in (real, copy):
             model["header"]["machine"] = "laptop"
             for line in model["strip"]:

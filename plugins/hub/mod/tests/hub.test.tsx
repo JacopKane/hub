@@ -1906,6 +1906,8 @@ async function startRelay(
     })
   }
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => show(e.questions as unknown as Questions))
+  // The question of each dialog the mod closed through the call's signal.
+  const cuts: string[] = []
   // The call the relay's dialog opens through. It runs the tool.call hooks, and its signal can end it. Then the
   // call beneath those hooks never settles, as Claude Code does not say that it does.
   on('agent.call', async (_, e, next) => {
@@ -1914,7 +1916,10 @@ async function startRelay(
     }
     const questions = (e.input as { questions: Questions }).questions
     const cut = new Promise<object>(resolve =>
-      next.signal.addEventListener('abort', () => resolve({ deny: 'The plugin that made the call cancelled it.' })),
+      next.signal.addEventListener('abort', () => {
+        cuts.push(questions[0].question)
+        resolve({ deny: 'The plugin that made the call cancelled it.' })
+      }),
     )
     const ran = $.tool.call({ tool: 'AskUserQuestion', questions } as never)
     return { value: (await Promise.race([ran, cut])) as never }
@@ -1937,7 +1942,7 @@ async function startRelay(
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
-  return { asked, toasts, calls, clock }
+  return { asked, toasts, calls, clock, cuts }
 }
 
 function relayCalls(calls: string[][]) {
@@ -4046,6 +4051,204 @@ test('an alarm tick waiting on the idle check opens no dialog once another dialo
   release()
   await clock.settle()
   expect(asked.map(one => one.question)).toEqual([WEB.text])
+})
+
+// A restart that is about to stop this chat writes a mark in the folder the screen names, with an end time in
+// epoch seconds. While the mark is live, the mod closes its own open dialog and opens none, so the chat can turn
+// idle and stop. A close picks nothing and puts nothing off, so the dialog shows again once the mark ends.
+const STOPPING_MARK = `/state/restart/stopping/${HUB_SESSION}.json`
+const SECOND_PROPOSED = {
+  id: 'weekly-report-3c4d',
+  text: 'Add the job Weekly report for WEB, on the cron line 0 9 * * 1, next at Mon 14 Dec 09:00?',
+  buttons: ['Add', 'Do not add'],
+}
+const MODEL_QUESTION = {
+  tool: 'AskUserQuestion',
+  questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main' }, { label: 'dev' }] }],
+} as const
+
+// The mark as restart.py writes it. `until` null means no file.
+function stoppingMark(on: On) {
+  const mark = { until: null as number | null }
+  on('fs.read', (_, e) =>
+    e.path === STOPPING_MARK && mark.until !== null
+      ? { value: JSON.stringify({ pid: 4242, until: mark.until, written: mark.until - 600 }) }
+      : { deny: `no file at ${e.path}` },
+  )
+  return mark
+}
+
+// A time in epoch seconds, this many seconds after the test session started. The tests count the seconds they advance.
+const secondsAfterStart = (seconds: number) => DAY9_NOW / 1000 + seconds
+
+const jobPicks = (calls: string[][]) => scheduleCalls(calls).filter(args => args.startsWith('schedule pick'))
+
+test("a restart closes the coordinator's job dialog but never the model's question, and the same dialog shows again once the mark ends", async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  fake.proposed = PROPOSED
+  const mark = stoppingMark(on)
+  const { asked, calls, clock, cuts } = await startRelay($, on, answer)
+  let model: ReturnType<typeof $.tool.call> | null = null
+
+  const givenTheJobDialogAndTheModelsQuestionAreOpen = async () => {
+    await clock.advance(SCHEDULE_TICK)
+    await clock.settle()
+    model = $.tool.call(MODEL_QUESTION as never)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([
+      [PROPOSED.text, PROPOSED.buttons],
+      ['Which branch?', ['main', 'dev']],
+    ])
+  }
+  const whenALiveMarkAppearsTheJobDialogIsCutWithinOneAlarmTick = async () => {
+    // 30 seconds have passed, so the mark ends 45 seconds from now.
+    mark.until = secondsAfterStart(30 + 45)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(cuts).toEqual([PROPOSED.text])
+  }
+  const theModelsQuestionStillAnswers = async () => {
+    asked[1].reply('main')
+    expect((await model!).deny).toBeUndefined()
+  }
+  const whileTheMarkIsLiveTheNextTakeOpensNoDialogAndNothingIsPicked = async () => {
+    await clock.advance(SCHEDULE_TICK - ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(asked).toHaveLength(2)
+    expect(jobPicks(calls)).toEqual([])
+  }
+  const onceTheMarkEndsTheNextTakeShowsTheSameDialogWithNoTurnEndBetween = async () => {
+    await clock.advance(SCHEDULE_TICK)
+    await clock.settle()
+    expect(asked).toHaveLength(3)
+    expect(askedAbout(asked).at(-1)).toEqual([PROPOSED.text, PROPOSED.buttons])
+    asked[2].reply('Add')
+    await clock.settle()
+    expect(jobPicks(calls)).toEqual([`schedule pick ${PROPOSED.id} Add`])
+  }
+
+  await givenTheJobDialogAndTheModelsQuestionAreOpen()
+  await whenALiveMarkAppearsTheJobDialogIsCutWithinOneAlarmTick()
+  await theModelsQuestionStillAnswers()
+  await whileTheMarkIsLiveTheNextTakeOpensNoDialogAndNothingIsPicked()
+  await onceTheMarkEndsTheNextTakeShowsTheSameDialogWithNoTurnEndBetween()
+})
+
+test('a restart closes the relay dialog with no pick and no Later, and the prompt shows again once the mark ends', async ($, on) => {
+  const { answer } = relayFake([WEB])
+  const mark = stoppingMark(on)
+  const { asked, calls, clock, cuts } = await startRelay($, on, answer)
+  let nextsBefore = 0
+
+  const givenTheRelayDialogIsOpen = () => {
+    expect(askedAbout(asked)).toEqual([[WEB.text, WEB.buttons]])
+  }
+  const whenALiveMarkAppearsTheDialogIsCut = async () => {
+    mark.until = secondsAfterStart(20)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(cuts).toEqual([WEB.text])
+    nextsBefore = relayCalls(calls).length
+  }
+  const whileTheMarkIsLiveTheRelayAsksWithNoSkipAndOpensNothing = async () => {
+    await clock.advance(10000)
+    await clock.settle()
+    const later = relayCalls(calls).slice(nextsBefore)
+    expect(later.length).toBeGreaterThan(0)
+    expect(later.every(args => args === NEXT)).toBe(true)
+    expect(asked).toHaveLength(1)
+  }
+  const onceTheMarkEndsThePromptShowsAgain = async () => {
+    await clock.advance(10000)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([
+      [WEB.text, WEB.buttons],
+      [WEB.text, WEB.buttons],
+    ])
+    expect(relayCalls(calls).filter(args => args.startsWith('relay pick'))).toEqual([])
+  }
+
+  givenTheRelayDialogIsOpen()
+  await whenALiveMarkAppearsTheDialogIsCut()
+  await whileTheMarkIsLiveTheRelayAsksWithNoSkipAndOpensNothing()
+  await onceTheMarkEndsThePromptShowsAgain()
+})
+
+test('a restart closes the alarm dialog, which runs no button and is not put off, so it asks again once the mark ends', async ($, on) => {
+  const mark = stoppingMark(on)
+  const { fake, asked, clock, cuts } = await startCoordinatorAlarms($, on, true)
+
+  const givenTheBlockedAlarmAsks = async () => {
+    await $.turn.complete(TURN)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([[BLOCKED_ROW.text, ['Run now', 'Later']]])
+  }
+  const whenALiveMarkAppearsTheDialogIsCut = async () => {
+    // 5 seconds have passed, so the mark ends 12 seconds from now.
+    mark.until = secondsAfterStart(5 + 12)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(cuts).toEqual([BLOCKED_ROW.text])
+  }
+  const whileTheMarkIsLiveNoAlarmAsksAndNoButtonRuns = async () => {
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(fake.acted).toEqual([])
+  }
+  const onceTheMarkEndsTheSameAlarmAsksWithNoTurnEnd = async () => {
+    await clock.advance(ALARM_WATCH_TICK * 2)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([
+      [BLOCKED_ROW.text, ['Run now', 'Later']],
+      [BLOCKED_ROW.text, ['Run now', 'Later']],
+    ])
+    expect(fake.acted).toEqual([])
+  }
+
+  await givenTheBlockedAlarmAsks()
+  await whenALiveMarkAppearsTheDialogIsCut()
+  await whileTheMarkIsLiveNoAlarmAsksAndNoButtonRuns()
+  await onceTheMarkEndsTheSameAlarmAsksWithNoTurnEnd()
+})
+
+test('on a Claude Code that can not close a dialog, a restart leaves the job dialog open, its answer still counts, and no new dialog opens', async ($, on) => {
+  const { fake, answer } = scheduleFake()
+  chatsThatReceive(on)
+  fake.proposed = PROPOSED
+  const mark = stoppingMark(on)
+  const { asked, calls, clock, cuts } = await startRelay($, on, answer, { draft: '', fails: false, isOlder: true })
+
+  const givenTheJobDialogIsOpen = async () => {
+    await clock.advance(SCHEDULE_TICK)
+    await clock.settle()
+    expect(askedAbout(asked)).toEqual([[PROPOSED.text, PROPOSED.buttons]])
+  }
+  const whenALiveMarkAppearsTheDialogStaysOpen = async () => {
+    mark.until = secondsAfterStart(30 + 10 * 60)
+    await clock.advance(ALARM_WATCH_TICK)
+    await clock.settle()
+    expect(cuts).toEqual([])
+  }
+  const theUsersLaterAddRunsItsPickOnce = async () => {
+    asked[0].reply('Add')
+    await clock.settle()
+    expect(jobPicks(calls)).toEqual([`schedule pick ${PROPOSED.id} Add`])
+  }
+  const aSecondProposedJobOpensNoDialogWhileTheMarkIsLive = async () => {
+    fake.proposed = SECOND_PROPOSED
+    await clock.advance(2 * SCHEDULE_TICK)
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(jobPicks(calls)).toEqual([`schedule pick ${PROPOSED.id} Add`])
+  }
+
+  await givenTheJobDialogIsOpen()
+  await whenALiveMarkAppearsTheDialogStaysOpen()
+  await theUsersLaterAddRunsItsPickOnce()
+  await aSecondProposedJobOpensNoDialogWhileTheMarkIsLive()
 })
 
 // The pages row. The address is split so that no scan reads it as a real link.

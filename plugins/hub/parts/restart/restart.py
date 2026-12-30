@@ -135,6 +135,19 @@ for HUB_RESTART_RECHECK seconds. When any step failed, the calling chat is
 held, so it stays up to deal with the failure; if it exited by hand, it is
 resumed in its tab all the same.
 
+hub's own dialogs are closed first and come back after. Before the run
+checks a chat for its stop, the calling chat included, it writes
+restart/stopping/<session>.json in the state folder, with an end time
+(until) a little past that chat's wait. While it is there, hub's mod in the
+chat closes the dialogs it opened itself, such as a timed job's Add dialog,
+picks nothing in them, and opens no new one. A proposed job stays proposed,
+so the chat that comes back shows the same dialog again. A chat still listed
+as waiting HUB_RESTART_DIALOG_GRACE seconds after its marker was written has
+a question that hub's mod did not open, such as the model's own, and is held
+as before. The marker is removed as soon as the chat is held or has exited,
+and at the end of the run. If the run is killed, the marker runs out by
+itself at its end time. A reload stops no chat, so it writes none.
+
 So a caller that can not go quiet is not deferred forever, the wait escalates.
 Up to restart.force_after_minutes it waits the full settle hold. After that it
 stops at the first clean turn boundary without the hold, which loses no work
@@ -182,7 +195,8 @@ The tmux server comes from HUB_TMUX_SERVER (default: the user's own).
 Timings, in seconds: HUB_RESTART_POLL, HUB_RESTART_EXIT_WAIT,
 HUB_RESTART_RESUME_WAIT, HUB_RESTART_STILL, HUB_RESTART_CALLER_WAIT,
 HUB_RESTART_RENAME_WAIT, HUB_RESTART_SETTLE, HUB_RESTART_WATCH,
-HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
+HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT,
+HUB_RESTART_DIALOG_GRACE.
 """
 import argparse
 import fcntl
@@ -248,6 +262,7 @@ def load_due_restart():
 ANSWERS = restart_answers.FOLDER
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
 KEPT_OPTIONS = os.path.join(FOLDER, "kept-options")  # the options saved for each chat whose entry a shutdown removed
+STOPPING = os.path.join(FOLDER, "stopping")  # a marker for each chat being stopped, so hub's mod closes its own dialogs
 
 
 def timing(name, default):
@@ -273,6 +288,7 @@ RESUME_IDLE_WAIT = timing("HUB_RESTART_RESUME_IDLE_WAIT", 10)  # how long a tab 
 RELOAD_LOOK = timing("HUB_RESTART_RELOAD_LOOK", 5)  # how long a reload waits for the line under its echo
 CLOSE_SETTLE = timing("HUB_RESTART_CLOSE_SETTLE", 3)  # a failed resume's tab must stay a bare shell this long, with nothing launching, before it is closed
 HARD_MARGIN = SETTLE * 2  # how long the caller's wait runs past the hard-interrupt point: Esc, the lag after it, a stop
+DIALOG_GRACE = timing("HUB_RESTART_DIALOG_GRACE", 12)  # how long after its marker a chat may still wait on hub's dialog
 ANSWER_SECONDS = 15 * 60  # an answer counts this long, so one from a round that never ran can not stop a chat
 
 
@@ -290,6 +306,7 @@ TYPING = UntilPrompt("text is being typed in its input box")
 KEPT = UntilPrompt("its input box still holds the text that was there at the last try")
 NO_LISTING = "the chat listing (claude agents --json) failed, so it could not be checked"
 DIALOG_OPEN = "a question dialog is open"
+OWN_DIALOG = "hub's own dialog may be closing"  # waiting, but its marker is new, so hub's mod may still close it
 DIALOG_SCREEN = "a dialog is open"
 JOBS_RUN = "background work is running and the chat did not say it may stop"
 NOT_TYPABLE = ByHand("its terminal is not an iTerm tab or tmux pane, so it can not be restarted in place")
@@ -824,6 +841,26 @@ def mark_pending(session, started):
 def clear_pending(session):
     remove(pending_path(session, ".json"))
     remove(pending_path(session, ".turn_end"))
+
+
+def stopping_path(session):
+    return files.state_path(os.path.join(STOPPING, sessions.SAFE_ID.sub("", str(session)) + ".json"))
+
+
+def mark_stopping(session, until):
+    """Ask hub's mod in the chat to close the dialogs it opened, and to open none, until the epoch second until.
+    Returns when the marker was written, or None when it could not be written, so the chat is checked as before."""
+    written = time.time()
+    try:
+        files.write_json(stopping_path(session), {"pid": os.getpid(), "until": until, "written": written})
+    except OSError as error:
+        log(f"the stopping marker could not be written: {error!r}")
+        return None
+    return written
+
+
+def clear_stopping(session):
+    remove(stopping_path(session))
 
 
 # the plan
@@ -2032,6 +2069,7 @@ class Run:
         self.listing_failed = False
         self.started = time.time()
         self.watched = time.time()
+        self.marked = set()  # the sessions this run wrote a stopping marker for
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -2143,6 +2181,11 @@ class Run:
         refusal = self.refused_since(row)
         if refusal:
             return refusal
+        if now.get("status") == "waiting" and row.get("stopping_at") and \
+                time.time() - row["stopping_at"] < DIALOG_GRACE:
+            # Its marker is new, so hub's mod may still be closing a dialog of its own. Before the unasked check,
+            # which would hold the chat at once for being waiting. After the grace it is held as before.
+            return OWN_DIALOG
         if row.get("unasked"):
             # It was never asked, so anything that would have made it asked holds it now.
             reason = why_ask(dict(row, status=now.get("status")), since=row["planned_at"], look=False)
@@ -2392,21 +2435,36 @@ class Run:
         """Whether the chat's screen can be read and shows its input box."""
         return box_start(tail(terminal.screen(row["location"]))) is not None
 
+    def mark_stopping(self, row, end):
+        """Write the chat's stopping marker. It lasts past the wait's end by the margins of a stop, so hub's mod
+        stays quiet through /exit, and it runs out by itself when the run is killed."""
+        self.marked.add(row["session"])
+        row["stopping_at"] = mark_stopping(row["session"], end + HARD_MARGIN + EXIT_WAIT)
+
+    def clear_stopping(self, row):
+        """Remove the chat's marker as soon as it is held or has exited, so hub's mod shows its dialogs again."""
+        clear_stopping(row["session"])
+        row.pop("stopping_at", None)
+
     def stop_chat(self, row):
         """None when the chat exited, else why it was held."""
         end = time.time() + self.options.wait * 60
-        while True:
-            why = self.wait_safe(row, end)
-            if why == "gone":
-                return self.exited_by_hand(row)
-            if why:
-                return why
-            why = self.save_and_check(row)
-            if why is None:
-                break
-            if time.time() >= end:
-                return why
-        return self.stop_now(row)
+        self.mark_stopping(row, end)
+        try:
+            while True:
+                why = self.wait_safe(row, end)
+                if why == "gone":
+                    return self.exited_by_hand(row)
+                if why:
+                    return why
+                why = self.save_and_check(row)
+                if why is None:
+                    break
+                if time.time() >= end:
+                    return why
+            return self.stop_now(row)
+        finally:
+            self.clear_stopping(row)
 
     def save_and_check(self, row):
         self.save(row)
@@ -3425,45 +3483,54 @@ class Run:
             end = max(end, hard_at + HARD_MARGIN)
         handled = checked = self.started
         why, last = "it was not safe to stop at any check while the restart waited", None
-        while time.time() < end:
-            self.watch_stopped()
-            if not runs(row["pid"]):
-                return "gone"
-            mark = turn_end_time(row["session"])
-            polling = mark is None or mark <= self.started
-            turn = not polling and mark > handled
-            due_hard = time.time() >= hard_at
-            if polling or turn or due_hard or time.time() - checked >= RECHECK:
-                handled, checked = (mark if turn else handled), time.time()
-                forcing = time.time() >= force_at
-                why = self.caller_why(row) if polling else self.settle(row, forcing)
-                if polling and why is None:
-                    # It may be idle only because its first turn end is not marked yet, and a hook can still wake it.
-                    why = self.settle(row, forcing)
-                if why is None:
-                    why = self.save_and_check(row)
-                    why = KEPT if why is None and self.kept(row) else why
-                if why is None:
-                    why = self.stop_now(row)
-                    if why is None or row["session"] in self.stopped or not why.endswith("taken back"):
+        self.mark_stopping(row, end)
+        try:
+            while time.time() < end:
+                self.watch_stopped()
+                if not runs(row["pid"]):
+                    return "gone"
+                mark = turn_end_time(row["session"])
+                polling = mark is None or mark <= self.started
+                turn = not polling and mark > handled
+                due_hard = time.time() >= hard_at
+                # hub's own dialog closes on its own, with no turn end, so it is looked at again soon
+                closing = why == OWN_DIALOG and time.time() - checked >= POLL
+                if polling or turn or due_hard or closing or time.time() - checked >= RECHECK:
+                    handled, checked = (mark if turn else handled), time.time()
+                    forcing = time.time() >= force_at
+                    why = self.caller_why(row) if polling else self.settle(row, forcing)
+                    if polling and why is None:
+                        # It may be idle only because its first turn end is not marked yet, and a hook can still
+                        # wake it.
+                        why = self.settle(row, forcing)
+                    if why is None:
+                        why = self.save_and_check(row)
+                        why = KEPT if why is None and self.kept(row) else why
+                    if why is None:
+                        why = self.stop_now(row)
+                        if why is None or row["session"] in self.stopped or not why.endswith("taken back"):
+                            return why
+                    elif why == "busy" and due_hard and self.streaming_only(row):
+                        tried_stop, why = self.hard_interrupt(row)
+                        # Only a stop that ran ends the wait. A hold reason seen after Esc, such as a chat still
+                        # busy a moment later or a dialog that opened, is waited on like any other.
+                        if tried_stop and (why is None or row["session"] in self.stopped or
+                                           not why.endswith("taken back")):
+                            return why
+                    if why == "gone" or why.startswith(FINAL) or why in CALLER_AT_ONCE or \
+                            why.startswith(ANSWERED_HOLD):
                         return why
-                elif why == "busy" and due_hard and self.streaming_only(row):
-                    tried_stop, why = self.hard_interrupt(row)
-                    # Only a stop that ran ends the wait. A hold reason seen after Esc, such as a chat still
-                    # busy a moment later or a dialog that opened, is waited on like any other.
-                    if tried_stop and (why is None or row["session"] in self.stopped or not why.endswith("taken back")):
-                        return why
-                if why == "gone" or why.startswith(FINAL) or why in CALLER_AT_ONCE or why.startswith(ANSWERED_HOLD):
-                    return why
-                if why == JOBS_RUN:
-                    named = jobs_named(terminal.screen(row["location"]))
-                    return f"background work runs ({named or 'named in its footer'}), and the calling chat is " \
-                           "not stopped while it does"
-                if why != last:
-                    log(f"{row['name']}: not now, {why}; it is checked again when its turn ends")
-                    last = why
-            time.sleep(POLL if polling else min(0.5, POLL))
-        return why
+                    if why == JOBS_RUN:
+                        named = jobs_named(terminal.screen(row["location"]))
+                        return f"background work runs ({named or 'named in its footer'}), and the calling chat is " \
+                               "not stopped while it does"
+                    if why != last:
+                        log(f"{row['name']}: not now, {why}; it is checked again when its turn ends")
+                        last = why
+                time.sleep(POLL if polling else min(0.5, POLL))
+            return why
+        finally:
+            self.clear_stopping(row)  # before the resume, so the chat that comes back shows hub's dialogs again
 
     def caller_after(self, name, default):
         """The force or hard-interrupt point, in seconds from the start of the caller's wait. 0 means at once,
@@ -3782,6 +3849,8 @@ def run(options, values, rows):
     finally:
         for session in callers:
             clear_pending(session)
+        for session in restart.marked:  # also when a step failed between a marker and its own clear
+            clear_stopping(session)
         if not shutdown:
             record_outcomes(rows, due)
         clear_answers(picked, restart.started)  # an answer given while the run went on is kept for the next one

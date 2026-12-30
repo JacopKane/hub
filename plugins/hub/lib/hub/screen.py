@@ -284,6 +284,14 @@ def alarm_zone(band_flags, all_flags):
                 check_coordinator=not is_coordinator and (jobs_wait or alarms.coordinator_down_stored()))
 
 
+def restart_stopping(all_flags):
+    """The folder where a restart marks each chat it is about to stop, as restart.py writes it, so the mod closes
+    hub's own dialogs in that chat. None while the restart part does not run."""
+    if not all_flags.get("restart", {}).get("runs"):
+        return None
+    return files.state_path(os.path.join("restart", "stopping"))
+
+
 def board_zones(flags, all_flags=None):
     """The band's view of the chat board: the other chats, every chat's tasks, the failed checks, the viewer's
     unread notes, and whether this chat is the coordinator. The coordinator's band rereads the board while
@@ -414,6 +422,7 @@ def model(cwd=None, tool="claude_code", everything=False):
         "periodic": periodic_mark(flags),
         "alarms": alarm_zone(band(flags, keep), flags),
         "relay": bool(flags.get("permission_relay", {}).get("runs")),
+        "restart_stopping": restart_stopping(flags),
         "phone_name": phone_names.own() if flags.get(PHONE_NAMES, {}).get("runs") and not private else None,
         "chat_color": chat_colors.own() if flags.get(CHAT_COLORS, {}).get("runs") and not private else None,
         "families": families,

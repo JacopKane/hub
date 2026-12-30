@@ -110,6 +110,7 @@ export const DAY9: HubScreen = /* json */ {
     "check_coordinator": false
   },
   "relay": true,
+  "restart_stopping": "/state/restart/stopping",
   "phone_name": null,
   "chat_color": null,
   "families": [
