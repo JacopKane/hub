@@ -5,3 +5,4 @@ fixed=This job runs on a fixed cron line, so its times stay fixed and nothing wa
 done=The run {fire} is already done, so nothing was saved.
 bad_period=The gap {period} is not a number followed by m, h, d or w, such as 45m, 4h, 3d or 2w, so nothing was saved.
 no_why=Give --next and --why together, or neither. Nothing was saved.
+once=This job runs only one time, so it has no next run and nothing was saved. Run schedule done again without --next and --why.

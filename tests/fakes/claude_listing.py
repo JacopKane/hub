@@ -1,5 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -S
 """Stand-in for `claude` that serves `claude agents --json` from a file the test writes.
+
+It skips Python's site step (-S) and answers a listing before its other imports, so on a busy machine a listing
+stays under hub's 1.5 s limit more often.
 
 $HUB_FAKE_LISTING holds {"rows": [...], "delay": seconds, "exit": code}, and "raw" prints
 its text in place of the rows. "then" holds the listing for every later call, which replaces this one as soon
@@ -33,12 +36,38 @@ plus ".bg.jsonl": {"started", "short", "args", "env", "cwd", "answers"}, {"stopp
 """
 import json
 import os
-import re
-import shutil
-import subprocess
 import sys
 import time
-import uuid
+
+
+def answer_listing():
+    path = os.environ["HUB_FAKE_LISTING"]
+    with open(path) as handle:
+        listing = json.load(handle)
+    if "then" in listing:  # the rows are read, so the next call already gets the listing that follows
+        with open(path + ".new", "w") as handle:
+            json.dump(listing["then"], handle)
+        os.replace(path + ".new", path)
+    with open(path + ".calls", "a") as handle:  # counted once the rows are read, so a test can wait on the count
+        handle.write("call\n")
+    time.sleep(listing.get("delay", 0))
+    if listing.get("exit"):
+        print("claude agents: failed", file=sys.stderr)
+        sys.exit(listing["exit"])
+    if "raw" in listing:  # a reply that is not a list, or not JSON at all
+        sys.stdout.write(listing["raw"])
+    else:
+        print(json.dumps(listing["rows"]))
+    sys.exit(0)
+
+
+if sys.argv[1:] == ["agents", "--json"]:  # answered before the other imports, which only the other calls need
+    answer_listing()
+
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import uuid  # noqa: E402
 
 PRIVATE_VARIABLES = ("CLAUDE_HUB_PRIVATE_CHAT", "CLAUDE_CODE_SKIP_PROMPT_HISTORY")
 
@@ -191,25 +220,6 @@ if os.environ.get("HUB_FAKE_BG") == "1":
         print_run(arguments)
         sys.exit(0)
 
-if sys.argv[1:] == ["agents", "--json"]:
-    path = os.environ["HUB_FAKE_LISTING"]
-    with open(path) as handle:
-        listing = json.load(handle)
-    if "then" in listing:  # the rows are read, so the next call already gets the listing that follows
-        with open(path + ".new", "w") as handle:
-            json.dump(listing["then"], handle)
-        os.replace(path + ".new", path)
-    with open(path + ".calls", "a") as handle:  # counted once the rows are read, so a test can wait on the count
-        handle.write("call\n")
-    time.sleep(listing.get("delay", 0))
-    if listing.get("exit"):
-        print("claude agents: failed", file=sys.stderr)
-        sys.exit(listing["exit"])
-    if "raw" in listing:  # a reply that is not a list, or not JSON at all
-        sys.stdout.write(listing["raw"])
-    else:
-        print(json.dumps(listing["rows"]))
-    sys.exit(0)
 if "--bg" in sys.argv[1:]:
     with open(os.environ["HUB_FAKE_LISTING"] + ".launches", "a") as handle:
         handle.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}) + "\n")

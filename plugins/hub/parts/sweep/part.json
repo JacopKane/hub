@@ -22,6 +22,8 @@
      "does": "Tells you once about each voucher, coupon, credit or gift balance the date watch reads for a shop you order from, with its terms and why now is a good time. Entering a code and ordering stay with you."},
     {"id": "open_unread", "kind": "behavior", "default": "on", "cost": "per use",
      "needs": ["sweep.replies"],
-     "does": "Lets the date watch open unread chats, groups too, and mark each one unread again where the app can. The note names each chat it had to leave read. It never plays a voice message."}
+     "does": "Lets the date watch open unread chats, groups too, and mark each one unread again where the app can. The note names each chat it had to leave read. It never plays a voice message."},
+    {"id": "sources_off", "kind": "option", "type": "list", "default": [],
+     "does": "The sources and kinds of data that `sweep learn` leaves out, such as chrome-default or search_terms. When the list is empty, `sweep learn` reads every browser profile it finds."}
   ]
 }

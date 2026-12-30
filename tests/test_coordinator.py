@@ -313,10 +313,10 @@ def test_a_direct_order_is_carried_out_even_with_the_relay_section_or_every_sect
         rank_line = next(line for line in shipped.splitlines() if "Then live risk goes first" in line)
         assert "then an order whose result is worth nothing after a time that is near" in rank_line
         assert rank_line.index("worth nothing after a time") < rank_line.index("After that comes the user's own order")
-    with and_("the rule still keeps money, public steps, merges, settings and undoable steps to their own order"):
+    with and_("the rule still keeps money, sending in the user's name, public steps, deleting or overwriting what the job did not make, passwords and security settings to their own order"):
         rule_line = next(line for line in shipped.splitlines() if order_rule in line)
         assert "never ask the user to confirm it again" in rule_line
-        assert "spends money, goes public, merges, changes a setting or cannot be undone" in rule_line
+        assert "never covers money, sending in the user's name, a public step such as a push or a merge, deleting or overwriting what the job did not make, a password or a security setting" in rule_line
         assert "needs the user's order for that exact step" in rule_line
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")
@@ -415,8 +415,9 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "it is work that waits, so it gets a dialog now" in orders
         for given_part in ("in the user's words", "what blocks it", "the options", "your recommendation"):
             assert given_part in orders, given_part
-    with and_("an order that hub names as unchanged stays in every status, with no fixed time"):
-        assert "stays in every status until it moves" in orders
+    with and_("an order that hub names as unchanged stays in each reply to the user's own message, with no fixed "
+              "time"):
+        assert "stays in each reply to the user's own message until it moves" in orders
         assert not re.search(r"\d|hour|\bday\b", orders)
     with and_("a state is asked about once, and again after the user was away or when hub names it again, and a "
               "dismissed dialog counts"):
@@ -425,7 +426,9 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "A dialog the user dismissed counts as shown." in orders
     with and_("words such as later only put an order in a sequence, and that rule is written once"):
         assert "As the answer to a question, such a word is never a yes." in orders
-        for needs_a_date in ("spends money", "goes public", "merges", "cannot be undone, ask when"):
+        for needs_a_date in ("spends money", "sends in the user's name", "goes public",
+                             "deletes or overwrites what the job did not make",
+                             "uses a password", "changes a security setting, ask when"):
             assert needs_a_date in orders, needs_a_date
         assert "bring the order back in the first status after it has come" in orders
         assert "except an order whose date has come" in follow
@@ -437,12 +440,15 @@ def test_a_stuck_order_reaches_the_user_once_for_each_state_and_no_other_section
         assert "hub's check of stalled work already sends a row that stood still to its own chat" in follow
         assert "gives you the rows that got no result there as late lines" in follow
         assert "sweep line" not in shipped
-    with and_("a question whose wait costs something is a dialog now, at any hour, and so is each one on a return"):
-        assert "Open a question dialog now when waiting costs something, at any hour." in dialogs
-        assert "or when a late answer would lose money, data or a date" in dialogs
+    with and_("a costly late answer is a dialog at once, at any hour, and work that waits or a return gets one at a "
+              "calm point"):
+        assert "Open a question dialog at once, before the user's own matter and at any hour, only when a late " \
+               "answer would lose money, data or a date." in dialogs
+        assert "in one dialog at a calm point" in dialogs
         assert "When the user is back after being away, bring every open question that way." in dialogs
     with and_("everything else goes on the list, and no line asks whether to open a dialog"):
-        assert "Everything else goes on the list." in dialogs and "one line at the end of each status" in dialogs
+        assert "Everything else goes on the list." in dialogs
+        assert "keep it in its topic's line of the task board until it is answered" in dialogs
         assert "Never ask whether to open one" in relay and "Open a blocking dialog only when" not in shipped
     with and_("the installed skill holds the section, which has no em dash"):
         step_words = "python3 -I " + os.path.join(home.plugin, "lib", "hub_switch.py")
@@ -664,8 +670,9 @@ def test_the_coordinator_shows_the_exact_text_with_every_offer_and_one_yes_cover
         status = next(line for line in lines if line.startswith("- Turn the chats' messages into one status"))
         assert "A step hub could take is not something the user needs to do. It comes as an offer" in status
         only_user = next(line for line in lines if line.startswith("- When a step waits for something only the user can do"))
-        assert only_user.endswith("A step that hub could take is never one that only the user can do. It goes to the "
-                                  "user as an offer, as Relay questions and answers says.")
+        assert only_user.endswith("A step that hub could take, now or after a change to hub, is never one that only "
+                                  "the user can do. It goes to the user as an offer that puts hub's route first, as "
+                                  "Relay questions and answers says.")
     with and_("a topic chat adds its offer with the exact text as the preview of its one yes option"):
         topic = next(line for line in lines if line.startswith("- When you could take a step you would otherwise leave"))
         assert "--option 'Yes, send it' '<what follows>' --preview '<the exact text>' --option 'No'" in topic
@@ -747,3 +754,73 @@ def test_an_offer_waits_as_an_approval_and_a_bare_yes_the_coordinator_records_fr
         assert state_of(home, "reply to sam") == "answered"
         assert state_of(home, "reply to alex") == "needs_you"
         assert ALEX_TEXT in previews(json.loads(home.step("board", "--json").stdout))
+
+
+FERN_ORDER = "Gather all my Fern Feed saves, so I can read them on the train."
+ORDER_ANSWER = "board task answer '<name>' '<the order's words>' --pick '<the option that takes the step>' --chat '<chat>'"
+
+
+def ask_for_a_yes(home, chat, name, question, yes, follows):
+    """A yes question in the shape topic chats ask it, with no --source, so the board ask text prints."""
+    return in_chat_task(home, chat, "ask", name, "--question", question, "--option", yes, follows,
+                        "--option", "No", "GARDEN waits", "--approval", "--sees", "the answer in GARDEN")
+
+
+def test_an_ask_an_earlier_order_covers_is_closed_with_the_orders_words_and_carried_out_while_a_money_ask_stays_asked(
+        home, chats):
+    from test_rules_and_writing import NEEDS_A_YES
+    with given("LOBBY is the coordinator, and the user ordered GARDEN to gather all of their Fern Feed saves"):
+        lobby, garden = start_with_board(home, chats, "GARDEN")
+        in_chat_task(home, garden, "now", "gather Fern Feed saves", "--sees", "the Fern Feed saves to read")
+    with when("GARDEN still asks for a yes to export the saves to this computer, and its next row waits for it"):
+        hint = ask_for_a_yes(home, garden, "export saves", "Export all Fern Feed saves to this computer?",
+                             "Yes, export them", "GARDEN saves one file in the user's own folder")
+        in_chat_task(home, garden, "add", "read the saves", "--after", "YOU: export saves", "--waits-for", "none",
+                     "--sees", "the saves in one file")
+    with then("the board ask text tells GARDEN to look for the order first, and to drop the row and take the step "
+              "when the order covers it"):
+        assert hint.startswith('Before "export saves" goes to the user, look for an earlier order of theirs that '
+                               "covers its step. When one does, drop this row and take the step now.")
+    with and_("it names the six kinds of step that no order covers, before the source part it already had"):
+        for kind in NEEDS_A_YES:
+            assert kind in hint.split(" Otherwise read the place")[0], kind
+        assert "Otherwise read the place that may already show it settled or done" in hint
+    with and_("a row of work that waits for something outside gets the source part alone, since it is the step"):
+        outside = in_chat_task(home, garden, "add", "sort the saves", "--waits-for", "Fern Feed's export mail",
+                               "--sees", "the saves by topic")
+        assert outside.startswith('Before "sort the saves" goes to the user, read the place that may already show')
+        assert "look for an earlier order" not in outside
+    with and_("the coordinator's step for showing questions closes such an ask with the order's words, sends them "
+              "to the chat and has it take the step, before each repeat too"):
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        rule = next(line for line in skill.splitlines()
+                    if line.startswith("- Check every item at its source before it goes to the user"))
+        assert "before it goes to the user as a to-do, a question or an approval, and before each repeat" in rule
+        assert "When an earlier order of the user's already covers the step an item asks for" in rule
+        assert f"hub_switch.py {ORDER_ANSWER}" in rule
+        assert "send those words with their time to the chat that asked, and have it take the step" in rule
+    with when("the coordinator runs that command with the user's order as the answer"):
+        freed = in_chat_task(home, lobby, "answer", "export saves", FERN_ORDER, "--pick", "Yes, export them",
+                             "--chat", "GARDEN")
+    with then("the ask is closed with the order's own words, GARDEN gets them, and the read step is free"):
+        assert state_of(home, "export saves") == "answered"
+        row = next(row for row in ledger(home, "GARDEN")["tasks"] if row["text"] == "export saves")
+        assert (row["answer"], row["pick"]) == (FERN_ORDER, "Yes, export them")
+        assert FERN_ORDER in freed
+        assert '"read the saves" (GARDEN)' in freed and "free now" in freed
+    with when("GARDEN asks in the same shape for a yes to pay for Fern Feed's export plan"):
+        money = ask_for_a_yes(home, garden, "pay for export", "Pay 5 dollars a month for Fern Feed's export plan?",
+                              "Yes, pay it", "GARDEN buys the plan")
+        in_chat_task(home, garden, "add", "export with the plan", "--after", "YOU: pay for export", "--waits-for",
+                     "none", "--sees", "the saves with their notes")
+    with then("the board ask text and the coordinator's step both keep money for the user's own order"):
+        assert "No order covers money, sending in the user's name, a public step" in money
+        assert ("No order covers money, sending in the user's name, a public step, deleting or overwriting what the "
+                "job did not make, a password or a security setting, which still need the user's order for that exact "
+                "step.") in rule
+    with and_("so the money ask still waits on the user, and the map shows it under Needs you"):
+        assert state_of(home, "pay for export") == "needs_you"
+        drawn = home.step("board", "roadmap").stdout
+        assert "Needs you" in drawn and "Pay 5 dollars a month for Fern Feed's export plan?" in drawn
+        assert state_of(home, "export with the plan") == "queued"

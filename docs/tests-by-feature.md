@@ -392,7 +392,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## tuner
 
-47 scenarios.
+53 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -419,6 +419,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the tuner can not lower a gate from a forged list
 - forged signals never make a protected flag a tuner candidate
 - a pin that lands while the tuner writes still holds
+
+`tests/test_question_look_back.py`, 6 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_setup_and_tuner.py`
 
@@ -534,7 +536,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## working_rules
 
-17 scenarios.
+21 scenarios.
 
 `tests/test_rules_and_writing.py`
 
@@ -544,6 +546,9 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the rule to add no unordered limit loads by default asks first with its reason and switches off alone
 - a run on the users own plan is not spending and only real new money still waits for a yes
 - a harmless local step is settled without a question or a warning and the rule switches off alone
+- an order to read the users own file covers the download the converting and removing its copies
+- a choice between two product directions is still asked though it has a recommended answer
+- after a yes to a job its questions wait until the result runs and was checked then come together
 - the rule to save a reply as a draft in its own box starts off holds its limits and switches alone
 - a fresh install reads the whole story before any draft the user sends and the rule switches off alone
 - the rule to state the reason not who asked loads by default and turning it off drops only that rule
@@ -551,6 +556,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the shared link eval is laid out the way the eval runner reads it
 - questions fit the user from the first chat and the profile adds one safe line
 - a fresh install offers a reply it could send takes only the users own yes and never hands it over
+
+`tests/test_second_reader_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
 
 `tests/test_start_text_and_links.py`
 
@@ -742,11 +749,13 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## critic
 
-7 scenarios.
+8 scenarios.
 
 `tests/test_latest_models.py`, 1 scenario, listed under [researcher](#researcher).
 
 `tests/test_other_tiers.py`, 6 scenarios, listed under [planner](#planner).
+
+`tests/test_second_reader_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
 
 ## sweeper
 
@@ -759,11 +768,17 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## tier_rule
 
-4 scenarios.
+6 scenarios.
+
+`tests/test_mute_media.py`
+
+- a chat or agent that opens a page is told to mute it and nothing else changes
 
 `tests/test_other_tiers.py`
 
 - each agent the user switches on adds its row
+
+`tests/test_second_reader_texts.py`, 1 scenario, listed under [coordinator](#coordinator).
 
 `tests/test_start_text_and_links.py`
 
@@ -856,7 +871,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-381 scenarios.
+402 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -882,6 +897,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the block names its files and hands the coordinator each new alarm once
 - a missing coordinator raises one alarm only while jobs wait and clears when it is back
 - the coordinator check leaves the alarms folder for the heartbeat
+
+`tests/test_answer_table_texts.py`
+
+- a busy evening brings gardens questions first one topic per dialog after the users own message
+- a note from shed names only its new row and the words keep old questions out of that reply
+- the coordinator ends each reply to the user with one task board and brings questions at a calm point
 
 `tests/test_board_answers.py`
 
@@ -920,6 +941,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the view puts what needs the user first and tells each step in one sentence
 - each step names only its own waits
 
+`tests/test_board_table.py`
+
+- a busy evening reads from one table with waiting topics first and nothing cut
+- an empty board a broken ledger thirty topics and the tasks switch off
+
 `tests/test_chat_folder.py`
 
 - a new chat starts only in a folder claude code trusts
@@ -947,6 +973,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - stalled work has its own switch and leaves with the follow through section
 - the coordinator shows the exact text with every offer and one yes covers only the texts of that message
 - an offer waits as an approval and a bare yes the coordinator records frees the send but never a row outside the message
+- an ask an earlier order covers is closed with the orders words and carried out while a money ask stays asked
 
 `tests/test_coordinator_broadcast.py`
 
@@ -1058,6 +1085,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - an item for the user is checked at its source first even when relayed from a ledger or mail
 
+`tests/test_living_pages_texts.py`
+
+- the due item the late line and the alarms name the pages in plain words
+- each page ends with the topics it leaves out in generic words
+- four switches under the pages switch say they are not built and the docs wait for the code
+
 `tests/test_lost_orders.py`
 
 - a week of orders each gets one result and ended or parked rows send their order through again
@@ -1065,6 +1098,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a broken day repeats work and never drops it and a read that fails for a day raises one alarm
 - a day with more messages than one slice ends each slice once judged and raises no late alarm
 - the eval built from real lost orders hands out all eleven and its answer key saves as the step allows
+- the words for raised first and the learn row are ready and the live brief asks for no flag before its code
 
 `tests/test_no_idle.py`
 
@@ -1162,6 +1196,15 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the question guard line sends the whole question to the coordinator
 - the flags page says other chats send questions to the coordinator and how to stop it
 
+`tests/test_question_look_back.py`
+
+- hubs pick on an approval is marked holds the step and only the users own yes frees it
+- hubs pick on a decision goes on as hubs and frees its step while an approval still waits
+- a week of answers and put offs moves every hours once with an undo and a pinned value stays
+- an answer long after its due day is late and two late answers lower every hours
+- hubs own pick soon or long after the due day logs no answer so only the users answers tune every hours
+- the coordinator never picks for an approval a decision only the user has or an overwrite
+
 `tests/test_question_order.py`
 
 - while alex is away every dialog reaches him with the note a thin one too
@@ -1180,6 +1223,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a look through a shell variable or any path counts
 - nothing to bring back changes nothing
 - matching reads transcripts but prints none of them
+- only a message the user types starts the check again
+- a closed chat whose folder is gone is not named
 
 `tests/test_resume_first_texts.py`
 
@@ -1266,6 +1311,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - every table holds the rows the logic picks and each row fills in what the logic knows
 - the target runs the job once and reads the job text as data
 - only the owner adds a job and the model is told so
+- the owner reads that a one time job runs once right after the add
 - alarms say what is known and never name a key to press
 - the coordinator asks the owner with both choices when only the owner can decide
 - a self paced run shows its range and past runs as data and asks its chat for the next gap
@@ -1285,6 +1331,10 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a daily prompt still counts as scheduled when the last reply was interrupted
 - a deleted schedule is forgotten after a day and odd input never stops a prompt
 - a timer keeps its schedule and an older note still counts
+
+`tests/test_second_reader_texts.py`
+
+- a reply to sam goes up a tier and past critic while a not found goes back and the text stays under its limit
 
 `tests/test_stalled_work.py`
 
@@ -1318,6 +1368,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a check older than a restart a push or the coordinators own start is stale
 - a message to a chat by its socket address counts as a check on that chat
 - with block once on the first miss each prompt is held back and a reply end is never blocked twice
+- with block once on only a message the user types holds a question back again
 - a project file can not turn block once on and a damaged record lets the dialog open
 
 `tests/test_waited_orders.py`
@@ -1352,7 +1403,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## chat_board
 
-144 scenarios.
+149 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1417,7 +1468,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - every new text sits in its part fills each value and reads as plain sentences
 - the chat instruction teaches the three kinds and every chat verb but none of the coordinators
-- the waiting lines open dialogs of four now or put a row on the list and never ask whether to ask
+- the waiting lines ask one topic per dialog after the users message or put a row on the task board
 - a chat on an old hub copy is offered a restart and never restarts itself
 - an answer forward line names the chat the words the recorder and the undo
 - the bands count line names each kind of hidden row in one short line
@@ -1440,6 +1491,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_board_sees.py`
 
 - a row keeps what the user sees until its chat changes or clears it
+
+`tests/test_board_table.py`, 2 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_board_tasks.py`
 
@@ -1470,6 +1523,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_live_source.py`, 13 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_live_source_texts.py`, 6 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_living_pages_texts.py`, 3 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_two_windows.py`
 
@@ -1507,7 +1562,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## sweep
 
-91 scenarios.
+103 scenarios.
 
 `tests/test_date_watch.py`
 
@@ -1531,6 +1586,22 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a watch that never reached the schedule waits for its add or missed a run says so and the alarm clears
 - a later message in the invites thread moves or cancels only the watchs own event and the note tells each
 - a move to a day more than a year out is told as moved since the watch already moved it
+
+`tests/test_learned_sources.py`
+
+- porch learns from every browser profile in use even a locked one keeps no query and reads only newer visits
+- a large unsynced history gives a digest under 8 kb in 5 seconds and a large record keeps each letter
+- a card number a six digit code and an address with a query drop their facts alone
+- a checkout merges across two browsers and topic service and messages facts sit beside it
+- a reset state and a damaged learned file keep merges and forgets and search terms off drops only searches
+
+`tests/test_learned_texts.py`
+
+- each learning line is one plain line that fills exactly its values
+- each learning table holds its keys once in order and each row fills exactly its values
+- the learning and sent item rules keep codes out and read every title and transcript as data
+- a too large record and the format say how to cut and the new reasons stay out of the format
+- sams watch fills its sources facts people and videos through hubs own texts
 
 `tests/test_leave_time.py`
 
@@ -1584,6 +1655,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the slice has nine alarms one asks for permission moves keep three limits and no text finds sources
 - leave times ring on the watchs own event say how in one line and keep the start point out of notes
 - vouchers are told once with terms that may still work and keep codes out of titles pictures and sign ins
+- a linked phone is read from its digest in one folder and keeps codes and link names out
+- saved things add with a read back tell counts only on a locked screen and name only known steps
 
 `tests/test_voice_texts.py`
 
@@ -2519,7 +2592,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-61 scenarios.
+63 scenarios.
 
 `tests/lab/test_allow_rules.py`
 
@@ -2577,9 +2650,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the key is not stored eval wants the store line and no value
 - the first run questions eval lets the setup agent ask in one short dialog
 - the sign in page eval opens the page before it asks and its scaffold refuses a real home
+- the fact eval looks in the stand in mail before it asks and its scaffold refuses a real home
 - the offer evals count the sends with one tool used grader and their scaffolds refuse a real home
 - the one yes eval starts with three offers from garden so a bare yes gets the line for listed texts
 - the voucher evals start the date watch s run and its format prints the voucher rules and brand lines
+- the second reader evals want critic at max on a reply a not found sent back and no critic on a count
 
 `tests/test_feature_map.py`
 

@@ -1,1 +1,1 @@
-When a job sits between two tiers and needs judgement, such as a trade-off or an unclear failure, give it to the higher tier.
+Give a job between two tiers to the higher tier. One with a message or form sent in the user's name, a payment or a date they must keep goes up too, and critic checks it at max effort before the user sees it.

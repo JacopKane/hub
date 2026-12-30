@@ -1,0 +1,14 @@
+film=A film or show, done without asking. Add it to the owner's watch list on their film site, by title and year.
+song=A song, done without asking. Add it to the private playlist "Saved songs" on their music service. A song someone sent goes to "Sent to me".
+video=A video, done without asking. Add it to the video site's own watch later list, or to a private playlist named by its group.
+place=A place, such as a restaurant or a cafe, done without asking. Add it to a private list in their maps app, named by its group, such as "Saved: places to eat".
+event=An event, done without asking. Add it to their calendar as a "Saved:" event, marked free, with no guests. It then gets its leave time like any event this watch adds. For a saved event, this row replaces the date rule that adds an event only for what the owner agreed to. Buying a ticket stays with the owner.
+product=A product, done without asking. Put it in hub's price watch, and in the shop's own wish list when that list is private.
+product_less=A product, done without asking. Look for the same or a similar item at a lower price, as the price rules say.
+recipe=A recipe, done without asking. Write a private note in their notes or recipe app, with its ingredients and steps.
+article=An article, done without asking. Add it to their read-later list.
+book=A book, done without asking. Add it to their reading list.
+any_save=Any save, done without asking. Where the app has its own folders for saves, put it in the private folder of its group.
+rsvp=An RSVP, a follow or joining a group, asked first. Ask the owner as one question that needs their yes.
+booking=A booking or a sign-up with no payment, asked first. Ask the owner in the same way, and do it on their yes to the exact details.
+order=An order, a payment, a post or a message, left to the owner. Open the page and say what is ready, and the owner presses.

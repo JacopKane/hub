@@ -1,0 +1,1 @@
+The waiting row "{name}" of {chat} is answered with hub's own pick, and {by} recorded it. Send {chat} the answer as "hub's pick ({time}, needs you "{name}"): {words}", never as the user's words. If the user wants another answer, undo it with `{{step}} board task reopen {name_in_shell} --chat={chat_in_shell}`.

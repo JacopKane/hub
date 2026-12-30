@@ -51,15 +51,18 @@ HUB can also send a chat a recurring job, such as a check every Monday morning. 
 
 ### One status covers every job
 
-Ask HUB how things are going. You get one table, and each row names the task, its chat, its state and what comes next.
+Each reply to a message you typed ends with one table. Each topic has a line with its badge and its name, the questions that wait on you come first, each with what its recommended answer does, and the other topics follow with their state and next step.
 
-| Task | Chat | State | Next step |
-|---|---|---|---|
-| Currency in order emails | API | Waiting on you | Your yes to mark the pull request ready |
-| Help page update | DOCS | Done | None |
-| Currency on the order page | SHOP | Running | Try it with an old order |
+| | Now |
+|---|---|
+| 🟦 | **API** |
+| | ↳ Mark the currency pull request ready? Yes marks it ready for review, due today |
+| 🟩 | **DOCS** |
+| | Help page update, done |
+| 🟨 | **SHOP** |
+| | Currency on the order page, running. Next: try it with an old order |
 
-A job on the board that has not moved for 4 hours is sent to the chat that owns it, in one message with that chat's other open jobs. A job that waits on something outside the board, such as CI, gets 8 hours. An order that HUB marks because somebody waits for it gets 1 hour, and `coordinator.task_sweep.waited_hours` changes that. HUB gets a job only when that chat leaves it with no result or has closed. If it still has no result after that, an alarm follows. A question that holds up work, such as a stuck order of yours, comes to you as a dialog right away. Any other question goes on a list, and the open ones come as a dialog when you are back after being away. The settings `coordinator.task_sweep.unchanged_hours` and `coordinator.task_sweep.outside_hours` change those two waits. It is told to call a job that builds something for you done only when it was checked on real data and the result reached you. While HUB is idle, a small check runs every five minutes. It uses no model and wakes HUB only for something new. While you are here, that is a question that has waited for hours. While you are away, it is only a new question that holds up work. A wake also brings HUB's other reminders, such as idle chats and the roadmap. The setting `coordinator.task_sweep.periodic.every_hours` sets how long a question waits first, and "turn off the periodic check" stops the check.
+A job on the board that has not moved for 4 hours is sent to the chat that owns it, in one message with that chat's other open jobs. A job that waits on something outside the board, such as CI, gets 8 hours. An order that HUB marks because somebody waits for it gets 1 hour, and `coordinator.task_sweep.waited_hours` changes that. HUB gets a job only when that chat leaves it with no result or has closed. If it still has no result after that, an alarm follows. A question that holds up work, such as a stuck order of yours, comes to you as a dialog once HUB has handled your message, one topic per dialog. Only a question whose late answer would lose money, data or a date comes first. Any other question goes on a list, and the open ones come as a dialog when you are back after being away. The settings `coordinator.task_sweep.unchanged_hours` and `coordinator.task_sweep.outside_hours` change those two waits. It is told to call a job that builds something for you done only when it was checked on real data and the result reached you. While HUB is idle, a small check runs every five minutes. It uses no model and wakes HUB only for something new. While you are here, that is a question that has waited for hours. While you are away, it is only a new question that holds up work. A wake also brings HUB's other reminders, such as idle chats and the roadmap. The setting `coordinator.task_sweep.periodic.every_hours` sets how long a question waits first, and "turn off the periodic check" stops the check.
 
 ### Your other chats stay in view
 

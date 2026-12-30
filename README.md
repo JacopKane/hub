@@ -44,11 +44,14 @@ sequenceDiagram
 
 ### One status covers every job
 
-| Task | Chat | State | Next step |
-|---|---|---|---|
-| Currency in order emails | API | Waiting on you | Your yes to mark the pull request ready |
-| Help page update | DOCS | Done | None |
-| Currency on the order page | SHOP | Running | Try it with an old order |
+| | Now |
+|---|---|
+| 🟦 | **API** |
+| | ↳ Mark the currency pull request ready? Yes marks it ready for review, due today |
+| 🟩 | **DOCS** |
+| | Help page update, done |
+| 🟨 | **SHOP** |
+| | Currency on the order page, running. Next: try it with an old order |
 
 *Ask HUB how things are going. A job that stops moving goes back to the chat that owns it.*
 

@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Agent that carries out an exact plan, such as running tests and reporting, edits a plan spells out, and rebases without conflicts. Not for trade-offs or unclear failures.
+description: Agent that carries out an exact plan, such as running tests and reporting, edits a plan spells out, and rebases without conflicts.
 model: sonnet
 effort: medium
 ---

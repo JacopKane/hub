@@ -30,6 +30,7 @@ YES = {
     "first one", "lgtm", "ship it",
 }
 NO = {"no", "nope", "n", "hold", "skip", "not now", "later", "wait", "stop"}
+HUB_PICKER = "hub"  # who an answer the coordinator picked on its own reads as, never the user
 LATER = {"later", "maybe later", "ask me later", "remind me later", "not now"}  # words that put a row off
 POLITE = re.compile(r"\s+(?:please|pls|thanks|thank you|thx)$")
 NAME_CHARS = re.compile(r"^[\w' -]+$")
@@ -277,10 +278,12 @@ def clear_yes(task):
 
 
 def other_speaker(task, from_user):
-    """The chat whose words the answer holds, "" when hub can not tell, or None when they are the user's. Only the
-    typed mark says that the user typed them, since a chat can have any name, TYPED_BY too. from_user says whether a
-    chat's name speaks for the user."""
+    """The chat whose words the answer holds, HUB_PICKER for hub's own pick, "" when hub can not tell, or None when
+    they are the user's. Only the typed mark says that the user typed them, since a chat can have any name, TYPED_BY
+    too. from_user says whether a chat's name speaks for the user."""
     by = task.get("by") or ""
+    if task.get("hub_pick") is True:
+        return HUB_PICKER
     if task.get("typed") is True:
         return None
     return "" if not by or same_name(by, TYPED_BY) else None if from_user(by) else by

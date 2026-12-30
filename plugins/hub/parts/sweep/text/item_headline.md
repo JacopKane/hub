@@ -1,0 +1,14 @@
+added=1 save added to your lists
+added_many={count} saves added to your lists
+asked=1 save waits for your yes
+asked_many={count} saves wait for your yes
+ready=1 save ready for you
+ready_many={count} saves ready for you
+not_added=1 save not added
+not_added_many={count} saves not added
+unclear=1 save to check
+unclear_many={count} saves to check
+price=1 lower price
+price_many={count} lower prices
+found=1 cheaper find
+found_many={count} cheaper finds

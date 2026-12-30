@@ -11,3 +11,4 @@ changed=The ranges changed after the dialog showed, so nothing was added. The ne
 range_needed=A job with --every also needs --min and --max, so nothing was saved.
 range_with_cron=--min, --max and --hours go only with --every, so nothing was saved.
 other_chat=Only the chat the job {job} runs in may propose its range, so nothing was saved.
+once=The job {job} runs only one time, so it can not get a range.

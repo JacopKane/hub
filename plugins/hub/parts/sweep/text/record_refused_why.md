@@ -1,5 +1,5 @@
 not_json=it is not one JSON object
-too_large=it is larger than {kb} KB
+too_large=it is larger than {kb} KB. Write each letter as it is, never as a \u escape, keep the usual fields whole and send fewer facts. Leave out the marker of a source you cut, so it is read again next run
 missing={field} is missing
 unknown={field} is not in the format
 twice={field} is there twice

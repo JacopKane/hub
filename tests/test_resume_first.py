@@ -37,6 +37,7 @@ BROKEN = "00000000-0000-4000-8000-0000000000b7"
 AUDIT = "00000000-0000-4000-8000-0000000000b9"
 GARDEN = "00000000-0000-4000-8000-0000000000ba"
 WATER_PLAN = "00000000-0000-4000-8000-0000000000bb"
+SHED = "00000000-0000-4000-8000-0000000000bd"
 ITERM_TAB ="00000000-0000-4000-8000-0000000000c1"
 MODEL = "claude-opus-4-5"
 SENTINELS = ["zebracorn", "quokkafern", "marmotlilac", "ibexplume", "okapimint"]
@@ -667,6 +668,69 @@ def test_matching_reads_transcripts_but_prints_none_of_them(home, chats, monkeyp
         lines = home.errors().splitlines()
         assert len(lines) == 1 and lines[0].endswith(f"{SWITCH} ValueError")
         assert no_sentinel(home.errors(), printed.out, printed.err)
+
+
+GARDEN_JOB = {"description": "[sonnet] Fix the garden sensor job", "subagent_type": "worker",
+              "prompt": "The garden sensor job in GARDEN stopped. Fix it."}
+
+
+def garden_closed(home, chats):
+    """LOBBY coordinates, and GARDEN closed an hour ago in a folder that is still there."""
+    lobby_coordinates(home, chats)
+    garden = folder_of(home, "garden")
+    seed(home, garden, GARDEN, [user(GARDEN, garden), assistant(GARDEN, garden), title(GARDEN, "GARDEN")], HOUR)
+    chats.set_listing([])
+    return garden
+
+
+def test_only_a_message_the_user_types_starts_the_check_again(home, chats):
+    with given("LOBBY coordinates, and GARDEN closed an hour ago"):
+        garden_closed(home, chats)
+    with when("LOBBY starts a worker whose job names GARDEN, and sends it again"):
+        first = chats.tool("LOBBY", "Agent", GARDEN_JOB)
+        resent = chats.tool("LOBBY", "Agent", GARDEN_JOB)
+    with then("the first is refused with GARDEN and the resend runs"):
+        assert first.refused and f"GARDEN (session {GARDEN}," in first.reason
+        assert resent.ran
+    notices = {
+        "a task notice": '<task-notification id="job-7">The sensor tests finished.</task-notification>',
+        "a message from another chat": "Another Claude session sent a message:\nthe garden sensor is still down",
+        "an agent's message": '<agent-message from="worker">GARDEN sensor notes are ready</agent-message>',
+        "a scheduled round": "# Autonomous loop tick",
+    }
+    for kind, prompt in notices.items():
+        with when(f"{kind} comes in as a prompt, and LOBBY starts the same worker"):
+            chats.send("LOBBY", "UserPromptSubmit", prompt=prompt)
+            after_notice = chats.tool("LOBBY", "Agent", GARDEN_JOB)
+        with then("it runs, since the user typed nothing new"):
+            assert after_notice.ran, after_notice.reason
+    with when("the user types a new message, and LOBBY starts the same worker"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="the garden sensor is down again")
+        typed = chats.tool("LOBBY", "Agent", GARDEN_JOB)
+    with then("it is refused once more with GARDEN"):
+        assert typed.refused and f"GARDEN (session {GARDEN}," in typed.reason
+
+
+def test_a_closed_chat_whose_folder_is_gone_is_not_named(home, chats):
+    shed = os.path.join(home.root, "tmp", "pytest-of-sam", "shed")
+    with given("LOBBY coordinates, GARDEN closed an hour ago, and SHED, a test chat, ran in a temp folder since removed"):
+        garden = garden_closed(home, chats)
+        seed(home, shed, SHED, [user(SHED, shed), assistant(SHED, shed), title(SHED, "SHED")], 2 * HOUR)
+        assert not os.path.exists(shed)
+    with when("LOBBY starts a worker whose job names only SHED"):
+        shed_only = chats.tool("LOBBY", "Agent", {"description": "[sonnet] Tidy the shed", "subagent_type": "worker",
+                                                  "prompt": "Tidy the SHED shelf list for acme."})
+    with then("it runs, since SHED could not come back where it ran"):
+        assert shed_only.ran, shed_only.reason
+    with when("LOBBY starts a worker whose job names SHED and GARDEN"):
+        both = chats.tool("LOBBY", "Agent", {"description": "[sonnet] Move the garden tools to the shed",
+                                             "subagent_type": "worker",
+                                             "prompt": "Move the GARDEN tools into the SHED."})
+    with then("it is refused with GARDEN alone, and SHED is left out"):
+        assert both.refused and f"GARDEN (session {GARDEN}, active 1 hour ago, folder {garden}," in both.reason
+        assert "SHED" not in both.reason and SHED not in both.reason
+    with and_("chats find still lists SHED, so it can be looked up by hand"):
+        assert "SHED" in [line.split("\t")[0] for line in home.step("chats", "find", "shed").stdout.splitlines()]
 
 
 def handler_answer():

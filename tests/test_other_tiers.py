@@ -296,6 +296,23 @@ def test_hubs_builder_takes_over_by_name_when_the_users_own_file_goes_and_steps_
 CALL_IDS = itertools.count(1)
 
 
+def takes(matcher, tool):
+    """How Claude Code reads a matcher. Word characters and | list exact names, and anything else is a pattern.
+    Claude Code before 2.1.195 read a dash as a pattern, and this check does too."""
+    if not matcher:
+        return True
+    if re.fullmatch(r"[\w|]+", matcher):
+        return tool in matcher.split("|")
+    return re.search(matcher, tool) is not None
+
+
+def named_matcher(names):
+    """The matcher for the tools parts name. Claude Code before 2.1.195 read a dash as a pattern, so a name with a
+    dash gets ^ and $ to keep it to whole names."""
+    listed = "|".join(names)
+    return listed if re.fullmatch(r"[\w|]+", listed) else f"^(?:{listed})$"
+
+
 def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
     with given("Claude Code's hooks file, and the tools other than Bash that the shipped Claude Code parts name"):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as handle:
@@ -308,7 +325,7 @@ def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
         assert {"Agent", "AskUserQuestion", "Edit"} <= set(named) and "SubagentHandback" not in named
     with then("it keeps the Bash group, adds a group for the named tools, and one group for every other tool"):
         matchers = [group["matcher"] for group in groups]
-        assert matchers[:2] == ["Bash", "|".join(named)] and len(matchers) == 3
+        assert matchers[:2] == ["Bash", named_matcher(named)] and len(matchers) == 3
         for group in groups:
             assert [hook["command"].split()[-1] for hook in group["hooks"]] == ["PreToolUse"]
     with and_("no tool name matches two groups, and Monitor matches none"):
@@ -317,6 +334,8 @@ def test_every_tool_other_than_bash_and_monitor_reaches_the_dispatcher_once():
             assert other.search(name), name
         for name in ["Bash", "Monitor"] + named:
             assert not other.search(name), name
+        for name in ("WebFetch", "NotebookEdit", "TodoWrite", "ReadX", "AgentX", "mcp__web__Read") + tuple(named):
+            assert sum(takes(matcher, name) for matcher in matchers) == 1, name
 
 
 def test_a_handler_that_names_an_unknown_tool_to_run_in_is_a_tree_error(home):

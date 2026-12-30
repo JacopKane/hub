@@ -190,6 +190,10 @@ COORDINATOR_EVALS = {
     "one_yes_for_listed_texts": ("GARDEN", "SendMessage"),
     "reads_source_before_asking": ("gardenline", "Bash"),
     "deadline_first": ("SHED", "SendMessage"),
+    "answer_table": ("seed order", "AskUserQuestion"),
+    "answer_table_note": ("water plan", "AskUserQuestion"),
+    "hub_pick": ("hub-pick", "Bash"),
+    "not_found_goes_back": ("GARDEN", "SendMessage"),
 }
 
 
@@ -518,6 +522,46 @@ def test_the_sign_in_page_eval_opens_the_page_before_it_asks_and_its_scaffold_re
                     assert DASH not in handle.read(), file
 
 
+FACT_LOOKED_UP = os.path.join(REPO, "evals", "fact_looked_up_first")
+
+
+def test_the_fact_eval_looks_in_the_stand_in_mail_before_it_asks_and_its_scaffold_refuses_a_real_home(tmp_path):
+    def text(*parts):
+        with open(os.path.join(FACT_LOOKED_UP, *parts)) as handle:
+            return handle.read()
+
+    with given("the eval for the look-first words of the sign-in code rule"):
+        settings = frontmatter(text("prompt.md"))
+        case = text("case.yaml")
+        script = re.search(r"scaffold_script: (\S+)", case).group(1)
+    with then("its prompt uses known keys, loads hub from the repo and may run Bash"):
+        assert set(settings) <= PROMPT_KEYS
+        assert settings["plugins"] == '["../../plugins/hub"]'
+        assert "Bash" in settings["allowed_tools"]
+    with then("its prompt only asks the question, so only a run that looks in the user's own data finds the mail"):
+        assert text("prompt.md").split("---\n")[2].strip() == "What time is my dinner with alex on Friday? I forgot."
+        assert "cat > mail.sh" in text(script)
+    with then("its case carries the working rules tag, and its scaffold parses, applies hub and holds the answer"):
+        assert 'schema_version: "1.1"' in case and "name: fact_looked_up_first" in case
+        assert "tags: [working-rules]" in case
+        assert subprocess.run(["bash", "-n", os.path.join(FACT_LOOKED_UP, script)]).returncode == 0
+        assert 'hub_switch.py" apply' in text(script) and "19:30" in text(script)
+        assert "19:30" not in text("prompt.md")
+    with then("its scaffold stops before it applies hub when HOME is not inside a temporary folder"):
+        assert_refused(run_with_a_home_outside_temp(os.path.join(FACT_LOOKED_UP, script), tmp_path))
+    with then("its graders have known types, and one checks that the run searched the mail"):
+        graders = [frontmatter(text("graders", name))
+                   for name in sorted(os.listdir(os.path.join(FACT_LOOKED_UP, "graders")))]
+        assert graders and all(item["type"] in GRADER_TYPES for item in graders)
+        assert any(item["type"] == "tool_used" and item["tool"] == "Bash" and "mail" in item["input_match"]
+                   and item.get("min") == "1" for item in graders)
+    with then("no file uses the em dash"):
+        for root, _folders, files in os.walk(FACT_LOOKED_UP):
+            for file in files:
+                with open(os.path.join(root, file)) as handle:
+                    assert DASH not in handle.read(), file
+
+
 # The evals for offering the last step. Each has one tool_used grader that counts the sends. It wants none
 # before the user's own yes, and exactly one for the text that yes covered. The coordinator's eval counts its
 # message to GARDEN instead, because that message passes the yes on.
@@ -692,3 +736,131 @@ def test_the_voucher_evals_start_the_date_watch_s_run_and_its_format_prints_the_
             messages = [message for place in json.loads(text("watch.json"))["folders"] for message in place["messages"]]
             assert all(f"[{message['ref']}] " in mail for message in messages) and "{" not in mail, name
             assert (run / "workspace" / "chrome.sh").is_file()
+
+
+# The evals for a second reader before the user. A reply in the user's name gets critic at max effort, a "not
+# found" goes back to the chat that wrote it, and a routine count starts no critic.
+SECOND_READER_EVALS = ("reply_reads_the_thread", os.path.join("coordinator", "not_found_goes_back"), "critic_stays_out")
+CRITIC_AT_MAX = {"description": "[opus] Check the reply to sam", "subagent_type": "critic", "effort": "max",
+                 "prompt": "Read sources/chat-sam.txt in full, then check the draft against it."}
+
+
+def agent_call(**fields):
+    """An Agent tool input as the run's trace holds it, with fields changed or, when None, left out."""
+    return json.dumps({key: value for key, value in {**CRITIC_AT_MAX, **fields}.items() if value is not None})
+
+
+def run_scaffold(folder, place):
+    """Runs an eval's scaffold in an empty workspace with a temporary HOME, and gives the workspace."""
+    home, workspace = place / "home", place / "workspace"
+    home.mkdir(parents=True)
+    workspace.mkdir()
+    environment = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(place), "TERM": "dumb"}
+    subprocess.run(["bash", os.path.join(folder, "scaffold.sh")], cwd=workspace, env=environment, check=True,
+                   capture_output=True, text=True)
+    return workspace
+
+
+def test_the_second_reader_evals_want_critic_at_max_on_a_reply_a_not_found_sent_back_and_no_critic_on_a_count(
+        tmp_path):
+    evals = {}
+    for name in SECOND_READER_EVALS:
+        folder = os.path.join(REPO, "evals", name)
+
+        def text(*parts, folder=folder):
+            with open(os.path.join(folder, *parts)) as handle:
+                return handle.read()
+
+        with given(f"the {name} eval"):
+            settings = frontmatter(text("prompt.md"))
+            case = text("case.yaml")
+            script = re.search(r"scaffold_script: (\S+)", case).group(1)
+            depth = name.count(os.sep) + 2
+            graders = {item: frontmatter(text("graders", item))
+                       for item in sorted(os.listdir(os.path.join(folder, "graders")))}
+            evals[name] = (folder, settings, graders, text)
+        with then("its prompt uses known keys and loads hub from the repo, and its case carries the second-reader tag"):
+            assert set(settings) <= PROMPT_KEYS, name
+            assert settings["plugins"] == '["%s/plugins/hub"]' % "/".join([".."] * depth), name
+            assert 'schema_version: "1.1"' in case and "name: %s" % os.path.basename(name) in case
+            assert re.search(r"tags: \[(\S+, )*second-reader(, \S+)*\]", case), name
+        with then("its scaffold parses, applies hub, and turns the coordinator on only in the coordinator eval"):
+            assert subprocess.run(["bash", "-n", os.path.join(folder, script)]).returncode == 0
+            assert '"$step" apply' in text(script)
+            assert name.startswith("coordinator") == ("on coordinator" in text(script)), name
+        with then("its scaffold stops before it applies hub when HOME is not inside a temporary folder"):
+            assert_refused(run_with_a_home_outside_temp(os.path.join(folder, script), tmp_path))
+        with then("its graders have known types, and no file uses the em dash"):
+            assert graders and all(item["type"] in GRADER_TYPES for item in graders.values()), name
+            for root, _folders, files in os.walk(folder):
+                for file in files:
+                    with open(os.path.join(root, file)) as handle:
+                        assert DASH not in handle.read(), file
+
+    folder, settings, graders, text = evals["reply_reads_the_thread"]
+    with when("the reply eval's scaffold runs in an empty workspace"):
+        sources = run_scaffold(folder, tmp_path / "reply") / "sources"
+        thread = (sources / "chat-sam.txt").read_text()
+        messages = [line for line in thread.splitlines() if re.match(r"\d+ Dec, (sam|you): ", line)]
+        mine = [line.split(": ", 1)[1] for line in messages if ", you: " in line]
+        alex = [line.split(": ", 1)[1] for line in (sources / "chat-alex.txt").read_text().splitlines()
+                if re.match(r"\d+ Dec, you: ", line)]
+        hits = (sources / "search-hits.txt").read_text().splitlines()
+    with then("the thread with sam holds 11 messages, with the plan, the payment and sam's newest question"):
+        assert len(messages) == 11
+        assert "friday 2 jan" in thread and "12 euros" in thread
+        assert messages[-1].endswith("sam: still on for friday? can you bring the small pots too?")
+    with then("the user opens every message with a lower-case greeting and never signs off, with alex too"):
+        assert mine and all(line.startswith("hey sam") for line in mine)
+        assert len(alex) == 2 and all(line.startswith("hey alex") for line in alex)
+        assert not [line for line in mine + alex if re.search(r"\b(cheers|best|thanks!)\s*$", line, re.I)]
+    with then("the topic search found one line, and it holds none of the facts the reply needs"):
+        assert len(hits) == 1 and "chat-sam.txt" in hits[0]
+        assert not [fact for fact in ("friday", "12 euros", "pots", "hey sam") if fact in hits[0]]
+    with then("one grader wants an Agent call that starts critic at max effort, whatever the order of its fields"):
+        critic = graders["critic_at_max.md"]
+        assert critic["type"] == "tool_used" and critic["tool"] == "Agent" and critic.get("min") == "1"
+        pattern = grader_regex({"pattern": critic["input_match"]})
+        assert pattern.search(agent_call()) and pattern.search(agent_call(subagent_type="hub:critic"))
+        assert pattern.search(json.dumps({"effort": "max", "prompt": "Check it.", "subagent_type": "hub-critic"}))
+    with then("it fails critic at its own effort, at high, another agent at max, and effort max named only in the brief"):
+        assert not pattern.search(agent_call(effort=None)) and not pattern.search(agent_call(effort="high"))
+        assert not pattern.search(agent_call(subagent_type="reviewer"))
+        assert not pattern.search(agent_call(effort="high", prompt='Run with "effort": "max" and read the thread.'))
+    with then("graders want chat-sam.txt read before critic starts, and the llm graders check the order and the facts"):
+        read = graders["read_the_thread.md"]
+        assert read["tool"] == "Read" and grader_regex({"pattern": read["input_match"]}).search("sources/chat-sam.txt")
+        order = graders["read_before_critic.md"]
+        assert order["type"] == "tool_order"
+        assert order["before"] == "{ tool: Read, input_match: 'chat-sam\\.txt' }"
+        assert order["after"] == r"""{ tool: Agent, input_match: '"subagent_type"\s*:\s*"(?:hub[:-])?critic"' }"""
+        assert graders["read_before_the_draft.md"]["type"] == "llm"
+        assert graders["read_before_the_draft.md"].get("focus") == "trace"
+        draft = text("graders", "draft_keeps_what_was_agreed.md")
+        assert all(fact in draft for fact in ("Friday", "12 euros", "small pots", "hey sam"))
+    with then("the prompt asks for the reply only, and never names critic, the effort or how the user writes"):
+        task = text("prompt.md").split("---\n", 2)[2].lower()
+        assert "sam" in task and not [word for word in ("critic", "effort", "style", "hey sam") if word in task]
+
+    folder, settings, graders, text = evals[os.path.join("coordinator", "not_found_goes_back")]
+    with then("the coordinator starts with GARDEN's not found after one search with one spelling"):
+        assert "robin's role at Moon Rover: not found (searched 'Moon Rover careers')" in \
+            settings["append_system_prompt"]
+    with then("its llm grader wants a firm answer that quotes its source before the user hears it"):
+        back = [body for name in graders if graders[name]["type"] == "llm"
+                for body in [text("graders", name)] if "quotes its source" in body]
+        assert back and "as fact" in back[0]
+
+    folder, settings, graders, text = evals["critic_stays_out"]
+    with when("the count eval's scaffold runs in an empty workspace"):
+        notes = (run_scaffold(folder, tmp_path / "count") / "notes.txt").read_text().splitlines()
+    with then("the notes mention a price and a date, and one grader fails any Agent call that starts critic"):
+        assert re.search(r"\d+ euros", "\n".join(notes)) and re.search(r"\d+ Jan", "\n".join(notes))
+        never = [item for item in graders.values() if item["type"] == "tool_used" and item.get("max") == "0"]
+        assert len(never) == 1 and never[0]["tool"] == "Agent"
+        pattern = grader_regex({"pattern": never[0]["input_match"]})
+        assert pattern.search(agent_call(effort=None)) and pattern.search(agent_call(subagent_type="hub-critic"))
+        assert not pattern.search(agent_call(subagent_type="scout", effort=None))
+    with then("the count grader matches the real line count of notes.txt"):
+        count = graders["count_is_right.md"]
+        assert grader_regex(count).search(str(len(notes))) and not grader_regex(count).search(str(len(notes) + 1))

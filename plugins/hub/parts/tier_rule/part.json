@@ -5,6 +5,10 @@
   "kind": "rule",
   "default": "on",
   "runs_in": ["claude_code"],
+  "handlers": {
+    "PreToolUse": {"tools": ["mcp__claude-in-chrome__browser_batch", "mcp__claude-in-chrome__navigate",
+                             "mcp__claude-in-chrome__tabs_create_mcp", "mcp__plugin_hub_computer__launch_app"]}
+  },
   "does": "Start text that tells the main chat which agent tier fits a job.",
   "children": [
     {
@@ -51,6 +55,9 @@
     {"id": "close_tabs", "kind": "instruction", "default": "on", "text": "text/close_tabs.md",
      "cost": "start text",
      "does": "Closes each browser tab a chat or agent used, one the user handed over too, before it reports, and keeps one open only with a reason."},
+    {"id": "mute_media", "kind": "instruction", "default": "on", "text": "text/mute_media.md",
+     "cost": "per use",
+     "does": "When a chat or agent opens a page or starts an app, a note asks it to mute any sound that call started, check what already plays and keep one source of the same sound. Its own pages stay muted, a new copy must play before the old one goes quiet, and the system volume is never changed."},
     {"id": "description_prefix", "kind": "instruction", "default": "on", "runs_in": ["claude_code"],
      "text": "text/description_prefix.md", "cost": "start text",
      "does": "An agent's description starts with its model in brackets, so the task list shows the tier."}

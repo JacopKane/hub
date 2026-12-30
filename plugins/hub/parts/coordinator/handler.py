@@ -34,13 +34,14 @@
   after the named chats last started, merged or pushed, the user sees a Not
   checked notice. Each chat's record keeps its last start and its last merge
   or push, and the coordinator's record its newest checks. The rules are in
-  lib/hub/claims.py. With block_once on, the first miss in a user prompt is
-  refused instead. Topic chats are never checked.
+  lib/hub/claims.py. With block_once on, the first miss in a prompt the user
+  typed is refused instead. Topic chats are never checked.
 - resume_first: when the coordinator starts a work agent (a type in
   owner_types, or none) or a new named chat with a `claude -n` launch in
   Bash, and the call's words name a closed named chat that was active in
-  the last days, the first such call in a user prompt is refused with
-  those chats, so a chat that owned the work comes back instead. A `chats
+  the last days, the first such call in a prompt the user typed is refused
+  with those chats, so a chat that owned the work comes back instead. A chat
+  whose working folder is gone is left out. A `chats
   find` or `chats resume` the coordinator ran itself in that prompt lets
   every start run, and so does the resend. The rules are in
   lib/hub/closed_chats.py.
@@ -514,7 +515,8 @@ def check_resume_first(hook_input, flags, answer):
     found = closed_chats.closed_chats(closed_chats.projects_folder(), now, call, closed_chats.live_names(listed),
                                       days, coordinator_name(flags))
     # Only a closed chat the call names stops it. ranked also adds recent chats the call does not name, for chats find.
-    rows = [row for row in found if closed_chats.names_call(row["name"], call)]
+    # A chat whose folder is gone, such as a test run in a temp folder, could not come back where it ran.
+    rows = [row for row in found if closed_chats.names_call(row["name"], call) and os.path.isdir(row["cwd"])]
     if not rows or not pass_mark(session):
         return
     answer.signal(RESUME_FIRST, "blocked")
@@ -678,26 +680,13 @@ def all_waiting_rows(ledgers):
             if task["state"] == "needs_you"]
 
 
-def held_up(ledgers):
-    """{(session, name): [(session, step)]}: for each row, the queued steps that wait for it. A step that runs, a
-    later row and another question are left out, as the free steps' line leaves questions out. A waiting row named
-    here holds up work, so it goes to the user as a dialog at once."""
-    held = {}
-    for session, tasks in ledgers.items():
-        for task in tasks:
-            if task["state"] == "queued":
-                for link in (task.get("waits") or {}).get("left", []):
-                    held.setdefault((link["session"], link["text"]), []).append((session, task["text"]))
-    return held
-
-
 def waiting_rows(at, ledgers=None):
     """The rows that wait on the user now, oldest wait first, as (session, row), and what each holds up (held_up).
     A row put off to a later time is left out until then. ledgers is {session: rows}, read here when not given."""
     if ledgers is None:
         ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
     rows = needs_you.counted(all_waiting_rows(ledgers), at)
-    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), held_up(ledgers)
+    return sorted(rows, key=lambda item: needs_you.waiting_since(item[1], at)), board.held_up(ledgers)
 
 
 def row_key(session, task):
@@ -1056,6 +1045,16 @@ def record_answers(ledgers, answers, at):
     return lines, changed
 
 
+def question_signals(prompt, ledgers, at):
+    """The signal names the typed answers give, read from the rows before they change."""
+    outcome = needs_you.match(prompt, all_waiting_rows(ledgers), at)
+    if outcome[0] != "answers":
+        return []
+    hours = board.question_hours()
+    return [board.question_signal("answer", task, at, hours, not pick and needs_you.says_later(task, words))
+            for _session, task, words, pick in outcome[1]]
+
+
 def match_lines(prompt, ledgers, at):
     """The lines for one typed prompt and the chats whose rows changed in memory: a forward line per answer, else
     the several or the unclear line and the typed time, then the rows still open. Nothing is written here, so a
@@ -1086,9 +1085,11 @@ def answer_match(hook_input, flags, answer):
         with board.tasks_locked():
             at = board.now()
             ledgers = {session: tasks for session, (_, tasks) in board.task_ledgers().items()}
+            paced = question_signals(prompts.typed_part(prompt), ledgers, at)
             lines, changed = match_lines(prompts.typed_part(prompt), ledgers, at)
             for session in changed:  # written last, once every line is built
                 board.write_ledger(session, ledgers[session])
+            board.log_question_signals(paced)
     except (OSError, ValueError, TypeError, KeyError):
         return
     if lines:
@@ -1610,7 +1611,7 @@ def handle(event, hook_input, flags, answer):
             return
         coordinator = is_coordinator(hook_input, flags, use_listing=awake())
         values = {"coordinator": coordinator, "prompt_calls": 0}
-        if event == "UserPromptSubmit":
+        if event == "UserPromptSubmit" and prompts.from_user(hook_input):  # a notice or a chat's message keeps them
             values["verify_refused"] = False
             values["resume_first_passed"] = False
         if event == "SessionStart":

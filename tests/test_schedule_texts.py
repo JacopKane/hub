@@ -39,6 +39,9 @@ PLACEHOLDERS = {
     "schedule_proposed.md": ["event"],
     "schedule_confirm.md": ["title", "target", "cron", "next", "work"],
     "schedule_confirm_deadline.md": ["title", "target", "cron", "next", "deadline", "work"],
+    # A job with neither a cron line nor a gap, which runs one time right after the owner's Add.
+    "schedule_confirm_once.md": ["title", "target", "work"],
+    "schedule_confirm_once_deadline.md": ["title", "target", "deadline", "work"],
     "schedule_confirm_add.md": [],
     "schedule_confirm_reject.md": [],
     "schedule_pick_refusal.md": [],
@@ -72,11 +75,12 @@ TABLES = {
     "schedule_hours.md": {"any": [], "window": ["start", "end"]},
     "schedule_work_history.md": {"run": ["slot", "result", "line", "every"], "none": []},
     "schedule_next_refusals.md": {"outside": ["period", "min", "max"], "other_chat": [], "deadline": [], "fixed": [],
-                                  "done": ["fire"], "bad_period": ["period"], "no_why": []},
+                                  "done": ["fire"], "bad_period": ["period"], "no_why": [], "once": []},
     "schedule_bounds_refusals.md": {"floor": ["shortest", "longest", "period"], "order": ["min", "max"],
                                     "start": ["every", "min", "max"], "hours": ["hours"], "deadline": ["job"],
                                     "proposed": ["job"], "both": [], "every_deadline": [], "full": ["count"],
-                                    "changed": [], "range_needed": [], "range_with_cron": [], "other_chat": ["job"]},
+                                    "changed": [], "range_needed": [], "range_with_cron": [], "other_chat": ["job"],
+                                    "once": ["job"]},
     "schedule_period_reasons.md": {"added": [], "converted": [], "quiet": ["runs"], "longest": ["runs"]},
     "schedule_confirm_bounds.md": {"one": [], "many": ["count"]},
     "schedule_band_paced.md": {"one": ["title", "target", "next", "every", "why"],
@@ -203,6 +207,23 @@ def test_only_the_owner_adds_a_job_and_the_model_is_told_so():
         assert DASH not in refusal
 
 
+def test_the_owner_reads_that_a_one_time_job_runs_once_right_after_the_add():
+    with given("the add dialogs of a one-time job, plain and with a deadline"):
+        plain = fill("schedule_confirm_once.md", title="Frost check", target="GARDEN",
+                     work="Check the beds for frost and report.")
+        dated = fill("schedule_confirm_once_deadline.md", title="Frost check", target="GARDEN",
+                     deadline="before sunrise", work="Check the beds for frost and report.")
+    with then("each names the job, the chat and that it runs one time right after the Add, then asks"):
+        assert plain == ("A chat asks hub to run the job Frost check in the chat GARDEN one time, right after you pick "
+                         "Add. Add it to the schedule? The work it sends: Check the beds for frost and report.")
+        assert dated.startswith("A chat asks hub to run the job Frost check in the chat GARDEN one time, right after "
+                                "you pick Add, with the deadline before sunrise. A run that is late waits for your "
+                                "answer.")
+    with and_("a one-time job gets no gap or range"):
+        assert row("schedule_next_refusals.md", "once").startswith("This job runs only one time, so it has no next run")
+        assert row("schedule_bounds_refusals.md", "once", job="frost-check").endswith("so it can not get a range.")
+
+
 def test_alarms_say_what_is_known_and_never_name_a_key_to_press():
     with given("the alarm lines the band reads"):
         alarms = {name: fill(name) for name in PLACEHOLDERS if name.startswith("schedule_alarm_")}
@@ -327,7 +348,7 @@ def test_every_refused_gap_or_range_says_why_and_that_nothing_changed():
             "The gap 30h is outside the range the owner allows, 2h to 24h, so nothing was saved.")
         assert "such as 45m, 4h, 3d or 2w" in row("schedule_next_refusals.md", "bad_period", period="4x")
     with and_("a refused done step whose run stays started tells the chat to run it again"):
-        for key in ("outside", "deadline", "fixed"):
+        for key in ("outside", "deadline", "fixed", "once"):
             assert "Run schedule done again" in row("schedule_next_refusals.md", key), key
     with and_("a range outside hub's floor names the floor"):
         assert row("schedule_bounds_refusals.md", "floor", period="5m") == (

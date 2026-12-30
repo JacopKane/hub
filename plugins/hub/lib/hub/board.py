@@ -82,6 +82,10 @@ CHECKED_MARKER = os.path.join(files.PARTS_DIR, "chat_board", "text", "checked_ma
 ANSWER_EARLY = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early.md")
 ANSWER_EARLY_LOOK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_early_look.md")
 ANSWER_FORWARD = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_forward.md")
+ANSWER_HUB_PICK = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_hub_pick.md")
+QUESTIONS_FLAG = "coordinator.task_sweep.periodic.every_hours"  # the signals of how soon questions get answered
+QUESTION_EVENT = "question"
+LATE_TIMES = 3  # an answer with no due day is late after this many every_hours
 ANSWER_LATER = os.path.join(files.PARTS_DIR, "coordinator", "text", "answer_later.md")
 SCHEDULE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_waits.md")
 SCHEDULE_RANGE_WAITS = os.path.join(files.PARTS_DIR, "coordinator", "text", "schedule_bounds_waits.md")
@@ -351,7 +355,8 @@ def option_of(option):
 
 def waiting_parts(task):
     """What a waiting row keeps besides its text: the question, header, options, kind and asked time, and once it
-    ended the answer, the picked option and who recorded it. typed marks an answer the user typed."""
+    ended the answer, the picked option and who recorded it. typed marks an answer the user typed, and hub_pick
+    one the coordinator picked on its own."""
     options = [option_of(option) for option in task.get("options")] if isinstance(task.get("options"), list) else []
     texts = {key: clean(task.get(key), LONG_CHARS) for key in ("question", "answer", "by")
              if isinstance(task.get(key), str)}
@@ -359,8 +364,9 @@ def waiting_parts(task):
     times = {key: task[key] for key in ("asked", "until") if is_number(task.get(key))}
     kind = {"kind": task["kind"]} if task.get("kind") in ("decision", "approval") else {}
     typed = {"typed": True} if task.get("typed") is True else {}
+    hub_pick = {"hub_pick": True} if task.get("hub_pick") is True else {}
     found = [option for option in options if option]
-    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind, **typed,
+    return {**{key: value for key, value in {**texts, **short}.items() if value}, **times, **kind, **typed, **hub_pick,
             **({"options": found} if found else {})}
 
 
@@ -910,16 +916,17 @@ def alarm_count_line(data):
     return part_text(ALARM_COUNT).format(count=count) if count > 0 else None
 
 
-def record_answer(tasks, task, words, by, at, pick=None, typed=False):
+def record_answer(tasks, task, words, by, at, pick=None, typed=False, hub_pick=False):
     """The chat's rows with that waiting row answered, and the answered row. The row keeps the user's words, the
     picked option and who recorded it, and the state it had before, so reopen brings it back. typed marks words
-    the user typed, which the name in by can not say. An answer given after all the row's waits ended is marked
+    the user typed, which the name in by can not say, and hub_pick an answer the coordinator picked on its own. An answer given after all the row's waits ended is marked
     in_turn."""
     picked = {"pick": clean(pick, 80)} if pick else {}
-    # an early answer may have left a pick or the typed mark
-    asked = {key: value for key, value in task.items() if key not in ("pick", "typed")}
+    # an early answer may have left a pick, the typed mark or the hub_pick mark
+    asked = {key: value for key, value in task.items() if key not in ("pick", "typed", "hub_pick")}
     answered = {**asked, "state": "answered", "time": at, "was": task["state"], "answer": clean(words, LONG_CHARS),
-                "by": clean(by, LONG_CHARS), **picked, **({"typed": True} if typed else {})}
+                "by": clean(by, LONG_CHARS), **picked, **({"typed": True} if typed else {}),
+                **({"hub_pick": True} if hub_pick else {})}
     if "after" in task:
         in_turn = {"in_turn": True} if (task.get("waits") or {}).get("state") == "free" else {}
         answered["after"] = {**{key: value for key, value in task["after"].items() if key != "in_turn"}, **in_turn}
@@ -945,7 +952,7 @@ def answer_forward(session, task, at, words):
         return part_text(ANSWER_EARLY).format(
             who="The user" if task.get("typed") else f'The chat "{in_quotes(task["by"])}"', name=task["text"],
             chat=in_quotes(chat), waits=waits_text(task) + (f", and {reason}" if reason else ""), look=look)
-    with open(ANSWER_FORWARD, encoding="utf-8") as handle:
+    with open(ANSWER_HUB_PICK if task.get("hub_pick") is True else ANSWER_FORWARD, encoding="utf-8") as handle:
         template = files.fill_step(handle.read().strip())
     return template.format(name=task["text"], chat=in_quotes(chat), by=task["by"], time=mail.time_of(at),
                            words=without_hidden(words), **in_shell)
@@ -959,11 +966,11 @@ def waits_text(task):
     return ", ".join(names + lost + ([in_quotes(outside["text"])] if outside else []))
 
 
-def take_answer(tasks, session, task, words, by, at, pick=None, typed=False):
+def take_answer(tasks, session, task, words, by, at, pick=None, typed=False, hub_pick=False):
     """The chat's rows after the user's words on a waiting row, and the line for the coordinator. "later" is no
     answer, so it puts the row off for as long as Later hides an alarm, and the row still waits."""
     if pick or not needs_you.says_later(task, words):
-        rows, answered = record_answer(tasks, task, words, by, at, pick, typed)
+        rows, answered = record_answer(tasks, task, words, by, at, pick, typed, hub_pick)
         return rows, answer_forward(session, answered, at, words)
     until = at + alarms.LATER_HOURS * 3600
     chat = chat_name(session)
@@ -971,6 +978,44 @@ def take_answer(tasks, session, task, words, by, at, pick=None, typed=False):
         name=in_quotes(task["text"]), chat=in_quotes(chat), words=in_quotes(clean(words)), time=mail.time_of(until),
         name_word=shlex.quote(task["text"]), chat_word=shlex.quote(chat))
     return [dict(row, until=until) if row is task else row for row in tasks], line
+
+
+def question_signal(step, task, at, every_hours, later=False):
+    """What one step on a row tells the tuner about how soon questions get answered, or None. task is the row as it
+    was before the step. later says the answer only put the row off. An answer is soon before one every_hours, and
+    late after the end of its due day, or with no due day after LATE_TIMES every_hours."""
+    if step == "reopen":
+        return "hub_pick_undone" if task.get("hub_pick") is True else None
+    if task.get("state") != "needs_you":
+        return None
+    if step == "drop":
+        return "dropped"
+    if step == "defer" or (step == "answer" and later):
+        return "put_off_again" if is_number(task.get("until")) else None
+    if step != "answer" or not is_number(task.get("asked")):
+        return None
+    waited, due = at - task["asked"], task.get("due")
+    late = at >= time.mktime(time.strptime(due, "%Y-%m-%d")) + 86400 if day_of(due) == due else \
+        waited > LATE_TIMES * every_hours * 3600
+    return "answered_late" if late else "answered_soon" if waited < every_hours * 3600 else None
+
+
+def log_question_signals(found):
+    """Add each signal name to the log, under the every_hours flag. A failure costs the step nothing."""
+    from . import signals
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        for signal in [name for name in found if name]:
+            signals.log(QUESTIONS_FLAG, QUESTION_EVENT, signal)
+
+
+def question_hours():
+    """The periodic sweep's every_hours, 4 when hub can not read it."""
+    from . import resolve
+    try:
+        value = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"][QUESTIONS_FLAG]["value"]
+    except (KeyError, TypeError, ValueError, OSError):
+        return 4
+    return value if is_number(value) and value > 0 else 4
 
 
 def task_mark(task):
@@ -1494,6 +1539,156 @@ def render_tasks(data, plain=False):
                   for task, chat in rows]
     lines += [line for line in [alarm_count_line(data)] if line]
     return "\n".join(lines) + "\n"
+
+
+# the table that ends the coordinator's replies
+
+TABLE_HEAD = ["| | Now |", "|---|---|"]
+TABLE_EMPTY = "Nothing waits on you"
+NO_DUE = "9999-12-31"  # sorts a row with no due day after every row with one
+
+
+def held_up(ledgers):
+    """{(session, name): [(session, step)]}: for each row, the queued steps that wait for it. A step that runs, a
+    later row and another question are left out, as the free steps' line leaves questions out. A waiting row named
+    here holds up work, so it goes to the user as a dialog at once."""
+    held = {}
+    for session, tasks in ledgers.items():
+        for task in tasks:
+            if task["state"] == "queued":
+                for link in (task.get("waits") or {}).get("left", []):
+                    held.setdefault((link["session"], link["text"]), []).append((session, task["text"]))
+    return held
+
+
+def table_cell(text):
+    """A cell's text, made so it cannot break the table. Each | is escaped, with any backslash before it doubled so
+    the escape still counts, and each line break or run of spaces becomes one space."""
+    return " ".join(re.sub(r"(\\*)\|", lambda match: match.group(1) * 2 + "\\|", str(text)).split())
+
+
+def is_question(task, at):
+    """Whether the row is a question that waits on the user now. A working row that shows as waiting because its
+    chat has a prompt open is not one, and neither is a row put off until later."""
+    return task.get("state") == "needs_you" and bool(task.get("question")) and not needs_you.put_off(task, at)
+
+
+def recommended_label(task):
+    """The option the table shows: an approval's yes, else the one whose label says recommended, else the first."""
+    options = task.get("options") or []
+    labels = [option["label"] for option in options]
+    yes = needs_you.yes_options(options) if task.get("kind") == "approval" else []
+    marked = [label for label in labels if needs_you.RECOMMENDED.search(needs_you.plain(label))]
+    return next(iter(yes + marked + labels), None)
+
+
+def option_named(task, label):
+    return next((option for option in task.get("options") or [] if option["label"] == label), {})
+
+
+def due_word(task):
+    """" (Fri)" for a row due on a Friday, or ""."""
+    return f" ({time.strftime('%a', time.strptime(task['due'], '%Y-%m-%d'))})" if task.get("due") else ""
+
+
+def question_lines(task, steps, arrow):
+    """A waiting row's three lines: its name with its due day, what it asks, and what its recommended answer does,
+    with each step it holds up."""
+    label = recommended_label(task)
+    leads = option_named(task, label).get("leads")
+    answer = f'"{label}"' + (f" {leads}" if leads else "") + "".join(f', then "{step}" runs' for step in steps)
+    return [f"**{task['text']}**{due_word(task)}", arrow + task["question"], *([arrow + answer] if label else [])]
+
+
+def state_line(tasks, waits):
+    """What the chat does now, such as "running: sand the door". A chat that waits on the user names only its running
+    task, and any other chat its first running or queued row, else its last done one. None when it has none."""
+    def found(state):
+        return [task for task in tasks if (task.get("state") == state or state == "working" and
+                                           task.get("state") == "needs_you" and not task.get("question"))
+                and not task.get("closed")]
+    states = ("working",) if waits else ("working", "queued", "done")
+    shown = [(state, found(state)) for state in states if found(state)]
+    if not shown:
+        return None
+    state, rows = shown[0]
+    return f"{BAND_WORDS[state]}: {(rows[-1] if state == 'done' else rows[0])['text']}"
+
+
+def table_topics(data, at):
+    """Each chat the table shows, with its name, whether it ended, its waiting rows, the jobs that wait for Add
+    under it and its state line, in the band's order: the chats on the board, the ended ones, then any other chat a
+    job would run in. A chat with no waiting row, no job and no state line is left out, such as one whose rows were
+    all answered or dropped."""
+    chats = [(chat, False) for chat in data["cards"]] + [(chat, True) for chat in data.get("ended", [])]
+    topics = [{"name": chat["name"], "session": safe(chat["session"]), "ended": ended,
+               "rows": [task for task in chat.get("shown_tasks", []) if is_question(task, at)],
+               "tasks": chat.get("shown_tasks", []), "jobs": [], "position": position}
+              for position, (chat, ended) in enumerate(chats)]
+    for job in data.get("schedule", []):
+        home = next((topic for topic in topics if sessions.same_name(topic["name"], job["chat"])), None)
+        if home is None:
+            home = {"name": job["chat"], "session": "", "ended": False, "rows": [], "tasks": [], "jobs": [],
+                    "position": len(topics)}
+            topics.append(home)
+        home["jobs"].append(job)
+    shown = [dict(topic, state=state_line(topic["tasks"], topic["rows"] or topic["jobs"])) for topic in topics]
+    return [topic for topic in shown if topic["rows"] or topic["jobs"] or topic["state"]]
+
+
+def table_order(topics, held, at):
+    """The topics with their waiting rows sorted, the rows that hold up work first, then the soonest due day, then
+    the oldest. The topics that wait on the user come first, sorted by their first row's first two keys, and each
+    keeps its place in the band's order on a tie."""
+    def row_key(topic, task):
+        return ((topic["session"], task["text"]) not in held, task.get("due") or NO_DUE,
+                needs_you.waiting_since(task, at))
+    sorted_topics = [dict(topic, rows=sorted(topic["rows"], key=lambda task: row_key(topic, task)))
+                     for topic in topics]
+    waiting = [topic for topic in sorted_topics if topic["rows"] or topic["jobs"]]
+    first_key = {id(topic): row_key(topic, topic["rows"][0])[:2] if topic["rows"] else (True, NO_DUE)
+                 for topic in waiting}
+    return sorted(waiting, key=lambda topic: (first_key[id(topic)], topic["position"])) + \
+        [topic for topic in sorted_topics if not (topic["rows"] or topic["jobs"])]
+
+
+def topic_lines(topic, held, arrow):
+    """The second cells of one chat's lines: its name, chat ended, each waiting row, each job and its state."""
+    steps = {task["text"]: [step for _, step in held.get((topic["session"], task["text"]), [])]
+             for task in topic["rows"]}
+    return [f"**{topic['name']}**", *(["chat ended"] if topic["ended"] else []),
+            *[line for task in topic["rows"] for line in question_lines(task, steps[task["text"]], arrow)],
+            *[job["text"] for job in topic["jobs"]], *([topic["state"]] if topic["state"] else [])]
+
+
+def offer_text(topic, task):
+    """An offer's text under the table, whole and with its line breaks, in a code block no backtick in it can end,
+    or None when the row is no offer."""
+    option = option_named(task, recommended_label(task))
+    preview = option.get("preview") or next((option["preview"] for option in task.get("options") or []
+                                             if option.get("preview")), None)
+    if task.get("kind") != "approval" or not preview:
+        return None
+    text = without_hidden(preview)
+    fence = "`" * max([3] + [len(run) + 1 for run in re.findall(r"`+", text)])
+    return f"{topic['name']}'s text for {task['text']}, word for word:\n\n{fence}\n{text}\n{fence}"
+
+
+def render_table(data, plain=False):
+    """The board as the markdown table that ends the coordinator's replies to the user. Each line's first cell is
+    left empty for the topic's badge, which the coordinator adds, since the board does not know topics. Under the
+    table comes each offer's text whole. With plain, the lines under a row's name start with "->" instead of
+    "↳"."""
+    at = data.get("time") if is_number(data.get("time")) else now()
+    arrow = "-> " if plain else "↳ "
+    ledgers = {safe(chat["session"]): chat.get("tasks", []) for chat in data["cards"] + data.get("ended", [])}
+    held = held_up(ledgers)
+    topics = table_order(table_topics(data, at), held, at)
+    if not topics:
+        return TABLE_EMPTY + "\n"
+    lines = TABLE_HEAD + [f"| | {table_cell(cell)} |" for topic in topics for cell in topic_lines(topic, held, arrow)]
+    offers = [text for topic in topics for task in topic["rows"] for text in [offer_text(topic, task)] if text]
+    return "\n\n".join(["\n".join(lines), *offers]) + "\n"
 
 
 def live_name(session):
