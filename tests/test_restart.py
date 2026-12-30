@@ -2010,11 +2010,14 @@ def test_a_lock_left_by_a_killed_run_does_not_block_the_next_run_once_its_pid_is
 
 
 def test_a_job_started_for_a_new_prompt_is_not_covered_by_an_earlier_ready(world):
-    with given("WEB and DOCS each have a shell running and answered that it may stop"):
+    with given("the task list is off, and WEB and DOCS each have a shell running and answered that it may stop"):
+        world.home.step("off", "task_list")
         for name in ("WEB", "DOCS"):
             world.status(name, "1 shell", ".footer")
             world.start(name, "tmux")
             world.answer(name, "ready", "--jobs-may-stop")
+    with then("each ready names no jobs, not an empty list, since hub could not see them"):
+        assert [stored_answer(world, name)["jobs"] for name in ("WEB", "DOCS")] == [None, None]
     with and_("WEB then gets a new prompt, which may have started another shell"):
         prompt = prompt_input(world.home, "WEB", prompt="Start the export now.")
         world.home.send("claude_code", "UserPromptSubmit", prompt)
@@ -2056,6 +2059,11 @@ def clock_in(seconds):
 
 def answer_path(world, name):
     return os.path.join(world.home.state, "restart", "answers", SESSIONS[name] + ".json")
+
+
+def stored_answer(world, name):
+    with open(answer_path(world, name)) as handle:
+        return json.load(handle)
 
 
 def change_answer(world, name, change):

@@ -1996,7 +1996,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-256 scenarios.
+260 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2234,6 +2234,13 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - an entry stays when hub can not keep a copy of its saved options
 - two entries of one chat keep the one tool limit they saved and stay when their limits differ
 - no entry of a chat is removed when one of them has to stay
+
+`tests/test_restart_ready_wait.py`
+
+- a round goes by each chats newest answer and timers never hold a chat that released its jobs
+- the calling chat with timers and a watch restarts after the user prompts it past its ready
+- chats that stopped come back after the upgrade while a slow chat waits at the end
+- a second run can start while the first waits for its calling chat and leaves that chat
 
 `tests/test_restart_resume.py`
 
