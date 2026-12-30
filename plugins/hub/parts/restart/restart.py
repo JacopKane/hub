@@ -443,8 +443,12 @@ MARK = re.compile(r"[❯›∷⏺●·✢✳✶✻✽*]\s")
 BAND_TITLE = re.compile(r"\d+ hub ──")
 BAND_BUSY = "●"
 # Claude Code's line once a turn is over while its own work goes on, such as
-# "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running".
-TURN_DONE = re.compile(r"[·✢✳✶✻✽*] \S+ for .+ · done .+ still running$")
+# "✻ Cooked for 2m 5s · done 19:54 · 1 shell still running". When the turn ends with background agents still running,
+# the line is assumed to read "✻ Waiting for 2 background agents to finish". That wording is taken from Claude Code's
+# 'Waiting for N agents' line and was never seen on a real screen. If the real line differs, the chat stays held as
+# busy, as before.
+TURN_DONE = re.compile(r"[·✢✳✶✻✽*] (?:\S+ for .+ · done .+ still running"
+                       r"|Waiting for \d+ background agents? to finish)$")
 FOOTER_END = "↓ to manage"  # comes after the place of "esc to interrupt" in the footer of a chat with work of its own
 JOB_FILES = {"state.json", "timeline.jsonl"}  # Claude Code's own files in a background chat's job folder
 WORKTREES = "/.claude/worktrees/"
@@ -2504,17 +2508,18 @@ class Run:
         return [index for index, line in enumerate(above) if line == RELOAD_ECHO], above
 
     def look(self, row, before):
-        """The line under a new echo, once one comes, or None when none came in RELOAD_LOOK seconds."""
-        end = time.time() + RELOAD_LOOK
+        """The Reloaded line under a new echo, once one comes. A slow reload first draws a spinner line there, so
+        after RELOAD_LOOK seconds it is the last line seen under the echo, or None when none came."""
+        end, said = time.time() + RELOAD_LOOK, None
         while True:
             found, above = self.echoes(terminal.screen(row["location"]))
             if len(found) > before:
                 under = [line.replace("⎿", "").strip() for line in above[found[-1] + 1:]]
-                said = next((line for line in under if line), None)
-                if said is not None:
+                said = next((line for line in under if line), said)
+                if said and said.startswith(RELOADED_LINE):
                     return said
             if time.time() >= end:
-                return None
+                return said
             time.sleep(min(0.5, POLL))
 
     def reload_chat(self, row, due):

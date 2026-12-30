@@ -1411,6 +1411,28 @@ def test_a_chat_listed_busy_for_work_it_released_is_stopped_only_once_its_turn_i
         assert touched(world, "API") == ["stop"] and touched(world, "HUB") == ["stop"]
 
 
+def test_a_chat_whose_turn_ended_waiting_for_agents_it_released_is_restarted_and_one_that_kept_them_is_held(world):
+    with given("WEB and API ended their turns with background agents still running, so the listing says busy, and "
+               "each screen shows the line Claude Code draws for that in place of the done line"):
+        for name, count in (("WEB", "1 background agent"), ("API", "2 background agents")):
+            world.status(name, count, ".own-work")
+            world.status(name, f"✻ Waiting for {count} to finish", ".done-line")
+            world.start(name, "tmux")
+            wait_for(lambda name=name: (world.row(name) or {}).get("status") == "busy", f"{name} to be listed busy")
+            wait_for(lambda name=name: "to finish" in world.screen(name), f"{name}'s waiting line")
+        before = {name: world.record(name)["pid"] for name in ("WEB", "API")}
+    with when("WEB answers ready with --jobs-may-stop, API answers ready without it, and the restart runs"):
+        world.answer("WEB", "ready", "--jobs-may-stop")
+        world.answer("API", "ready")
+        _started, _report, results = world.run_to_end("--wait", "0.05")
+    with then("WEB is restarted, since the agents it released are all that runs"):
+        assert results["WEB"] == "back", results
+        assert touched(world, "WEB") == ["stop", "resume"]
+    with and_("API is held busy, and no key reached it"):
+        assert results["API"] == "HELD, not restarted: busy", results
+        assert world.record("API")["pid"] == before["API"] and world.box("API") == ["❯"]
+
+
 def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
     with given("DOCS runs in an iTerm tab, HUB in tmux calls the restart, and WEB is busy"):
         for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):

@@ -313,13 +313,21 @@ def scene(home, tmp_path, monkeypatch):
     made.close()
 
 
-@pytest.mark.parametrize("lands_right_after", [False, True], ids=["one version", "a newer version minutes later"])
-def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after):
-    with given("GARDEN is idle with an empty box, while a shell and two agents it started still run"):
+@pytest.mark.parametrize("lands_right_after, own_work, done_line", [
+    (False, "1 shell", ""),
+    (True, "1 shell", ""),
+    (False, "2 background agents", "✻ Waiting for 2 background agents to finish"),
+], ids=["one version", "a newer version minutes later", "a turn that ended waiting for its agents"])
+def test_a_chat_with_its_own_work_running_reloads_the_installed_hub_once_without_a_restart(scene, lands_right_after,
+                                                                                         own_work, done_line):
+    with given(f"GARDEN is idle with an empty box, while work it started still runs ({own_work})"
+               + (f", and the line above its box says \"{done_line}\"" if done_line else "")):
         scene.start("GARDEN")
-        scene.set("GARDEN", "1 shell", ".own-work")
-        wait_for(lambda: "← 2 agents" in scene.screen("GARDEN") and scene.row("GARDEN")["status"] == "busy",
-                 "GARDEN's own work to show")
+        if done_line:
+            scene.set("GARDEN", done_line, ".done-line")
+        scene.set("GARDEN", own_work, ".own-work")
+        wait_for(lambda: "← 2 agents" in scene.screen("GARDEN") and scene.row("GARDEN")["status"] == "busy"
+                 and (done_line or "still running") in scene.screen("GARDEN"), "GARDEN's own work to show")
         pid = scene.row("GARDEN")["pid"]
     with when("hub 1.5.0 is installed, with an orphaned 1.9.0 beside it in the cache, and HUB's check runs"):
         installed = scene.install("1.5.0")
@@ -581,6 +589,26 @@ def test_a_reload_with_no_reloaded_line_fails_once_and_a_newer_version_reloads_w
         scene.check(DAY + 30)
     with then("no alarm names DOCS, since the reload ended its open restart item"):
         assert alarm_rows(scene, "DOCS") == []
+
+
+def test_a_reload_whose_spinner_shows_first_waits_for_its_reloaded_line_and_a_spinner_that_stays_fails(scene):
+    with given("GARDEN and SHED are idle with empty boxes; GARDEN's reload shows a spinner under its echo for 1 s "
+               "before its Reloaded line, and SHED's spinner stays longer than the reload looks"):
+        scene.set("GARDEN", "1", ".reload-spins")
+        scene.set("SHED", "60", ".reload-spins")
+        for key in ("GARDEN", "SHED"):
+            scene.start(key)
+    with when("hub 1.5.0 is installed and HUB's check runs"):
+        scene.install("1.5.0")
+        scene.check(5)
+    with then("GARDEN gets /reload-plugins once and RELOADED, since the spinner is not the line the reload drew"):
+        assert [line["ok"] for line in scene.reloads("GARDEN")] == [True]
+        assert scene.outcome("GARDEN")[:2] == ("1.5.0", "RELOADED"), scene.outcome("GARDEN")
+        assert "Reloaded:" in scene.screen("GARDEN")
+    with and_("SHED FAILED, naming the last line it saw under the echo"):
+        version, outcome, why, _until_prompt = scene.outcome("SHED")
+        assert (version, outcome) == ("1.5.0", "FAILED") and "Kerfuffling" in why, scene.outcome("SHED")
+        assert scene.typed_into("GARDEN") == scene.typed_into("SHED") == []
 
 
 def test_a_reload_that_did_not_take_gets_one_restart_ask_and_only_that_ask_raises_an_alarm(scene):
