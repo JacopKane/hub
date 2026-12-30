@@ -24,7 +24,7 @@ In a file window, hub lets through only these steps, and each one names the file
 - Return in that field, or a click on its Go button by its `element_token`;
 - a click on Open or Cancel by its `element_token`, or Escape.
 
-hub refuses every other step in a file window, and every step in a Save window. It knows the buttons only by their English titles Open, Cancel and Go, so on a Mac in another language it refuses them. It also refuses the file window of an app this chat has not launched or read.
+hub refuses every other step in a file window, and every step but a read in a Save window. It knows the buttons only by their English titles Open, Cancel and Go, so on a Mac in another language it refuses them. It also refuses the file window of an app this chat has not launched or read.
 
 To close an app, use `invoke_menu` on its Quit item, such as `["TextEdit", "Quit TextEdit"]`, so it can ask to save its work first. `kill_app` force quits.
 

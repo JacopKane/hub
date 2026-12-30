@@ -123,8 +123,9 @@ OTHER_APPS_PANEL = ("That file window belongs to another app, which this chat ha
 FILE_WINDOW_SCOPE = ("In a file window hub lets through only the steps the user approved: a read of the window, / or "
                      "Cmd-Shift-G to open the Go to the folder field, one full path that starts with / typed into "
                      "that field by its element_token, Return in that field or a click on its Go button, and a click "
-                     "on Open or Cancel, or Escape. hub refuses every other step in a file window and every step in "
-                     "a Save window. Name the file window by its own pid.")
+                     "on Open or Cancel, or Escape. hub refuses every other step in a file window, and every step but "
+                     "a read in a Save window. Read the whole file window first, with no query, max_depth, "
+                     "max_elements or since. Name the file window by its own pid.")
 # What the daemon answers once its authorization context or its manifest's expires_after ran out.
 EXPIRED = ("authorization context expired", "capability manifest expired")
 BLOCKS = "computer_control.blocks."
