@@ -2357,7 +2357,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## status_band
 
-74 scenarios.
+77 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -2389,6 +2389,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - with status_band.chats off the band shows no zone and no [open], even when the step sends one
 - the card from [open] goes to the transcript as the step printed it, and hub board runs once
 - open alarms show as rows under the counts, worst first, with their buttons, and a press runs the alarm step
+- a click or a ctrl+x key on Open always shows something: a toast when the tab came up, else the alarm in full in a dialog whose Dismiss works
+- a second Open while the alarm dialog is up puts the alarm in full in the transcript, and a toast says where it went
 - alarm rows never fold with the event and task rows, and the counts stay yellow while only warnings are open
 - while a dialog is open the band keeps only its top row, and the dialog carries the short alarm line
 - with the band off, collapsed or under a survey, the short alarm line goes to the status line, and leaves it when no alarm is open
@@ -2417,7 +2419,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - mixed alarms show worst first in three rows and every button runs only its own step
 - an unreadable alarm file shows one error alarm with no buttons
-- open on an alarm that names a chat runs board show for that session
+- open on an alarm that names a chat runs alarm open for that alarm
+- open brings the alarms live chat to the front and otherwise prints the alarm in full
 
 `tests/test_band_zones.py`
 
