@@ -123,7 +123,8 @@ OTHER_APPS_PANEL = ("That file window belongs to another app, which this chat ha
 FILE_WINDOW_SCOPE = ("In a file window hub lets through only the steps the user approved: a read of the window, / or "
                      "Cmd-Shift-G to open the Go to the folder field, one full path that starts with / typed into "
                      "that field by its element_token, Return in that field or a click on its Go button, and a click "
-                     "on Open only after that path was typed, or on Cancel, or Escape. hub refuses every other step in "
+                     "on Open only after that path was typed, or on Cancel, or Escape. Each of these three uses up the "
+                     "typed path, so the next Open needs a path typed again. hub refuses every other step in "
                      "a file window, and every step but a read in a Save window. Read the whole file window first, with no "
                      "query, max_depth, max_elements or since. A window too big for a plain read clears only with a read that sets "
                      "full_output to true. Name the file window by its own pid.")
@@ -1034,7 +1035,7 @@ def file_window_step(name, arguments, window, typed):
         defaults = all(arguments.get(key, value) == value for key, value in PRESS_DEFAULTS.items())
         button = row and (titled(row, "cancel") or (titled(row, "open") and typed)
                           or (titled(row, "go") and row["in_sheet"]))
-        return bool(defaults and button), typed
+        return bool(defaults and button), typed and not (row and titled(row, "open", "cancel"))
     if name == "type_text":
         text = arguments.get("text")
         return bool(row and is_path_field(row) and not typed and one_full_path(text) and os.path.isfile(text)), True
@@ -1046,7 +1047,7 @@ def file_window_step(name, arguments, window, typed):
         return not (row and row["role"] in ("AXTextField", "AXComboBox", "AXTextArea")), False
     if key[0] in ("return", "enter") and not key[1]:
         return bool(row and is_path_field(row)), typed
-    return key[0] in ("escape", "esc") and not key[1], typed
+    return key[0] in ("escape", "esc") and not key[1], False
 
 
 class Server:

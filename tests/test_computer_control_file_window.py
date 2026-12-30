@@ -350,14 +350,15 @@ def test_one_file_by_full_path_then_open_goes_through_and_so_do_go_cancel_escape
         launcher = chat_in_star_pilots_file_window(home)
         cv = a_file(home, "cv.pdf")
     with when("the chat opens the Go to the folder field with Cmd-Shift-G, types one full path, presses Return and "
-              "Go, presses Open, then Open written in odd letter case with a zero-width space, Escape and Cancel, "
-              "and reads, lists, zooms and checks the window"):
+              "Go, presses Open, types the path again, presses Open written in odd letter case with a "
+              "zero-width space, then Escape and Cancel, and reads, lists, zooms and checks the window"):
         steps = {
             "cmd shift g": ("hotkey", {"keys": ["cmd", "shift", "g"], "element_token": FILE_LIST}),
             "path": ("type_text", {"element_token": PATH_FIELD, "text": cv}),
             "return": ("press_key", {"key": "Return", "element_token": PATH_FIELD}),
             "go": ("click", {"element_token": GO}),
             "open": ("click", {"element_token": OPEN}),
+            "path again": ("type_text", {"element_token": PATH_FIELD, "text": cv}),
             "odd open": ("click", {"element_token": ODD_OPEN}),
             "slash": ("press_key", {"key": "/", "element_token": FILE_LIST}),
             "escape": ("press_key", {"key": "escape", "element_token": FILE_LIST}),
@@ -373,7 +374,7 @@ def test_one_file_by_full_path_then_open_goes_through_and_so_do_go_cancel_escape
         reached = [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])][1:]
         assert reached == [tool for tool, _ in steps.values()]
         assert [call["arguments"]["text"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])
-                if call["name"] == "type_text"] == [cv]
+                if call["name"] == "type_text"] == [cv, cv]
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
 
@@ -499,6 +500,30 @@ def test_open_is_refused_until_the_chat_typed_a_full_path_in_the_file_window(hom
     with then("Open is refused before it reaches the driver"):
         assert opened.get("isError") is True and SCOPE in text(opened), text(opened)
         assert [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])] == ["get_window_state"]
+        assert launcher.end() == 0, "".join(launcher.errors)
+        assert_nothing_left(home)
+
+
+def test_escape_cancel_or_open_uses_up_the_typed_path_so_the_next_open_needs_a_new_one(home):
+    with given("hub is installed with cua-driver and no block on, and the chat has read Star Pilot's file window"):
+        launcher = chat_in_star_pilots_file_window(home)
+        cv = a_file(home, "cv.pdf")
+    with when("the chat types a full path, then presses Escape, Cancel or Open, and then presses Open again"):
+        results = {}
+        for name, (tool, arguments) in {
+            "escape": ("press_key", {"key": "escape", "element_token": FILE_LIST}),
+            "cancel": ("click", {"element_token": CANCEL}),
+            "open": ("click", {"element_token": OPEN}),
+        }.items():
+            typed = launcher.call("type_text", element_token=PATH_FIELD, text=cv)
+            first = launcher.call(tool, **arguments)
+            results[name] = (typed, first, launcher.call("click", element_token=OPEN))
+    with then("the path and the first step go through, and the second Open is refused before it reaches the driver"):
+        for name, (typed, first, opened) in results.items():
+            assert_went_through(typed)
+            assert_went_through(first)
+            assert opened.get("isError") is True and SCOPE in text(opened), (name, text(opened))
+        assert [call["name"] for call in calls_to(home, STAR_PILOT_PANEL["pid"])].count("click") == 2
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
 
