@@ -86,7 +86,7 @@ A simple search does not need the most expensive model. hub has seven agents.
 | Sonnet | researcher reads, and worker carries out an exact plan | On |
 | Opus | builder, reviewer, planner and critic do the work that needs judgement | On |
 
-More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job. Each agent gets hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. That covers hub's own agents, agents from other plugins and Claude Code's own, such as Explore and Plan. The built-in web-fetch agent gets none, because Claude Code runs only managed hooks for it. A fork gets no second copy, because it starts from its main chat's context, which holds the same rules already. Workflow agents are not checked yet.
+More agents is not always better. For work that goes step by step, one chat often does best. The tier rule tells Claude which agent fits which job. Each agent gets hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. That covers hub's own agents, agents from other plugins and Claude Code's own, such as Explore and Plan. The built-in web-fetch agent gets none, because Claude Code runs only managed hooks for it. Agents that a workflow starts get them too. A fork gets them once, from its main chat's context, so hub adds no second copy.
 
 ### A script gets its key, and the chat sees only the name
 

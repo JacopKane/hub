@@ -54,6 +54,11 @@ def fork_input(home):
     return dict(load_fixture("claude_code", "tasks", "SubagentStart.fork.json"), cwd=home.work)
 
 
+def workflow_input(home):
+    """An agent a workflow starts with agent(): SubagentStart with agent_type workflow-subagent, recorded in the lab."""
+    return dict(load_fixture("claude_code", "tasks", "SubagentStart.workflow.json"), cwd=home.work)
+
+
 def agent_start(home, hook_input):
     """Run every SubagentStart command of the installed hooks.json, as Claude Code does. Returns the answers."""
     stdin = hook_input if isinstance(hook_input, str) else json.dumps(hook_input)
@@ -107,6 +112,10 @@ def test_every_agent_but_a_fork_gets_hubs_rules_once_at_its_start_and_main_chats
         fork = agent_start(home, fork_input(home))
     with then("it gets nothing, because it starts from its main chat's context, which holds the five rules already"):
         assert fork == []
+    with when("a workflow starts an agent, with the input Claude Code sent for one"):
+        workflow = agent_text(home, workflow_input(home))
+    with then("that agent gets the same text as every other agent"):
+        assert workflow == text
     with when("the agent_rules part is turned off, then on again"):
         home.step("off", "agent_rules")
         without, _ = session_start(home)
