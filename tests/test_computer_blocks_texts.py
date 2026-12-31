@@ -32,7 +32,7 @@ ROW_KEYS = ["permission_buttons", "permission_prompts", "payment_buttons", "send
 LINES = {"not_around.md": set(), "instructions.md": {"blocked"}, "bash_refused.md": set(),
          "blocked_done.md": {"name"}, "unblocked_done.md": {"name"}, "reset_done.md": set(),
          "app_blocked.md": {"name", "command"}, "never_listed.md": {"name", "path"},
-         "undo_needs_words.md": {"apps", "command"}, "picture_on_ask.md": set()}
+         "undo_needs_words.md": {"apps", "command"}, "picture_on_ask.md": set(), "needs_pid.md": set()}
 # Ways around a refusal. A text may name one only in a sentence that says not to use it.
 AROUND = re.compile(r"\b(bash|osascript|python|another app|by position|position on the screen|claude desktop)\b",
                     re.IGNORECASE)

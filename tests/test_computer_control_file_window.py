@@ -16,6 +16,7 @@ import json
 import os
 import re
 
+from conftest import PLUGIN
 from steps import and_, given, then, when
 from test_computer_control import (BLOCKS, STEP_BLOCKS, assert_nothing_left, assert_refused, fake_driver,
                                    made_up_app, records, started_launcher, text)
@@ -652,3 +653,23 @@ def test_a_window_of_the_app_itself_keeps_every_step_it_had_before(home):
         assert reached[-len(steps):] == [tool for tool, _ in steps.values()]
         assert launcher.end() == 0, "".join(launcher.errors)
         assert_nothing_left(home)
+
+
+def test_a_file_input_on_a_web_page_goes_through_the_browser_tools_upload_step_and_the_file_window_is_for_mac_apps():
+    with given("the computer skill's part on attaching a file"):
+        with open(os.path.join(PLUGIN, "parts", "computer_control", "skill", "SKILL.md"), encoding="utf-8") as handle:
+            skill = handle.read()
+    with then("a file input on a web page goes through the browser tool's own upload step with the file's full path, "
+              "not a click and the file window"):
+        assert "Claude in Chrome's `file_upload` with the file's full path, one file per call." in skill
+        assert "Do not click the input or its upload button from a browser tool." in skill
+        assert "The browser tool's file upload takes only paths shared with the session." in skill
+        assert "For a web form, that is the browser." not in skill
+    with and_("an upload box that is no file input itself is reached through the real file input behind it, found "
+              "with the browser tool's find or read_page"):
+        assert "not a file input" in skill and "shadow root" in skill
+        assert "`find` or `read_page`" in skill and "Pass its ref to `file_upload`." in skill
+    with and_("the file window steps are for a Mac app's own file window"):
+        assert "The file window steps below are for a Mac app's own file window." in skill
+    with and_("a refusal that names the call that works is fixed, not reported"):
+        assert "unless hub's refusal says to fix the call" in skill

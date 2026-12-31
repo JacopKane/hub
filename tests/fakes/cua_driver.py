@@ -26,8 +26,9 @@ list_windows answers with those windows in the shape tested-driver.json gives:
 by pid, the windows of that pid and of the processes it is responsible for, as
 the file window an app opens runs in a process of its own; without a pid, the
 windows of every process the manifest grants, filtered by app name. hub's skill
-says the real daemon refuses a list without a pid. The fake answers one, so a
-scenario can show that hub still drops another app's file window from a list.
+says the real daemon refuses a list without a pid. The fake answers one, unless
+FAKE_CUA_NEEDS_PID is set, so a scenario can show that hub still drops another
+app's file window from a list.
 
 mcp --socket S answers MCP calls on stdin from the real window reads in
 tests/fixtures/computer_control, and records each call in calls.jsonl, keys and
@@ -84,6 +85,9 @@ These settings change its answers, as a broken or changed driver would:
                          such as "made_up_rows,query"
   FAKE_CUA_NO_ELEMENTS   every read leaves out the elements list, whatever tree_format asks for
   FAKE_CUA_STATUS_HANG   status hangs for a minute and prints nothing
+  FAKE_CUA_NEEDS_PID     list_windows and get_window_state without a pid are refused in the shape of
+                         outside_manifest.json, as hub's skill says the real daemon refuses them. No real
+                         refusal of one was recorded, so its detail words are made up
   FAKE_CUA_STOP_HANG     stop hangs for a minute and stops nothing
   FAKE_CUA_HANDOFF       serve starts the daemon as its child in the same process group and waits for it,
                          as the real driver does on a Mac. It ends at SIGTERM without passing the signal on
@@ -522,6 +526,8 @@ class Windows:
             return self.launch(apps, running, arguments)
         if name == "kill_app":
             return self.kill(apps, manifest, running, pid, arguments.get("session"))
+        if os.environ.get("FAKE_CUA_NEEDS_PID") and name in ("list_windows", "get_window_state") and pid is None:
+            return refusal(f"{name} without a pid reads the whole desktop, which is outside the capability manifest")
         if pid is not None and not pid_granted(apps, running.get(pid), arguments.get("window_id") is not None):
             return fixture("outside_manifest")
         if name in INPUTS and pid is None and arguments.get("window_id") is None:
