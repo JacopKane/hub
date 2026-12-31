@@ -60,7 +60,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import alarms, board, chat_notices, clock, due_work, files, mail, needs_you, resolve, sessions  # noqa: E402
+from hub import alarms, board, chat_notices, clock, due_work, files, mail, needs_you, newest, resolve, sessions  # noqa: E402
 from hub import notes_folder  # noqa: E402
 from hub.clock import local as zoned_time  # noqa: E402  by name, since the privacy scan takes the dotted call for a host name
 
@@ -465,7 +465,7 @@ def check(session, busy=False, typed=False):
     start_runs(decided.starts, session)
     ended_check(decided.state.get("health") or {}, read, at, set(health.get("raised") or []) | set(raised))
     return {"coordinator": True, "prompt": wake_prompt(woke or decided.swept) if woke or decided.wake else None,
-            "sends": decided.sends}
+            "sends": [dict(send, text=newest.with_current_step(send["text"])) for send in decided.sends]}
 
 
 def wake_prompt(swept):

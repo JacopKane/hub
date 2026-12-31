@@ -311,6 +311,16 @@ def with_notices(result, notices):
     return result
 
 
+def with_step_now(notices):
+    """The notices with the updated hub's step, when one was kept from before an update. On an error they stay as
+    they are, so the chat still gets them."""
+    if "hub_switch.py" in notices:
+        with fails_alone("current step"):
+            from hub import newest
+            return newest.with_current_step(notices)
+    return notices
+
+
 def with_update_lines(result, hook_input):
     """The answer with hub's own lines for the user after the parts' lines: that hub updates itself (self_update.py),
     and what is still off because of a bug after an update (bug_reminder.py)."""
@@ -429,9 +439,9 @@ def run(event, hook_input, tool="claude_code"):
     if tool == "claude_code" and not hook_input.get("agent_id"):
         hook_input = with_schedule(event, hook_input)
         if event in chat_notices.EVENTS:
-            notices = chat_notices.take(session)
+            notices = with_step_now(chat_notices.take(session))
         elif event == "Stop" and not hook_input.get("stop_hook_active"):
-            marked = chat_notices.take_marked(session, chat_notices.AT_STOP)
+            marked = with_step_now(chat_notices.take_marked(session, chat_notices.AT_STOP))
     try:
         result = answer_for(event, hook_input, tool)
         if event == "PreToolUse" and tool == "claude_code" and os.environ.get(private_chats.VARIABLE):

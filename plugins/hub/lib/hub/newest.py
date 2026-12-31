@@ -27,6 +27,12 @@ newer copy rebuilds on its next run (see apply.run).
 
 Copies from before this check have none, so they still build until their
 chats restart.
+
+A text hub keeps to hand out later, such as a scheduled job, a drive wait or a
+chat notice, holds the step's full path, with the version of the copy that
+filled it in. At each hand-out, with_current_step puts the installed copy's
+step in place of another copy's, so a job written before an update runs the
+updated hub.
 """
 import os
 import re
@@ -135,6 +141,28 @@ def installed_copy():
                   and os.path.isdir(path) and not os.path.lexists(os.path.join(path, ORPHANED))]
     found = [path for path in own_copies if version_key(manifest_version(path))]
     return max(found, key=lambda path: version_key(manifest_version(path))) if found else None
+
+
+def current_step():
+    """The step of the newest hub copy Claude Code has installed, or this copy's own when none is installed."""
+    copy = installed_copy()
+    return os.path.join(copy, "lib", "hub_switch.py") if copy else files.STEP
+
+
+def with_current_step(text):
+    """The text with the step of every copy in this copy's versions folder put as current_step().
+
+    So a job text that hub 0.20.244 filled in runs 0.20.284 once that is installed. A step path outside the
+    folder, such as a checkout's, stays as it is, and so does every other word. So does a longer name such as
+    hub_switch.py.bak. A full stop after the step, at the end of a sentence, is not part of the name.
+    """
+    if not isinstance(text, str) or "hub_switch.py" not in text:
+        return text
+    versions = os.path.dirname(files.PLUGIN_ROOT)
+    other_copy_step = re.compile(re.escape(versions + os.sep) + r"""[^/\s'"`]+""" +
+                                 re.escape(os.path.join(os.sep + "lib", "hub_switch.py")) + r"(?!\w|\.\w)")
+    step = current_step()
+    return other_copy_step.sub(lambda found: step, text)
 
 
 def left_alone_line(newer):

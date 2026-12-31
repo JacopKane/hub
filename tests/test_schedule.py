@@ -294,6 +294,91 @@ def test_an_added_job_waits_for_the_owner_then_reaches_its_open_chat_once_per_sl
         assert send["fire"] != fire_id and send["attempt"] == 1
 
 
+NEWER = "0.20.400"  # the update, newer than any version this copy will have for a long time
+
+
+def installed_list(home):
+    return os.path.join(home.root, ".claude", "plugins", "installed_plugins.json")
+
+
+def updated_to(home, version):
+    """Claude Code installed hub `version` as an update. Its copy sits beside the running copy in the versions folder,
+    as in the plugin cache, with its own manifest and step, and installed_plugins.json names only that copy, so the
+    running copy is no longer the installed one. Returns the newer copy's step path."""
+    newer = os.path.join(os.path.dirname(home.plugin), version)
+    os.makedirs(os.path.join(newer, ".claude-plugin"))
+    os.makedirs(os.path.join(newer, "lib"))
+    with open(os.path.join(newer, ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as handle:
+        json.dump({"name": "hub", "version": version}, handle)
+    with open(os.path.join(newer, "lib", "hub_switch.py"), "w", encoding="utf-8") as handle:
+        handle.write(f"# the step of hub {version}\n")
+    os.makedirs(os.path.dirname(installed_list(home)), exist_ok=True)
+    with open(installed_list(home), "w", encoding="utf-8") as handle:
+        json.dump({"version": 2, "plugins": {"hub@hub": [{"scope": "user", "installPath": newer,
+                                                          "version": version}]}}, handle)
+    return os.path.join(newer, "lib", "hub_switch.py")
+
+
+def test_a_job_text_written_by_an_older_hub_runs_the_installed_hub_after_an_update(home, chats):
+    # The cases are split over two jobs, so each text stays under a job's 1000 character limit in a long test
+    # folder too. A real step path, such as ~/.claude/plugins/cache/hub/hub/0.20.244/lib/hub_switch.py, is much shorter.
+    with given("the coordinator HUB and the chats DATES and SHOP run, and hub 0.20.244 wrote the texts of two jobs"):
+        hub, others = started(home, chats, "DATES", "SHOP")
+        older_step = os.path.join(os.path.dirname(home.plugin), "0.20.244", "lib", "hub_switch.py")
+        checkout_step = "/opt/star-pilot/hub/lib/hub_switch.py"
+        works = {"DATES": (f"Run `python3 -I {older_step} sweep format` first. Save each date with "
+                           f"`python3 -I '{older_step}' sweep record`. Then show the board with "
+                           f"`python3 -I {step_path(home)} board`."),
+                 "SHOP": (f"End with python3 -I {older_step}. Leave {older_step}.bak alone. "
+                          f"A checkout copy stays: `python3 {checkout_step} show`.")}
+        jobs = {target: added(home, hub, f"{target.title()} watch", target, DAILY, work)
+                for target, work in works.items()}
+
+    def sends_by_chat():
+        """The send of each job at this slot, by the job's chat."""
+        sends = take(home, hub.session)["sends"]
+        assert len(sends) == 2, sends
+        targets = {event: target for target, event in jobs.items()}
+        return {targets[fire(home, send["fire"])["event"]]: send for send in sends}
+
+    with when("Claude Code updates hub to 0.20.400 beside the running copy, and the jobs' slot comes"):
+        newer_step = updated_to(home, NEWER)
+        at(home, "2026-12-08T09:04:20Z")
+        sends = sends_by_chat()
+        dates, shop = sends["DATES"]["text"], sends["SHOP"]["text"]
+    with then("the run names 0.20.400's step where the older copy's and the running copy's steps were, quoted or not"):
+        assert older_step not in dates and step_path(home) not in dates + shop
+        assert f"`python3 -I {newer_step} sweep format`" in dates
+        assert f"`python3 -I '{newer_step}' sweep record`" in dates
+        assert f"`python3 -I {newer_step} board`" in dates
+    with and_("a step that ends the sentence is put in place too, and a longer file name such as .bak is not"):
+        assert shop.count(older_step) == 1  # the one left is .bak's
+        assert f"End with python3 -I {newer_step}. " in shop
+        assert f"Leave {older_step}.bak alone." in shop
+    with and_("a step outside the installed hub's versions folder, such as a checkout, stays as it was"):
+        assert f"`python3 {checkout_step} show`" in shop
+    with and_("the saved jobs keep their texts, so the owner's Add still matches what the dialog showed"):
+        assert {target: [record["work"] for record in events(home) if record["id"] == event]
+                for target, event in jobs.items()} == {target: [work] for target, work in works.items()}
+    with and_("each send still opens as the job's own text, so the mod saves its delivery"):
+        for send in sends.values():
+            home.step_from_mod("schedule", "sent", send["fire"], "1", "delivered")
+            assert fire(home, send["fire"])["state"] == "delivered"
+            tool_call(home, "schedule", "start", send["fire"])
+            tool_call(home, "schedule", "done", send["fire"], "ok", "3 dates saved")
+    with when("installed_plugins.json is gone, as for a --plugin-dir checkout, and the next day's slot comes"):
+        os.remove(installed_list(home))
+        at(home, "2026-12-09T09:04:20Z")
+        sends = sends_by_chat()
+        dates, shop = sends["DATES"]["text"], sends["SHOP"]["text"]
+    with then("the run names the running copy's own step, the one this copy has"):
+        assert newer_step not in dates + shop and older_step not in dates and shop.count(older_step) == 1
+        assert f"`python3 -I {step_path(home)} sweep format`" in dates
+        assert f"`python3 -I '{step_path(home)}' sweep record`" in dates
+        assert f"End with python3 -I {step_path(home)}. " in shop
+        assert f"Leave {older_step}.bak alone." in shop
+
+
 def guard_commands(guard, state):
     """The commands of tests/fixtures/guard_commands.json for one guard and one state, by name."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "guard_commands.json")) as handle:

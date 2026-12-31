@@ -19,7 +19,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import (alarms, clock, closed_chats, files, idle_chats, mail, replies_state, resolve,  # noqa: E402
+from hub import (alarms, clock, closed_chats, files, idle_chats, mail, newest, replies_state, resolve,  # noqa: E402
                  restart_answers, schedule, sessions)
 
 PART = "schedule"
@@ -319,6 +319,7 @@ def take(session):
         fires = closed(noted(fires, by_id, flags, now), by_id, flags, session, now)
         write_changed(claimed_fires, fires, now)
         alarms_set(fires, by_id, flags, now)
+        sends = [dict(send, text=newest.with_current_step(send["text"])) for send in sends]
         return {"coordinator": True, "sends": sends, "dialog": dialog(moved)}
 
 

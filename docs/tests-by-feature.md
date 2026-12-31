@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-432 scenarios.
+433 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1303,6 +1303,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_schedule.py`
 
 - an added job waits for the owner then reaches its open chat once per slot
+- a job text written by an older hub runs the installed hub after an update
 - the add a job guard acts only while a job waits or the call proposes one
 - a closed chat is reopened by a detached worker and closed after its job
 - a chat the user has open is never taken for one hub reopened
@@ -1818,11 +1819,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## drive_wait
 
-21 scenarios.
+22 scenarios.
 
 `tests/test_drive_wait.py`
 
 - a drive wait with a quote in its work hands garden the work once when the drive mounts and wait done ends it
+- waits saved before an update hand out the installed hubs step by message and by lobbys line
 - a wait whose chat closed hands its work to lobby with the chats name
 - a wait made while moon rover is mounted does not fire when another moon rover mounts and wait list says why
 - lobby switches the part off the check hands out nothing and wait drive says how to turn it on

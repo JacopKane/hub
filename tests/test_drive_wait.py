@@ -111,6 +111,45 @@ def test_a_drive_wait_with_a_quote_in_its_work_hands_garden_the_work_once_when_t
         assert home.errors() == ""
 
 
+def test_waits_saved_before_an_update_hand_out_the_installed_hubs_step_by_message_and_by_lobbys_line(home, chats):
+    from test_schedule import NEWER, updated_to
+    with given("GARDEN waits for Moon Rover with work that hub 0.20.244 wrote, naming its own step, and closes"):
+        lobby, garden = lobby_and_garden(home, chats)
+        older_step = os.path.join(os.path.dirname(home.plugin), "0.20.244", "lib", "hub_switch.py")
+        work = f"run python3 -I {older_step} sweep record for list 8"
+        code, out = wait(home, garden, "drive", DRIVE, work, "--row", ROW)
+        assert code == 0, out
+        chats.send("GARDEN", "SessionEnd", reason="exit")
+        check(home, 5)
+    with when("the drive comes back after an hour, and only then Claude Code updates hub to 0.20.400"):
+        plug(home, MOON)
+        assert sends_to(check(home, 65), "GARDEN") == []
+        newer_step = updated_to(home, NEWER)
+    with then("LOBBY's closed line, kept from before the update, names 0.20.400's step when LOBBY takes it"):
+        [line] = closed_lines(chats)
+        assert "GARDEN was waiting for it" in line
+        assert f"run python3 -I {newer_step} sweep record for list 8" in line and older_step not in line
+    with when("PORCH waits with the same work while the drive is away, and the drive mounts"):
+        plug(home)
+        porch = chats.start("PORCH", title="PORCH", live=True, commands=True)
+        code, out = wait(home, porch, "drive", DRIVE, work, "--row", ROW)
+        assert code == 0, out
+        plug(home, MOON)
+        [message] = delivered(home, check(home, 80), "PORCH")
+    with then("PORCH's message names 0.20.400's step and never the older copy's"):
+        assert f"run python3 -I {newer_step} sweep record for list 8" in message and older_step not in message
+    with when("PORCH leaves LOBBY a note, then Claude Code updates hub to 0.20.401, and LOBBY's reply ends"):
+        chats.set_listing([chats.row("LOBBY", pid=lobby.pid), chats.row("PORCH", pid=porch.pid)])
+        left = in_chat(home, porch, "mail", "send", "coordinator", "Export done", "--body", "List 8 is saved.")
+        note_id = re.search(r"Left note (\S+) for ", left)[1]
+        newest_step = updated_to(home, "0.20.401")
+        ended = chats.send("LOBBY", "Stop")
+    with then("the note's notice, kept from before that update, ends LOBBY's reply with 0.20.401's step"):
+        assert ended.output.get("decision") == "block", ended.output
+        assert f"`python3 -I {newest_step} mail read {note_id}`" in ended.output["reason"], ended.output
+        assert home.errors() == ""
+
+
 def closed_lines(chats):
     return [line for line in typed(chats, "what is new?").splitlines() if "that chat has closed" in line]
 
