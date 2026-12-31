@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../schema/part.schema.json",
+  "id": "notes_folder",
+  "family": "tools",
+  "kind": "hook",
+  "default": "on",
+  "privacy": "none",
+  "runs_in": ["claude_code"],
+  "handlers": {"PostToolUse": {"tools": ["Bash", "Edit", "Write"]}},
+  "commands": {
+    "notes": {"script": "notes_cli.py", "off_text": "text/off.md", "does": "notes run brings the copies of hub's text files in the notes folder up to date, and notes status names the folder and counts the copies"}
+  },
+  "does": "Keeps read-only copies of CLAUDE.md, the rules, the skills, the output styles and each project's ledger and memory notes in hub/texts inside the notes folder, so a notes app and its sync can show them on the phone. With no notes folder it does nothing, and it never makes one. Memory notes and ledgers can hold private facts, and a sync tool copies them to every paired device, so each kind has its own switch. Each copy opens with a line that names its real file. An edit made in a copy stays there, and hub stops updating that copy.",
+  "children": [
+    {"id": "folder", "kind": "option", "type": "text", "default": "~/Notes",
+     "does": "The notes folder your notes app opens, as a full path such as ~/Notes. Only your own settings file sets it. The copies go in its hub/texts folder. hub never makes the notes folder. Empty means no copies."},
+    {"id": "rules", "kind": "behavior", "default": "on", "cost": "none", "privacy": "loosens",
+     "does": "Copies CLAUDE.md, the rules and the output styles."},
+    {"id": "skills", "kind": "behavior", "default": "on", "cost": "none", "privacy": "loosens",
+     "does": "Copies the md files of each skill."},
+    {"id": "ledgers", "kind": "behavior", "default": "on", "cost": "none", "privacy": "loosens",
+     "does": "Copies each project's ledger. A ledger can hold private facts, and a sync tool copies it to every paired device."},
+    {"id": "memory", "kind": "behavior", "default": "on", "cost": "none", "privacy": "loosens",
+     "does": "Copies each project's memory notes. A memory note can hold private facts, and a sync tool copies it to every paired device."},
+    {"id": "files", "kind": "option", "type": "list", "default": [], "privacy": "loosens",
+     "does": "More md files or folders whose copies go too. A folder goes one level deep."},
+    {"id": "leave_out", "kind": "option", "type": "list", "default": [], "privacy": "guard",
+     "does": "Files or folders that never go, given by their full path."}
+  ]
+}

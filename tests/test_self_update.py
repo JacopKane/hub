@@ -1274,8 +1274,8 @@ def test_the_readme_and_the_security_page_say_what_an_update_means():
               "to the user"):
         for name in (FLAGS_PAGE, "SECURITY.md"):
             assert "offers other plugins too" in pages[name], name
-    with and_("the guide names the three parts that start on and change something outside hub"):
-        assert "Three parts start on although they change something outside hub." in pages["CONTRIBUTING.md"]
+    with and_("the guide names the four parts that start on and change something outside hub"):
+        assert "Four parts start on although they change something outside hub." in pages["CONTRIBUTING.md"]
         assert "`self_update`" in pages["CONTRIBUTING.md"]
 
 

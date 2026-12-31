@@ -161,6 +161,7 @@
 "tests/test_release_watch_texts.py": ["restart"],
 "tests/test_removed_background_jobs.py": ["core"],
 "tests/test_removed_chrome_lock.py": ["core"],
+"tests/test_notes_folder.py": ["notes_folder"],
 "tests/test_removed_live_notes.py": ["core"],
 "tests/test_removed_queue.py": ["core"],
 "tests/test_removed_tier_guards.py": ["core"],

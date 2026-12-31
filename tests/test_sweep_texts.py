@@ -1737,7 +1737,7 @@ def test_the_flags_page_lists_the_sweep_after_mail_and_the_sweeper_after_critic(
         assert "The sweep's first part, the reply watch, is on." in features
         assert "The date watch is on too. A schedule job of yours reads your messages in Chrome" in features
         assert "sweeper is planned, and with it the sweep on demand." in readme
-        assert "Core, 39 parts and one planned part" in readme
+        assert "Core, 40 parts and one planned part" in readme
 
 
 # The rules each date watch text must still carry after any rewording, so a lost rule fails here by name.
@@ -2196,8 +2196,8 @@ def test_leave_times_ring_on_the_watchs_own_event_say_how_in_one_line_and_keep_t
         assert ("It times the trip with a route lookup when one is available, and otherwise with an estimate that it "
                 "marks as one.") in row
         assert "never changes your own events" in row
-    with and_("CONTRIBUTING says why the leave switch starts on, and the three parts that start on stay three"):
-        assert "Three parts start on although they change something outside hub." in contributing
+    with and_("CONTRIBUTING says why the leave switch starts on, and the four parts that start on stay four"):
+        assert "Four parts start on although they change something outside hub." in contributing
         assert "The switch `sweep.leave_times` starts on too" in contributing
 
 
@@ -2397,8 +2397,8 @@ def test_saved_things_add_with_a_read_back_tell_counts_only_on_a_locked_screen_a
     with and_("the steps hub has today are in its commands, and the action step is not yet, so the hint waits"):
         assert 'steps.add_parser("format"' in sweep_cli and '"ask"' in board_cli.split("VERBS = ", 1)[1].split("\n")[0]
         assert 'add_parser("action"' not in sweep_cli and 'add_parser("saved"' not in sweep_cli
-    with and_("CONTRIBUTING names no saved switch before the logic PR adds it, and three parts stay"):
+    with and_("CONTRIBUTING names no saved switch before the logic PR adds it, and four parts stay"):
         contributing = read(os.path.join(REPO, "CONTRIBUTING.md"))
         assert "sweep.saved_things" not in contributing
         assert "The switch `sweep.leave_times` starts on too" in contributing
-        assert "Three parts start on although they change something outside hub." in contributing
+        assert "Four parts start on although they change something outside hub." in contributing

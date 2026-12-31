@@ -61,6 +61,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from hub import alarms, board, chat_notices, clock, due_work, files, mail, needs_you, resolve, sessions  # noqa: E402
+from hub import notes_folder  # noqa: E402
 from hub.clock import local as zoned_time  # noqa: E402  by name, since the privacy scan takes the dotted call for a host name
 
 EVERY_HOURS = 4  # the default of task_sweep.periodic.every_hours
@@ -356,6 +357,15 @@ def start_orders_read():
         log_error("orders read", error)
 
 
+def start_notes_run():
+    """Start `notes run` as its own process, so the copies in the notes folder catch up with edits made outside a
+    tool call, and a copy the user deleted comes back. The check does not wait for it."""
+    try:
+        notes_folder.start_run()
+    except OSError as error:
+        log_error("notes run", error)
+
+
 def orders_read_state(flags):
     """The read's own state from its store while coordinator.lost_orders is on, else None. Before the first read it
     is {}."""
@@ -431,6 +441,8 @@ def check(session, busy=False, typed=False):
     raise_failing(raised)  # before any due work, so a check that runs out of time each time still says so
     if read is not None:
         start_orders_read()
+    if mail.runs(flags, notes_folder.PART):
+        start_notes_run()
     sweeps = mail.runs(flags, handler.PERIODIC)
     here, came_back = presence(flags)
     questions = questions_now(at) if sweeps else []

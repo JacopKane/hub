@@ -32,7 +32,10 @@ from . import conditions, files, history, settings, slots, tree as tree_module
 
 PATH_FLAGS = {"core.private_words_files"}
 # Read only from the user's own file. A local file sits inside the repo, where a chat can write it, so it does not count.
-USER_ONLY = {"own_repos", "own_repos.repos"}
+USER_ONLY = {"own_repos", "own_repos.repos",
+             # where copies of the user's memory notes and ledgers go, and which files go with them
+             "notes_folder", "notes_folder.folder", "notes_folder.files", "notes_folder.leave_out",
+             "notes_folder.rules", "notes_folder.skills", "notes_folder.ledgers", "notes_folder.memory"}
 RESOLVED = "resolved.json"
 LAST_CHANGE = "last_change"  # in resolved.json, the id of the last change that apply saw
 GATES_FAMILY = "gates"  # parts that check a call; they run after every other part

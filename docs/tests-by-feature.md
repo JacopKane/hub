@@ -2674,6 +2674,25 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - a cua driver server added by hand is a note and a failed check only while a hub part runs cua driver
 
+## notes_folder
+
+12 scenarios.
+
+`tests/test_notes_folder.py`
+
+- hubs texts reach the default notes folder as marked copies and company rules settings and scripts stay out
+- hubs edit reaches the copy after the tool call an edit in a copy stays and a deleted copy comes back
+- the folder is a setting named files go too and with the part off nothing moves
+- with no notes folder nothing is made and hub writes only its own texts folder in one that exists
+- each kind of text has its own switch and turning one off moves its copies out
+- a repo can not point the copies into its own tree and a folder that is not a full path is refused
+- only the default claude folder is copied so a chat on a second one changes nothing
+- nothing the user edited is lost when copies move out and a second removal keeps the first
+- a new or an empty folder setting moves hubs copies out of the old folder and leaves edits
+- an unreadable file company rules the synced skills and links are skipped and the run still ends
+- a notes folder that is missing for a while or renamed gets hubs new text and only real edits count
+- a copied file that turns unreadable keeps its old copy and updates once it reads again
+
 ## Checks on the repo itself, not a part
 
 54 scenarios.
