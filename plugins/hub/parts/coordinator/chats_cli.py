@@ -102,13 +102,13 @@ No other start word of the coordinator passes, since one can hold a secret.
 Its first line says to load hub-subhub and names its chats. The step then
 marks the chat's record with the domain and records it as the coordinator's
 chat, so `chats dispose` can close it. Only this step writes that mark. When
-the listing does not show the chat within the wait, the step writes the name
-mark a `claude -n` launch gets, so the coordinator's next prompt after it shows
-takes it as its own chat and `chats dispose` can close it. When
-the sub-hub it started runs, it starts no second one and prints its address.
-When any other live chat has the name, it says the name is taken and starts,
-marks and records nothing. An ended background chat with no pid does not
-count.
+`claude --bg` prints no short id, or the listing does not show the chat within
+the wait, the step writes the name mark a `claude -n` launch gets, so the
+coordinator's next prompt after it shows takes it as its own chat and
+`chats dispose` can close it. When the sub-hub it started runs, it starts no
+second one and prints its address. When any other live chat has the name, it
+says the name is taken and starts, marks and records nothing. An ended
+background chat with no pid does not count.
 
 Only names, ids, times, folders, sizes, modes and models are read out of a
 transcript. Nothing here prints its messages.
@@ -882,17 +882,21 @@ def started_text(name, chats):
 
 
 def launched_subhub(name, chats, folder, flags):
-    """Start the sub-hub in the background. Returns (why not, its short id)."""
+    """Start the sub-hub in the background. Returns (why not, its short id, whether claude ran)."""
     try:
         result = subprocess.run(["claude", "--bg", "-n", name, *flags, "--", first_line(name, chats)], cwd=folder,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                 timeout=LAUNCH_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
-        return f"The background start of {name} did not start ({type(error).__name__}).", None
+        return f"The background start of {name} did not start ({type(error).__name__}).", None, False
     found = STARTED.search(result.stdout + result.stderr)
     if result.returncode != 0 or not found:
-        return f"The background start of {name} exited {result.returncode} and printed no short id.", None
-    return None, found.group(1)
+        return f"The background start of {name} exited {result.returncode} and printed no short id.", None, True
+    return None, found.group(1), True
+
+
+def dispose_hint(name):
+    return f"Run chats dispose {shlex.quote(name)} once it shows to close it and give its chats back."
 
 
 def name_marked(name, launch_time):
@@ -949,15 +953,17 @@ def started_subhub(name):
         return refused("Claude Code trusts none of the folders hub tried, so no sub-hub was started. Its trust "
                        "window would wait for a click.")
     launch_time = clock.epoch()
-    problem, short = launched_subhub(name, chats, found, subhub_flags(coordinator_session()))
+    problem, short, ran = launched_subhub(name, chats, found, subhub_flags(coordinator_session()))
+    if problem and ran:  # the chat may still have started
+        name_marked(name, launch_time)
+        return refused(f"{problem} {dispose_hint(name)}")
     if problem:
         return refused(problem)
     row = shown_row(short)
     if row is None:
         name_marked(name, launch_time)
         return refused(f"{name} was started but did not show in the chat listing within {wait_seconds():.0f} s, "
-                       f"so it is not marked as a sub-hub yet. Run chats dispose {shlex.quote(name)} once it shows "
-                       "to close it and give its chats back.")
+                       f"so it is not marked as a sub-hub yet. {dispose_hint(name)}")
     sessions.update(row["sessionId"], subhub=name)
     path = files.state_path(idle_chats.STATE)
     with files.locked(idle_chats.LOCK):

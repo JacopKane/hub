@@ -427,10 +427,33 @@ def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, 
         late = subhub(home, "GARDEN")
     with then("the step says GARDEN started, is not marked yet and is disposed once it shows"):
         assert late.returncode == 1
-        assert "run chats dispose GARDEN once it shows" in late.stderr
+        assert "Run chats dispose GARDEN once it shows to close it and give its chats back." in late.stderr
         [start] = started(chats)
     with when("GARDEN shows in the listing, HUB's next prompt comes and the user says stop GARDEN"):
         chats.set_listing([*rows, idle(chats, "GARDEN", session=start["started"], kind="background")])
+        prompt(chats)
+        stopped = dispose(home, "GARDEN")
+    with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
+        assert "not a chat the coordinator started" not in stopped.stderr
+        assert stopped.returncode == 0, stopped.stderr
+        assert topics(home) == ["🟦 SHED", "🟩 PORCH"]
+
+
+def test_a_sub_hub_whose_start_printed_no_short_id_is_still_hubs_to_dispose_once_it_shows(home, chats, sleeper):
+    with given("HUB coordinates SHED and PORCH in GARDEN, and claude --bg prints no short id"):
+        background_home(home, chats, sleeper)
+        hub_chat(home)
+        home.env.pop("HUB_FAKE_BG")
+        rows = [chats.row("HUB", pid=os.getpid()), idle(chats, "SHED"), idle(chats, "PORCH")]
+        chats.set_listing(rows)
+    with when("HUB runs chats subhub GARDEN"):
+        unsure = subhub(home, "GARDEN")
+    with then("the step says the start printed no short id, and how to close GARDEN once it shows"):
+        assert unsure.returncode == 1
+        assert "printed no short id" in unsure.stderr
+        assert "Run chats dispose GARDEN once it shows to close it and give its chats back." in unsure.stderr
+    with when("GARDEN shows in the listing anyway, HUB's next prompt comes and the user says stop GARDEN"):
+        chats.set_listing([*rows, idle(chats, "GARDEN", kind="background")])
         prompt(chats)
         stopped = dispose(home, "GARDEN")
     with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
