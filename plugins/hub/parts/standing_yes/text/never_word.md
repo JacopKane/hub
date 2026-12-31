@@ -1,0 +1,1 @@
+hub did not answer "{name}" at once, because its text holds "{word}". Money, deleting, editing a sent message, a password and a code never go out under a kept yes, even for {kind}. The row waits for the user's yes to this exact text.

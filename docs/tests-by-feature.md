@@ -879,7 +879,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-423 scenarios.
+426 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1388,6 +1388,8 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a late row of a closed chat named oneil reaches that chat and not the new one with its name
 - while the user is away rows still reach their chats and parked rows stay quiet
 
+`tests/test_standing_yes_texts.py`, 3 scenarios, listed under [chat_board](#chat_board).
+
 `tests/test_start_text_and_links.py`
 
 - risky steps get their own small call and the coordinator relays only the users words
@@ -1441,7 +1443,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## chat_board
 
-158 scenarios.
+161 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1565,6 +1567,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_living_pages.py`, 4 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_living_pages_texts.py`, 3 scenarios, listed under [coordinator](#coordinator).
+
+`tests/test_standing_yes_texts.py`
+
+- each standing yes line is one plain line that reads as the agreed words once filled
+- each standing yes table has exactly its rows and each row reads as agreed
+- the user sees the scope and the way back before one pick covers later texts
 
 `tests/test_two_windows.py`
 

@@ -1,0 +1,1 @@
+The user typed their answer instead of picking "{label}" in the question dialog. So "{name}" goes out once as a plain yes, and hub keeps no yes for {kind}. The next text of this kind offers "{label}" again, and the user can pick it there.

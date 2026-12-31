@@ -1,0 +1,1 @@
+A chat turned standing yes on, so hub emptied its list and kept none of its {count} kinds, because only the user's own pick in the question dialog adds a kind. Tell the user. They can bring the kinds back by hand with `hub undo {id}` in a terminal.
