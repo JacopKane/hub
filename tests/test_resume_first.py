@@ -801,7 +801,7 @@ NEAR_MISSES = {
 }
 RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
               "prompt": "Find when the order slot for acme ends."}
-REMINDER = "names a step that runs out of time"
+REMINDER = "may name a step that runs out of time"
 
 
 def test_a_timed_step_in_the_newest_message_lets_the_coordinators_calls_through_at_once(home, chats):

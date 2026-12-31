@@ -56,7 +56,7 @@ def test_the_refusal_lists_the_closed_chats_and_says_how_to_go_on():
 TIMED_LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "timed_step_first.md")
 
 
-def test_the_timed_step_reminder_names_the_time_and_lets_the_call_run():
+def test_the_timed_step_reminder_names_the_time_and_leaves_the_judgement_to_the_coordinator():
     with when("the reminder for a start during a timed step is read"):
         line = read(TIMED_LINE)
     with then("it is one line that fills in only the time phrase"):
@@ -64,5 +64,6 @@ def test_the_timed_step_reminder_names_the_time_and_lets_the_call_run():
         assert VALUE.findall(line) == ["words"]
     with and_("it has no em dash and no home or temp folder path"):
         assert DASH not in line and not PRIVATE_PATH.search(line)
-    with and_("it says the step goes first, by the coordinator itself, and that the call still runs"):
-        assert "Take that step yourself first" in line and "This call still runs" in line
+    with and_("it leaves the judgement to the coordinator: the step goes first only if it really runs out of time"):
+        assert "may name a step that runs out of time" in line and "If it does, take that step yourself first" in line
+        assert "If it does not, such as a test timeout or a time in a report, go on as usual" in line
