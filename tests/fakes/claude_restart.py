@@ -444,14 +444,19 @@ def interactive(words):
                         atexit.register(stamp, f"{name} atexit")
                         event("stop", name=name, session=session, pid=os.getpid())
                         time.sleep(float(read(name + ".exit-lag") or 0))
-                        drop_row(session)
-                        move_on_exit(name)
                         # The fake empties the box on Return before it exits, because restart.py assumes real
                         # Claude Code does. This is not checked against real Claude Code. So the last frame shows
                         # an empty box, and the shell's prompt starts on its own line below it.
                         draw(name, "")
                         sys.stdout.write("\r\n")
                         sys.stdout.flush()
+                        # Give the terminal back first, then leave the listing. Claude Code leaves it only when
+                        # its process ends, after the terminal is back in its saved mode. Keys typed once the row
+                        # is gone then reach the shell with Return as a new line. In raw mode Return stays a
+                        # carriage return, and the shell's line never ends.
+                        termios.tcsetattr(descriptor, termios.TCSADRAIN, saved)
+                        drop_row(session)
+                        move_on_exit(name)
                         return
                     if text.startswith("/rename "):
                         name = row["name"] = text.split(" ", 1)[1]
