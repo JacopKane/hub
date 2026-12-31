@@ -78,7 +78,7 @@ def test_every_chat_asks_for_the_test_log_shows_directions_as_a_page_and_keeps_f
         tabs = texts["tier_rule.close_tabs"]
         assert tabs.startswith("Before you report, close every tab you used, each when its work ends")
         assert "That includes a tab the user handed over for the job." in tabs
-        assert "Close it yourself and never ask the user to." in tabs
+        assert "Never ask the user to close one." in tabs
         assert "For a form, record its confirmation first." in tabs
         assert "only while the user must see it, and say which and why" in tabs
         assert "Never close one with unsaved typed text, or the user's tabs for other work." in tabs

@@ -13,7 +13,7 @@ from test_start_text_and_links import GARDEN, front_matter, read, session_start,
 from test_text_limit import ALWAYS_LOADED_LIMIT, always_loaded, turn_everything_on
 
 # Measured at this branch with every switch on. It changes with every text that loads into every chat.
-ALWAYS_LOADED_COUNT = 20_692
+ALWAYS_LOADED_COUNT = 20_423
 TABLE_LINE = ("Each agent below sets its own model and effort, so a call that starts one passes neither, "
               "except critic's max effort below.")
 HIGHER_TIER = ("Give a job between two tiers to the higher tier. One with a message or form sent in the user's name, "
@@ -53,7 +53,7 @@ def test_a_reply_to_sam_goes_up_a_tier_and_past_critic_while_a_not_found_goes_ba
         assert "trade-off" in coordinator and "unclear failure" in coordinator, "the judgement row keeps both"
     with and_("a draft to sam reads how the user writes to sam and others, and a delicate case goes back to the user"):
         story = lines["read_first_whole_story.md"]
-        assert "the full thread in both directions, how the user writes to them and others, past chats" in story
+        assert "the full thread both ways, how the user writes to them and others, past chats" in story
         assert "When no source answers a fact, ask the user before you draft, and leave a delicate case to them." in story
         assert "other mail with that person" not in story
     with and_("one search or one spelling is not a search, and a thing called missing is checked first"):

@@ -188,7 +188,7 @@ def test_the_sign_in_code_and_blocker_check_rules_load_by_default_hold_their_lim
         assert "whatever its label" in blocker
     with and_("both rules tell the main chat to pass them on in agent briefs, since agents sign in too"):
         assert "brief of every agent" in sign_in
-        assert "brief of every agent" in blocker
+        assert "every agent brief" in blocker
     with when("the user turns the sign-in rule off and the next chat starts"):
         home.step("off", flags["send_the_sign_in_code"])
         after, _ = session_start(home)
@@ -536,7 +536,7 @@ def test_a_fresh_install_reads_the_whole_story_before_any_draft_the_user_sends_a
         assert story.startswith("- Before you draft any text the user will send")
         assert all(kind in story for kind in ("a reply", "an application", "a mail", "a short answer", "a form field"))
     with and_("it reads the whole thread, how the user writes to that person and others, and the other related data first"):
-        assert "the full thread in both directions" in story and "how the user writes to them and others" in story
+        assert "the full thread both ways" in story and "how the user writes to them and others" in story
         assert all(source in story for source in ("past chats", "the ledger", "memory", "related files"))
         assert "Find out who the person is to the user" in story and "what was sent, asked, agreed and paid" in story
     with and_("a fact no source holds goes to the user first"):
@@ -573,7 +573,7 @@ def test_the_rule_to_state_the_reason_not_who_asked_loads_by_default_and_turning
     with then("its instructions hold the rule under the published heading, with the other published rules"):
         assert "not with who asked for it" in reason_rule
         assert "A fact still keeps its source" in reason_rule
-        assert "do not invent one" in reason_rule and "say it is missing" in reason_rule
+        assert "If you do not know the reason, say so and do not invent one." in reason_rule
         assert reason_rule in before
         assert before.index(text_of(home, "working_rules", "published.md")) < before.index(reason_rule)
         assert all(text in before for text in other_rules)
@@ -1433,7 +1433,7 @@ def test_questions_fit_the_user_from_the_first_chat_and_the_profile_adds_one_saf
         assert "own rules" in fit and "memory" in fit
         for detail in ("real mechanism", "built on", "holds the data", "can fail", "trade-off"):
             assert detail in fit, detail
-        assert "Outside their field, or when you know nothing about it, use plain product words" in fit
+        assert "Otherwise use plain product words" in fit
     with and_("the rule for complete questions asks for no other wording"):
         assert "product terms" not in complete and "words the user knows" in complete
     with when("the user tells hub their background, and the next chat starts"):

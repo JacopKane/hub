@@ -1,1 +1,1 @@
-- Put a file the user will keep or forward in a lasting folder, such as Downloads, never in the session's scratch folder, because that one can be cleared.
+- Put a file the user will keep or forward in a lasting folder, such as Downloads, never in the session's scratch folder, because it can be cleared.

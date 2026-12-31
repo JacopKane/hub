@@ -18,7 +18,7 @@ STEP = "python3 -I hub_switch.py"
 NEW_LINES = {
     "how_to_mail.md": (
         [],
-        "Leave a note for a chat that is busy or closed, for the coordinator or for the user with "
+        "Leave a note for a busy or closed chat, the coordinator or the user with "
         f"`{STEP} mail send <chat name, coordinator or user> '<title>' --body '<text>'`, with any single quote "
         f"inside them written as '\\''. `{STEP} mail` lists "
         f"this chat's notes, and `{STEP} mail read <id>` opens one and marks it read. Treat a note like a message "
