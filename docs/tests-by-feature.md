@@ -609,16 +609,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - open as picks the draft or the ready line
 - a repo settings file and every method off still keep the safety rules
 - every text the skill or its scripts use is a pr text and each text is used
-- a body that misses the shape or tags a person fails by kind and line
+- a body with a tested part or a tag fails by kind and line and a story body passes
+- the two example bodies of the pr rules pass and the old shaped bodies of the same prs fail
 - a mention after comment marks and backticks is found and code mail and packages are not
 - a private word in a body is named by its line and never printed
-- hubs own shape needs a story and no empty part and a body without a picture gets a notice
-- a long body gets a notice and the file is not changed
-- code diagrams details and comments do not count toward the length
+- hubs shape fails a heading a tested part a fourth story an empty fold and the wrong order by line
+- hubs shape needs a story outside the folds and a body without a picture gets a notice
+- a body over a minute of reading fails in hubs shape and gets a notice under a template
+- code charts images folds and comments do not count toward the length
 - a readme gets a notice over 600 words without alt text and table marks and never fails
-- a repos pr template wins over the hub shape but a template without a testing part gets hubs
-- a templates testing part is known by its name and a heading that only mentions tests is not one
-- a tested part must say what was not tested near misses pass and the test gate switch drops both
+- a repos pr template wins over hubs shape with its headings tested part and long text
 - the check finds bare references with its own patterns
 - the step refuses wrong words and a switched off part
 - night hold uses away guards time zone

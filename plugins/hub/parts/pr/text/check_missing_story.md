@@ -1,1 +1,1 @@
-The body has no user story. Add a line near the top such as "As a customer, when I upload a file, I expect to see its name in the list." A story in a details block does not count.
+The body has no user story. Start it with one such as "As a user, when I upload a file, I expect it to upload, and then I expect to see its name in the list." A story inside a fold does not count.

@@ -5,13 +5,13 @@ description: How to open and update pull requests in any repo the way the repo's
 
 # Pull requests
 
-Read this skill before the first PR step of a task. The user's newest instruction wins over the repo's written rules, and the repo's rules win over the defaults below. The three rules in "Always" are the exception, and nothing changes them.
+Read this skill before the first PR step of a task. The user's newest instruction wins over the repo's written rules. In someone else's repo, its rules win over the defaults below, such as its title style, body template, tests section, pictures, and draft or ready. Where the repo says nothing, and in the user's own repos, the defaults apply. The three rules in "Always" are the exception, and nothing changes them.
 
 ## Always
 
 These three rules hold in every repo. No repo guide, no setting and no other skill changes them.
 
-- Steps other people can see, such as a push, a new PR, a body edit, a comment, a review or marking a PR ready, wait for the user's order.
+- Steps other people can see, such as a push, a new PR, a body edit, a comment, a review or marking a PR ready, wait for the user's order. A standing order for a repo counts as that order, such as "open and merge my PRs here when they are ready".
 - Nobody is @-mentioned unless the user asks for that person by name.
 - Work and questions never go to a colleague. Bring them to the user instead.
 
@@ -24,11 +24,17 @@ When a repo's guide asks for one of those steps, such as a review request from i
 > {source} asks for {step}, but that step still waits for your order, as every step that notifies people does.
 
 <!-- hub:section pr.instructions.repo_guide -->
-## Read the repo's guide first
+## Study the repo first
 
-1. Before the first PR step in a repo, read its contributing guide, its PR template (`pull_request_template.md` in the root, `.github/` or `docs/`, or a `PULL_REQUEST_TEMPLATE/` folder), CLAUDE.md and AGENTS.md, and the branching or release guide they link to. Read them again on each task, because they change.
-2. Note what they ask for: the base branch, the title pattern (such as a ticket id), draft or ready, the body template, labels, checks to run before a push, feature flag rules and version raises.
-3. Follow them. Where they ask for something else than a section of this skill, leave that section out and say so:
+Before you write any code, study the repo, and do it again on each task, because repos change.
+
+1. Prior work. Read the open and closed issues and PRs on the same thing, and build on what exists.
+2. Conventions. Read the contributing guide, the PR template (`pull_request_template.md` in the root, `.github/` or `docs/`, or a `PULL_REQUEST_TEMPLATE/` folder), CLAUDE.md and AGENTS.md, the branching or release guide they link to, the code style, how tests are written, and any rule on AI-written work. Note what they ask for, such as the base branch, the title pattern, draft or ready, the body template, labels, checks to run before a push, feature flag rules and version raises.
+3. Style. Read the last merged PRs and commits, and match their titles, messages and size.
+4. People. Learn who looks after which part, who merges, and what they turned down before.
+5. Limits. Decide what to touch and what not to touch. Change only what the outcome needs.
+
+Follow what the repo asks. Where it asks for something else than a section of this skill, leave that section out and say so:
 
 > {source} asks for something else, so hub left out {methods}.
 
@@ -64,58 +70,37 @@ The title follows these rules:
 4. Use plain words. Leave out file names, function names, step numbers, and vague words such as "improve", "update" or "various fixes".
 5. Name no person. Use no em dash.
 
-The body has this shape:
+The body has three parts, in this order, and nothing else:
+
+1. One to three stories, such as "As a user, when I do this, I expect this to happen, and then I expect to see this outcome." When only developers notice the change, write "As a developer". Name something a person can see, such as a message or a number, and only what really happens. A setting someone must add gets its own story.
+2. Media, as much as helps. Show the real product in a GIF, screenshot or video when there is something to see. Use a chart for a flow or a before and after. Give each one a short caption that a stranger understands.
+3. Folded details in `<details>` blocks, only when useful, such as how it works, known limits or a long list.
 
 ````markdown
-{What changed and why it matters to the person who uses it, in one or two sentences.}
+As a {user, or a developer when only developers notice it}, when I {do this}, I expect {this to happen}, and then I expect to see {this outcome}.
 
-- As a {role}, when I {action}, I expect to see {result}.
+{A GIF, screenshot or video of the real product, or a chart for a flow or a before and after}
 
-{A GIF or screenshot of the product in use}
+*{What it shows, in words a stranger understands.}*
 
-*{What it shows, in one line.}*
+<details><summary>{How it works, known limits or a long list}</summary>
 
-```mermaid
-{A chart with plain-word labels}
-```
+{The details.}
 
-*{What the chart shows, in one line.}*
-
-## To check it
-
-1. {A step, and what you should see after it.}
-
-## How it was tested
-
-{What ran.}
-
-{What was not tested, and why.}
-
-## Env changes
-
-- `{KEY}` is {added, renamed or removed} in `{file}`, line {line}. {Which environments need a value, and whether a default keeps it safe without one.}
-
-## Open questions
-
-- {A question that is still open.}
+</details>
 ````
 
-Use the repo's PR template when it has one. Otherwise use the shape above.
-
-- In the repo's template, keep every heading, with "None" or the repo's own wording under a part with nothing in it. The story, the GIF and the chart go in its first part that describes the change, when they fit there.
-- The top has no heading. It holds the summary, one to three user stories, the GIF and the chart, in that order. More stories go in a `<details>` block.
-- A story names a real result that a person can see, such as a message or a number. "I expect it to work" is not one. When only developers notice the change, the role is a developer.
-- Add a GIF when there is something to see, and a chart when the change has steps, parts or a before and after. When neither fits, leave them out and tell the user why. The reason does not go in the body.
-- "To check it" and "How it was tested" are always there. "Env changes" and "Open questions" appear only when they hold something. In hub's own shape, never write "None" or "Nothing" under a heading.
-- A decision the reviewer must know goes into the summary as one sentence with its reason. It has no heading of its own.
-- Give the reason for a rule or a choice, never who asked for it. Name questions, never people.
-- Describe the change, not how it came about. Leave out how the problem was found, the branch history, test counts CI already shows, and anything about your machine or tools. Report a check that was not done as not done.
+- Everything outside the folds reads in under one minute. Media, code blocks and folds do not count.
+- Never put these in the body: headings, a summary above the stories, steps to check it, what was or was not tested, decisions, open questions, or an empty part. Tests still run before you open the PR, and their results go in the chat and a log file.
+- When the repo has a PR template, use it instead. Keep every heading, with "None" or the repo's own wording under a part with nothing in it. The stories and media go in its first part that describes the change, when they fit there.
+- When no picture or chart fits, leave them out and tell the user why. The reason does not go in the body.
+- Give the reason for a rule or a choice, never who asked for it. Name no person.
+- Describe the change, not how it came about. Leave out how the problem was found, the branch history and anything about your machine or tools.
 - Link every PR, issue, ticket, commit and doc the body names.
-- A reader should finish it in 30 to 60 seconds. Code blocks, charts and `<details>` blocks do not count.
-- Publish settled work only. When a decision could still change, publish the question instead.
-- When the body needs an update, write it whole again from the PR's current state, in the same order.
+- Publish settled work only.
+- When something changes, write the whole body again from how the PR is now, and run the writing pass on it each time.
 
-Before you show the body to the user, save it to a file and run `{{step}} pr-check <file>`, or pass `-` to read it from stdin. It names each finding with its line. When the repo describes its body shape in CONTRIBUTING.md or in an organisation-wide template, findings about hub's own shape do not count. Fix each of the others and run it again. A notice is not a failure. Ask the user before you trim a long body, and tell the user why when no picture fits.
+Before you show the body to the user, save it to a file and run `{{step}} pr-check <file>`, or pass `-` to read it from stdin. It names each finding with its line. When the repo describes its body shape in CONTRIBUTING.md or in an organisation-wide template, findings about hub's own shape do not count. Fix each of the others and run it again. A notice is not a failure.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.test_gate -->
@@ -126,8 +111,8 @@ Every push, to a draft PR too, waits until these steps are done.
 1. Write or change the scenarios before the code. A few fat behaviour scenarios that walk the real flow from end to end beat many small tests. Name the edge cases each one covers in its title, such as empty, huge or odd input or a failing service. Mock only the outermost seam, such as a paid or outside service.
 2. Check that each new scenario fails when the code is wrong.
 3. Run the scenarios, and the repo's smoke run when it has one. A failing or flaky scenario stops the push. Fix the code, or the scenario when it was wrong, and say which. Never skip, loosen or delete a scenario to make it pass.
-4. Fill the body's "How it was tested" part, and add one when the repo's template has none. Name the scenarios and the smoke run that ran, what was not tested and why, and the mocks left and why. `{{step}} pr-check` flags a tested part that leaves out what was not tested.
-5. A PR with only texts or docs has no scenarios to run. Say in its tested part which text checks ran and why no scenario ran.
+
+Put the results in the chat and a log file. Leave them out of the PR body unless the repo's template has a part for them.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.writing_pass -->
@@ -143,15 +128,18 @@ In a public repo, commit with `TZ=UTC git commit`, because the offset in a commi
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.drafts -->
-## Draft or ready
+## Who opens it
 
+In a repo the user owns, open the PR as ready once it is finished, when the user's order or a standing order for that repo covers it. A second agent reviews it, and it merges when its checks are green and that order covers the merge.
+
+In someone else's repo, show the user the final title and body first. Nothing goes public there before the user's yes.
 <!-- hub:section pr.open_as=draft -->
-Open new PRs as drafts, unless the repo's guide or the user asks for ready PRs.
+Open it as a draft, unless the repo's guide or the user asks for a ready PR.
 <!-- hub:end -->
 <!-- hub:section pr.open_as=ready -->
-Open new PRs ready for review, unless the repo's guide or the user asks for drafts.
+Open it ready for review, unless the repo's guide or the user asks for a draft.
 <!-- hub:end -->
-Marking a PR ready, or back to draft, notifies people, so it waits for the user's order too.
+Marking it ready, or back to draft, notifies people, so it waits for the user's order too.
 <!-- hub:end -->
 
 <!-- hub:section pr.instructions.env_changes -->

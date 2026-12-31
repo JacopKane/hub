@@ -1,1 +1,1 @@
-The body has the fixed shape, @-mentions nobody, links every reference and has no em dash.
+The body has its three parts in order, @-mentions nobody, links every reference and has no em dash.
