@@ -1904,11 +1904,12 @@ def lasting_shell_job(row):
 
     A shell's prompt runs short commands of its own, such as hostname or git. So a job that is seen is looked
     for again, and None comes only once no job was seen for a whole second, or half of a shorter CLOSE_WAIT.
-    A job that starts one short command after another is never gone that long.
+    A job that starts one short command after another is never gone that long. The first look counts too,
+    since it can fall between two commands of such a job.
     """
-    job = shell_job_in_tab(row)
-    quiet, end = None, time.time() + CLOSE_WAIT
-    while job:
+    job, start = shell_job_in_tab(row), time.time()
+    quiet, end = (None if job else start), start + CLOSE_WAIT
+    while True:
         time.sleep(min(0.2, POLL))
         seen, now = shell_job_in_tab(row), time.time()
         if seen:
@@ -1918,8 +1919,7 @@ def lasting_shell_job(row):
             if now - quiet >= min(1, CLOSE_WAIT / 2):
                 return None
         if now >= end:
-            break
-    return job
+            return job
 
 
 def other_chat_in_tab(row):

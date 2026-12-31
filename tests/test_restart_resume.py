@@ -542,8 +542,13 @@ def a_row(**extra):
     return row
 
 
-def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, other=None, front=None, job=None):
-    """A Run with the resume path's neighbours stubbed, so only the code under test runs."""
+def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, other=None, front=None, job=None,
+             jobs_from_listing=False):
+    """A Run with the resume path's neighbours stubbed, so only the code under test runs.
+
+    jobs_from_listing: read the shell's jobs from the stub terminal's process listing, as the real restart does,
+    instead of using job.
+    """
     restart = load()
     monkeypatch.setattr(restart, "POLL", 0.01)
     monkeypatch.setattr(restart, "RESUME_WAIT", 0.1)
@@ -554,7 +559,8 @@ def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, ot
     monkeypatch.setattr(restart, "other_chat_in_tab", other if callable(other) else (lambda row: other))
     if front is not None:
         monkeypatch.setattr(restart, "program_in_front", front if callable(front) else (lambda row: front))
-    monkeypatch.setattr(restart, "shell_job_in_tab", lambda row: job)
+    if not jobs_from_listing:
+        monkeypatch.setattr(restart, "shell_job_in_tab", lambda row: job)
     run = restart.Run(argparse.Namespace(upgrade=upgrade, shutdown=False), str(tmp_path), {})
     run.prompt = lambda row, note: "the resume prompt"
     run.row_now = row_now
@@ -1005,6 +1011,52 @@ def test_a_shell_that_waits_for_the_program_it_started_is_not_named_in_place_of_
         with then("the tab is left open, and the note names that program too"):
             assert note == f"; its tab was left open, because {named} runs in front in it", note
             assert terminal.closed == []
+
+
+class JobTerminal(StubTerminal):
+    """A tab with only its shell in front, whose shell's jobs come from a list of looks.
+
+    Each look at all the tty's processes takes the next listing from looks, and the last one repeats.
+    """
+
+    def __init__(self, looks):
+        super().__init__()
+        self.looks = list(looks)
+        self.seen = 0
+
+    def processes_on(self, tty, foreground=False, parents=False):
+        if foreground:
+            return super().processes_on(tty, foreground, parents)
+        listed = self.looks[min(self.seen, len(self.looks) - 1)]
+        self.seen += 1
+        return listed if parents else [(pid, words) for pid, _parent, words in listed]
+
+
+def test_a_shutdown_keeps_a_tab_whose_job_is_between_two_commands_at_the_first_look(monkeypatch, tmp_path):
+    shell, loop = (1, 0, ["-sh"]), (5, 1, ["-sh"])  # the tab's shell, and the job it started: a while loop
+    sleep = (6, 5, ["sleep", "0.3"])  # one short command the loop runs after another
+    with given("SHED's shell runs a loop job, and the first look comes between two of its commands"):
+        terminal = JobTerminal([[shell, loop], [shell, loop, sleep]])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None,
+                                jobs_from_listing=True)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 1)
+        row = a_row(name="SHED", session=SESSIONS["SHED"])
+    with when("a shutdown would close its tab"):
+        note = run.close_tab(row)
+    with then("the shutdown looks again, sees the loop's next command, and leaves the tab open, so the job keeps "
+              "running"):
+        assert note == "; its tab was left open, because a job started from its shell still runs there (sleep)", note
+        assert terminal.closed == [] and terminal.seen > 2
+    with given("GARDEN's shell has a loop job too, but none of its commands shows at any look"):
+        terminal = JobTerminal([[shell, loop]])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None,
+                                jobs_from_listing=True)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 1)
+    with when("a shutdown would close its tab"):
+        note = run.close_tab(a_row(name="GARDEN", session=SESSIONS["GARDEN"]))
+    with then("its tab is closed once nothing ran there for the whole quiet span"):
+        assert note == "; its tab was closed", note
+        assert len(terminal.closed) == 1 and terminal.seen > 2
 
 
 def test_nothing_is_typed_when_the_tab_changed_right_before_the_ctrl_c(monkeypatch, tmp_path):

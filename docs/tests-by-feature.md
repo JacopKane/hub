@@ -2035,7 +2035,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-267 scenarios.
+268 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2319,6 +2319,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - nothing is typed when the programs in the tab can not be read
 - a script that starts just after the first look gets no ctrl c
 - a shell that waits for the program it started is not named in place of that program
+- a shutdown keeps a tab whose job is between two commands at the first look
 - nothing is typed when the tab changed right before the ctrl c
 - a ctrl c that does not reach the tab gets no line typed after it
 - a script that starts while the tab is looked up or right after the quiet second gets no ctrl c
