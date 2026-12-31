@@ -1996,7 +1996,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-266 scenarios.
+267 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2247,6 +2247,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a prompt after a ready takes its release back when the task list can not be read
 - a pending mark left by a run that ended keeps no chat out even unreaped or with its pid reused
 - a ready given after the run took in an earlier one stays for the next round
+- a ready keeps the footer count so only a job started after it holds the chat
 
 `tests/test_restart_resume.py`
 

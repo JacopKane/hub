@@ -5,8 +5,8 @@
 - When the ready names the jobs the chat ran, only a job started after it takes the release back. A prompt alone
   does not, since a chat gets replies of other chats all the time.
 - Timers and watches are not on the task list, but Claude Code's footer counts them. They never hold a chat that
-  said its jobs may stop. A publish of an artifact watches it too. When the footer counts more than the released
-  jobs, timers and watches, a job of a kind hub does not track started after the ready, and it holds the chat.
+  said its jobs may stop. A publish of an artifact watches it too. A ready keeps what the footer counted then, and
+  when the footer counts more, work started after the ready, and it holds the chat.
 - A chat that is not ready at its first try waits at the end. The chats that stopped come back first, after the
   upgrade, so no chat stays down while another one is slow. Once a chat is down, the next one gets no first try.
 - The run lets its lock go before it waits for the calling chat, so a second run can start meanwhile. That run
@@ -110,6 +110,7 @@ def test_a_round_goes_by_each_chats_newest_answer_and_timers_never_hold_a_chat_t
         prompt(world, "GARDEN", "Reply from SHED: the build is done.")
     with and_("DOCS answers that its jobs may stop while it runs one timer, and then starts a job hub does not track"):
         timers_and_an_artifact(world, "DOCS", timers=1, artifacts=0)
+        world.status("DOCS", "1 background task", ".footer")
         world.answer("DOCS", "ready", "--jobs-may-stop")
         world.status("DOCS", "2 background tasks", ".footer")
         docs_pid = world.record("DOCS")["pid"]
@@ -118,22 +119,23 @@ def test_a_round_goes_by_each_chats_newest_answer_and_timers_never_hold_a_chat_t
         world.answer("PORCH", "ready")
         porch_pid = world.record("PORCH")["pid"]
     with when("the restart runs, and while it waits SHED says its shell may stop and PORCH answers hold"):
-        begun = world.begin("--no-upgrade", "--wait", "1")
+        # DOCS comes first and waits out its half minute, as its new job may end, so SHED and PORCH come after it
+        begun = world.begin("--no-upgrade", "--wait", "0.5")
         late = {"SHED": ("ready", "--jobs-may-stop"), "PORCH": ("hold", "the export still runs")}
         while late:
             waiting = wait_for(lambda: [name for name in late if f"{name}: waiting" in run_log(begun)],
-                               "SHED or PORCH to be waited on", seconds=60)
+                               "SHED or PORCH to be waited on", seconds=120)
             for name in waiting:
                 world.answer(name, *late.pop(name))
             if "PORCH" in waiting:
-                # The hold ends the wait at its next look, well before the minute of the wait runs out
+                # The hold ends the wait at its next look, well before the half minute of the wait runs out
                 wait_for(lambda: "PORCH: held" in run_log(begun), "PORCH's hold to end its wait", seconds=20)
         started, report, results = world.finish(begun)
     with then("GARDEN is restarted, since only its timers and watch run and it released them"):
         assert results["GARDEN"] == "back", results
     with and_("SHED is restarted by its newer ready"):
         assert results["SHED"] == "back", results
-    with and_("DOCS is held, since its footer counts more than its timer, and still runs"):
+    with and_("DOCS is held, since its footer counts more than at its ready, and still runs"):
         assert results["DOCS"].startswith("HELD") and "background work is running" in results["DOCS"], results
         assert touched(world, "DOCS") == [] and world.record("DOCS")["pid"] == docs_pid
     with and_("PORCH is held by its hold, and still runs"):
@@ -400,3 +402,25 @@ def test_a_ready_given_after_the_run_took_in_an_earlier_one_stays_for_the_next_r
     with and_("the run used up the ready it took in, and SHED's later ready stays"):
         assert later > taken_in
         assert stored_answer(world, "SHED")["time"] == later
+
+
+def test_a_ready_keeps_the_footer_count_so_only_a_job_started_after_it_holds_the_chat(world):
+    with given("the task list is on, and SHED and PORCH each run two shells the task list does not show"):
+        world.home.step("on", "task_list")
+        for name in ("SHED", "PORCH"):
+            world.status(name, "2 shells", ".footer")
+            world.start(name, "tmux")
+    with and_("both answer that their jobs may stop, and each ready keeps the two shells its footer counted"):
+        for name in ("SHED", "PORCH"):
+            world.answer(name, "ready", "--jobs-may-stop")
+            assert stored_answer(world, name)["footer_jobs"] == 2, name
+    with and_("PORCH then starts a third shell"):
+        world.status("PORCH", "3 shells", ".footer")
+        porch_pid = world.record("PORCH")["pid"]
+    with when("the restart runs"):
+        started, report, results = world.run_to_end("--no-upgrade", "--wait", "0.05")
+    with then("SHED is restarted, since it released the shells it ran at its ready"):
+        assert results["SHED"] == "back", results
+    with and_("PORCH is held by the shell it started after its ready, and still runs"):
+        assert results["PORCH"].startswith("HELD") and "background work is running" in results["PORCH"], results
+        assert touched(world, "PORCH") == [] and world.record("PORCH")["pid"] == porch_pid

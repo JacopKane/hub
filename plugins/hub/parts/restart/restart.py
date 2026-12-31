@@ -782,6 +782,25 @@ def turn_over(screen, command="/exit"):
     return bool(JOBS.search(footer)) and FOOTER_END in footer and "esc to interrupt" not in footer
 
 
+def footer_jobs(screen):
+    """How much background work the footer counts, such as 3 for "2 shells · 1 monitor", and 0 when it counts none."""
+    footer = [line for line in tail(screen, 3) if JOBS.search(line)]
+    return sum(int(number) for found in JOBS.finditer(footer[-1]) for number in re.findall(r"\d+", found[0])) \
+        if footer else 0
+
+
+def own_footer_jobs(session):
+    """What the footer of the chat this runs in counts now, or None when its screen can not be read, such as for a
+    background chat or a terminal hub can not look into."""
+    try:
+        kinds = kinds_for(flag_values(os.getcwd()).get(f"{PART}.terminal"))
+        screen = terminal.screen(terminal.locate(sessions.record(session), os.environ.get("HUB_TMUX_SERVER") or None,
+                                                 kinds))
+    except Exception:  # noqa: BLE001 - a screen that can not be read must not stop the answer
+        return None
+    return footer_jobs(screen) if (screen or "").strip() else None
+
+
 def jobs_named(screen):
     """The footer's words about the background work, such as "2 shells still running"."""
     parts = [part.strip() for line in tail(screen, 3) for part in line.split("·")]
@@ -1611,6 +1630,7 @@ def plan(options, values, rows):
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["answered_jobs"] = answered.get("jobs") if answered else None
+        entry["footer_jobs"] = restart_answers.number(answered.get("footer_jobs")) if answered else None
         entry["planned_at"] = planned_at
         asking = ask_first and not entry["caller"] and not answered
         # Why the chat is asked: "" when it is not looked for, as idle_without_answer does not let the chat go without
@@ -2247,7 +2267,8 @@ class Run:
         if answer["answer"] == "hold":
             return answered_hold(answer)
         row.update(jobs_may_stop=bool(answer.get("jobs_may_stop")), answered_at=given,
-                   answered_jobs=answer.get("jobs"), ready_taken_in=given)
+                   answered_jobs=answer.get("jobs"), footer_jobs=restart_answers.number(answer.get("footer_jobs")),
+                   ready_taken_in=given)
         log(f"{row['name']}: it answered ready again" + (", and its jobs may stop" if row["jobs_may_stop"] else ""))
         return None
 
@@ -2377,19 +2398,14 @@ class Run:
 
     @staticmethod
     def unknown_work(row, screen):
-        """Whether the footer counts more background work than the chat's jobs on the task list, its timers and its
-        watches. Its ready released those, so the rest is work of a kind hub does not track, started after the
-        ready. Only a ready that named its jobs is read this way, and check_release covers the others."""
-        if not isinstance(row.get("answered_jobs"), list):
+        """Whether the footer counts more background work than it did when the chat answered ready. The ready
+        released all the work it had then, timers and watches too, so only more is work started after it. A ready
+        that kept no count, such as one from an older hub, counts from the run's first look after it."""
+        shown = footer_jobs(screen)
+        if row.get("footer_jobs") is None:
+            row["footer_jobs"] = shown
             return False
-        footer = [line for line in tail(screen, 3) if JOBS.search(line)]
-        shown = sum(int(number) for found in JOBS.finditer(footer[-1]) for number in re.findall(r"\d+", found[0])) \
-            if footer else 0
-        try:
-            known = len(running_jobs(row["session"]) or []) + len(scheduled_prompts.live_timers(row["session"]))
-        except Exception:  # noqa: BLE001 - a task list that can not be read: check_release lets a prompt count
-            return False
-        return shown > known and shown > known + len(live_watches(calls_of(row["session"], row.get("log"))))
+        return shown > row["footer_jobs"]
 
     @staticmethod
     def only_released_work(row):
@@ -4289,6 +4305,8 @@ def answer(options):
         jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
     except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
         jobs = None
+    # The work the footer counts now, so the run holds the chat only when more starts after this answer
+    footer = own_footer_jobs(session) if options.verb == "ready" else None
     # After the job lookup, so the time is when the answer is stored. A run whose plan began during the lookup
     # did not read this answer, and it keeps an answer given after its plan began.
     now = time.time()
@@ -4300,7 +4318,7 @@ def answer(options):
         return 1
     if options.verb == "ready":
         data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "jobs": jobs,
-                "time": now}
+                "footer_jobs": footer, "time": now}
     else:
         data = {"answer": "hold", "why": " ".join(options.why).strip(), "jobs": jobs, "time": now} | \
             ({"until": until} if until is not None else {})
