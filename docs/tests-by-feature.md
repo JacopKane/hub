@@ -1996,7 +1996,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-260 scenarios.
+266 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2241,11 +2241,17 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the calling chat with timers and a watch restarts after the user prompts it past its ready
 - chats that stopped come back after the upgrade while a slow chat waits at the end
 - a second run can start while the first waits for its calling chat and leaves that chat
+- a run that waits for its calling chat holds up no check run and a reload leaves that chat
+- a hold the calling chat gives while its run waits outlasts a second run of every chat
+- once a chat is down for the upgrade a slow chat gets no first try before it comes back
+- a prompt after a ready takes its release back when the task list can not be read
+- a pending mark left by a run that ended keeps no chat out even unreaped or with its pid reused
+- a ready given after the run took in an earlier one stays for the next round
 
 `tests/test_restart_resume.py`
 
 - each chat comes back with the flags it was started with and the prompt as one argument
-- a chat with timers hears each with its schedule when it comes back
+- a chat with timers and watches hears each word for word when it comes back
 - messages sent to a chat down for its restart are named when it comes back
 - a background chat keeps its session unless the restart changes one of its options
 - new flags wait when the options saved for a background chat can not be read
