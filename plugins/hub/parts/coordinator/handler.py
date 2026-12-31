@@ -46,10 +46,10 @@
   every start run, and so does the resend. The rules are in
   lib/hub/closed_chats.py. When the newest message the user typed names a
   step that runs out of time, such as a checkout slot that ends in 10
-  minutes, the check holds no call back until the next typed message, and
-  each Agent start or `claude -n` launch of the coordinator's own carries a
-  reminder to take that step first. lib/hub/timed_steps.py tells such a
-  message apart with plain word lists.
+  minutes, the check holds no call back until the next typed message or
+  for 30 minutes at most, and each Agent start or `claude -n` launch of
+  the coordinator's own carries a reminder to take that step first.
+  lib/hub/timed_steps.py tells such a message apart with plain word lists.
 - idle_sweep: the coordinator's chats are the ones it started with a
   `claude -n` launch, brought back with chats resume, or sent work with the
   idle notice. The coordinator is never one of them. Their record is kept
@@ -144,6 +144,7 @@ from hub import (board, claims, clock, closed_chats, files, idle_chats, mail, ne
                  restart_answers, schedule, sessions, step_calls, timed_steps)
 
 PART = "coordinator"
+TIMED_STEP_SECONDS = 30 * 60  # a timed step counts as gone half an hour after the user typed it
 SKILL = "hub-coordinator"
 COUNTED = {"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
 URGENT = "[urgent]"  # the mark that tells the coordinator the user is waiting
@@ -529,12 +530,15 @@ def check_resume_first(hook_input, flags, answer):
 
 
 def timed_step_first(hook_input, answer):
-    """True while the user's newest typed message names a step that runs out of time, so the check for closed chats
-    that may own the work holds none of its calls back. A start of the coordinator's own, an Agent call or a
-    `claude -n` launch, carries the reminder."""
+    """True while the user's newest typed message names a step that runs out of time and is at most 30 minutes old,
+    so the check for closed chats that may own the work holds none of its calls back. A start of the coordinator's
+    own, an Agent call or a `claude -n` launch, carries the reminder."""
     data = sessions.record(hook_input.get("session_id"))
     phrase = data.get("timed_step") if data and data.get("coordinator") else None
-    if not isinstance(phrase, str) or not phrase:
+    typed = data.get("timed_step_time") if data else None
+    if not phrase or not isinstance(phrase, str) or not isinstance(typed, (int, float)):
+        return False
+    if clock.epoch() - typed > TIMED_STEP_SECONDS:  # half an hour on, the step is done or too late
         return False
     tool_input = hook_input.get("tool_input") or {}
     starts = hook_input.get("tool_name") == "Agent" or closed_chats.fresh_launch(tool_input.get("command")) is not None
@@ -1636,6 +1640,7 @@ def handle(event, hook_input, flags, answer):
             values["verify_refused"] = False
             values["resume_first_passed"] = False
             values["timed_step"] = timed_steps.time_phrase(hook_input.get("prompt"))
+            values["timed_step_time"] = clock.epoch()
         if event == "SessionStart":
             values["last_start"] = {"time": clock.epoch(), "source": hook_input.get("source") or "startup"}
             values["skill_loaded"] = hook_input.get("source") == "resume" and bool(earlier.get("skill_loaded"))

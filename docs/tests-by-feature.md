@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-430 scenarios.
+431 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1258,6 +1258,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a timed step in the newest message lets the coordinators calls through at once
 - an agent start during a timed step gets a reminder and runs
 - a normal message or a near miss keeps the routing check
+- a timed step ends half an hour after the user typed it
 
 `tests/test_resume_first_texts.py`
 

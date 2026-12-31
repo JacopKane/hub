@@ -763,10 +763,16 @@ TIMED = {
     "a session that waits before it signs out": "my payment session waits for one step, do it before it signs me out",
     "a sign-in code": "the sign-in code expires in 2 minutes, then place the order",
     "a booking slot with time left": "the delivery slot has 5 minutes left, place the order",
-    "a payment at a set hour": "at 9 pm run the payment for the acme order",
+    "a payment link that expires at an evening time": "the payment link expires at 9:30pm, pay the acme order",
     "a booking due by a clock time": "pay the Moss Market booking by 21:50",
     "a slot that ends at a clock time": "the delivery slot ends at 21:50, place the order",
     "a booking that ends at a morning hour": "the Moss Market booking ends at 10 a.m., pay it first",
+    "a booking that closes at a morning time": "the booking closes at 10:15am, pay it first",
+    "a slot that ends at a clock time with an h": "the delivery slot ends at 21:50h, place the order",
+    "a booking to pay before a clock time": "pay the Moss Market booking before 21:50",
+    "a checkout that stays open till a clock time": "keep the checkout open till 21:50 and place the order",
+    "a code that is valid for minutes": "the sms code is valid for 5 minutes, enter it",
+    "a booking that closes in words": "the booking window closes in ten minutes, pay it",
 }
 NEAR_MISSES = {
     "an expiry with no thing that expires": "the token count expires from the context, reorder the parts for acme",
@@ -785,6 +791,13 @@ NEAR_MISSES = {
     "a plan to end the session": "going to end the session now, save the ledger",
     "a plan to close several tickets": "I am going to close these tickets after the review",
     "a plan to close out a task": "going to close out the login task today",
+    "a past failure at a clock time": "the payment webhook failed at 14:32, check the logs",
+    "a past deploy at an hour": "the deploy at 10 pm broke the booking page",
+    "a job that runs at a clock time": "the cron runs at 03:00 and the delivery report is empty",
+    "a default expiry to change": "the session expires in 15 minutes by default, make it 60",
+    "an expiry to set": "make the otp expire in 5 minutes instead of 10",
+    "an ending with the thing after it": "the sprint ends soon, fix the checkout bug",
+    "a sign-out with the thing after it": "save the cart before the user logs out of checkout",
 }
 RESEARCHER = {"description": "[sonnet] Look up the order slot", "subagent_type": "researcher",
               "prompt": "Find when the order slot for acme ends."}
@@ -850,3 +863,21 @@ def test_a_normal_message_or_a_near_miss_keeps_the_routing_check(home, chats):
         with then("the first is held back once with ORDERS, as before, and neither carries the reminder"):
             assert first.refused and "ORDERS (session" in first.reason, prompt
             assert again.ran and REMINDER not in first.context + again.context
+
+
+def test_a_timed_step_ends_half_an_hour_after_the_user_typed_it(home, chats):
+    with given("LOBBY coordinates and ORDERS closed an hour ago"):
+        lobby_coordinates(home, chats)
+        closed_chats(home, chats)
+    with when("the user types that the booking ends at 9:30 pm, and LOBBY starts a worker 29 minutes later"):
+        chats.send("LOBBY", "UserPromptSubmit", prompt="the Moss Market booking ends at 9:30 pm, pay it first")
+        home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW_EPOCH + 29 * 60))
+        early = chats.tool("LOBBY", "Agent", WORKER)
+    with then("it runs with the reminder, which keeps the pm of the time"):
+        assert early.ran and '("ends at 9:30 pm")' in early.context, early.reason
+    with when("31 minutes have passed with no new typed message, and LOBBY starts the worker again"):
+        home.env["HUB_TEST_NOW"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW_EPOCH + 31 * 60))
+        late = chats.tool("LOBBY", "Agent", WORKER)
+    with then("the step counts as gone, so the routing check holds it back once again, with no reminder"):
+        assert late.refused and "ORDERS (session" in late.reason
+        assert REMINDER not in late.context
