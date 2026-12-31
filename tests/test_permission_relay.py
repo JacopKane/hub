@@ -192,6 +192,14 @@ def all_answers(results):
     return "\n".join(result.process.stdout for result in results)
 
 
+def look_alike(record_id):
+    """A word close to the id that is not the id, which is the id in upper case. About one id in 1,800 has only
+    digits and so no upper case, and for such an id the last digit changes instead."""
+    if record_id.upper() != record_id:
+        return record_id.upper()
+    return record_id[:-1] + str((int(record_id[-1]) + 1) % 10)
+
+
 def test_a_prompt_in_web_shows_in_hub_and_the_relay_never_answers_it(home, relay):
     command = {"command": "npm publish --access public", "description": "Publish the package"}
     with given("the coordinator and the relay are on, and HUB and WEB run"):
@@ -1048,7 +1056,7 @@ def test_picks_take_exact_labels_and_later_waits_until_asked_again(home, relay):
     with when("the mod skips the first prompt, as after a dismissed dialog or a typed answer"):
         skipped = relay.next(skip=[first["id"]])
         both = relay.next(skip=[first["id"], skipped["dialog"]["id"]])
-        odd = relay.next(skip=["../../key", "", first["id"] + "\n", first["id"].upper()])
+        odd = relay.next(skip=["../../key", "", first["id"] + "\n", look_alike(first["id"])])
     with then("next passes over each skipped id and still counts it, and only an exact id skips"):
         assert skipped["dialog"]["id"] not in (None, first["id"]) and skipped["waiting"] == 2
         assert both["dialog"] is None and both["waiting"] == 2
