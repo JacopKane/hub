@@ -125,7 +125,7 @@ def test_the_first_item_makes_the_ledger_and_two_chats_racing_on_a_missing_ledge
         path = os.path.join(project_folder(home), "ledger.md")
         assert not os.path.exists(path)
     with and_("every chat's start text says the first append makes the ledger"):
-        assert "the first append makes it when the project has none yet" in start_text(home)
+        assert "and the first append makes it." in start_text(home)
     with when("both add their first open item at the same moment, each write taking 300 ms from read to rename"):
         results = at_once(
             lambda: ledger(home, "append", path, "HUB", "2026-12-11 hub first item", "--list", "Open",

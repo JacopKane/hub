@@ -172,12 +172,12 @@ def test_risky_steps_get_their_own_small_call_and_the_coordinator_relays_only_th
         assert delete == ["Delete by one absolute path, with no variable, glob, ../ or cd in the same call"]
     with and_("it says how to write and stop, so a safety check can read the step"):
         assert "Write tool, not a heredoc" in rule
-        assert "by their PID, never with pkill -f" in rule
+        assert "by PID, never with pkill -f" in rule
     with and_("only a missing verdict from Claude Code's check is sent again, and a refusal stops and goes up"):
         assert "Only when Claude Code's permission check gives no verdict, send the same call once more, unchanged" in rule
         assert "A refusal is not a missing verdict" in rule
         assert "After that check refuses one of these steps, never send it again, in the same or new words" in rule
-        assert "send the exact step to the coordinator, or to the user when no coordinator runs" in rule
+        assert "Stop and send the exact step to the coordinator, or to the user when none runs" in rule
         assert "An agent sends it to its main chat" in rule
         assert rule.index("no verdict") < rule.index("After that check refuses")
         refusal_sentences = [sentence for sentence in rule.split(". ") if "refus" in sentence]
@@ -210,12 +210,13 @@ def test_a_new_chat_gets_the_open_the_page_sentence_once_at_the_start_of_the_cod
     with then("it gets the look-first and open-the-page sentence once, as the first words of the code rule"):
         assert rule.startswith("- " + OPEN_THE_PAGE)
         assert garden.count(OPEN_THE_PAGE) == 1 and rule in garden
-    with and_("the chat tries in the user's own Chrome first, keeps the sign-in tab open and goes on once signed in"):
-        opening = rule[:rule.index("Go as far into a sign-in")]
-        assert "If a sign-in form shows, follow the rest of this rule first." in opening
-        assert "leave the tab open, ask them to sign in there, naming the site" in opening
-        assert "go on once the page shows they are signed in" in opening
-    with and_("the code part of the rule is still there after it, and the start text stays under the limit"):
+    with and_("the chat tries in the user's own Chrome first and goes as far into the sign-in as it can"):
+        assert rule.index(OPEN_THE_PAGE) < rule.index("Go as far into a sign-in") < rule.index("sends the code once")
+    with and_("only then does it keep the sign-in tab open for the user and go on once signed in"):
+        handover = rule[rule.index("sends the code once"):rule.index("Never fetch the code yourself")]
+        assert "If the sign-in still needs them, leave the tab open, ask them to sign in there, naming the site" in handover
+        assert "go on once the page shows they are signed in" in handover
+    with and_("the code part of the rule is still there, and the start text stays under the limit"):
         assert "press the button that sends the code once" in rule and "never type a password" in rule
         assert len(always_loaded(home)) <= ALWAYS_LOADED_LIMIT
     with when("LOBBY switches the code rule off, and a new PORCH chat starts"):
