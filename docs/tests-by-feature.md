@@ -1597,7 +1597,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## sweep
 
-103 scenarios.
+109 scenarios.
 
 `tests/test_date_watch.py`
 
@@ -1657,6 +1657,15 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - switched off from the coordinator chat the watch and the on demand sweep are back to previews only
 - a message that needs the user soon raises a band alarm at once and leads the note with no words from the message in the alarm
 - each new urgent message alerts once and a message the owner was told about never alerts again even beside a new one with no ref
+
+`tests/test_phone_link.py`
+
+- after a restart a paired phone is linked again once per restart on macos and linux
+- kde connect that ran at the first chat and was quit stays quit
+- a clock change is not a restart and starts run absolute programs from the home folder
+- only the users own kde connect counts as running
+- hub leaves kde connect alone when switched off unpaired missing or in an agent
+- the phone switch starts on and needs the reply watch
 
 `tests/test_reply_watch.py`
 

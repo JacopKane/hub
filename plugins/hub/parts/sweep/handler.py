@@ -6,7 +6,9 @@ once, an ask for a date watch that never reached the schedule and each watch run
 and says when a note about new replies could not be written. It knows the coordinator by its title, and
 reads the chat listing only when it has a note to write. Other chats and agents get no lines. At a notification
 that a prompt waits for the user, a chat that runs a date watch, matched by its job's session and not by its name,
-raises the watch's permission alarm. An error is logged and skipped, so the other parts still answer.
+raises the watch's permission alarm. At the start of any chat that is not an agent, while
+sweep.phone_notifications is on, it first starts KDE Connect, once per restart, if a paired phone is not linked
+(see phone_link). An error is logged and skipped, so the other parts still answer.
 
 doctor(flags) says when the state was damaged and started again, for as long as that can still tell a reply twice.
 """
@@ -18,13 +20,18 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
-from hub import board, clock, files, mail, replies, replies_state, resolve, sessions  # noqa: E402
+from hub import board, clock, files, mail, phone_link, replies, replies_state, resolve, sessions  # noqa: E402
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "Notification")
 DAY = 24 * 60 * 60
 
 
 def handle(event, hook_input, flags, answer):
+    if event == "SessionStart" and not hook_input.get("agent_id") and flags.runs(phone_link.CHILD):
+        try:
+            phone_link.keep_running()
+        except Exception:  # noqa: BLE001  a failed start never blocks the chat's start
+            log_error()
     if event not in EVENTS or hook_input.get("agent_id") or not flags.runs(replies_state.CHILD):
         return
     try:
