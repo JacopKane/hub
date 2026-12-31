@@ -895,8 +895,8 @@ def launched_subhub(name, chats, folder, flags):
     return None, found.group(1), True
 
 
-def dispose_hint(name):
-    return f"Run chats dispose {shlex.quote(name)} once it shows to close it and give its chats back."
+def dispose_hint(name, when="once"):
+    return f"Run chats dispose {shlex.quote(name)} {when} it shows to close it and give its chats back."
 
 
 def name_marked(name, launch_time):
@@ -956,14 +956,14 @@ def started_subhub(name):
     problem, short, ran = launched_subhub(name, chats, found, subhub_flags(coordinator_session()))
     if problem and ran:  # the chat may still have started
         name_marked(name, launch_time)
-        return refused(f"{problem} {dispose_hint(name)}")
+        return refused(f"{problem} {dispose_hint(name, 'if')}")
     if problem:
         return refused(problem)
     row = shown_row(short)
     if row is None:
         name_marked(name, launch_time)
         return refused(f"{name} was started but did not show in the chat listing within {wait_seconds():.0f} s, "
-                       f"so it is not marked as a sub-hub yet. {dispose_hint(name)}")
+                       f"so it is not marked as a sub-hub. {dispose_hint(name)}")
     sessions.update(row["sessionId"], subhub=name)
     path = files.state_path(idle_chats.STATE)
     with files.locked(idle_chats.LOCK):

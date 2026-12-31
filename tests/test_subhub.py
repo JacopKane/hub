@@ -425,9 +425,10 @@ def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, 
         chats.set_listing(rows)
     with when("HUB runs chats subhub GARDEN and the wait runs out"):
         late = subhub(home, "GARDEN")
-    with then("the step says GARDEN started, is not marked yet and is disposed once it shows"):
+    with then("the step says GARDEN started, is not marked and is disposed once it shows"):
         assert late.returncode == 1
-        assert "Run chats dispose GARDEN once it shows to close it and give its chats back." in late.stderr
+        assert ("so it is not marked as a sub-hub. Run chats dispose GARDEN once it shows to close it and give its "
+                "chats back.") in late.stderr
         [start] = started(chats)
     with when("GARDEN shows in the listing, HUB's next prompt comes and the user says stop GARDEN"):
         chats.set_listing([*rows, idle(chats, "GARDEN", session=start["started"], kind="background")])
@@ -439,7 +440,7 @@ def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, 
         assert topics(home) == ["🟦 SHED", "🟩 PORCH"]
 
 
-def test_a_sub_hub_whose_start_printed_no_short_id_is_still_hubs_to_dispose_once_it_shows(home, chats, sleeper):
+def test_a_sub_hub_whose_start_printed_no_short_id_is_still_hubs_to_dispose_if_it_shows(home, chats, sleeper):
     with given("HUB coordinates SHED and PORCH in GARDEN, and claude --bg prints no short id"):
         background_home(home, chats, sleeper)
         hub_chat(home)
@@ -448,10 +449,10 @@ def test_a_sub_hub_whose_start_printed_no_short_id_is_still_hubs_to_dispose_once
         chats.set_listing(rows)
     with when("HUB runs chats subhub GARDEN"):
         unsure = subhub(home, "GARDEN")
-    with then("the step says the start printed no short id, and how to close GARDEN once it shows"):
+    with then("the step says the start printed no short id, and how to close GARDEN if it shows"):
         assert unsure.returncode == 1
         assert "printed no short id" in unsure.stderr
-        assert "Run chats dispose GARDEN once it shows to close it and give its chats back." in unsure.stderr
+        assert "Run chats dispose GARDEN if it shows to close it and give its chats back." in unsure.stderr
     with when("GARDEN shows in the listing anyway, HUB's next prompt comes and the user says stop GARDEN"):
         chats.set_listing([*rows, idle(chats, "GARDEN", kind="background")])
         prompt(chats)

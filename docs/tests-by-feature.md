@@ -1412,7 +1412,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a sub hub starts in a mode that never skips permissions and load names both modes
 - chats subhub says a name is taken by a chat hub did not start as a sub hub
 - a sub hub the listing shows late is still hubs to dispose
-- a sub hub whose start printed no short id is still hubs to dispose once it shows
+- a sub hub whose start printed no short id is still hubs to dispose if it shows
 - hub leaves a live subhubs chats to it and takes back each one that asks the user or leaves
 - a subhub is told to load its skill until it does and hears at each prompt when its group is empty
 
