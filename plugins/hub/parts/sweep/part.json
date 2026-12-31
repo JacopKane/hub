@@ -24,7 +24,7 @@
      "needs": ["sweep.replies"],
      "does": "Lets the date watch open unread chats, groups too, and mark each one unread again where the app can. The note names each chat it had to leave read. It never plays a voice message."},
     {"id": "phone_notifications", "kind": "behavior", "default": "on", "cost": "per use", "needs": ["sweep.replies"],
-     "does": "Lets the date watch read the notifications of a phone you linked to this computer, in one Phone notifications folder. KDE Connect is the first link hub reads. hub removes sign-in codes, long numbers and card numbers before the watch sees a line, and never answers, dismisses or opens a notification. When a chat starts, hub also starts KDE Connect in the background, once per login, so the phone stays linked. If you quit it, hub leaves it closed until the next login."},
+     "does": "Lets the date watch read the notifications of a phone you linked to this computer, in one Phone notifications folder. KDE Connect is the first link hub reads. hub removes sign-in codes, long numbers and card numbers before the watch sees a line, and never answers, dismisses or opens a notification. When a chat starts, hub also starts KDE Connect in the background, once after each restart of this computer, so the phone stays linked. If you quit it, hub leaves it closed until the computer restarts."},
     {"id": "sources_off", "kind": "option", "type": "list", "default": [],
      "does": "The sources and kinds of data that `sweep learn` leaves out, such as chrome-default or search_terms. When the list is empty, `sweep learn` reads every browser profile it finds."}
   ]

@@ -1897,7 +1897,8 @@ CHILD_PHONE_DOES = ("Lets the date watch read the notifications of a phone you l
                     "Phone notifications folder. KDE Connect is the first link hub reads. hub removes sign-in codes, "
                     "long numbers and card numbers before the watch sees a line, and never answers, dismisses or "
                     "opens a notification. When a chat starts, hub also starts KDE Connect in the background, once "
-                    "per login, so the phone stays linked. If you quit it, hub leaves it closed until the next login.")
+                    "after each restart of this computer, so the phone stays linked. If you quit it, hub leaves it "
+                    "closed until the computer restarts.")
 PHONE_ROW_SENTENCE = ("With a phone linked to this computer, it also reads the phone's notifications, after hub removes "
                       "sign-in codes, long numbers and card numbers from them, and never answers, dismisses or opens "
                       "one. KDE Connect is the first link hub reads.")
@@ -2323,10 +2324,10 @@ def test_a_linked_phone_is_read_from_its_digest_in_one_folder_and_keeps_codes_an
         assert all(is_public(line) and not re.search(r"\bnames?\b", line) for line in (
             CHILD_PHONE_DOES, PHONE_ROW_SENTENCE))
         assert "never answers, dismisses or opens" in CHILD_PHONE_DOES
-    with and_("the sweep part's phone switch shows these words, with the start once per login"):
+    with and_("the sweep part's phone switch shows these words, with the start once after each restart"):
         sweep_part = json.loads(read(os.path.join(PLUGIN, "parts", "sweep", "part.json")))
         phone = {child["id"]: child for child in sweep_part["children"]}["phone_notifications"]
-        assert phone["does"] == CHILD_PHONE_DOES and "once per login" in CHILD_PHONE_DOES
+        assert phone["does"] == CHILD_PHONE_DOES and "once after each restart" in CHILD_PHONE_DOES
     with and_("the README does not describe the phone yet, since nothing reads it before the read PR"):
         assert PHONE_ROW_SENTENCE not in SWEEP_ROW and "KDE" not in read(os.path.join(REPO, "README.md"))
 
