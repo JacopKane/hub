@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-431 scenarios.
+432 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1255,15 +1255,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - matching reads transcripts but prints none of them
 - only a message the user types starts the check again
 - a closed chat whose folder is gone is not named
-- a timed step in the newest message lets the coordinators calls through at once
-- an agent start during a timed step gets a reminder and runs
+- a timed step lets the coordinator take it at once and the routing check still runs
+- an agent start during a timed step gets a reminder the coordinator judges
 - a normal message or a near miss keeps the routing check
+- a coding sentence that names a time keeps the routing check and only adds the reminder
 - a timed step ends half an hour after the user typed it
 
 `tests/test_resume_first_texts.py`
 
 - the refusal lists the closed chats and says how to go on
-- the timed step reminder names the time and lets the call run
+- the timed step reminder names the time and leaves the judgement to the coordinator
 
 `tests/test_resume_no_second_copy.py`
 
