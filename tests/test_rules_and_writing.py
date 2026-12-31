@@ -462,6 +462,39 @@ def test_after_a_yes_to_a_job_its_questions_wait_until_the_result_runs_and_was_c
         assert "its result runs" not in start_text
 
 
+def test_a_trade_off_is_tested_side_by_side_yes_rows_come_as_calm_dialogs_and_an_application_fits_its_post(home):
+    with given("the coordinator LOBBY is on, GARDEN asks whether its reading agent could run on a cheaper model, "
+               "two rows wait for sam's yes, and SHED drafts a job application for sam"):
+        home.install()
+        home.step("on", "coordinator")
+        home.step("set", "coordinator.name", "LOBBY")
+        with open(os.path.join(home.root, ".claude", "skills", "hub-coordinator", "SKILL.md")) as handle:
+            skill = handle.read()
+        start_text, _ = session_start(home)
+        story = dict(rule_texts(home))["working_rules.read_first.whole_story"]
+    with when("LOBBY settles the model question and brings the yes rows, and SHED drafts the application"):
+        trade_off = next(line for line in skill.splitlines() if line.startswith("- Settle a choice with a measurable"))
+        dialogs = next(line for line in skill.splitlines() if "Bring rows that wait for the user's yes" in line)
+    with then("LOBBY has a chat or subagent run the same real jobs both ways, has them scored blind, and keeps the "
+              "setting until sam saw the result"):
+        assert "by a side-by-side test, not by a question on a guess" in trade_off
+        assert "Have a chat or subagent run the same real jobs both ways" in trade_off
+        assert "have a second agent score the results without knowing which is which" in trade_off
+        assert ("report the cost, the review findings and the rework to the user, and keep the current setting until they "
+                "have seen it") in trade_off
+    with and_("the yes rows come as question dialogs at calm points, one after another, not as a list in each "
+              "status, and the money, data or date rule before it stays"):
+        assert ("Bring rows that wait for the user's yes in question dialogs at calm points, one after another, "
+                "never as a list repeated in each status") in dialogs
+        assert dialogs.index("only when a late answer would lose money, data or a date") < dialogs.index(
+            "Bring rows that wait")
+    with and_("SHED fits the texts to that one post and attaches a recommendation letter only when sam keeps one"):
+        assert story in start_text
+        assert "Fit job application texts to the post, since generic ones get skipped" in story
+        assert "attach any recommendation letter the user keeps wherever the form takes a file" in story
+        assert "the user's recommendation letter" not in story
+
+
 def test_the_rule_to_save_a_reply_as_a_draft_in_its_own_box_starts_off_holds_its_limits_and_switches_alone(home):
     flag = "working_rules.writing.save_reply_drafts"
     with given("working_rules is on by default, and the user never switched its writing rules one by one"):
