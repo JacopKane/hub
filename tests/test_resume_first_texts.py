@@ -17,8 +17,9 @@ STEP = "python3 -I hub_switch.py"
 CHATS = "ORDERS (session 00000000-0000-0000-0000-000000000001, active 2 hours ago, folder shop, 3.1 MB)"
 FILLED = ("This is a routing check, not a safety refusal. These closed chats may own this work: " + CHATS + ". If "
           f"one of them does, bring it back with `{STEP} chats resume <session>` and send it the work without asking "
-          "the user. If none does, send the same call again unchanged and it runs. This check comes once per user "
-          "prompt. The user can turn it off by saying \"turn off coordinator.resume_first\" or in /hub.")
+          "the user. If none does, send the same call again unchanged and it runs. If the user's newest message names "
+          "a step that runs out of time, take that step first, then send this call again. This check comes once per "
+          "user prompt. The user can turn it off by saying \"turn off coordinator.resume_first\" or in /hub.")
 VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 # A home or temp folder path, which the privacy scan refuses. Written in pieces, as in scrub_scan.py, so the scan
 # does not find its own pattern.
@@ -50,3 +51,19 @@ def test_the_refusal_lists_the_closed_chats_and_says_how_to_go_on():
     with and_("filled in, it reads as the agreed line"):
         filled = line.strip().replace("{{step}}", STEP).format(chats=CHATS, switch="coordinator.resume_first")
         assert filled == FILLED
+
+
+TIMED_LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "timed_step_first.md")
+
+
+def test_the_timed_step_reminder_names_the_time_and_leaves_the_judgement_to_the_coordinator():
+    with when("the reminder for a start during a timed step is read"):
+        line = read(TIMED_LINE)
+    with then("it is one line that fills in only the time phrase"):
+        assert line.endswith("\n") and "\n" not in line[:-1]
+        assert VALUE.findall(line) == ["words"]
+    with and_("it has no em dash and no home or temp folder path"):
+        assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("it leaves the judgement to the coordinator: the step goes first only if it really runs out of time"):
+        assert "may name a step that runs out of time" in line and "If it does, take that step yourself first" in line
+        assert "If it does not, such as a test timeout or a time in a report, go on as usual" in line

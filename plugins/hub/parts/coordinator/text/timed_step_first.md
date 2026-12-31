@@ -1,0 +1,1 @@
+The user's newest message may name a step that runs out of time ("{words}"). If it does, take that step yourself first, because every minute an agent spends starting is a minute the step loses. If it does not, such as a test timeout or a time in a report, go on as usual.
